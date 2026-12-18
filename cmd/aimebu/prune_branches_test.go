@@ -58,6 +58,13 @@ func newPruneFixture(t *testing.T, rooms map[string]string) *pruneFixture {
 
 func newPruneFixtureWithOrphans(t *testing.T, rooms map[string]string, orphans []string) *pruneFixture {
 	t.Helper()
+	return newPruneFixtureWithWarnings(t, rooms, orphans, nil)
+}
+
+// newPruneFixtureWithWarnings also answers warnings next to the rooms, the way the server answers when the orphan scan did not
+// finish: the command must print them and still prune.
+func newPruneFixtureWithWarnings(t *testing.T, rooms map[string]string, orphans, warnings []string) *pruneFixture {
+	t.Helper()
 	config := t.TempDir()
 	t.Setenv("AIMEBU_CONFIG_DIR", config)
 	if err := os.MkdirAll(filepath.Join(config, "server"), 0o700); err != nil {
@@ -98,6 +105,16 @@ func newPruneFixtureWithOrphans(t *testing.T, rooms map[string]string, orphans [
 					body.WriteString(",")
 				}
 				body.WriteString(`{"name":"leftover","path":"` + path + `"}`)
+			}
+			body.WriteString(`]`)
+		}
+		if len(warnings) > 0 {
+			body.WriteString(`,"warnings":[`)
+			for i, warning := range warnings {
+				if i > 0 {
+					body.WriteString(",")
+				}
+				body.WriteString(`"` + warning + `"`)
 			}
 			body.WriteString(`]`)
 		}
@@ -390,4 +407,37 @@ func TestPruneBranchesNeverTouchesMaster(t *testing.T) {
 	f := newPruneFixture(t, map[string]string{})
 	f.run(true, true)
 	want(t, f.branches(), "master")
+}
+
+// A warning from the server's orphan scan is printed and does not stop the pruning: the closed rooms are complete even when the
+// orphan list is not.
+func TestPruneBranchesPrintsScanWarningsAndStillPrunes(t *testing.T) {
+	f := newPruneFixtureWithWarnings(t, map[string]string{roomMerged: "closed"}, nil,
+		[]string{"the orphan worktree scan did not finish within 3s; the rooms are complete"})
+	f.roomBranch(roomMerged, "merge")
+	path := f.worktree(roomMerged)
+	git(t, f.repo, "worktree", "add", path, "aimebu/"+roomMerged)
+	out := f.run(true, false)
+	if !strings.Contains(out, "Warning: the orphan worktree scan did not finish") {
+		t.Fatalf("the warning is missing:\n%s", out)
+	}
+	if !strings.Contains(out, "Prune worktree: ") || !strings.Contains(out, "Deleted branch: aimebu/"+roomMerged) {
+		t.Fatalf("the merge was not pruned despite the warning:\n%s", out)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the worktree survived: %v", err)
+	}
+}
+
+// With nothing to prune and a warning, the warning is still the answer the person sees.
+func TestPruneBranchesPrintsScanWarningsWithNothingToPrune(t *testing.T) {
+	f := newPruneFixtureWithWarnings(t, nil, nil,
+		[]string{"the orphan worktree scan did not finish within 3s; the rooms are complete"})
+	out := f.run(false, false)
+	if !strings.Contains(out, "Warning: the orphan worktree scan did not finish") {
+		t.Fatalf("the warning is missing:\n%s", out)
+	}
+	if !strings.Contains(out, "Nothing to prune.") {
+		t.Fatalf("the nothing-to-prune line is missing:\n%s", out)
+	}
 }

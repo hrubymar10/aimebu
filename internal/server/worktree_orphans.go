@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -58,8 +59,9 @@ func (s *Server) machineOrphans(ctx context.Context, machine store.Machine, root
 	return out, nil
 }
 
-// collectOrphans lists every unowned worktree folder of every project's machines, for Health and the daily cleanup.
-func (s *Server) collectOrphans(ctx context.Context) []diskOrphan {
+// collectOrphans lists the unowned worktree folders of a project's machines (every project when projectID is empty), for
+// Health, the daily cleanup and the doctor's closed-rooms route.
+func (s *Server) collectOrphans(ctx context.Context, projectID string) []diskOrphan {
 	names, err := s.Store.ProjectNames(ctx)
 	if err != nil {
 		return nil
@@ -68,9 +70,13 @@ func (s *Server) collectOrphans(ctx context.Context) []diskOrphan {
 	if err != nil {
 		return nil
 	}
-	projectIDs := make([]string, 0, len(names))
-	for id := range names {
-		projectIDs = append(projectIDs, id)
+	var projectIDs []string
+	if projectID != "" {
+		projectIDs = []string{projectID}
+	} else {
+		for id := range names {
+			projectIDs = append(projectIDs, id)
+		}
 	}
 	sort.Strings(projectIDs)
 	var out []diskOrphan
@@ -225,21 +231,37 @@ func (s *Server) reclaimBuildDirs(ctx context.Context, machine store.Machine, ro
 		return nil, err
 	}
 	result, err := s.machineWorktreeTarget(ctx, machine, root, target, roomID, "reclaim", false, dryRun, reclaimable)
-	if err != nil {
+	// A reclaim that stopped partway still answers what it removed and what it kept (the result travels beside the error), so
+	// the cleanup log records both and the caller logs the failure instead of skipping it silently.
+	if err != nil && len(result.Reclaimed) == 0 && len(result.CleanupIssues) == 0 {
 		return nil, err
 	}
-	entries := make([]store.CleanupEntry, 0, len(result.Reclaimed))
+	entries := make([]store.CleanupEntry, 0, len(result.Reclaimed)+len(result.CleanupIssues))
 	for _, dir := range result.Reclaimed {
 		entries = append(entries, store.CleanupEntry{Category: "worktree_build", Target: dir.Path, ProjectID: projectID, Bytes: dir.Bytes,
 			Action: "removed", Reason: reason})
 	}
-	return entries, nil
+	for _, issue := range result.CleanupIssues {
+		entries = append(entries, keptCleanupEntry(projectID, target, reason, issue))
+	}
+	return entries, err
+}
+
+// keptCleanupEntry is the cleanup row for one issue of a reclaim: a kept, never removed, entry that names the candidate and why
+// it stayed, the same in the dry run as in Clean now.
+func keptCleanupEntry(projectID, fallbackTarget, reason string, issue worktree.CleanupIssue) store.CleanupEntry {
+	target := issue.Path
+	if target == "" {
+		target = fallbackTarget
+	}
+	return store.CleanupEntry{Category: "worktree_build", Target: target, ProjectID: projectID, Action: "kept",
+		Reason: reason + ": " + issue.Code + ": " + issue.Message}
 }
 
 func (s *Server) reclaimOldOrphanBuildOutputs(ctx context.Context, now time.Time, dryRun bool) []store.CleanupEntry {
 	now = now.UTC()
 	var entries []store.CleanupEntry
-	for _, orphan := range s.collectOrphans(ctx) {
+	for _, orphan := range s.collectOrphans(ctx, "") {
 		modified, err := time.Parse(time.RFC3339, orphan.LastModified)
 		if err != nil || now.Sub(modified) <= orphanReclaimAfter {
 			continue
@@ -251,10 +273,7 @@ func (s *Server) reclaimOldOrphanBuildOutputs(ctx context.Context, now time.Time
 		found, err := s.reclaimBuildDirs(ctx, machine, orphan.Root, orphan.Path, "", orphan.ProjectID,
 			"build output in unused orphan worktree "+orphan.Name+" older than 24 h", dryRun)
 		if err != nil {
-			var wtErr *worktree.Error
-			if errors.As(err, &wtErr) && (wtErr.Code == "worktree_owned" || wtErr.Code == "worktree_in_use") {
-				continue
-			}
+			entries = append(entries, s.reclaimFailureEntries(orphan.ProjectID, orphan.Path, "orphan worktree "+orphan.Name, found, err)...)
 			continue
 		}
 		entries = append(entries, found...)
@@ -283,11 +302,28 @@ func (s *Server) reclaimPreservedClosedRoomBuildOutputs(ctx context.Context, dry
 		found, err := s.reclaimBuildDirs(ctx, machine, root, item.Path, item.RoomID, item.ProjectID,
 			"build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", dryRun)
 		if err != nil {
+			entries = append(entries, s.reclaimFailureEntries(item.ProjectID, item.Path, "closed-room worktree "+item.RoomID, found, err)...)
 			continue
 		}
 		entries = append(entries, found...)
 	}
 	return entries
+}
+
+// reclaimFailureEntries turns a failed reclaim into kept cleanup rows, so a cleanup error is visible in the dry run and in
+// Clean now instead of skipped silently: what the run did reclaim is already in found; a guard refusal (another owner or an
+// active checkout, asked again on the next sweep) stays silent, everything else is logged once here and kept as a row.
+func (s *Server) reclaimFailureEntries(projectID, target, label string, found []store.CleanupEntry, err error) []store.CleanupEntry {
+	var wtErr *worktree.Error
+	if errors.As(err, &wtErr) && (wtErr.Code == "worktree_owned" || wtErr.Code == "worktree_in_use") {
+		return nil
+	}
+	log.Printf("cleanup: build-output reclaim in %s failed: %v", label, err)
+	if len(found) > 0 {
+		return nil // the partial answer already carries its kept rows and their issues
+	}
+	return []store.CleanupEntry{{Category: "worktree_build", Target: target, ProjectID: projectID, Action: "kept",
+		Reason: "build-output reclaim failed: " + err.Error()}}
 }
 
 func (s *Server) logReclaimedBuildDirs(ctx context.Context, projectID, reason, actor string, reclaimed []worktree.ReclaimedDir) {

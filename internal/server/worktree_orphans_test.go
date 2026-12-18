@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -363,7 +364,7 @@ func TestCleanupLeavesAWorktreeRegisteredOutsideTheFolderAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	ageTree(t, mine, 26*time.Hour)
-	for _, orphan := range f.srv.collectOrphans(t.Context()) {
+	for _, orphan := range f.srv.collectOrphans(t.Context(), "") {
 		if orphan.Path == mine {
 			t.Fatalf("a worktree outside the folder is listed: %+v", orphan)
 		}
@@ -396,7 +397,7 @@ func TestOrphanWorktreeNamesAreRelativePathsAndValidated(t *testing.T) {
 	opCookie, opCSRF := f.member(t, "nameop", "operator")
 	path := "/api/projects/" + f.project.ID + "/orphan-worktrees"
 	got := map[string]bool{}
-	for _, orphan := range f.srv.collectOrphans(t.Context()) {
+	for _, orphan := range f.srv.collectOrphans(t.Context(), "") {
 		got[orphan.Name] = true
 	}
 	if len(got) != 2 || !got["a/tmp/base"] || !got["b/tmp/base"] {
@@ -437,5 +438,262 @@ func TestOrphanWorktreeNamesAreRelativePathsAndValidated(t *testing.T) {
 	}
 	if _, err := os.Stat(first); !os.IsNotExist(err) {
 		t.Fatalf("a/tmp/base still there: %v", err)
+	}
+}
+
+// A build directory holding an embedded repository stays, and the dry run and Clean now both say so with a kept row: the safe
+// sibling is still reclaimed.
+func TestCleanupKeepsABuildDirWithAnEmbeddedRepositoryAndSaysSo(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\nnode_modules/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore build output")
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "scratch.txt"), []byte("keep me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// an embedded repository, the way a vendored dependency sits inside a build directory
+	nested := filepath.Join(item.Path, "node_modules", "pkg")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, nested, "init", "-q")
+	if err := os.WriteFile(filepath.Join(nested, "lib.go"), []byte("package pkg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	build := filepath.Join(item.Path, "target")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "app.bin"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeForSweep(t, f)
+	// Record the keep the sweep would answer, so the daily cleanup loop reclaims this worktree's build output.
+	if _, err := f.exec(`UPDATE room_worktree_instance SET state='preserved', reason='1 uncommitted or untracked files' WHERE room_id=?`, f.room.ID); err != nil {
+		t.Fatal(err)
+	}
+	dry := f.cleanup(true)
+	var dryKept, dryPlanned []store.CleanupEntry
+	for _, entry := range dry.Items {
+		if entry.Category != "worktree_build" {
+			continue
+		}
+		if entry.Action == "kept" {
+			dryKept = append(dryKept, entry)
+		} else {
+			dryPlanned = append(dryPlanned, entry)
+		}
+	}
+	if len(dryPlanned) != 1 || dryPlanned[0].Target != build || dryPlanned[0].Action != "would_remove" {
+		t.Fatalf("dry run build rows=%+v, want target planned", dry.Items)
+	}
+	if len(dryKept) != 1 || dryKept[0].Target != "node_modules" ||
+		!strings.Contains(dryKept[0].Reason, "safety_skip") || !strings.Contains(dryKept[0].Reason, "embedded repository") {
+		t.Fatalf("dry run kept rows=%+v, want the node_modules safety skip", dry.Items)
+	}
+	if _, err := os.Stat(build); err != nil {
+		t.Fatalf("dry run removed the candidate: %v", err)
+	}
+	real := f.cleanup(false)
+	var realKept, realRemoved []store.CleanupEntry
+	for _, entry := range real.Items {
+		if entry.Category != "worktree_build" {
+			continue
+		}
+		if entry.Action == "kept" {
+			realKept = append(realKept, entry)
+		} else {
+			realRemoved = append(realRemoved, entry)
+		}
+	}
+	if len(realRemoved) != 1 || realRemoved[0].Target != build {
+		t.Fatalf("Clean now removed=%+v, want only target", real.Items)
+	}
+	if len(realKept) != 1 || realKept[0].Target != "node_modules" {
+		t.Fatalf("Clean now kept=%+v, want the node_modules safety skip", real.Items)
+	}
+	if _, err := os.Stat(build); !os.IsNotExist(err) {
+		t.Fatalf("the safe sibling survived Clean now: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(nested, "lib.go")); err != nil {
+		t.Fatalf("the embedded repository was removed: %v", err)
+	}
+}
+
+// The old-orphan cleanup loop answers the same way: the nested repository keeps its build directory, the safe sibling goes, and
+// the kept row names why.
+func TestCleanupOldOrphanKeepsABuildDirWithAnEmbeddedRepository(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	initRepo(t, root)
+	orphan := filepath.Join(root, ".aimebu", "worktrees", "leftover")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, orphan, "init", "-q")
+	gitTest(t, orphan, "config", "user.name", "Test")
+	gitTest(t, orphan, "config", "user.email", "test@example.invalid")
+	gitTest(t, orphan, "config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(orphan, ".gitignore"), []byte("target/\nnode_modules/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, orphan, "add", ".gitignore")
+	gitTest(t, orphan, "commit", "-qm", "ignore build output")
+	nested := filepath.Join(orphan, "node_modules", "pkg")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, nested, "init", "-q")
+	if err := os.WriteFile(filepath.Join(nested, "lib.go"), []byte("package pkg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	build := filepath.Join(orphan, "target")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "app.bin"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageTree(t, orphan, 25*time.Hour)
+	plan := f.cleanup(false)
+	var kept, removed []store.CleanupEntry
+	for _, entry := range plan.Items {
+		if entry.Category != "worktree_build" {
+			continue
+		}
+		if entry.Action == "kept" {
+			kept = append(kept, entry)
+		} else {
+			removed = append(removed, entry)
+		}
+	}
+	if len(removed) != 1 || removed[0].Target != build {
+		t.Fatalf("removed=%+v, want only target", plan.Items)
+	}
+	if len(kept) != 1 || kept[0].Target != "node_modules" ||
+		!strings.Contains(kept[0].Reason, "safety_skip") || !strings.Contains(kept[0].Reason, "embedded repository") {
+		t.Fatalf("kept=%+v, want the node_modules safety skip", plan.Items)
+	}
+	if _, err := os.Stat(filepath.Join(nested, "lib.go")); err != nil {
+		t.Fatalf("the embedded repository was removed: %v", err)
+	}
+	if _, err := os.Stat(build); !os.IsNotExist(err) {
+		t.Fatalf("the safe sibling survived: %v", err)
+	}
+}
+
+// A supervisor without the reclaim safeguard is refused the frames that could delete a nested repository, without sending: the
+// reclaim target frame and the closed-room removal frame both stop, and with the capability they go out.
+func TestReclaimFramesNeedTheCleanupGuardCapability(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	machine := &machineConn{id: "mch_reclaim_old", supportsWorktree: true, supportsWorktreeOrphans: true, sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[machine.id] = machine
+	f.srv.machineMu.Unlock()
+	ctx := context.Background()
+	if _, err := f.srv.machineWorktreeTarget(ctx, store.Machine{ID: machine.id}, "/remote/project",
+		"/remote/project/.aimebu/worktrees/room_x/target", "room_x", "reclaim", false, false, []string{"target"}); !errors.Is(err, errWorktreeCleanupGuard) {
+		t.Fatalf("reclaim to an old supervisor: %v", err)
+	}
+	if _, err := f.srv.machineWorktreeOp(ctx, store.Machine{ID: machine.id}, "/remote/project", "room_x", "main", "remove", false, []string{"target"}); !errors.Is(err, errWorktreeCleanupGuard) {
+		t.Fatalf("closed-room removal to an old supervisor: %v", err)
+	}
+	if len(machine.sendQueue) != 0 {
+		t.Fatal("a frame reached a supervisor without the safeguard")
+	}
+	// With the capability the frames go out and the answers decode.
+	guarded := &machineConn{id: "mch_reclaim_new", supportsWorktree: true, supportsWorktreeOrphans: true, supportsWorktreeCleanupGuard: true, sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[guarded.id] = guarded
+	f.srv.machineMu.Unlock()
+	go func() {
+		request := <-guarded.sendQueue
+		payload, _ := json.Marshal(worktree.Result{Path: request.WorktreeTarget, Reclaimed: []worktree.ReclaimedDir{{Path: request.WorktreeTarget, Bytes: 10}}})
+		guarded.harnessMu.Lock()
+		waiter := guarded.pathPending[request.ReqID]
+		guarded.harnessMu.Unlock()
+		waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Details: payload}
+	}()
+	result, err := f.srv.machineWorktreeTarget(ctx, store.Machine{ID: guarded.id}, "/remote/project",
+		"/remote/project/.aimebu/worktrees/room_x/target", "room_x", "reclaim", false, false, []string{"target"})
+	if err != nil || len(result.Reclaimed) != 1 {
+		t.Fatalf("reclaim to an updated supervisor=%+v %v", result, err)
+	}
+	go func() {
+		request := <-guarded.sendQueue
+		guarded.harnessMu.Lock()
+		waiter := guarded.pathPending[request.ReqID]
+		guarded.harnessMu.Unlock()
+		waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Details: []byte(`{}`)}
+	}()
+	if _, err := f.srv.machineWorktreeOp(ctx, store.Machine{ID: guarded.id}, "/remote/project", "room_x", "main", "remove", false, []string{"target"}); err != nil {
+		t.Fatalf("closed-room removal to an updated supervisor: %v", err)
+	}
+}
+
+// A reclaim that stopped partway answers its code and the partial result in one frame: the entries carry what was removed and a
+// kept row for the issue, and the caller's error stands.
+func TestReclaimResultTravelsBesideAnError(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	machine := &machineConn{id: "mch_reclaim_partial", supportsWorktree: true, supportsWorktreeOrphans: true, supportsWorktreeCleanupGuard: true, sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[machine.id] = machine
+	f.srv.machineMu.Unlock()
+	target := "/remote/project/.aimebu/worktrees/room_x"
+	go func() {
+		for request := range machine.sendQueue {
+			payload, _ := json.Marshal(worktree.Result{Path: target,
+				Reclaimed:     []worktree.ReclaimedDir{{Path: filepath.Join(target, "node_modules"), Bytes: 5}},
+				CleanupIssues: []worktree.CleanupIssue{{Code: "io_error", Message: "could not remove target: boom", Path: "target"}}})
+			machine.harnessMu.Lock()
+			waiter := machine.pathPending[request.ReqID]
+			machine.harnessMu.Unlock()
+			waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID,
+				Code: "worktree_failed", Message: "could not remove target: boom", Details: payload}
+		}
+	}()
+	result, err := f.srv.machineWorktreeTarget(context.Background(), store.Machine{ID: machine.id}, "/remote/project", target, "", "reclaim", false, false, []string{"target"})
+	var wtErr *worktree.Error
+	if !errors.As(err, &wtErr) || wtErr.Code != "worktree_failed" {
+		t.Fatalf("err=%v, want the supervisor's own code", err)
+	}
+	if len(result.Reclaimed) != 1 || len(result.CleanupIssues) != 1 {
+		t.Fatalf("partial result=%+v", result)
+	}
+	entries, err := f.srv.reclaimBuildDirs(context.Background(), store.Machine{ID: machine.id}, "/remote/project", target, "", f.project.ID, "closed-room worktree room_x", false)
+	if err == nil {
+		t.Fatal("the reclaim error was swallowed")
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries=%+v, want one removed and one kept", entries)
+	}
+	var kept store.CleanupEntry
+	for _, entry := range entries {
+		if entry.Action == "kept" {
+			kept = entry
+		}
+	}
+	if kept.Target != "target" || !strings.Contains(kept.Reason, "io_error") || !strings.Contains(kept.Reason, "boom") {
+		t.Fatalf("kept row=%+v", kept)
 	}
 }

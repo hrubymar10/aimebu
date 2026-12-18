@@ -28,97 +28,98 @@ var ErrMachineUnavailable = errors.New("machine unavailable")
 var ErrSlowMachine = errors.New("slow machine")
 
 type machineConn struct {
-	id                         string
-	journalID                  string // the supervisor instance behind this connection
-	build                      string
-	retiring                   bool
-	warmCount                  int
-	keyHash                    string
-	keysMu                     sync.Mutex
-	keys                       map[string]bool
-	conn                       *websocket.Conn
-	sendQueue                  chan protocol.Frame
-	done                       chan struct{}
-	stopOnce                   sync.Once
-	stopCauseMu                sync.Mutex
-	stopCause                  string
-	queueNearFullLogged        atomic.Bool
-	connectedAt                atomic.Int64 // unix nanoseconds when this connection replaced the last one: a request older than it went out on another one
-	closedAt                   atomic.Int64 // unix nanoseconds when the connection stopped; 0 while it is open
-	helloAcked                 atomic.Bool
-	pendingRetire              *machineConn   // guarded by machineMu; remains dispatchable until this connection is ready
-	workers                    sync.WaitGroup // helpers may read the store after the socket handler exits
-	bound                      map[string]int
-	boundMu                    sync.RWMutex
-	controlMu                  sync.Mutex
-	controlSent                map[string]int64
-	controlReplayed            map[string]int64
-	replayDone                 chan struct{} // closed once the stops pending at connection have been queued
-	capabilities               []protocol.CapabilityReport
-	supportsPathProbe          bool
-	supportsDirectoryList      bool
-	supportsSessionScan        bool
-	supportsSessionFork        bool
-	supportsSessionCopy        bool
-	supportsLegacySessionCopy  bool
-	supportsSessionAttribution bool
-	supportsLaunchPath         bool
-	supportsWorktree           bool
-	supportsWorktreeOrphans    bool
-	supportsLaunchers          bool
-	supportsProviders          bool
-	supportsProviderIDs        bool
-	supportsDetect             bool
-	supportsDetectDir          bool
-	supportsAgentLogs          bool
-	supportsAgentLogSize       bool
-	supportsAgentConversation  bool
-	supportsStopReplay         bool
-	supportsTurnInterrupt      bool
-	supportsEffort             bool
-	supportsAttachmentSave     bool
-	supportsAttachmentPut      bool
-	supportsTelemetryConfig    bool
-	supportsQuietHoursConfig   bool
-	supportsDiskWatch          bool
-	diskWatchMu                sync.Mutex
-	diskWatchSent              string
-	quietWindowOverride        bool
-	quietZoneOverride          bool
-	quietWindowValue           string
-	quietZoneValue             string
-	supportsAgentKeys          bool
-	supportsAgentKeysFrame     bool
-	supportsScopeRefusal       bool
-	supportsCommands           bool
-	supportsCommandReport      bool
-	commandReport              atomic.Pointer[commandReportSnapshot] // the latest CommandReport on this connection; nil before the first
-	supportsCommandEnvNames    bool
-	supportsContainerCommands  bool
-	supportsHandoffOutcome     bool
-	supportsToolCatalogRev     bool
-	supportsCompactRequest     bool
-	supportsWarm               bool
-	warmMu                     sync.Mutex
-	pauseMu                    sync.Mutex // serializes what keep_alive_paused says; pauseLast is what it said last
-	pauseLast                  string
-	pauseSent                  bool
-	settingsMu                 sync.Mutex // serializes agent_settings; settingsLast is what it said last
-	settingsLast               string
-	settingsSent               bool
-	warm                       *protocol.WarmReport                // the supervisor's last report of its warm processes
-	pings                      map[string]protocol.KeepAliveReport // each agent's last cache keep-alive ping, as its supervisor reported it
-	harnessMu                  sync.Mutex
-	harnessSetMu               sync.Mutex
-	harnesses                  []protocol.HarnessRow
-	launchers                  []protocol.LauncherRow
-	harnessPending             map[string]chan protocol.Frame
-	launcherPending            map[string]chan protocol.Frame
-	pathPending                map[string]chan protocol.Frame
-	journaled                  map[string]turnBinding
-	lastSeen                   atomic.Int64
-	inboundQueuedBytes         atomic.Int64
-	inboundPressureLogged      atomic.Bool
+	id                           string
+	journalID                    string // the supervisor instance behind this connection
+	build                        string
+	retiring                     bool
+	warmCount                    int
+	keyHash                      string
+	keysMu                       sync.Mutex
+	keys                         map[string]bool
+	conn                         *websocket.Conn
+	sendQueue                    chan protocol.Frame
+	done                         chan struct{}
+	stopOnce                     sync.Once
+	stopCauseMu                  sync.Mutex
+	stopCause                    string
+	queueNearFullLogged          atomic.Bool
+	connectedAt                  atomic.Int64 // unix nanoseconds when this connection replaced the last one: a request older than it went out on another one
+	closedAt                     atomic.Int64 // unix nanoseconds when the connection stopped; 0 while it is open
+	helloAcked                   atomic.Bool
+	pendingRetire                *machineConn   // guarded by machineMu; remains dispatchable until this connection is ready
+	workers                      sync.WaitGroup // helpers may read the store after the socket handler exits
+	bound                        map[string]int
+	boundMu                      sync.RWMutex
+	controlMu                    sync.Mutex
+	controlSent                  map[string]int64
+	controlReplayed              map[string]int64
+	replayDone                   chan struct{} // closed once the stops pending at connection have been queued
+	capabilities                 []protocol.CapabilityReport
+	supportsPathProbe            bool
+	supportsDirectoryList        bool
+	supportsSessionScan          bool
+	supportsSessionFork          bool
+	supportsSessionCopy          bool
+	supportsLegacySessionCopy    bool
+	supportsSessionAttribution   bool
+	supportsLaunchPath           bool
+	supportsWorktree             bool
+	supportsWorktreeOrphans      bool
+	supportsWorktreeCleanupGuard bool
+	supportsLaunchers            bool
+	supportsProviders            bool
+	supportsProviderIDs          bool
+	supportsDetect               bool
+	supportsDetectDir            bool
+	supportsAgentLogs            bool
+	supportsAgentLogSize         bool
+	supportsAgentConversation    bool
+	supportsStopReplay           bool
+	supportsTurnInterrupt        bool
+	supportsEffort               bool
+	supportsAttachmentSave       bool
+	supportsAttachmentPut        bool
+	supportsTelemetryConfig      bool
+	supportsQuietHoursConfig     bool
+	supportsDiskWatch            bool
+	diskWatchMu                  sync.Mutex
+	diskWatchSent                string
+	quietWindowOverride          bool
+	quietZoneOverride            bool
+	quietWindowValue             string
+	quietZoneValue               string
+	supportsAgentKeys            bool
+	supportsAgentKeysFrame       bool
+	supportsScopeRefusal         bool
+	supportsCommands             bool
+	supportsCommandReport        bool
+	commandReport                atomic.Pointer[commandReportSnapshot] // the latest CommandReport on this connection; nil before the first
+	supportsCommandEnvNames      bool
+	supportsContainerCommands    bool
+	supportsHandoffOutcome       bool
+	supportsToolCatalogRev       bool
+	supportsCompactRequest       bool
+	supportsWarm                 bool
+	warmMu                       sync.Mutex
+	pauseMu                      sync.Mutex // serializes what keep_alive_paused says; pauseLast is what it said last
+	pauseLast                    string
+	pauseSent                    bool
+	settingsMu                   sync.Mutex // serializes agent_settings; settingsLast is what it said last
+	settingsLast                 string
+	settingsSent                 bool
+	warm                         *protocol.WarmReport                // the supervisor's last report of its warm processes
+	pings                        map[string]protocol.KeepAliveReport // each agent's last cache keep-alive ping, as its supervisor reported it
+	harnessMu                    sync.Mutex
+	harnessSetMu                 sync.Mutex
+	harnesses                    []protocol.HarnessRow
+	launchers                    []protocol.LauncherRow
+	harnessPending               map[string]chan protocol.Frame
+	launcherPending              map[string]chan protocol.Frame
+	pathPending                  map[string]chan protocol.Frame
+	journaled                    map[string]turnBinding
+	lastSeen                     atomic.Int64
+	inboundQueuedBytes           atomic.Int64
+	inboundPressureLogged        atomic.Bool
 }
 
 type turnBinding struct {
@@ -537,7 +538,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
+	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsWorktreeCleanupGuard: hello.SupportsWorktreeCleanupGuard, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
 	c.keys = make(map[string]bool, len(hello.HeldKeys))
 	c.quietWindowValue = hello.QuietWindowValue
 	c.quietZoneValue = hello.QuietZoneValue

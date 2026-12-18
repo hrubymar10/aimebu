@@ -23,6 +23,11 @@ import (
 // errWorktreeUnsupported is a machine whose supervisor predates worktree operations.
 var errWorktreeUnsupported = errors.New("remote worktree requires an updated supervisor")
 
+// errWorktreeCleanupGuard is a machine whose supervisor predates the reclaim safeguard (supports_worktree_cleanup_guard): the
+// server refuses it reclaim and closed-room removal frames, because such a supervisor's build-output reclaim could delete a
+// nested repository inside a build directory it reclaims.
+var errWorktreeCleanupGuard = errors.New("the supervisor predates the reclaim safeguard; update aimebu on that machine")
+
 type worktreeRequest struct {
 	Enabled bool   `json:"enabled"`
 	BaseRef string `json:"base_ref,omitempty"`
@@ -63,6 +68,11 @@ func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, r
 	if !conn.supportsWorktree {
 		return worktree.Result{}, errWorktreeUnsupported
 	}
+	// A closed-room removal carries the reclaimable build directories (WorktreeClosed): a supervisor without the safeguard
+	// would reclaim them without the nested-repository check, so the frame is refused until it is updated.
+	if reclaimable != nil && !conn.supportsWorktreeCleanupGuard {
+		return worktree.Result{}, errWorktreeCleanupGuard
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return worktree.Result{}, err
@@ -85,12 +95,16 @@ func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, r
 	defer timer.Stop()
 	select {
 	case frame := <-channel:
-		if frame.Code != "" {
-			return worktree.Result{}, &worktree.Error{Code: frame.Code, Err: errors.New(frame.Message)}
-		}
 		var result worktree.Result
-		if err := json.Unmarshal(frame.Details, &result); err != nil {
-			return result, err
+		// A closed-room removal that preserved the worktree may still have reclaimed part of the build output before an error:
+		// the partial result travels beside the code, the same way the target operations carry it.
+		if len(frame.Details) > 0 {
+			if err := json.Unmarshal(frame.Details, &result); err != nil {
+				return result, err
+			}
+		}
+		if frame.Code != "" {
+			return result, &worktree.Error{Code: frame.Code, Err: errors.New(frame.Message)}
 		}
 		return result, nil
 	case <-conn.done:
@@ -112,11 +126,7 @@ func (s *Server) machineWorktreeTarget(ctx context.Context, machine store.Machin
 			orphans, err := worktree.ListOrphans(ctx, root, nil)
 			return worktree.Result{Orphans: orphans}, err
 		case "reclaim":
-			reclaimed, err := worktree.ReclaimBuildOutputGuarded(ctx, target, reclaimable, dryRun, hostGuard)
-			if err != nil {
-				return worktree.Result{}, err
-			}
-			return worktree.Result{Path: target, Reclaimed: reclaimed}, nil
+			return worktree.ReclaimBuildOutputGuarded(ctx, target, reclaimable, dryRun, hostGuard)
 		case "remove_orphan":
 			return worktree.RemoveOrphanGuarded(ctx, root, target, force, hostGuard)
 		default:
@@ -127,8 +137,12 @@ func (s *Server) machineWorktreeTarget(ctx context.Context, machine store.Machin
 	if err != nil {
 		return worktree.Result{}, err
 	}
-	if !conn.supportsWorktree || (action == "orphans" || action == "reclaim" || action == "remove_orphan") && !conn.supportsWorktreeOrphans {
+	if !conn.supportsWorktree || (action == "orphans" || action == "remove_orphan") && !conn.supportsWorktreeOrphans {
 		return worktree.Result{}, errWorktreeUnsupported
+	}
+	// A reclaim without the safeguard could delete a nested repository inside a build directory; refuse it to an older supervisor.
+	if action == "reclaim" && !conn.supportsWorktreeCleanupGuard {
+		return worktree.Result{}, errWorktreeCleanupGuard
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -152,12 +166,15 @@ func (s *Server) machineWorktreeTarget(ctx context.Context, machine store.Machin
 	defer timer.Stop()
 	select {
 	case frame := <-channel:
-		if frame.Code != "" {
-			return worktree.Result{}, &worktree.Error{Code: frame.Code, Err: errors.New(frame.Message)}
-		}
 		var result worktree.Result
-		if err := json.Unmarshal(frame.Details, &result); err != nil {
-			return result, err
+		// A reclaim that stopped partway answers a code and the partial result (what was removed, what stayed): both travel.
+		if len(frame.Details) > 0 {
+			if err := json.Unmarshal(frame.Details, &result); err != nil {
+				return result, err
+			}
+		}
+		if frame.Code != "" {
+			return result, &worktree.Error{Code: frame.Code, Err: errors.New(frame.Message)}
 		}
 		return result, nil
 	case <-conn.done:
@@ -600,9 +617,18 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		}
 		result, err := s.machineWorktreeOp(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false, reclaimable)
 		if err != nil {
+			// A removal that preserved the worktree may still have reclaimed part of the build output before it stopped: what
+			// was removed and what stayed still reach the log and the sweep's own output, so the partial answer is not lost to
+			// the error answer.
+			if len(result.Reclaimed) > 0 {
+				s.logReclaimedBuildDirs(ctx, item.ProjectID, "build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", "schedule", result.Reclaimed)
+			}
+			for _, issue := range result.CleanupIssues {
+				log.Printf("closed-room worktree sweep %s: reclaim kept %s (%s: %s)", item.RoomID, issue.Path, issue.Code, issue.Message)
+			}
 			// An old supervisor keeps its worktree ready without being asked again with a frame; a machine that is merely away is
 			// equally unremarkable. Anything else is logged here and reported to telemetry once per server run, not once a minute.
-			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
+			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
 				continue
 			}
 			// A refusal that says the worktree is not provably safe to remove (another branch at the path, the path occupied,
@@ -623,6 +649,9 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		}
 		if len(result.Reclaimed) > 0 {
 			s.logReclaimedBuildDirs(ctx, item.ProjectID, "build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", "schedule", result.Reclaimed)
+		}
+		for _, issue := range result.CleanupIssues {
+			log.Printf("closed-room worktree sweep %s: reclaim kept %s (%s: %s)", item.RoomID, issue.Path, issue.Code, issue.Message)
 		}
 		// A preserved answer records its reason and posts the room's usual preserved notice; a removed one frees the directory.
 		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
@@ -662,8 +691,15 @@ func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
 		}
 		result, err := s.machineWorktreeOp(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false, reclaimable)
 		if err != nil {
+			// The same partial answer as the sweep's: what a stopped reclaim removed is still logged.
+			if len(result.Reclaimed) > 0 {
+				s.logReclaimedBuildDirs(ctx, item.ProjectID, "build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", "schedule", result.Reclaimed)
+			}
+			for _, issue := range result.CleanupIssues {
+				log.Printf("closed-room worktree re-check %s: reclaim kept %s (%s: %s)", item.RoomID, issue.Path, issue.Code, issue.Message)
+			}
 			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep.
-			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil {
+			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil {
 				continue
 			}
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)
@@ -671,6 +707,9 @@ func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
 		}
 		if len(result.Reclaimed) > 0 {
 			s.logReclaimedBuildDirs(ctx, item.ProjectID, "build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", "schedule", result.Reclaimed)
+		}
+		for _, issue := range result.CleanupIssues {
+			log.Printf("closed-room worktree re-check %s: reclaim kept %s (%s: %s)", item.RoomID, issue.Path, issue.Code, issue.Message)
 		}
 		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)

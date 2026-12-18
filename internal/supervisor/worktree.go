@@ -146,10 +146,7 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 	case "orphans":
 		info.Orphans, opErr = worktree.ListOrphans(opCtx, frame.CheckoutPath, nil)
 	case "reclaim":
-		var reclaimed []worktree.ReclaimedDir
-		reclaimed, opErr = worktree.ReclaimBuildOutputGuarded(opCtx, frame.WorktreeTarget, frame.WorktreeReclaimable, frame.WorktreeDryRun, guard)
-		info.Path, info.Reclaimed = frame.WorktreeTarget, reclaimed
-		info.BaseRef = frame.BaseRef
+		info, opErr = worktree.ReclaimBuildOutputGuarded(opCtx, frame.WorktreeTarget, frame.WorktreeReclaimable, frame.WorktreeDryRun, guard)
 	case "remove_orphan":
 		info, opErr = worktree.RemoveOrphanGuarded(opCtx, frame.CheckoutPath, frame.WorktreeTarget, frame.WorktreeForce, guard)
 	default:
@@ -160,6 +157,12 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 		var gitErr *worktree.Error
 		if errors.As(opErr, &gitErr) {
 			result.Code = gitErr.Code
+		}
+		// A reclaim that stopped partway still reports the directories it did remove and its cleanup issues: the state the
+		// server records must not depend on the run finishing, and what was removed must still reach the cleanup log. The same
+		// holds for a closed-room removal that preserved the worktree and reclaimed part of its build output.
+		if frame.WorktreeAction == "reclaim" || frame.WorktreeClosed {
+			result.Details, _ = json.Marshal(info)
 		}
 		return result
 	}

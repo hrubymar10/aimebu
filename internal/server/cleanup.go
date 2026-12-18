@@ -614,7 +614,7 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 		}
 		projectOf(id, names[id]).Attachments += bytes
 	}
-	report.Orphans = s.collectOrphans(ctx)
+	report.Orphans = s.collectOrphans(ctx, "")
 	for _, orphan := range report.Orphans {
 		worktreeBytes += orphan.Bytes
 		projectOf(orphan.ProjectID, names[orphan.ProjectID]).Worktrees += orphan.Bytes

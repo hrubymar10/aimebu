@@ -49,25 +49,29 @@ func TestReclaimBuildOutputRemovesOnlyIgnoredBuildDirs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(planned) != 3 {
-		t.Fatalf("planned: %+v", planned)
+	if len(planned.CleanupIssues) != 0 {
+		t.Fatalf("clean tree reported issues: %+v", planned.CleanupIssues)
+	}
+	plan := planned.Reclaimed
+	if len(plan) != 3 {
+		t.Fatalf("planned: %+v", plan)
 	}
 	var total int64
-	for _, dir := range planned {
+	for _, dir := range plan {
 		total += dir.Bytes
 		if _, err := os.Stat(dir.Path); err != nil {
 			t.Fatalf("dry run removed %s: %v", dir.Path, err)
 		}
 	}
 	if total != int64(len("12345")+len("abc")+len("abcd")) {
-		t.Fatalf("planned bytes %d: %+v", total, planned)
+		t.Fatalf("planned bytes %d: %+v", total, plan)
 	}
 	reclaimed, err := ReclaimBuildOutput(ctx, item.Path, DefaultReclaimableBuildDirs, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reclaimed) != 3 {
-		t.Fatalf("reclaimed: %+v", reclaimed)
+	if len(reclaimed.Reclaimed) != 3 {
+		t.Fatalf("reclaimed: %+v", reclaimed.Reclaimed)
 	}
 	for _, rel := range []string{"target", "nested/app/node_modules", "build"} {
 		if _, err := os.Stat(filepath.Join(item.Path, filepath.FromSlash(rel))); !os.IsNotExist(err) {
@@ -106,8 +110,8 @@ func TestReclaimBuildOutputHonoursCustomListAndSkipsAimebu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reclaimed) != 1 || reclaimed[0].Bytes != 2 {
-		t.Fatalf("reclaimed: %+v", reclaimed)
+	if len(reclaimed.Reclaimed) != 1 || reclaimed.Reclaimed[0].Bytes != 2 {
+		t.Fatalf("reclaimed: %+v", reclaimed.Reclaimed)
 	}
 	if _, err := os.Stat(filepath.Join(item.Path, "target", "a")); err != nil {
 		t.Fatalf("unlisted target removed: %v", err)
@@ -158,7 +162,7 @@ func TestReclaimBuildOutputGuardedStopsOnOwnershipOrUse(t *testing.T) {
 	reclaimed, err := ReclaimBuildOutputGuarded(ctx, item.Path, DefaultReclaimableBuildDirs, false, func(context.Context, string) (bool, bool, error) {
 		return false, false, nil
 	})
-	if err != nil || len(reclaimed) != 1 || reclaimed[0].Bytes != 3 {
+	if err != nil || len(reclaimed.Reclaimed) != 1 || reclaimed.Reclaimed[0].Bytes != 3 {
 		t.Fatalf("guarded reclaim=%+v err=%v", reclaimed, err)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -196,8 +200,8 @@ func TestReclaimBuildOutputKeepsTrackedDirWithIgnoredSubdir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dryRun=%v: %v", dryRun, err)
 		}
-		if len(reclaimed) != 0 {
-			t.Fatalf("dryRun=%v: reclaimed %+v", dryRun, reclaimed)
+		if len(reclaimed.Reclaimed) != 0 {
+			t.Fatalf("dryRun=%v: reclaimed %+v", dryRun, reclaimed.Reclaimed)
 		}
 		for _, rel := range []string{"build/x.go", "build/local-data/keep.txt"} {
 			if _, err := os.Stat(filepath.Join(item.Path, filepath.FromSlash(rel))); err != nil {
@@ -235,8 +239,8 @@ func TestReclaimBuildOutputDoesNotFollowSymlinkedDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reclaimed) != 0 {
-		t.Fatalf("reclaimed through symlink: %+v", reclaimed)
+	if len(reclaimed.Reclaimed) != 0 {
+		t.Fatalf("reclaimed through symlink: %+v", reclaimed.Reclaimed)
 	}
 	info, err := os.Lstat(link)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {

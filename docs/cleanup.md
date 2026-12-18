@@ -118,7 +118,25 @@ checkout or queued/running `run_command` works inside the target and that no
 room or agent record owns a folder inside it; an owned or in-use folder is
 refused (`worktree_owned` or `worktree_in_use`) and stays untouched. Preserved
 closed-room reclaim is allowed to pass the records of its own closed room;
-records of any other room or active work still protect the folder. A dry run
+records of any other room or active work still protect the folder. The reclaim
+itself then proves each candidate plain without git and without following
+symlinks: it lstats every path component between the worktree root and the
+candidate, refuses a `.git` entry (file or directory) at the candidate's root,
+in any ancestor between the worktree root and the candidate, or anywhere below
+it, and refuses a symlink anywhere on the way. A path it cannot read, a scan
+that hits the entry limit, or a cancelled check keeps the candidate too: when
+unsure, keep. The check runs before the size walk, before the candidate is
+accepted and before a dry run reports it, so `would_remove` never lists a
+directory the reclaim would refuse, and a kept candidate keeps its whole
+subtree: a child candidate under a kept parent is not removed either. A kept
+or failed candidate is recorded as a `worktree_build` `kept` cleanup-log row
+naming the candidate and why (`safety_skip` for a nested repository or a
+symlink, `io_error` for a failure), in the dry run the same way as in Clean
+now; directories removed before a failure are still recorded as `removed`
+rows. A worktree the closed-room removal keeps because it holds an embedded
+repository (the keep reason itself) has its build output left alone entirely:
+every candidate below the nested repository would be kept anyway, and the
+nested work is the one thing nothing may touch. A dry run
 lists these directories as `would_remove` and removes nothing.
 
 Health lists each worktree with its

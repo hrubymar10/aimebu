@@ -290,14 +290,14 @@ func TestRemovePreservesWorktreeWithNestedRepository(t *testing.T) {
 		}
 	}
 
-	// An untracked embedded repository is one untracked directory to the status, so the dirty check keeps the worktree before nestedRepos
-	// is reached; nestedRepos itself does not look there.
+	// The nested-repository check runs before the dirty count, so the keep reason is the embedded repository itself and the
+	// reclaim is skipped entirely: every candidate below it would be kept anyway, and the nested work is what nothing may touch.
 	embedded, err := Ensure(ctx, root, "room_embedded", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	embeddedRepo(filepath.Join(embedded.Path, "inner"))
-	expectKept("room_embedded", embedded.BaseRef, "1 uncommitted or generated files")
+	expectKept("room_embedded", embedded.BaseRef, "contains an embedded repository")
 	reset()
 	if why, err := nestedRepos(ctx, embedded.Path); err != nil || why != "contains an embedded repository" {
 		t.Fatalf("nestedRepos at the top level=%q %v", why, err)

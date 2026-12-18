@@ -34,6 +34,10 @@ type Result struct {
 	LastActivity string         `json:"last_activity,omitempty"`
 	Reclaimed    []ReclaimedDir `json:"reclaimed,omitempty"`
 	Orphans      []Orphan       `json:"orphans,omitempty"`
+	// CleanupIssues says what a build-output reclaim inside this worktree kept or could not finish (internal/worktree/reclaim.go):
+	// a safety skip (a nested repository, a symlink, a scan that could not finish) or an I/O failure. Empty when the run removed
+	// every candidate it proved safe. A server that does not know the field ignores it.
+	CleanupIssues []CleanupIssue `json:"cleanup_issues,omitempty"`
 }
 
 type Error struct {
@@ -301,16 +305,41 @@ func gitlinkFolder(path, name string) string {
 // walkChunk is how many names the walk asks a directory for at a time, so maxNestedScan can stop inside a huge directory.
 const walkChunk = 256
 
+// walkOpen opens a directory for the git-free walk; tests swap it to inject a read failure.
+var walkOpen = os.Open
+
 // walkForRepos walks the worktree without git and without following symlinks, and answers why it is kept: a .git below the top level, a path
 // it cannot read, more than maxNestedScan entries, or a cancelled context ("" when none of these holds). Directories are read in chunks and
 // the context is checked at every entry, so the walk ends soon after the deadline and while it holds the repository's lock.
 func walkForRepos(ctx context.Context, path string) string {
+	return walkGitFree(ctx, path, "", "", true, false)
+}
+
+// walkGitFree walks the tree below path/rel without git and without following symlinks, in chunks of walkChunk names, and answers the first
+// reason the walk cannot vouch for the tree ("" when it can): a .git entry, file or directory (an embedded repository; the top folder's own
+// .git is skipped only when skipTopGit, since a linked worktree's .git is a gitdir file), a symlink when refuseSymlinks is set (otherwise a
+// symlink is counted and skipped, never followed), a path it cannot read, more than maxNestedScan entries, or a cancelled context. display
+// names the top folder in read errors: empty keeps walkForRepos's wording ("the worktree", then paths relative to it), a non-empty value
+// names that path and everything below it relative to it. Directories are read in chunks and the context is checked at every entry, so the
+// walk ends soon after the deadline and while it holds the repository's lock.
+func walkGitFree(ctx context.Context, path, rel, display string, skipTopGit, refuseSymlinks bool) string {
 	seen := 1 // the top folder
+	base := rel
+	name := func(rel string) string {
+		if display == "" {
+			return displayPath(rel)
+		}
+		inner := strings.TrimPrefix(rel, base)
+		if inner == "" {
+			return display
+		}
+		return display + "/" + strings.TrimPrefix(inner, "/")
+	}
 	var walk func(rel string) string
 	walk = func(rel string) string {
-		dir, err := os.Open(filepath.Join(path, filepath.FromSlash(rel)))
+		dir, err := walkOpen(filepath.Join(path, filepath.FromSlash(rel)))
 		if err != nil {
-			return "could not read " + displayPath(rel)
+			return "could not read " + name(rel)
 		}
 		defer dir.Close()
 		for {
@@ -323,7 +352,7 @@ func walkForRepos(ctx context.Context, path string) string {
 				if rel != "" {
 					child = rel + "/" + child
 				}
-				if child == ".git" {
+				if skipTopGit && child == ".git" {
 					continue // the worktree's own, a file or a folder
 				}
 				if seen++; seen > maxNestedScan {
@@ -331,6 +360,9 @@ func walkForRepos(ctx context.Context, path string) string {
 				}
 				if entry.Name() == ".git" {
 					return "contains an embedded repository"
+				}
+				if refuseSymlinks && entry.Type()&fs.ModeSymlink != 0 {
+					return "spans a symlink at " + child
 				}
 				if entry.IsDir() { // never a symlink: a DirEntry does not follow one
 					if why := walk(child); why != "" {
@@ -342,14 +374,14 @@ func walkForRepos(ctx context.Context, path string) string {
 			case errors.Is(err, io.EOF):
 				return ""
 			case err != nil:
-				return "could not read " + displayPath(rel)
+				return "could not read " + name(rel)
 			}
 			if ctx.Err() != nil {
 				return "check interrupted"
 			}
 		}
 	}
-	return walk("")
+	return walk(rel)
 }
 
 func displayPath(rel string) string {
@@ -568,13 +600,18 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 			return Result{}, err
 		}
 		result := Result{Path: path, Branch: branch, BaseRef: baseRef, State: "removed"}
-		keepPreserved := func(reason string) (Result, error) {
-			if closedRoom && checkGuard(ctx, guard, path) == nil {
-				reclaimed, err := reclaimBuildOutputLocked(ctx, path, reclaimable, false)
-				if err != nil {
-					return Result{}, err
+		// keepPreserved keeps the worktree with its reason and still reclaims the build output it safely can, so the preserved
+		// state and what it did reclaim both survive a reclaim that cannot finish (the issues name what stayed and why).
+		// skipReclaim leaves the build output alone entirely: the keep reason is itself a nested repository, so every candidate
+		// below it would be kept anyway and the nested work is the one thing nothing may touch.
+		keepPreserved := func(reason string, skipReclaim bool) (Result, error) {
+			if closedRoom && !skipReclaim && checkGuard(ctx, guard, path) == nil {
+				reclaimed, issues, reclaimErr := reclaimBuildOutputLocked(ctx, path, reclaimable, false)
+				if reclaimErr != nil && len(issues) == 0 {
+					// A failure before any candidate (the git status itself) still says the reclaim did not run.
+					issues = append(issues, CleanupIssue{Code: cleanupIOError, Message: reclaimErr.Error()})
 				}
-				result.Reclaimed = reclaimed
+				result.Reclaimed, result.CleanupIssues = reclaimed, issues
 			}
 			result.State, result.Reason = "preserved", reason
 			return result, nil
@@ -598,16 +635,26 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 			return Result{}, problem("path_exists", "worktree path belongs to another repository")
 		}
 		if !force {
+			// The nested-repository check runs before the dirty counts, so a keep for a nested repository never reclaims: the
+			// safeguard would keep every candidate under the nested repository anyway, and the embedded work is what nothing
+			// may touch.
+			nested, err := nestedRepos(ctx, path)
+			if err != nil {
+				return Result{}, err
+			}
+			if nested != "" {
+				return keepPreserved(nested, true)
+			}
 			if closedRoom {
 				dirty, kept, err := closedRoomWork(ctx, path, reclaimableSet(reclaimable))
 				if err != nil {
 					return Result{}, err
 				}
 				if dirty > 0 {
-					return keepPreserved(fmt.Sprintf("%d uncommitted or untracked files", dirty))
+					return keepPreserved(fmt.Sprintf("%d uncommitted or untracked files", dirty), false)
 				}
 				if len(kept) > 0 {
-					return keepPreserved(keptIgnoredReason(ctx, path, kept))
+					return keepPreserved(keptIgnoredReason(ctx, path, kept), false)
 				}
 			} else {
 				dirty, err := dirtyCount(ctx, path, true)
@@ -615,26 +662,19 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 					return Result{}, err
 				}
 				if dirty > 0 {
-					return keepPreserved(fmt.Sprintf("%d uncommitted or generated files", dirty))
+					return keepPreserved(fmt.Sprintf("%d uncommitted or generated files", dirty), false)
 				}
-			}
-			nested, err := nestedRepos(ctx, path)
-			if err != nil {
-				return Result{}, err
-			}
-			if nested != "" {
-				return keepPreserved(nested)
 			}
 			bases := removalBases(ctx, root, baseRef)
 			if len(bases) == 0 {
-				return keepPreserved("base branch is unknown")
+				return keepPreserved("base branch is unknown", false)
 			}
 			merged, err := mergedIntoAny(ctx, root, branch, bases)
 			if err != nil {
 				return Result{}, err
 			}
 			if !merged {
-				return keepPreserved("room branch has unmerged commits")
+				return keepPreserved("room branch has unmerged commits", false)
 			}
 		}
 		args := []string{"worktree", "remove"}

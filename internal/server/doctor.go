@@ -79,6 +79,7 @@ var doctorCapabilities = []struct {
 }{
 	{"supports_path_probe", "folder checks for a project on this machine are refused: a remote folder cannot be verified", func(c *machineConn) bool { return c.supportsPathProbe }},
 	{"supports_worktree", "room worktrees cannot be created or removed on this machine", func(c *machineConn) bool { return c.supportsWorktree }},
+	{"supports_worktree_cleanup_guard", "build output is not reclaimed from preserved worktrees on this machine and their removal is refused: the supervisor predates the nested-repository safeguard, so the server will not send it reclaim frames", func(c *machineConn) bool { return c.supportsWorktreeCleanupGuard }},
 	{"supports_launchers", "harness launchers are unavailable: the Harnesses page reports that the supervisor needs updating", func(c *machineConn) bool { return c.supportsLaunchers }},
 	{"supports_detect", "Settings → Harnesses & models cannot auto-detect harnesses or models on this machine", func(c *machineConn) bool { return c.supportsDetect }},
 	{"supports_detect_dir", "auto-detect cannot run in a chosen folder", func(c *machineConn) bool { return c.supportsDetectDir }},
@@ -262,26 +263,55 @@ func (s *Server) doctorSessions(w http.ResponseWriter, r *http.Request) {
 // one project with ?project=<id>. `aimebu prune-branches` reads this route
 // instead of the server database, because a second process opening the SQLite
 // file while the server runs took the server down once; the read stays inside
-// the server's own store here.
+// the server's own store here. The orphan scan is best effort and scoped to the
+// same project: it asks machines and can be slow, so it runs under a short
+// budget and a timeout (or a failure) only adds a warning — the rooms are
+// complete and pruning goes on without the orphan list, never "nothing pruned".
 func (s *Server) doctorClosedRooms(w http.ResponseWriter, r *http.Request) {
 	if !s.doctorAuthorized(r) {
 		apiError(w, 403, "forbidden", "a same-host request with the doctor key is required")
 		return
 	}
-	rooms, err := store.ReadDoctorClosedRooms(r.Context(), s.Store.DoctorReadDB(), r.URL.Query().Get("project"))
+	projectID := r.URL.Query().Get("project")
+	rooms, err := store.ReadDoctorClosedRooms(r.Context(), s.Store.DoctorReadDB(), projectID)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	orphans := s.collectOrphans(r.Context())
+	orphans, warnings := s.doctorOrphansBestEffort(r.Context(), projectID)
 	answer := make([]protocol.DoctorOrphan, 0, len(orphans))
 	for _, orphan := range orphans {
 		answer = append(answer, protocol.DoctorOrphan{Name: orphan.Name, Path: orphan.Path})
 	}
 	writeJSON(w, 200, struct {
-		Rooms   []protocol.DoctorClosedRoom `json:"rooms"`
-		Orphans []protocol.DoctorOrphan     `json:"orphans,omitempty"`
-	}{Rooms: rooms, Orphans: answer})
+		Rooms    []protocol.DoctorClosedRoom `json:"rooms"`
+		Orphans  []protocol.DoctorOrphan     `json:"orphans,omitempty"`
+		Warnings []string                    `json:"warnings,omitempty"`
+	}{Rooms: rooms, Orphans: answer, Warnings: warnings})
+}
+
+// orphanScanBudget is how long the closed-rooms route waits for the orphan scan before it answers the rooms with a warning. A
+// variable so tests can shrink it; tests that touch it run serially.
+var orphanScanBudget = 3 * time.Second
+
+// doctorOrphansBestEffort runs the orphan scan under a short budget: a scan that does not finish (a slow or offline machine
+// asking a remote supervisor) is answered with a warning and whatever was collected, never with a failed route.
+func (s *Server) doctorOrphansBestEffort(ctx context.Context, projectID string) ([]diskOrphan, []string) {
+	scan := s.orphanScan
+	if scan == nil {
+		scan = s.collectOrphans
+	}
+	ctx, cancel := context.WithTimeout(ctx, orphanScanBudget)
+	defer cancel()
+	done := make(chan []diskOrphan, 1)
+	go func() { done <- scan(ctx, projectID) }()
+	select {
+	case orphans := <-done:
+		return orphans, nil
+	case <-ctx.Done():
+		return nil, []string{"the orphan worktree scan did not finish within " + orphanScanBudget.String() +
+			"; the rooms are complete and prune-branches prunes without the orphan list"}
+	}
 }
 
 // selfTestNameUnsafe is what a target name may not hold: it names a scratch directory.

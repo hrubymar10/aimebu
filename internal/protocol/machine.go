@@ -234,11 +234,15 @@ type Frame struct {
 	SupportsLaunchPath         bool `json:"supports_launch_path,omitempty"`
 	SupportsWorktree           bool `json:"supports_worktree,omitempty"`
 	SupportsWorktreeOrphans    bool `json:"supports_worktree_orphans,omitempty"`
-	SupportsLaunchers          bool `json:"supports_launchers,omitempty"`
-	SupportsDetect             bool `json:"supports_detect,omitempty"`
-	SupportsDetectDir          bool `json:"supports_detect_dir,omitempty"`
-	SupportsAgentLogs          bool `json:"supports_agent_logs,omitempty"`
-	SupportsAgentLogSize       bool `json:"supports_agent_log_size,omitempty"`
+	// SupportsWorktreeCleanupGuard says the supervisor's build-output reclaim refuses a candidate with a nested repository or a
+	// symlink on its way (internal/worktree/reclaim.go, reclaimGuard). A server that gets no flag refuses reclaim and
+	// closed-room removal frames to that supervisor, since its reclaim could delete a nested repository.
+	SupportsWorktreeCleanupGuard bool `json:"supports_worktree_cleanup_guard,omitempty"`
+	SupportsLaunchers            bool `json:"supports_launchers,omitempty"`
+	SupportsDetect               bool `json:"supports_detect,omitempty"`
+	SupportsDetectDir            bool `json:"supports_detect_dir,omitempty"`
+	SupportsAgentLogs            bool `json:"supports_agent_logs,omitempty"`
+	SupportsAgentLogSize         bool `json:"supports_agent_log_size,omitempty"`
 	// SupportsAgentConversationLog says the supervisor keeps each agent's conversation log and answers an agent_log_read that names the
 	// stream. An older one ignores log_stream and would answer with stderr, so the server never asks it for a conversation.
 	SupportsAgentConversationLog bool `json:"supports_agent_conversation_log,omitempty"`

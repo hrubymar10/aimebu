@@ -2200,9 +2200,22 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   Anything the removal would keep is recorded as `preserved` with the reason
   and the room notice, like a manual removal; a machine that cannot be asked,
   or one whose supervisor predates `supports_worktree`, keeps the worktree
-  `ready` for a later pass. When a closed room's worktree is preserved, the sweep still
+  `ready` for a later pass. One whose supervisor predates
+  `supports_worktree_cleanup_guard` is refused the reclaim and the closed-room
+  removal frame (`supervisor_update_needed`) and keeps the worktree `ready` for
+  a later pass the same way. When a closed room's worktree is preserved, the sweep still
   reclaims its ignored reclaimable build directories (each matched by its own
-  name) and records one `worktree_build` cleanup-log row per directory; the daily cleanup does the
+  name) that the reclaim can prove plain: a build directory holding a `.git`
+  entry (file or directory) or reached through a symlink, at its root, in an
+  ancestor between the worktree root and it, or below it, stays, as does one
+  the check cannot prove plain (unreadable, too many files to check, cancelled
+  check); a keep whose reason is itself an embedded repository leaves the build
+  output alone entirely, because every candidate below the nested repository
+  would be kept anyway. A kept or failed candidate is recorded as a
+  `worktree_build` `kept` cleanup-log row naming the candidate and why
+  (`safety_skip`, `io_error`), and what a failed run removed before it stopped
+  still travels beside the failure and is recorded, so a cleanup error never
+  replaces the preserved state and never vanishes into a log line only; the daily cleanup does the
   same for preserved closed-room worktrees and for unowned orphan worktrees
   older than 24 hours, with dry runs reported as `would_remove`. Before
   reclaiming or removing an orphan, the server and supervisor re-check that no
@@ -2683,7 +2696,7 @@ CLI takes that same lock before opening the database to snapshot it.
 
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
-  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
+  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
   supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
@@ -2951,7 +2964,15 @@ CLI takes that same lock before opening the database to snapshot it.
   `.aimebu/worktrees/`), `reclaim` (removes ignored
   reclaimable build directories under `worktree_target`, honoring
   `worktree_dry_run` and `worktree_reclaimable`) and `remove_orphan` (removes
-  one folder with `worktree_force`). Those actions that change files send
+  one folder with `worktree_force`); the server sends `reclaim` — and the
+  closed-room `remove` that carries the reclaimable list — only to a supervisor
+  that also advertised `supports_worktree_cleanup_guard`, the hello flag of the
+  nested-repository safeguard, and refuses both to an older one, because a
+  supervisor without the safeguard would delete a nested repository inside a
+  build directory. A reclaim that stopped partway answers its `code` and its
+  partial `details` in one frame: what was removed and what stayed (with a
+  structured issue per kept candidate) travel beside the error, so the server
+  records both. Those actions that change files send
   S←M `worktree_guard{v,req_id,room_id?,worktree_target}` while holding the
   worktree lock and wait for M→S
   `worktree_guard_result{v,req_id,worktree_owned,worktree_in_use,code?,message?}`;

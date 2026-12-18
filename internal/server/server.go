@@ -96,7 +96,10 @@ type Server struct {
 	// worktreeSweepState is the close sweep's cursor and once-per-run error memory (room_worktree.go), made on first use.
 	worktreeSweepOnce  sync.Once
 	worktreeSweepState *worktreeSweepState
-	refresher          *usages.TargetRefresher
+	// orphanScan is the scan the doctor's closed-rooms route runs best effort (doctor.go); nil is collectOrphans, and tests
+	// replace it with a slow scan to prove the route answers with a warning instead of failing.
+	orphanScan func(ctx context.Context, projectID string) []diskOrphan
+	refresher  *usages.TargetRefresher
 	// reactiveBusy marks the profiles whose reactive refresh is running (single-flight).
 	reactiveMu   sync.Mutex
 	reactiveBusy map[string]bool
