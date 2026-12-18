@@ -261,7 +261,7 @@ func TestMixedAgentMentionsCommitWithWarning(t *testing.T) {
 		t.Fatalf("mixed mentions: %+v %v", receipt, err)
 	}
 	messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0)
-	if err != nil || len(messages) != 2 || messages[1].AuthorKind != "agent" {
+	if err != nil || len(messages) != 3 || messages[1].AuthorKind != "agent" || messages[2].AuthorKind != "system" || messages[2].Body != "Private delivery notice" {
 		t.Fatalf("committed message: %+v %v", messages, err)
 	}
 }

@@ -94,6 +94,7 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 	}
 	var wokeNobody []int64
 	var ambiguities []string
+	var missedWarnings []missedMentionWarning
 	for index, item := range input.Parsed.Messages {
 		if d, held := heldAt[index]; held {
 			// Held alone: the row keeps what the agent wrote (its target may not exist or be readable), and the rest of the reply goes on.
@@ -158,7 +159,12 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 		if len(ambiguous) > 0 {
 			ambiguities = append(ambiguities, fmt.Sprintf("#%d: %s", message.No, strings.Join(ambiguous, "; ")))
 		}
-		if forwarded == 0 && len(ambiguous) == 0 {
+		missed, err := tx.missedMentionWarnings(message, item.Force)
+		if err != nil {
+			return err
+		}
+		missedWarnings = append(missedWarnings, missed...)
+		if forwarded == 0 && len(ambiguous) == 0 && len(missed) == 0 {
 			silent, err := tx.messageWokeNobody(turn, message)
 			if err != nil {
 				return err
@@ -205,6 +211,9 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 		}
 	}
 	if err := tx.ambiguousMentionNote(turn, ambiguities); err != nil {
+		return err
+	}
+	if err := tx.missedMentionWarningNote(turn, missedWarnings); err != nil {
 		return err
 	}
 	return tx.noWakeNote(turn, wokeNobody)
@@ -259,6 +268,127 @@ func (tx *Tx) ambiguousMentionNote(turn answerTurn, lines []string) error {
 	}
 	body := ambiguousNotePrefix + strings.Join(lines, ". ") + ". Send a short pointer to your message with the right name; do not repeat the whole message."
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{turn.agentID}})
+	return err
+}
+
+const missedMentionNotePrefix = "Your message mentioned an agent who received nothing: "
+const missedMentionWakeReason = "missed_mention"
+const missedMentionPlaceholder = "Private delivery notice"
+
+type missedMentionWarning struct {
+	messageNo int64
+	agentID   string
+	agentSlug string
+	roomID    string
+}
+
+// missedMentionWarnings lists the live same-project agents a committed message named in ordinary prose that are not
+// members of its room and received nothing. With force, every such agent counts because no pointer was forwarded; without
+// force only an agent with no shared room to forward into counts, because forwardMissingMentions already woke the rest.
+func (tx *Tx) missedMentionWarnings(message Message, force bool) ([]missedMentionWarning, error) {
+	var projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
+		return nil, err
+	}
+	if projectID == AgentDMProjectID { // a chat between agents reads no mentions
+		return nil, nil
+	}
+	members, err := tx.roomRecipients(message.RoomID)
+	if err != nil {
+		return nil, err
+	}
+	present := map[string]bool{}
+	liveRoles := map[string]bool{}
+	for _, member := range members {
+		if member.kind != "agent" {
+			continue
+		}
+		present[strings.ToLower(member.id)] = true
+		if !member.revoked {
+			liveRoles[strings.ToLower(member.role)] = true
+		}
+	}
+	seen := map[string]bool{}
+	var out []missedMentionWarning
+	for _, token := range proseMentions(message.Body) {
+		if groupTag(token) != "" || liveRoles[token] {
+			continue
+		}
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT a.id,a.slug FROM agent a JOIN project p ON p.id=a.project_id
+			WHERE a.project_id=? AND a.revoked_at IS NULL AND
+			(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=? OR LOWER(a.slug || '@' || p.id)=?)
+			ORDER BY a.created_at,a.id`, projectID, token, token, token, token)
+		if err != nil {
+			return nil, err
+		}
+		var ids, slugs []string
+		for rows.Next() {
+			var id, slug string
+			if err := rows.Scan(&id, &slug); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			ids = append(ids, id)
+			slugs = append(slugs, slug)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) != 1 { // unresolved, a person, or ambiguous: not one missed agent
+			continue
+		}
+		id, slug := ids[0], slugs[0]
+		key := strings.ToLower(id)
+		if id == message.AuthorID || present[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		sharedID, _, err := tx.sharedMentionRoom(message.RoomID, projectID, message.AuthorID, id)
+		if err != nil {
+			return nil, err
+		}
+		if !force && sharedID != "" {
+			continue // forwardMissingMentions woke this agent through the shared room
+		}
+		out = append(out, missedMentionWarning{messageNo: message.No, agentID: id, agentSlug: slug, roomID: sharedID})
+	}
+	return out, nil
+}
+
+// missedMentionNote tells the sender, in a system message only it can see, which named agents received nothing and how to
+// reach them. The visible message carries no details; the private text and wake reason live on the sender's note, which
+// dispatch delivers in place of the visible body. A turn already woken by such a note gets no second one (no warning loop).
+func (tx *Tx) missedMentionWarningNote(turn answerTurn, warnings []missedMentionWarning) error {
+	if len(warnings) == 0 {
+		return nil
+	}
+	var woken bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
+		WHERE tn.turn_id=? AND m.author_kind='system' AND COALESCE(NULLIF(n.delivery_body,''),m.body) LIKE ?)`, turn.id, missedMentionNotePrefix+"%").Scan(&woken); err != nil || woken {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString(missedMentionNotePrefix)
+	for i, warning := range warnings {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		route := "use dm_agent or ask your lead or dispatcher to relay a short pointer"
+		if warning.roomID != "" {
+			route = "post a short pointer in #" + warning.roomID
+		}
+		fmt.Fprintf(&b, "#%d @%s (%s): %s", warning.messageNo, safeMentionCandidate(warning.agentSlug), warning.agentID, route)
+	}
+	b.WriteString(". Do not repeat the whole message, a short pointer to it is enough.")
+	message, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system",
+		Body: missedMentionPlaceholder, Summary: "Private delivery notice", OnlyTargets: []string{turn.agentID}, Routine: true})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE note SET delivery_body=?,wake_reason=? WHERE message_id=? AND agent_id=?`,
+		b.String(), missedMentionWakeReason, message.ID, turn.agentID)
 	return err
 }
 

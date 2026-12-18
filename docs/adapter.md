@@ -42,7 +42,13 @@ wire retains the exact raw candidate, including any fence. A normal candidate ha
 `appendix_pages`, and `force`. Set `force:true` on a message to bypass the
 missed-agent-mention guard for that message — including the unresolved-
 mention hold below: force commits a message whose id-shaped token names
-nobody, as plain text addressed to nobody. The guard also holds an
+nobody, as plain text addressed to nobody. It does not forward a pointer, so
+when the message names a live same-project agent that receives nothing, the
+server sends the author only one delivery warning per answer naming each
+affected `#no`, missed agent and how to reach it (an open shared room to post
+a short pointer in, else `dm_agent` or asking the lead or dispatcher to relay).
+The visible placeholder carries no details and the warning never quotes the
+original body; do not repeat it, send only a short pointer. The guard also holds an
 id-shaped mention that names nobody (`@usr_…` or `@agt_…` matching no member
 of the room and no known entity — a prefixed token that is an exact login of
 a member or a role key of the room resolves like the word it is), with the

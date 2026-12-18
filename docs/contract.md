@@ -20,7 +20,21 @@ If an absent addressee has no shared room, a message whose agent mentions are
 all absent holds the entire candidate before publication. A message with
 another present addressee still commits with a warning for an unshared absent
 mention. A per-message
-`force:true` bypasses this guard and does not forward a pointer. Verified
+`force:true` bypasses this guard and does not forward a pointer. A committed
+message whose live ordinary-prose mention named a live same-project agent that
+received nothing — every such absent agent under `force:true`, and an absent
+agent with no shared room in an otherwise deliverable message without force —
+gives its author one sender-only delivery warning per answer. The warning names
+each affected message `#no`, the missed agent and an actionable route, preferring
+an open non-DM shared room (`post a short pointer in #room`) and otherwise
+`dm_agent` or asking the lead or dispatcher to relay a short pointer. It never
+quotes the original body. Its visible system placeholder is neutral and carries
+no details; the full warning and its `missed_mention` wake reason stay on the
+sender's private note delivery. Self mentions, revoked agents, people, room role
+keys, group tags, unresolved or ambiguous tokens, code, escaped mentions, room
+members and repeated tokens are not warned; a message that gets this warning
+gets no `woke nobody` note, and a turn already woken by such a warning gets no
+second one. Verified
 no-action harnesses get one correction turn for a held answer. Other
 harnesses get a targeted one-sentence system note naming the held outbox
 message ID, without quoting candidate content; the receipt offers
