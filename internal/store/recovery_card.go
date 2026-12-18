@@ -17,20 +17,38 @@ type recoveryItemRef struct {
 
 const recoveryItemOrderSQL = `(i.lead_due_at IS NULL) DESC,i.created_at,i.id`
 
-func scanRecoveryItemRef(scan func(dest ...any) error) (recoveryItemRef, error) {
-	var ref recoveryItemRef
-	var people bool
-	var managerID, managerSlug sql.NullString
-	if err := scan(&ref.ID, &people, &managerID, &managerSlug); err != nil {
-		return recoveryItemRef{}, err
-	}
-	ref.People = people
-	ref.ManagerID = managerID.String
-	ref.ManagerSlug = managerSlug.String
-	return ref, nil
+// legitimateRecoveryHoldSQL is the single test for a block an active hold still needs: an open recovery or delivery_failed item,
+// a pending or running diagnostic or continuation turn, or a provider-limit hold. The initial pending normal turn of a new session
+// is not a continuation and does not hold a block by itself.
+func legitimateRecoveryHoldSQL(agentID string) string {
+	return `(EXISTS(SELECT 1 FROM inbox_item hold_item WHERE hold_item.agent_id=` + agentID + ` AND hold_item.state='open' AND hold_item.kind IN ('recovery','delivery_failed'))
+		OR EXISTS(SELECT 1 FROM turn hold_turn WHERE hold_turn.agent_id=` + agentID + ` AND hold_turn.exec IN ('pending','running') AND (hold_turn.mode='diagnostic' OR hold_turn.parent_turn_id IS NOT NULL))
+		OR EXISTS(SELECT 1 FROM provider_limit hold_limit WHERE hold_limit.agent_id=` + agentID + `))`
 }
 
-func applyRecoveryRef(card *AgentCard, ref recoveryItemRef, found bool) {
+func recoveryCardStateQuery() string {
+	return `SELECT COALESCE(item.id,''),COALESCE(item.lead_due_at IS NULL,0),COALESCE(item.recovery_lead_id,''),COALESCE(m.slug,''),` + legitimateRecoveryHoldSQL("a.id") + `
+		FROM agent a
+		LEFT JOIN inbox_item item ON item.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind IN ('recovery','delivery_failed') ORDER BY ` + recoveryItemOrderSQL + ` LIMIT 1)
+		LEFT JOIN agent m ON m.id=item.recovery_lead_id
+		WHERE a.id=?`
+}
+
+func scanRecoveryCardState(scan func(dest ...any) error) (recoveryItemRef, bool, bool, error) {
+	var ref recoveryItemRef
+	var id, managerID, managerSlug string
+	var people, held bool
+	if err := scan(&id, &people, &managerID, &managerSlug, &held); err != nil {
+		return recoveryItemRef{}, false, false, err
+	}
+	if id == "" {
+		return recoveryItemRef{}, false, held, nil
+	}
+	ref = recoveryItemRef{ID: id, People: people, ManagerID: managerID, ManagerSlug: managerSlug}
+	return ref, true, held, nil
+}
+
+func applyRecoveryRef(card *AgentCard, ref recoveryItemRef, found, held bool) {
 	card.RecoveryState = ""
 	card.RecoveryInboxID = ""
 	card.RecoveryManagerID = ""
@@ -45,45 +63,41 @@ func applyRecoveryRef(card *AgentCard, ref recoveryItemRef, found bool) {
 			card.RecoveryManagerSlug = ref.ManagerSlug
 		}
 	}
-	if card.RecoveryState == "" && card.RecoveryBlock {
+	if card.RecoveryState == "" && card.RecoveryBlock && !held {
 		card.RecoveryState = "orphaned"
 	}
 }
 
 func (s *Store) attachRecovery(ctx context.Context, card *AgentCard) error {
-	ref, found, err := s.recoveryItemRef(ctx, card.ID)
+	ref, found, held, err := s.recoveryItemRef(ctx, card.ID)
 	if err != nil {
 		return err
 	}
-	applyRecoveryRef(card, ref, found)
+	applyRecoveryRef(card, ref, found, held)
 	return nil
 }
 
-func (s *Store) recoveryItemRef(ctx context.Context, agentID string) (recoveryItemRef, bool, error) {
-	ref, err := scanRecoveryItemRef(s.readDB.QueryRowContext(ctx, `SELECT i.id,i.lead_due_at IS NULL,COALESCE(i.recovery_lead_id,''),COALESCE(m.slug,'')
-		FROM inbox_item i LEFT JOIN agent m ON m.id=i.recovery_lead_id
-		WHERE i.agent_id=? AND i.kind='recovery' AND i.state='open' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1`, agentID).Scan)
+func (s *Store) recoveryItemRef(ctx context.Context, agentID string) (recoveryItemRef, bool, bool, error) {
+	ref, found, held, err := scanRecoveryCardState(s.readDB.QueryRowContext(ctx, recoveryCardStateQuery(), agentID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return recoveryItemRef{}, false, nil
+		return recoveryItemRef{}, false, false, nil
 	}
 	if err != nil {
-		return recoveryItemRef{}, false, err
+		return recoveryItemRef{}, false, false, err
 	}
-	return ref, true, nil
+	return ref, found, held, nil
 }
 
 func (tx *Tx) attachRecovery(card *AgentCard) error {
-	ref, err := scanRecoveryItemRef(tx.tx.QueryRowContext(tx.ctx, `SELECT i.id,i.lead_due_at IS NULL,COALESCE(i.recovery_lead_id,''),COALESCE(m.slug,'')
-		FROM inbox_item i LEFT JOIN agent m ON m.id=i.recovery_lead_id
-		WHERE i.agent_id=? AND i.kind='recovery' AND i.state='open' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1`, card.ID).Scan)
+	ref, found, held, err := scanRecoveryCardState(tx.tx.QueryRowContext(tx.ctx, recoveryCardStateQuery(), card.ID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		applyRecoveryRef(card, recoveryItemRef{}, false)
+		applyRecoveryRef(card, recoveryItemRef{}, false, false)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	applyRecoveryRef(card, ref, true)
+	applyRecoveryRef(card, ref, found, held)
 	return nil
 }
 
@@ -100,8 +114,8 @@ func healthFlagForInbox(code, itemID string, people bool, managerID, managerSlug
 	return flag
 }
 
-func emptyOrphanFlag(blocked, hasRecovery bool) []HealthFlag {
-	if blocked && !hasRecovery {
+func emptyOrphanFlag(blocked, held bool) []HealthFlag {
+	if blocked && !held {
 		return []HealthFlag{{Code: "recovery_orphaned"}}
 	}
 	return nil

@@ -1,6 +1,7 @@
 // The stuck-or-dead summary over an agent's logs: its state in a word, how long since it last did something, how long its turn has been running,
 // what its last process left behind and its health flags. Everything comes from the agent's card and the events the page already gets; nothing
-// is asked of the server. Import-free, so scripts/test-agent-summary-model.cjs runs it in a vm.
+// is asked of the server. scripts/test-agent-summary-model.cjs runs it in a vm with its imports inlined.
+import { recoveryKind } from '../../recovery-state.js';
 
 // The flags the summary names, in the order it shows them.
 export const SUMMARY_FLAGS = ['stuck', 'recovery_waiting', 'held_answer', 'recovery_orphaned', 'out_of_quota', 'machine_offline'];
@@ -38,8 +39,10 @@ export function chipOf(agent, { formatClock } = {}) {
   if (flags.has('machine_offline')) return { kind: 'offline', label: 'Machine offline' };
   if (agent?.desired === 'stopped' || agent?.observed === 'stopped') return { kind: 'stopped', label: 'Stopped' };
   if (agent?.recovery_block || agent?.observed === 'lost' || flags.has('recovery_waiting')) {
-    if (agent?.recovery_state === 'orphaned') return { kind: 'recovery', label: 'Recovery blocked' };
-    if (agent?.recovery_state === 'manager' && agent?.recovery_manager_slug) return { kind: 'recovery', label: `Recovery with @${agent.recovery_manager_slug}` };
+    const recovery = recoveryKind(agent);
+    if (recovery === 'hold') return { kind: 'recovery', label: 'Recovery in progress' };
+    if (recovery === 'orphaned') return { kind: 'recovery', label: 'Recovery blocked' };
+    if (recovery === 'manager' && agent?.recovery_manager_slug) return { kind: 'recovery', label: `Recovery with @${agent.recovery_manager_slug}` };
     return { kind: 'recovery', label: 'Needs recovery' };
   }
   if (agent?.observed === 'in_turn' || agent?.observed === 'interrupting') return { kind: 'working', label: 'Working' };

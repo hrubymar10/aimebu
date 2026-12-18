@@ -1,6 +1,7 @@
 // What the agent cards and the profile say, as plain functions of an agent, so the page only places the words.
 // scripts/test-agents-model.cjs runs this module in a vm with time.js inlined.
 import { formatClock } from '../../time.js';
+import { recoveryKind } from '../../recovery-state.js';
 
 // A refresh keeps the record it already holds for an agent whose data is unchanged, so only a card that changed renders again.
 export function reconcile(previous, list) {
@@ -49,11 +50,13 @@ export function stateOf(agent) {
   // holding new turns of its tool. The dot goes orange and the state says which, and `why` is the sentence the card shows beside it.
   const free = agent.desired === 'active' && agent.observed === 'idle' && !agent.boundary_pending;
   if (free && agent.recovery_block) {
+    const recovery = recoveryKind(agent);
     const slug = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
-    const why = agent.recovery_state === 'manager' ? `Waiting for ${slug}: its last turn did not finish cleanly, so nothing new starts until the manager decides.`
-      : agent.recovery_state === 'orphaned' ? 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.'
+    const why = recovery === 'hold' ? 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'
+      : recovery === 'manager' ? `Waiting for ${slug}: its last turn did not finish cleanly, so nothing new starts until the manager decides.`
+      : recovery === 'orphaned' ? 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.'
       : 'Needs your decision: its last turn did not finish cleanly, so nothing new starts until you decide what to do in Inbox.';
-    const name = agent.recovery_state === 'manager' ? `recovery with ${slug}` : agent.recovery_state === 'orphaned' ? 'recovery blocked' : 'needs decision';
+    const name = recovery === 'hold' ? 'recovery in progress' : recovery === 'manager' ? `recovery with ${slug}` : recovery === 'orphaned' ? 'recovery blocked' : 'needs decision';
     return { name, kind: 'attention', title: agent.last_exit_evidence ? `${why}\n${agent.last_exit_evidence}` : why, since, observed, why };
   }
   // An idle agent that finished a turn with a message for this person, which they have not read yet (the server derives it from their read cursor).
@@ -213,13 +216,16 @@ export function quickActionsOf(agent) {
   return ['pause', 'stop'];
 }
 
-// Why a recovery block stops switching, worded for who can actually resolve it: a manager-owned item has no personal Inbox action.
-function recoveryReason(agent, short = false) {
-  if (agent.recovery_state === 'manager') {
+// Why a recovery block stops switching, worded for who can actually resolve it: a manager-owned item has no personal Inbox action,
+// and a block still held by a live turn or provider limit is waiting for that hold to finish.
+export function recoveryReason(agent, short = false) {
+  const recovery = recoveryKind(agent);
+  if (recovery === 'hold') return 'wait for the recovery in progress to finish';
+  if (recovery === 'manager') {
     const who = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
-    return short ? `wait for ${who} to decide the recovery` : `wait for ${who} to decide the recovery`;
+    return `wait for ${who} to decide the recovery`;
   }
-  if (agent.recovery_state === 'orphaned') return short ? 'repair the recovery block with no open item' : 'repair the recovery block with no open item first';
+  if (recovery === 'orphaned') return short ? 'repair the recovery block with no open item' : 'repair the recovery block with no open item first';
   return short ? 'resolve recovery first' : 'resolve the recovery item first';
 }
 

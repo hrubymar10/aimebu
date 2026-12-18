@@ -397,7 +397,7 @@ async function main() {
   {
     const page = await mount();
     const hold = { code: 'limit_guard', text: 'claude session 95%', detail: 'The limit guard is holding new claude turns: the session limit of the active account is 95% full.' };
-    await show(page, 'r1', [agent('a1', 'ada'), agent('a2', 'bert', { recovery_block: true, last_exit_evidence: 'Failed to authenticate' }), agent('a3', 'cleo', { hold })]);
+    await show(page, 'r1', [agent('a1', 'ada'), agent('a2', 'bert', { recovery_block: true, recovery_state: 'people', last_exit_evidence: 'Failed to authenticate' }), agent('a3', 'cleo', { hold })]);
     const look = id => page.$eval(`[data-agent-id=${id}]`, node => ({ label: node.querySelector('.agent-state-label').textContent, dot: node.querySelector('.agent-dot').dataset.state, state: node.querySelector('.agent-state').dataset.state,
       activity: node.querySelector('.agent-activity').textContent, color: getComputedStyle(node.querySelector('.agent-dot')).backgroundColor, stateColor: getComputedStyle(node.querySelector('.agent-state-badge')).color }));
     const [ordinary, decision, held] = [await look('a1'), await look('a2'), await look('a3')];
@@ -406,7 +406,7 @@ async function main() {
     const unseen = await page.$eval('[data-agent-id=a1]', node => ({ label: node.querySelector('.agent-state-label').textContent, dot: node.querySelector('.agent-dot').dataset.state, unseen: node.querySelector('.agent-state').dataset.unseen, title: node.querySelector('.agent-state').title }));
     assert.deepEqual([unseen.label, unseen.dot, unseen.unseen], ['finished', 'idle', 'true'], 'an idle agent with a message the person has not seen reads finished, still on the idle dot');
     assert.match(unseen.title, /not seen yet/);
-    await show(page, 'r1', [agent('a1', 'ada'), agent('a2', 'bert', { recovery_block: true, last_exit_evidence: 'Failed to authenticate' }), agent('a3', 'cleo', { hold })]);
+    await show(page, 'r1', [agent('a1', 'ada'), agent('a2', 'bert', { recovery_block: true, recovery_state: 'people', last_exit_evidence: 'Failed to authenticate' }), agent('a3', 'cleo', { hold })]);
     assert.deepEqual([decision.label, decision.dot, decision.state], ['needs decision', 'attention', 'attention']);
     assert.match(decision.activity, /^Needs your decision: .*decide what to do in Inbox\.$/);
     assert.deepEqual([held.label, held.dot, held.state, held.activity], ['held: claude session 95%', 'attention', 'attention', hold.detail]);
@@ -681,13 +681,13 @@ async function main() {
   // refusal is shown and the card stays; the card's other buttons hand the agent to the page.
   {
     const page = await mount();
-    await show(page, 'r1', [agent('a1', 'ada', { recovery_block: true, desired_rev: 4 })]);
+    await show(page, 'r1', [agent('a1', 'ada', { recovery_block: true, recovery_state: 'people', desired_rev: 4 })]);
     await page.$eval('[data-agent-id=a1] .agent-act-pause', node => node.click());
     const control = await waitRequest(page, 'POST', '/api/agents/a1/control');
     assert.deepEqual(await page.evaluate(index => window.__requests[index].body, control), { desired: 'not_accepting', rev: 4 });
     await answer(page, control, 200, agent('a1', 'ada', { desired: 'not_accepting', desired_rev: 5 }));
     // The control's answer is an agent event (a read of the agents, no members), then the control's own read follows (agents, then members).
-    const changed = [agent('a1', 'ada', { desired: 'not_accepting', desired_rev: 5, recovery_block: true })];
+    const changed = [agent('a1', 'ada', { desired: 'not_accepting', desired_rev: 5, recovery_block: true, recovery_state: 'people' })];
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, changed);
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, changed);
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
@@ -1558,31 +1558,35 @@ async function main() {
     await viewer.close();
   }
 
-  // Recovery ownership on the card: people get the exact Inbox action, manager-owned and orphaned blocks say who is responsible or that
-  // there is no open item, and neither offers a dead personal Inbox button.
+  // Recovery ownership on the card: people get the exact Inbox action, a block held by a live turn or provider limit says recovery is in
+  // progress with no action, and manager-owned and orphaned blocks say who is responsible or that there is no open item.
   {
     const page = await mount();
     await show(page, 'r1', [
       agent('p1', 'pia', { recovery_block: true, recovery_state: 'people', recovery_inbox_id: 'inb_p1' }),
       agent('m1', 'milo', { recovery_block: true, recovery_state: 'manager', recovery_manager_id: 'agt_lead', recovery_manager_slug: 'lead' }),
-      agent('o1', 'ora', { recovery_block: true, recovery_state: 'orphaned' })
+      agent('o1', 'ora', { recovery_block: true, recovery_state: 'orphaned' }),
+      agent('h1', 'hugo', { recovery_block: true })
     ]);
-    assert.deepEqual(await cards(page), [['p1', 'pia', 'needs decision'], ['m1', 'milo', 'recovery with @lead'], ['o1', 'ora', 'recovery blocked']]);
+    assert.deepEqual(await cards(page), [['p1', 'pia', 'needs decision'], ['m1', 'milo', 'recovery with @lead'], ['o1', 'ora', 'recovery blocked'], ['h1', 'hugo', 'recovery in progress']]);
     assert.deepEqual(await page.evaluate(() => {
       const card = id => document.querySelector(`[data-agent-id=${id}]`);
+      const hold = card('h1').querySelector('.agent-recovery');
       return {
         people: [card('p1').querySelector('button.agent-recovery')?.textContent.trim(), card('p1').querySelector('.agent-recovery')?.tagName],
         manager: [card('m1').querySelector('.agent-recovery')?.textContent.trim(), card('m1').querySelector('.agent-recovery')?.tagName, card('m1').querySelector('button.agent-recovery')],
         orphan: [card('o1').querySelector('.agent-recovery')?.textContent.trim(), card('o1').querySelector('.agent-recovery')?.tagName, card('o1').querySelector('button.agent-recovery')],
-        titles: [card('m1').querySelector('.agent-state').title, card('o1').querySelector('.agent-state').title],
-        switchTitles: [card('m1').querySelector('.agent-switch').title, card('o1').querySelector('.agent-switch').title]
+        hold: [hold?.textContent.trim(), hold?.tagName, hold?.className, card('h1').querySelector('button.agent-recovery'), card('h1').querySelector('.agent-activity')?.textContent],
+        titles: [card('m1').querySelector('.agent-state').title, card('o1').querySelector('.agent-state').title, card('h1').querySelector('.agent-state').title],
+        switchTitles: [card('m1').querySelector('.agent-switch').title, card('o1').querySelector('.agent-switch').title, card('h1').querySelector('.agent-switch').title]
       };
     }), {
       people: ['Review in Inbox', 'BUTTON'],
       manager: ['Recovery with @lead', 'P', null],
       orphan: ['Recovery blocked: no open item', 'P', null],
-      titles: ['Waiting for @lead: its last turn did not finish cleanly, so nothing new starts until the manager decides.', 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.'],
-      switchTitles: ['Switch is unavailable: wait for @lead to decide the recovery', 'Switch is unavailable: repair the recovery block with no open item first']
+      hold: ['Recovery in progress', 'P', 'agent-recovery', null, 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'],
+      titles: ['Waiting for @lead: its last turn did not finish cleanly, so nothing new starts until the manager decides.', 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.', 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'],
+      switchTitles: ['Switch is unavailable: wait for @lead to decide the recovery', 'Switch is unavailable: repair the recovery block with no open item first', 'Switch is unavailable: wait for the recovery in progress to finish']
     });
     await page.close();
   }

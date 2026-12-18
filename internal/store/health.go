@@ -44,7 +44,8 @@ func (s *Store) HealthForUser(ctx context.Context, userID string, now time.Time,
 			AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),''),
 		COALESCE(p.detected_at,''),COALESCE(p.reset_at,''),
 		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),
-		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,'')
+		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),
+		`+legitimateRecoveryHoldSQL("a.id")+`
 		FROM agent a JOIN project proj ON proj.id=a.project_id JOIN membership member ON member.project_id=a.project_id AND member.user_id=?
 		JOIN room_member rm ON rm.member_id=a.id AND rm.member_kind='agent' AND rm.left_at IS NULL
 		JOIN room r ON r.id=rm.room_id AND r.project_id=a.project_id AND (r.kind!='dm' OR EXISTS(SELECT 1 FROM room_member own
@@ -63,12 +64,12 @@ func (s *Store) HealthForUser(ctx context.Context, userID string, now time.Time,
 	for rows.Next() {
 		var item HealthAgent
 		var rooms, started, lastEvent, detected, reset string
-		var blocked, heldPeople, recoveryPeople bool
+		var blocked, heldPeople, recoveryPeople, recoveryHeld bool
 		var heldID, heldManagerID, heldManagerSlug, recoveryID, recoveryManagerID, recoveryManagerSlug string
 		if err := rows.Scan(&item.ID, &item.Name, &item.MachineID, &item.Desired, &blocked, &rooms,
 			&started, &lastEvent, &detected, &reset,
 			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug,
-			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug); err != nil {
+			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug, &recoveryHeld); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(rooms), &item.RoomIDs); err != nil {
@@ -93,7 +94,7 @@ func (s *Store) HealthForUser(ctx context.Context, userID string, now time.Time,
 		if recoveryID != "" {
 			item.Flags = append(item.Flags, healthFlagForInbox("recovery_waiting", recoveryID, recoveryPeople, recoveryManagerID, recoveryManagerSlug))
 		}
-		if orphan := emptyOrphanFlag(blocked, recoveryID != ""); len(orphan) > 0 {
+		if orphan := emptyOrphanFlag(blocked, recoveryHeld); len(orphan) > 0 {
 			item.Flags = append(item.Flags, orphan...)
 		}
 		agents = append(agents, item)
@@ -164,11 +165,11 @@ func (s *Store) AgentHealth(ctx context.Context, agentID string, now time.Time, 
 	if err != nil {
 		return nil, err
 	}
-	var blocked bool
-	if err := s.readDB.QueryRowContext(ctx, `SELECT recovery_block FROM agent WHERE id=?`, agentID).Scan(&blocked); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var blocked, recoveryHeld bool
+	if err := s.readDB.QueryRowContext(ctx, `SELECT a.recovery_block,`+legitimateRecoveryHoldSQL("a.id")+` FROM agent a WHERE a.id=?`, agentID).Scan(&blocked, &recoveryHeld); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if orphan := emptyOrphanFlag(blocked, seen["recovery"]); len(orphan) > 0 {
+	if orphan := emptyOrphanFlag(blocked, recoveryHeld); len(orphan) > 0 {
 		flags = append(flags, orphan...)
 	}
 	return flags, nil

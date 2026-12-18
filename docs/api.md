@@ -837,15 +837,21 @@ heartbeat). These are
 different clocks; the latter does not prove that the agent itself was active.
 Agent cards also carry recovery ownership fields: `recovery_state` (`people`,
 `manager` or `orphaned`), `recovery_inbox_id` (the exact people Inbox item when
-`people`), and `recovery_manager_id`/`recovery_manager_slug` (when `manager`). An
-orphaned state means `recovery_block` is true with no open recovery or
-delivery-failed item and stays visible until the block is repaired.
+`people`), and `recovery_manager_id`/`recovery_manager_slug` (when `manager`).
+The state and inbox id come from both open recovery and `delivery_failed` items,
+with people owned items first, then manager owned, then oldest. An orphaned
+state means `recovery_block` is true with no open recovery or delivery-failed
+item, no pending or running diagnostic or continuation turn, and no
+provider-limit hold, and stays visible until the block is repaired; a block
+with such a hold but no open item reports no orphaned state.
 Cards also include `health_flags`, each with `code` and optional `since` or
 `reset_at`. Codes are `stuck`, `out_of_quota`, `machine_offline`,
 `held_answer`, `recovery_waiting`, and `recovery_orphaned`. Held and recovery
 flags carry `owner` (`people` or `manager`), `inbox_id` only for the exact item
 when it is with people, and `manager_id`/`manager_slug` when it is with a
-manager; `recovery_orphaned` names a block with no open item. `GET /api/health` returns the same
+manager; `recovery_orphaned` names a block with no open recovery or
+delivery-failed item, pending or running diagnostic or continuation turn, or
+provider-limit hold. `GET /api/health` returns the same
 flags for every agent in a room visible to the caller, with `room_ids` for
 room badges and one entry per agent for the overall count. Machine offline
 uses the server's current supervisor connection, not its last heartbeat.

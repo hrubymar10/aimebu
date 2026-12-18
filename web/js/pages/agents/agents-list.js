@@ -7,7 +7,8 @@ import { harnessIcon, agentLabel } from '../../sender-identity.js';
 import { relativeTime, absoluteTime, absoluteTimes, stateAge } from '../../time.js';
 import { harnessName } from '../../harness-version.js';
 import { healthLabel } from '../health/model.js';
-import { actionsOf, quickActionsOf, activityOf, keepAliveOf, contextOf, dotOf, grantsOf, liveOf, profileRows, stateBadge, stateDot, stateOf, switchStatusOf } from './model.js';
+import { recoveryKind } from '../../recovery-state.js';
+import { actionsOf, quickActionsOf, activityOf, keepAliveOf, contextOf, dotOf, grantsOf, liveOf, profileRows, recoveryReason, stateBadge, stateDot, stateOf, switchStatusOf } from './model.js';
 
 const PATHS = {
   dm: 'M3 4h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H9l-4 3v-3H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z',
@@ -103,8 +104,9 @@ function Profile({ agent, profile, output, readOutput, store }) {
 
 // A card renders again only when its own props changed: the list hands every card the record it already held when the data is the same.
 function RecoveryAction({ agent, api }) {
-  if (!agent.recovery_block && !agent.recovery_state) return null;
-  const state = agent.recovery_state || 'people';
+  const state = recoveryKind(agent);
+  if (!state) return null;
+  if (state === 'hold') return html`<p class="agent-recovery">Recovery in progress</p>`;
   if (state === 'people') return html`<button type="button" class="btn agent-recovery" title="This agent has a recovery item for you: open it in the Inbox" onClick=${() => api.onRecovery(agent)}><span class="icon-mask icon-mask-health" aria-hidden="true"></span> Review in Inbox</button>`;
   if (state === 'manager') {
     const who = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
@@ -129,7 +131,7 @@ export class AgentCard extends Component {
     const reason = key => actions.find(action => action.name === key), quick = quickActionsOf(agent);
     const toggle = () => api.store.toggleProfile(agent.id);
     const dot = dotOf(agent, state), effortWords = effortTooltip(agent);
-    const compactBlocked = down || (agent.compact?.status === 'pending' ? 'a compaction is already queued' : agent.desired !== 'active' ? 'start this agent first' : agent.recovery_block ? 'resolve recovery first' : agent.switch && !['failed', 'started'].includes(agent.switch.state) ? 'a switch is in progress' : !['pi', 'claude'].includes(agent.tool) ? 'this harness does not support manual compaction' : '');
+    const compactBlocked = down || (agent.compact?.status === 'pending' ? 'a compaction is already queued' : agent.desired !== 'active' ? 'start this agent first' : agent.recovery_block ? recoveryReason(agent, true) : agent.switch && !['failed', 'started'].includes(agent.switch.state) ? 'a switch is in progress' : !['pi', 'claude'].includes(agent.tool) ? 'this harness does not support manual compaction' : '');
     return html`<article class=${expanded ? 'agent-card agent-card-compact expanded' : 'agent-card agent-card-compact'} data-agent-id=${agent.id} data-woken-by=${agent.woken_by || ''} data-live-at=${live.at} data-live-label=${live.label}
       onClick=${event => { if (!event.target.closest('button, a, input, select, textarea, .profile-output')) toggle(); }}>
       <div class="agent-id agent-title"><span class=${`agent-online-dot ${stateDot(state.kind)} agent-dot`} data-state=${state.kind} data-dot=${dot.kind}><${DotWords} store=${api.store} agent=${agent} state=${state} /></span>

@@ -88,9 +88,10 @@ the supervisor's memory only: no file and no argument list holds it (see
 The inbox offers a one-time higher cap or a pause until the next local day.
 Health flags identify stuck turns, provider quota, disconnected supervisors,
 held answers, recovery waiting, and an orphaned recovery block (a block with no
-open Inbox item) on agent cards, rooms, and the top bar. The agent card pills use plain words
+open recovery or delivery-failed item, active diagnostic or continuation turn,
+or provider-limit hold) on agent cards, rooms, and the top bar. The agent card pills use plain words
 ("Not responding", "Reply not delivered", "Needs your decision"), and the Health list gives each problem a sentence and a
-one-line explanation. A recovery with people opens its exact Inbox item; a
+one-line explanation. A recovery block still held by a live diagnostic or continuation turn or a provider-limit hold shows "Recovery in progress" with no Inbox action until it finishes. A recovery with people opens its exact Inbox item; a
 manager-owned recovery names that manager and offers no personal Inbox action,
 and an orphaned block stays visible and opens the agent instead of a dead action;
 a missing or stale Inbox item is reported briefly rather than focusing another item. If the room or agent disappears while navigating, a brief
@@ -1776,8 +1777,11 @@ the same interval again, at most four times per item. A manager may still
 decide an item the sweep has already handed to the people's Inbox, until a
 person resolves it.
 Agent cards and health entries carry that ownership (`recovery_state`, the exact
-`recovery_inbox_id`, and the manager id and slug), and an orphaned recovery block
-remains visible until the block is repaired. Recovery decisions are available through the inbox API: uncertain turns can
+`recovery_inbox_id`, and the manager id and slug) from both open recovery and
+`delivery_failed` items, people owned first, then manager owned, then oldest;
+a block that still has an open item, a pending or running diagnostic or
+continuation turn, or a provider-limit hold is not orphaned, and an orphaned
+recovery block remains visible until the block is repaired. Recovery decisions are available through the inbox API: uncertain turns can
 Resume, Retry, or Abandon, and loop-budget pauses can Continue or Abandon.
 Project settings can opt into automatic continuation after a clean verified
 read-only diagnostic; the default is off because a model report can miss an

@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
 const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'recovery-state.js'), 'utf8')) +
   strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'agents', 'model.js'), 'utf8'));
 const context = vm.createContext({ Date, Number, Math, JSON, Map, Intl, Object, Array, String });
 vm.runInContext(source + '\nglobalThis.api = { reconcile, stateBadge, stateDot, stateOf, activityOf, warmOf, dotOf, keepAliveOf, switchStatusOf, grantsOf, contextOf, liveOf, actionsOf, quickActionsOf, profileRows, outputStatus, outputFailure };', context);
@@ -43,7 +44,7 @@ assert.deepEqual([state({ observed: 'lost' }).kind, state({ boundary_pending: tr
 assert.equal(state({ recovery_block: true, last_exit_evidence: 'The process vanished', observed: 'lost' }).title, 'The previous process is unconfirmed; recovery is needed.\nThe process vanished');
 assert.equal(state({ last_activity_at: '' }).since, '');
 // An idle agent that will not start is not "idle": it needs a decision (orange), or the limit guard holds its tool's new turns (orange, with why).
-const needs = state({ recovery_block: true, last_exit_evidence: 'OAuth session expired' });
+const needs = state({ recovery_block: true, recovery_state: 'people', last_exit_evidence: 'OAuth session expired' });
 assert.deepEqual([needs.name, needs.kind], ['needs decision', 'attention']);
 assert.match(needs.title, /^Needs your decision: .*decide what to do in Inbox\.\nOAuth session expired$/);
 assert.equal(needs.why.includes('OAuth'), false, 'the sentence beside the state is the decision, the evidence stays in the title');
@@ -55,7 +56,7 @@ assert.equal(state({ finished_unseen: false }).name, 'idle');
 assert.equal(state({ finished_unseen: true, observed: 'in_turn' }).name, 'working', 'a working agent is not finished');
 assert.equal(state({ finished_unseen: true, desired: 'not_accepting' }).name, 'paused');
 assert.equal(state({ finished_unseen: true, desired: 'stopped', observed: 'stopped' }).name, 'stopped');
-assert.equal(state({ finished_unseen: true, recovery_block: true }).name, 'needs decision', 'a decision to make outranks it');
+assert.equal(state({ finished_unseen: true, recovery_block: true, recovery_state: 'people' }).name, 'needs decision', 'a decision to make outranks it');
 assert.equal(state({ finished_unseen: true, hold: { code: 'limit_guard', text: 'x', detail: 'y' } }).name, 'held: x');
 // A running long command (run_command) is work even on an agent the harness calls idle: the pill says "working" like any working agent
 // (a long "Running: <label>" overflowed the collapsed card), counts from the command's start; the title names the command and its place
@@ -75,14 +76,14 @@ assert.equal(state({ running_commands: [commandOf()], desired: 'stopped', observ
 assert.equal(state({ running_commands: [commandOf()], desired: 'not_accepting' }).name, 'paused', 'a paused agent stays paused');
 assert.equal(state({ running_commands: [commandOf()], observed: 'interrupting' }).name, 'stopping', 'a stopping agent stays stopping');
 assert.equal(state({ running_commands: [commandOf()], boundary_pending: true }).name, 'awaiting approval');
-assert.equal(state({ running_commands: [commandOf()], recovery_block: true }).name, 'needs decision', 'a decision to make outranks a running command');
+assert.equal(state({ running_commands: [commandOf()], recovery_block: true, recovery_state: 'people' }).name, 'needs decision', 'a decision to make outranks a running command');
 assert.equal(state({ running_commands: [commandOf()], finished_unseen: true }).name, 'working', 'the server keeps finished down while a command runs, and the command wins regardless');
 const guardHold = { code: 'limit_guard', text: 'claude session 95%', detail: 'The limit guard is holding new claude turns.' };
 const guardHeld = state({ hold: guardHold });
 assert.deepEqual([guardHeld.name, guardHeld.kind, guardHeld.title, guardHeld.why], ['held: claude session 95%', 'attention', guardHold.detail, guardHold.detail]);
 assert.equal(m.activityOf({ hold: guardHold }, guardHeld).text, guardHold.detail, 'the card says why nothing happens');
-assert.equal(m.activityOf({ recovery_block: true }, needs).text, needs.why);
-assert.equal(state({ recovery_block: true, hold: guardHold }).name, 'needs decision', 'a decision outranks the hold');
+assert.equal(m.activityOf({ recovery_block: true, recovery_state: 'people' }, needs).text, needs.why);
+assert.equal(state({ recovery_block: true, recovery_state: 'people', hold: guardHold }).name, 'needs decision', 'a decision outranks the hold');
 // Only a free idle agent shows either: a working one is working, a stopped or paused one is that, a lost one is lost (red), and one waiting for approval waits for it.
 for (const patch of [{ observed: 'in_turn' }, { desired: 'stopped', observed: 'stopped' }, { desired: 'not_accepting' }, { observed: 'lost' }, { boundary_pending: true }]) {
   const other = state({ ...patch, recovery_block: true, hold: guardHold });
@@ -170,7 +171,17 @@ assert.equal(reasons({ desired: 'stopped', boundary_pending: true }).reactivate,
 assert.equal(reasons({ desired: 'stopped', writer_blocked_by: { holder: 'alice@test' } }).reactivate, '', 'legacy writer data does not block starting');
 assert.equal(plain(m.stateOf({ desired: 'stopped', observed: 'stopped' })).why, undefined);
 assert.equal(reasons({ desired: 'active' }, { lifecycle: 'archived' }).switch, 'Switch is unavailable: reopen the room first.');
-assert.equal(reasons({ desired: 'active', recovery_block: true }).switch, 'Switch is unavailable: resolve the recovery item first.');
+// A block held only by a live diagnostic or continuation turn or by a provider-limit hold has no Inbox item and reports recovery in progress, not a decision to make.
+const holdState = state({ recovery_block: true });
+assert.deepEqual([holdState.name, holdState.kind], ['recovery in progress', 'attention']);
+assert.equal(holdState.title, 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.');
+assert.equal(m.activityOf({ recovery_block: true }, holdState).text, holdState.title);
+assert.equal(reasons({ desired: 'active', recovery_block: true }).switch, 'Switch is unavailable: wait for the recovery in progress to finish.');
+assert.equal(reasons({ desired: 'active', recovery_block: true })['clear-context'], 'Clear context is unavailable: wait for the recovery in progress to finish.');
+// A people-owned recovery still asks for the Inbox decision and names the item in switching.
+assert.equal(state({ recovery_block: true, recovery_state: 'people' }).name, 'needs decision');
+assert.match(state({ recovery_block: true, recovery_state: 'people' }).title, /^Needs your decision: .*decide what to do in Inbox\.$/);
+assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'people' }).switch, 'Switch is unavailable: resolve the recovery item first.');
 assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' }).switch, 'Switch is unavailable: wait for @lead to decide the recovery.');
 assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'orphaned' }).switch, 'Switch is unavailable: repair the recovery block with no open item first.');
 assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' })['clear-context'], 'Clear context is unavailable: wait for @lead to decide the recovery.');

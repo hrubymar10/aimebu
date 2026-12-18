@@ -8,6 +8,7 @@ const vm = require('node:vm');
 
 const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
 const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'recovery-state.js'), 'utf8')) +
   strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'agents', 'summary-model.js'), 'utf8'));
 const context = vm.createContext({ Date, Number, Math, JSON, Set, Object, Array, String, Intl });
 vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { SUMMARY_FLAGS, span, chipOf, summaryOf };', context);
@@ -35,11 +36,12 @@ assert.deepEqual(chip({ warm: { state: 'na' } }), { kind: 'idle', label: 'Idle' 
 assert.deepEqual(chip({ desired: 'stopped', observed: 'stopped' }), { kind: 'stopped', label: 'Stopped' });
 assert.deepEqual(chip({ desired: 'stopped', observed: 'in_turn' }), { kind: 'stopped', label: 'Stopped' }, 'a stop asked for is what the chip says');
 assert.deepEqual(chip({ observed: 'lost' }), { kind: 'recovery', label: 'Needs recovery' });
-assert.deepEqual(chip({ recovery_block: true }), { kind: 'recovery', label: 'Needs recovery' });
+assert.deepEqual(chip({ recovery_block: true }), { kind: 'recovery', label: 'Recovery in progress' });
+assert.deepEqual(chip({ recovery_block: true, recovery_state: 'people' }), { kind: 'recovery', label: 'Needs recovery' });
 assert.deepEqual(chip({ recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' }), { kind: 'recovery', label: 'Recovery with @lead' });
 assert.deepEqual(chip({ recovery_block: true, recovery_state: 'orphaned' }), { kind: 'recovery', label: 'Recovery blocked' });
 assert.deepEqual(chip({ health_flags: [{ code: 'recovery_waiting' }] }), { kind: 'recovery', label: 'Needs recovery' });
-assert.deepEqual(chip({ observed: 'in_turn', recovery_block: true }), { kind: 'recovery', label: 'Needs recovery' }, 'a decision outranks working');
+assert.deepEqual(chip({ observed: 'in_turn', recovery_block: true }), { kind: 'recovery', label: 'Recovery in progress' }, 'a recovery in progress outranks working');
 assert.deepEqual(chip({ observed: 'in_turn', health_flags: [{ code: 'machine_offline' }] }), { kind: 'offline', label: 'Machine offline' }, 'an offline machine outranks everything');
 assert.deepEqual(chip({ recovery_block: true, health_flags: [{ code: 'machine_offline' }] }), { kind: 'offline', label: 'Machine offline' });
 assert.deepEqual(chip({ observed: 'in_turn', health_flags: [{ code: 'stuck' }] }), { kind: 'working', label: 'Working' }, 'stuck is a flag beside the chip, not a state');

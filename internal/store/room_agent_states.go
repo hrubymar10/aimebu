@@ -58,6 +58,8 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		pl.agent_id IS NOT NULL,pl.reset_at,COALESCE(pl.detected_at,''),
 		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),
 		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),
+		`+legitimateRecoveryHoldSQL("a.id")+`,
+		COALESCE(card_i.id,''),COALESCE(card_i.lead_due_at IS NULL,0),COALESCE(card_i.recovery_lead_id,''),COALESCE(card_m.slug,''),
 		COALESCE(machine.is_host,0),l.id IS NOT NULL,COALESCE(l.containerized,0),
 CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
 		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running'))
@@ -79,6 +81,8 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		LEFT JOIN agent held_m ON held_m.id=held_i.recovery_lead_id
 		LEFT JOIN inbox_item rec_i ON rec_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='recovery' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
 		LEFT JOIN agent rec_m ON rec_m.id=rec_i.recovery_lead_id
+		LEFT JOIN inbox_item card_i ON card_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind IN ('recovery','delivery_failed') ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
+		LEFT JOIN agent card_m ON card_m.id=card_i.recovery_lead_id
 		WHERE m.room_id=? ORDER BY a.created_at,a.id`, userID, userID, userID, userID, roomID)
 	if err != nil {
 		return RoomAgentStates{}, err
@@ -90,8 +94,9 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		var st AgentRoomState
 		c := &st.Card
 		c.RoomID = roomID
-		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, heldPeople, recoveryPeople bool
+		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, heldPeople, recoveryPeople, recoveryHeld, cardPeople bool
 		var heldID, heldManagerID, heldManagerSlug, recoveryID, recoveryManagerID, recoveryManagerSlug string
+		var cardID, cardManagerID, cardManagerSlug string
 		var sw AgentSwitch
 		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline, handoffCompleted string
 		var input, output, used, window, configured sql.NullInt64
@@ -108,12 +113,14 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected,
 			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug,
 			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug,
+			&recoveryHeld,
+			&cardID, &cardPeople, &cardManagerID, &cardManagerSlug,
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
 		}
 		c.MachineIsHost = st.MachineIsHost
 		c.EffortEnabled = EffortEnabled()
-		applyRecoveryRef(c, recoveryItemRef{ID: recoveryID, People: recoveryPeople, ManagerID: recoveryManagerID, ManagerSlug: recoveryManagerSlug}, recoveryID != "")
+		applyRecoveryRef(c, recoveryItemRef{ID: cardID, People: cardPeople, ManagerID: cardManagerID, ManagerSlug: cardManagerSlug}, cardID != "", recoveryHeld)
 		if hasSwitch {
 			c.Switch = &sw
 		}
@@ -191,7 +198,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		if recoveryID != "" {
 			st.Flags = append(st.Flags, healthFlagForInbox("recovery_waiting", recoveryID, recoveryPeople, recoveryManagerID, recoveryManagerSlug))
 		}
-		if orphan := emptyOrphanFlag(c.RecoveryBlock, recoveryID != ""); len(orphan) > 0 {
+		if orphan := emptyOrphanFlag(c.RecoveryBlock, recoveryHeld); len(orphan) > 0 {
 			st.Flags = append(st.Flags, orphan...)
 		}
 		index[c.ID] = len(out.Agents)

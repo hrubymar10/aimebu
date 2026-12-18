@@ -5,6 +5,7 @@ import { request, setSession, clearSession, currentUser, rights, isNetworkError,
 import { Sidebar } from './pages/sidebar/page.js';
 import { Chat } from './chat.js';
 import { setProjectNames } from './sender-identity.js';
+import { recoveryKind } from './recovery-state.js';
 import { ReadReceipts } from './read-receipts.js';
 import { EventStream } from './events.js';
 import { Inbox } from './pages/inbox/page.js';
@@ -228,8 +229,10 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
   inbox.show();
   if (!inbox.items) try { await inbox.refresh({ notify: false }); } catch { if (generation === sessionGeneration) showToast('Could not load Inbox.'); return; }
   if (generation !== sessionGeneration) return;
-  if (agent.recovery_state === 'manager' || agent.recovery_state === 'orphaned' || !agent.recovery_inbox_id) {
-    showToast(agent.recovery_state === 'manager' ? `This recovery is with ${agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager'}.`
+  const recovery = recoveryKind(agent);
+  if (recovery === 'hold' || recovery === 'manager' || recovery === 'orphaned' || !agent.recovery_inbox_id) {
+    showToast(recovery === 'hold' ? 'Recovery is in progress; no Inbox item yet.'
+      : recovery === 'manager' ? `This recovery is with ${agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager'}.`
       : 'This recovery has no open Inbox item. The block stays visible until its state is repaired.');
     return;
   }
@@ -274,7 +277,9 @@ const health = new LazyHealth(async () => { const [{ Health }, { DiskUsage }] = 
 }, async (row, flag) => {
   if (flag.owner === 'manager' || flag.code === 'recovery_orphaned') return false;
   if (flag.code !== 'recovery_waiting' && flag.code !== 'held_answer') return false;
-  const id = flag.inbox_id || (flag.code === 'recovery_waiting' ? agents.cards.get(row.id)?.recovery_inbox_id : '');
+  const card = flag.code === 'recovery_waiting' ? agents.cards.get(row.id) : null;
+  if (recoveryKind(card) === 'hold') return false;
+  const id = flag.inbox_id || card?.recovery_inbox_id;
   if (!id) { showToast('That item is no longer in your Inbox.'); return true; }
   const item = inbox.items?.find(entry => entry.id === id);
   if (!item) { showToast('That item is no longer in your Inbox.'); return true; }
