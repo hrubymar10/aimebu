@@ -89,6 +89,12 @@ type Store struct {
 	answeredAfterQueries atomic.Int64
 	// snapshotBeforeCopy is a test seam after the snapshot connection is reserved.
 	snapshotBeforeCopy func(*sql.DB)
+	// stallSweepMu guards the dispatcher-stall sweep's rotating keyset cursor: each sweep judges a bounded batch of open
+	// rounds starting after the cursor and then wraps to the oldest ones, so coverage rotates through the whole open set
+	// instead of always judging the same oldest rounds and starving the rest.
+	stallSweepMu         sync.Mutex
+	stallSweepCreated    string
+	stallSweepAssignment string
 }
 
 func dataRootForDB(path string) string {

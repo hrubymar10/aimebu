@@ -21,12 +21,12 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"unedited",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			markerLeadRoleBody, silentTurnDispatcherRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, dispatcherStallRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited leader",
 			priorSelfCompactLeadRoleBody + " owner edit", priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			priorSelfCompactLeadRoleBody + " owner edit", silentTurnDispatcherRoleBody, etiquetteWorkerRoleBody,
+			priorSelfCompactLeadRoleBody + " owner edit", dispatcherStallRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited dispatcher",
@@ -36,12 +36,12 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"edited worker",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, councilWorkerRoleBody + " owner edit",
-			markerLeadRoleBody, silentTurnDispatcherRoleBody, councilWorkerRoleBody + " owner edit",
+			markerLeadRoleBody, dispatcherStallRoleBody, councilWorkerRoleBody + " owner edit",
 		},
 		{
 			"already new",
 			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
-			markerLeadRoleBody, silentTurnDispatcherRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, dispatcherStallRoleBody, etiquetteWorkerRoleBody,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("after a replay")
-			for _, body := range []string{markerLeadRoleBody, silentTurnDispatcherRoleBody, selfCompactWorkerRoleBody} {
+			for _, body := range []string{markerLeadRoleBody, dispatcherStallRoleBody, selfCompactWorkerRoleBody} {
 				if !strings.Contains(body, "Compact your own session with compact_agent") && !strings.Contains(body, "Compact yourself between parts of a long task") {
 					t.Error("the shipped bodies lost the self-compaction guidance")
 				}

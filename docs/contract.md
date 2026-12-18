@@ -1103,6 +1103,15 @@ Execution
   created_at) — notes other than `worker_idle` remain unique per
   `(agent_id,message_id)`; separate idle-worker stretches may queue distinct
   `worker_idle` notes referencing the same message.
+- **dispatcher_round**(assignment_message_id PRIMARY KEY, project_id, room_id,
+  dispatcher_id, expected_json, created_at, superseded_at?, canceled_at?,
+  alerted_at?, alerted_event_id?, alerted_message_id?) — migration 206; one
+  row per committed dispatcher assignment that declared `expects_replies`.
+  The assignment message ID is the round key, `expected_json` is the validated
+  distinct recipient ID list, and the advance/alert timestamps keep the stall
+  sweep bounded and idempotent. No reply or wait state is stored here: replies
+  and durable waits are recomputed from the existing message, note, turn,
+  command_job and inbox_item rows.
 - **turn**(id, agent_id, session_id, generation, room_id (originating),
   parent_turn_id?, attempt, mode[normal|correction|diagnostic],
   exec (§3.2a), outcome (§3.2b), settle[pending|settled], cancel_intent,
@@ -1826,6 +1835,37 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   and every system stop (archive, room close, team-flow, scope control) give
   no stop note to that lead, and neither does a worker with no fresh turn or a
   closed lead room. The system line of a `stop_agent` stop is unchanged.
+  **Dispatcher stall notice:** a dispatcher may declare an assignment's expected replies with
+  `expects_replies` (§4.4); its message ID is the round key and the declaration is stored in
+  `dispatcher_round` atomically with the message (migration 206; historical messages create none, so a
+  deployment raises no historical alerts). A bounded sweep beside the idle-worker checks re-checks a rotating
+  keyset batch of the open rounds in its own transaction — the cursor rotates through the whole open set across
+  sweeps, so coverage is fair and no round starves behind the same oldest window — and alerts only when every
+  expected responder has at least one committed reply to the assignment (linked by explicit `reply_to` or by its
+  originating turn note from the assignment, including a mention-only vote targeting the dispatcher; never thread
+  root alone, a reaction, a held message, or an unrelated reply; read by exact linkage queries, not a capped tail
+  of the room's history), and the dispatcher is active, healthy, observed
+  idle, with no open/unsettled turn, no queued note in an open room, no queued or running command job,
+  and no open blocking `question`/`approval` inbox item of its own; an open room/project gate or
+  archive, a closed room, or a stopped/lost/revoked dispatcher stays quiet. Those durable waits are
+  reevaluated after their wake, and unrelated schedules or attention cards do not suppress the round.
+  A reaction-only or empty dispatcher turn creates no message and does not advance a completed round;
+  advancing needs assignment-specific causal linkage: a linked next assignment (a reply to the assignment or
+  one of its qualifying replies, or a turn woken by either) supersedes the round, and a handoff (`outcome` or
+  handoff note) or a report/escalation to the project lead (live prose, including another room) cancels it
+  only when it is linked the same way. An interim acknowledgement reply keeps the round open, and an
+  unrelated message — including a handoff or lead report about other work, in the round room or any other —
+  leaves it open. The dispatcher's history after the assignment is walked in complete paginated chunks, so a
+  long room history can neither hide an advance nor cap the scan. A stalled round creates
+  atomically one system notice and one targeted lead wake note (reason `dispatcher_stall`) in an
+  accessible open lead seat — the assignment room when the lead is seated there, else the lead's
+  home/oldest open project seat — with safe assignment and reply references (`#N` and message IDs in
+  the same room; message and room IDs across rooms), plus one `dispatcher_stall_notice` event naming
+  the assignment, dispatcher, room, lead and notice message as the durable dedupe record. If no lead
+  seat is available nothing is written and no delivery is recorded, so a later sweep retries. The
+  event dedupes each assignment across retries, concurrent sweeps and restarts; existing silent-turn
+  and idle-worker behavior is unchanged. Overlapping assignments in a room stay independent unless a
+  later one is explicitly linked; a reply counts only for its own assignment.
   **Idle-worker notice:** an agent spawned by another agent that is neither a
   lead nor a flow coordinator, whose latest settled normal turn ended with no
   handoff or only a partial handoff (a committed handoff message whose outcome
@@ -3279,7 +3319,8 @@ CC/Codex, prompt-only on pi):
 "open_questions":[{"question":"…","description":"…"?,"options":["…"]}]?,
 "handoff":bool?,"outcome":"done|partial|failed"?,
 "visual_plan":[{"id":"…"?,"type":"…","title":"…"?,"data":{},
-"order":0?}]?,"appendix_pages":[{"title":"…"?,"body":"…"}]?}],
+"order":0?}]?,"appendix_pages":[{"title":"…"?,"body":"…"}]?,
+"expects_replies":["agt_…"]?}],
 "reconciliation":{"status":"clean|uncertain","findings":["…"]}?}`
 - A message may use `proposed_answers` or `open_questions`, but not both.
   The optional decorations never hold the reply: one that breaks its rule is
@@ -3323,6 +3364,14 @@ CC/Codex, prompt-only on pi):
   `reply_to`) on the turn. Any other shape (several notes, several messages,
   another room, a plain message after an agent's note) keeps exactly the link
   the agent wrote, or none; the server never guesses there.
+- `expects_replies` is optional and dispatcher-only: on an assignment message it lists the distinct,
+  current, non-self agent IDs expected to reply, and each must actually be addressed by that message
+  in its room (a live mention, role/group target, reply or handoff; an unaddressed broadcast or an
+  absent/revoked/stopped/self recipient rejects the answer as invalid). The committed message ID is
+  the round key, stored atomically in `dispatcher_round`; an ordinary message, mention-only or not,
+  creates no round. The dispatcher's shipped role text and prompt tell it to set the field and to act
+  after all expected replies arrive (§3.3 Dispatcher stall notice); migration 206 updates only an
+  unedited stored dispatcher body and leaves owner-edited text unchanged.
 - `handoff:true` = task-result handoff: it wakes the room's lead (reason
   `handoff`). A room with no lead member (a task room in the
   leader-dispatcher flow) hands off to the flow's coordinator instead, the
@@ -3607,6 +3656,9 @@ Computed in the message-insert transaction; every decision → note or
   reason `silent_turn`;
 - an idle worker past its project's `worker_idle_notice_minutes` with no
   handoff or only a partial one (§3.3) → its manager, reason `worker_idle`;
+- a completed dispatcher assignment whose dispatcher settled idle without
+  advancing or recording a durable wait (§3.3 Dispatcher stall notice) → the
+  project lead, reason `dispatcher_stall`;
 - a command that ends (`command_job`) → its agent, reason `command_finished`,
   with the system message the end writes in the room the command was started
   from (exit code or how it ended, duration, the tail of its output and the

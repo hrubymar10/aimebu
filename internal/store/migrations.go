@@ -2582,7 +2582,26 @@ CREATE TABLE IF NOT EXISTS machine_disk_notice (
   notified INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (machine_id, volume)
 );
-`}, {203, ""}, {204, roleSilentTurnDispatcherMigration()}, {205, ""}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn).
+`}, {203, ""}, {204, roleSilentTurnDispatcherMigration()}, {205, ""}, {206, `
+-- A dispatcher round is an assignment message that declared the agents whose replies it expects, keyed by the assignment
+-- message ID. The row holds only the declaration and its advance/alert state; replies and waits are recomputed from the
+-- existing message, note, turn, command_job and inbox_item rows.
+CREATE TABLE IF NOT EXISTS dispatcher_round (
+  assignment_message_id TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  room_id TEXT NOT NULL REFERENCES room(id),
+  dispatcher_id TEXT NOT NULL REFERENCES agent(id),
+  expected_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  superseded_at TEXT,
+  canceled_at TEXT,
+  alerted_at TEXT,
+  alerted_event_id TEXT,
+  alerted_message_id TEXT
+);
+CREATE INDEX IF NOT EXISTS dispatcher_round_open ON dispatcher_round(dispatcher_id, room_id, created_at)
+  WHERE superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL;
+` + roleDispatcherStallMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

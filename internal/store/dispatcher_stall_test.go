@@ -1,0 +1,1020 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type stallFixture struct {
+	s          *Store
+	path       string
+	project    Project
+	room       Room
+	dispatcher Agent
+	lead       Agent
+	workers    []Agent
+}
+
+func newStallFixture(t *testing.T) *stallFixture {
+	t.Helper()
+	s, path := testStore(t, Options{})
+	project, room, _ := fixture(t, s)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_test','worker','Worker','body','worker')`,
+		`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead,cap_can_spawn) VALUES ('role_stall_lead','stall-lead','Lead','body','leader',1,1)`,
+		`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead,cap_can_spawn) VALUES ('role_stall_disp','stall-dispatcher','Dispatcher','body','dispatcher',0,1)`,
+		`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_test','host','hash',1,1,'` + timestamp() + `')`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path)
+		VALUES ('chk_test',?,'mch_test',?)`, project.ID, filepath.Join(project.Folder, "checkout")); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(slug, roleID, hash string) Agent {
+		t.Helper()
+		agent, err := s.CreateAgent(ctx, Agent{Slug: slug, ProjectID: project.ID, RoleID: roleID, Tool: "codex",
+			Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test",
+			KeyHash: hash, CreatedBy: "usr_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddMember(ctx, room.ID, "agent", agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET desired='active',observed='idle',recovery_block=0,revoked_at=NULL WHERE id=?`, agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		return agent
+	}
+	f := &stallFixture{s: s, path: path, project: project, room: room}
+	f.dispatcher = mk("stall-dispatcher", "role_stall_disp", "hash-stall-dispatcher")
+	f.lead = mk("stall-lead", "role_stall_lead", "hash-stall-lead")
+	for i := 1; i <= 4; i++ {
+		f.workers = append(f.workers, mk(fmt.Sprintf("stall-w%d", i), "role_test", fmt.Sprintf("hash-stall-w%d", i)))
+	}
+	return f
+}
+
+func (f *stallFixture) assignment(t *testing.T, body string, expected []string, replyTo string) Message {
+	t.Helper()
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: body, ReplyTo: replyTo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expected) > 0 {
+		data, _ := json.Marshal(expected)
+		if _, err := f.s.db.Exec(`INSERT INTO dispatcher_round(assignment_message_id,project_id,room_id,dispatcher_id,expected_json,created_at)
+			VALUES (?,?,?,?,?,?)`, m.ID, f.project.ID, f.room.ID, f.dispatcher.ID, string(data), timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m
+}
+
+func (f *stallFixture) reply(t *testing.T, worker Agent, assignment Message, body string) Message {
+	t.Helper()
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func (f *stallFixture) dispatcherMessage(t *testing.T, roomID, body string, replyTo, outcome string) Message {
+	t.Helper()
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: body, ReplyTo: replyTo, Outcome: outcome, Handoff: outcome != ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// dispatcherTurnMessage commits a dispatcher message whose originating turn was woken by wokenBy's note for the
+// dispatcher, with an explicit reply_to and outcome when given: the assignment-specific causal link the sweep and the
+// commit path require for an advance.
+func (f *stallFixture) dispatcherTurnMessage(t *testing.T, roomID, body, outcome string, wokenBy Message, replyTo string) Message {
+	t.Helper()
+	ctx := context.Background()
+	note, err := f.s.NoteForAgentMessage(ctx, f.dispatcher.ID, wokenBy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gen int
+	if err := f.s.db.QueryRow(`SELECT COALESCE(MAX(generation),-1)+1 FROM session WHERE agent_id=?`, f.dispatcher.ID).Scan(&gen); err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := newID("ses")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,?,'fresh_with_history',?)`, sessionID, f.dispatcher.ID, gen, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: f.dispatcher.ID, SessionID: sessionID, Generation: gen, RoomID: roomID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+		t.Fatal(err)
+	}
+	outID, err := newID("out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replyToAny any
+	if replyTo != "" {
+		replyToAny = replyTo
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,reply_to,digest,state,dedupe_key)
+		VALUES (?,?,0,0,?,?,?,?,'d','committed',?)`, outID, turn.ID, f.dispatcher.ID, roomID, body, replyToAny, outID); err != nil {
+		t.Fatal(err)
+	}
+	m, err := f.s.InsertMessage(ctx, Message{RoomID: roomID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: body, ReplyTo: replyTo, Outcome: outcome, Handoff: outcome != "", SourceOutID: outID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled',ended_at=? WHERE id=?`, timestamp(), turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func (f *stallFixture) events(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func (f *stallFixture) settleDispatcher(t *testing.T) {
+	t.Helper()
+	if _, err := f.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=? AND state IN ('queued','dispatched','in_turn','unknown')`, f.dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *stallFixture) sweep(t *testing.T) {
+	t.Helper()
+	f.settleDispatcher(t)
+	if err := f.s.SweepDispatcherStalls(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *stallFixture) expectNotice(t *testing.T) (Message, Note) {
+	t.Helper()
+	if got := f.events(t); got != 1 {
+		t.Fatalf("dispatcher stall events = %d, want 1", got)
+	}
+	var message Message
+	var note Note
+	if err := f.s.db.QueryRow(`SELECT n.id,n.agent_id,n.message_id,n.room_id,n.wake_reason,m.body
+		FROM note n JOIN message m ON m.id=n.message_id WHERE n.wake_reason=? AND n.agent_id=?`, dispatcherStallWakeReason, f.lead.ID).
+		Scan(&note.ID, &note.AgentID, &note.MessageID, &note.RoomID, &note.WakeReason, &message.Body); err != nil {
+		t.Fatalf("no dispatcher_stall note for lead: %v", err)
+	}
+	message.ID, message.RoomID = note.MessageID, note.RoomID
+	return message, note
+}
+
+func (f *stallFixture) expectNoNotice(t *testing.T) {
+	t.Helper()
+	if got := f.events(t); got != 0 {
+		t.Fatalf("dispatcher stall events = %d, want 0", got)
+	}
+}
+
+func TestDispatcherStallFourRepliesThenSilenceAndReactions(t *testing.T) {
+	f := newStallFixture(t)
+	expected := []string{f.workers[0].ID, f.workers[1].ID, f.workers[2].ID, f.workers[3].ID}
+	// Historical mentions with no persisted round never alert.
+	f.dispatcherMessage(t, f.room.ID, "@stall-lead a historical status", "", "")
+	assignment := f.assignment(t, "@stall-w1 @stall-w2 @stall-w3 @stall-w4 review the patch", expected, "")
+	var replies []Message
+	for i, worker := range f.workers {
+		replies = append(replies, f.reply(t, worker, assignment, fmt.Sprintf("review %d done", i+1)))
+		if i < 3 {
+			f.sweep(t)
+			f.expectNoNotice(t)
+		}
+	}
+	// A reaction-only turn on the last reply is no advance: no dispatcher message exists and the round is still owed action.
+	if _, err := f.s.db.Exec(`INSERT INTO reaction(message_id,member_kind,member_id,emoji,created_at) VALUES (?,?,?,?,?)`,
+		replies[3].ID, "agent", f.dispatcher.ID, "👍", timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	// The dispatcher has an empty settled turn (zero messages) after the replies; it does not clear or satisfy the round.
+	session := "ses_stall_dispatch_empty"
+	if _, err := f.s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`, session, f.dispatcher.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := f.s.RecordTurn(context.Background(), Turn{AgentID: f.dispatcher.ID, SessionID: session, Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled',ended_at=? WHERE id=?`, timestamp(), turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	message, note := f.expectNotice(t)
+	if note.RoomID != f.room.ID {
+		t.Fatalf("notice room = %s, want assignment room %s", note.RoomID, f.room.ID)
+	}
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", assignment.No)) || !strings.Contains(message.Body, f.dispatcher.ID) || !strings.Contains(message.Body, f.workers[0].ID) {
+		t.Fatalf("notice body lacks safe assignment/dispatcher/responder references: %q", message.Body)
+	}
+	for _, r := range replies {
+		if !strings.Contains(message.Body, fmt.Sprintf("#%d", r.No)) {
+			t.Fatalf("notice body lacks reply #%d: %q", r.No, message.Body)
+		}
+	}
+	// Exactly once: repeated sweeps and a restart after the durable event say nothing again.
+	f.sweep(t)
+	f.sweep(t)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after repeated sweeps = %d, want 1", got)
+	}
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(context.Background(), f.path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.SweepDispatcherStalls(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var events int
+	if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("events after restart = %d, %v; want 1", events, err)
+	}
+}
+
+func TestDispatcherStallIncompleteDuplicateAndNonReplyEvidence(t *testing.T) {
+	f := newStallFixture(t)
+	assignment := f.assignment(t, "@stall-w1 @stall-w2 report", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	first := f.reply(t, f.workers[0], assignment, "first")
+	duplicate := f.reply(t, f.workers[0], assignment, "again")
+	f.sweep(t)
+	f.expectNoNotice(t)
+
+	// Thread root alone, a reaction, a held outbox row and an unrelated reply do not count for w2.
+	side, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[2].ID, Body: "side conversation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[1].ID, Body: "reply in the thread", ReplyTo: side.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO reaction(message_id,member_kind,member_id,emoji,created_at) VALUES (?,?,?,?,?)`,
+		assignment.ID, "agent", f.workers[1].ID, "👍", timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,reply_to,thread_root,digest,state,dedupe_key)
+		SELECT 'out_held_stall',id,0,0,?,?,?,?,?,'d','held','held_stall' FROM turn WHERE agent_id=? LIMIT 1`,
+		f.workers[1].ID, f.room.ID, "held reply", assignment.ID, assignment.ID, f.workers[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	// A message with thread_root equal to the assignment but reply_to pointing at a non-assignment is not a reply to it.
+	if _, err := f.s.db.Exec(`INSERT INTO message(id,seq,room_id,author_kind,author_id,body,reply_to,thread_root,targets_json,created_at)
+		VALUES ('msg_thread_only',(SELECT COALESCE(MAX(seq),0)+1 FROM message),?,'agent',?,?,?,?, '{}',?)`,
+		f.room.ID, f.workers[1].ID, "thread root only", side.ID, assignment.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	f.expectNoNotice(t)
+
+	second := f.reply(t, f.workers[1], assignment, "second")
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", first.No)) || strings.Contains(message.Body, fmt.Sprintf("#%d", duplicate.No)) {
+		t.Fatalf("notice should reference first reply #%d once and not duplicate #%d: %q", first.No, duplicate.No, message.Body)
+	}
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", second.No)) {
+		t.Fatalf("notice lacks second responder reply #%d: %q", second.No, message.Body)
+	}
+}
+
+func TestDispatcherStallMentionOnlyVote(t *testing.T) {
+	f := newStallFixture(t)
+	ctx := context.Background()
+	assignment := f.assignment(t, "@stall-w1 vote please", []string{f.workers[0].ID}, "")
+	note, err := f.s.NoteForAgentMessage(ctx, f.workers[0].ID, assignment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := "ses_stall_w1_vote"
+	if _, err := f.s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`, session, f.workers[0].ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: f.workers[0].ID, SessionID: session, Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+		t.Fatal(err)
+	}
+	outID, err := newID("out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,digest,state,dedupe_key)
+		VALUES (?,?,0,0,?,?,?,'d','committed','stall_mention_vote')`, outID, turn.ID, f.workers[0].ID, f.room.ID, "vote yes"); err != nil {
+		t.Fatal(err)
+	}
+	vote, err := f.s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "@stall-dispatcher vote yes", SourceOutID: outID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A message in the same wake turn that does not target the dispatcher is not a vote.
+	if _, err := f.s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "@stall-w2 chatter"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled',ended_at=? WHERE id=?`, timestamp(), turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", vote.No)) {
+		t.Fatalf("mention-only vote #%d not referenced: %q", vote.No, message.Body)
+	}
+}
+
+func TestDispatcherStallOverlappingSupersessionAndIndependentRounds(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 @stall-w2 round A", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	b := f.assignment(t, "@stall-w3 round B", []string{f.workers[2].ID}, "")
+	// A reply to B does not satisfy A's expectation for w1/w2.
+	f.reply(t, f.workers[2], b, "B done")
+	f.reply(t, f.workers[0], a, "A partial")
+	f.sweep(t)
+	// Only B is complete, so only B alerts; A remains open.
+	f.sweep(t)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after B complete = %d, want 1", got)
+	}
+	var bodyB string
+	if err := f.s.db.QueryRow(`SELECT body FROM message WHERE author_kind='system' AND body LIKE 'dispatcher @%stalled%' ORDER BY created_at DESC LIMIT 1`).Scan(&bodyB); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bodyB, "round B") && !strings.Contains(bodyB, fmt.Sprintf("#%d", b.No)) {
+		// Body does not carry prose body; it carries assignment number.
+		if !strings.Contains(bodyB, fmt.Sprintf("#%d", b.No)) {
+			t.Fatalf("B alert not for assignment #%d: %q", b.No, bodyB)
+		}
+	}
+	// An unrelated dispatcher message does not clear A.
+	f.dispatcherMessage(t, f.room.ID, "ordinary status note without a link", "", "")
+	f.reply(t, f.workers[1], a, "A rest done")
+	f.sweep(t)
+	if got := f.events(t); got != 2 {
+		t.Fatalf("events after A complete despite unrelated message = %d, want 2", got)
+	}
+
+	// Supersession: a linked next assignment supersedes the older open round without alerting it.
+	c := f.assignment(t, "@stall-w1 @stall-w2 round C", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	f.reply(t, f.workers[0], c, "C partial")
+	next := f.assignment(t, "@stall-w3 @stall-w4 round D", []string{f.workers[2].ID, f.workers[3].ID}, c.ID)
+	f.reply(t, f.workers[1], c, "C late reply must not alert superseded round")
+	f.reply(t, f.workers[2], next, "D partial")
+	f.reply(t, f.workers[3], next, "D done")
+	f.sweep(t)
+	if got := f.events(t); got != 3 {
+		t.Fatalf("events after superseding round D = %d, want 3 (A/B/D; C superseded)", got)
+	}
+	var superseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, c.ID).Scan(&superseded); err != nil || superseded == "" {
+		t.Fatalf("C superseded_at=%q err=%v", superseded, err)
+	}
+	var cEvents int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`, dispatcherStallEventKind, c.ID).Scan(&cEvents); err != nil || cEvents != 0 {
+		t.Fatalf("superseded C events=%d err=%v", cEvents, err)
+	}
+	// The alert for D names its own round, not C.
+	var dBody string
+	if err := f.s.db.QueryRow(`SELECT body FROM message WHERE author_kind='system' ORDER BY created_at DESC LIMIT 1`).Scan(&dBody); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dBody, fmt.Sprintf("#%d", next.No)) {
+		t.Fatalf("D alert lacks D assignment #%d: %q", next.No, dBody)
+	}
+}
+
+func TestDispatcherStallLinkedAdvancesCancelAndAckKeepsOpen(t *testing.T) {
+	f := newStallFixture(t)
+	// An interim acknowledgement — a bare dispatcher reply to the assignment — keeps the round open: the sweep alerts
+	// the settled idle dispatcher instead of treating the ack as progress.
+	a := f.assignment(t, "@stall-w1 @stall-w2 task A", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	f.reply(t, f.workers[0], a, "A done")
+	f.reply(t, f.workers[1], a, "A done")
+	ack := f.dispatcherMessage(t, f.room.ID, "ack, picking this up", a.ID, "")
+	_ = ack
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) || !strings.Contains(message.Body, f.workers[0].ID) {
+		t.Fatalf("ack round should still alert with its assignment and replies: %q", message.Body)
+	}
+
+	// A handoff outcome replying to a round reply is causally linked and cancels the round.
+	b := f.assignment(t, "@stall-w1 task B", []string{f.workers[0].ID}, "")
+	bReply := f.reply(t, f.workers[0], b, "B done")
+	f.dispatcherMessage(t, f.room.ID, "handing B off", bReply.ID, "done")
+	f.sweep(t)
+	var bCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled == "" {
+		t.Fatalf("linked handoff canceled_at=%q err=%v", bCanceled, err)
+	}
+
+	// A handoff whose originating turn was woken by a round reply is linked too.
+	c := f.assignment(t, "@stall-w1 task C", []string{f.workers[0].ID}, "")
+	cReply := f.reply(t, f.workers[0], c, "@stall-dispatcher C done")
+	f.dispatcherTurnMessage(t, f.room.ID, "handing C off after the report", "done", cReply, "")
+	f.sweep(t)
+	var cCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, c.ID).Scan(&cCanceled); err != nil || cCanceled == "" {
+		t.Fatalf("turn-linked handoff canceled_at=%q err=%v", cCanceled, err)
+	}
+
+	// A report/escalation to the lead in another room cancels the round when its turn was woken by the round.
+	other, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "other room", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), other.ID, "agent", f.lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), other.ID, "agent", f.dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	d := f.assignment(t, "@stall-w1 task D", []string{f.workers[0].ID}, "")
+	dReply := f.reply(t, f.workers[0], d, "@stall-dispatcher D done")
+	f.dispatcherTurnMessage(t, other.ID, "@stall-lead task D is complete; please review", "", dReply, "")
+	f.sweep(t)
+	var dCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, d.ID).Scan(&dCanceled); err != nil || dCanceled == "" {
+		t.Fatalf("turn-linked cross-room report canceled_at=%q err=%v", dCanceled, err)
+	}
+	var events int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("events for linked advances = %d, %v; want 1 (only the ack round)", events, err)
+	}
+}
+
+func TestDispatcherStallUnrelatedHandoffsAndReportsLeaveRoundsOpen(t *testing.T) {
+	f := newStallFixture(t)
+	rounds := func(name string) Message {
+		t.Helper()
+		a := f.assignment(t, "@stall-w1 "+name, []string{f.workers[0].ID}, "")
+		f.reply(t, f.workers[0], a, name+" done")
+		return a
+	}
+	// A same-room handoff with no causal link to the round leaves it open: the sweep alerts.
+	a := rounds("unlinked handoff")
+	f.dispatcherMessage(t, f.room.ID, "handing other work off", "", "done")
+	f.sweep(t)
+	f.expectNotice(t) // the unlinked same-room handoff must not clear the round
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled != "" {
+		t.Fatalf("unlinked handoff canceled_at=%q err=%v", aCanceled, err)
+	}
+	// The commit path is held to the same linkage rule: an unlinked committed handoff leaves an open round alone.
+	b := rounds("unlinked committed handoff")
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handoff note for other work","handoff":true}]}`, f.room.ID)
+	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
+		t.Fatalf("unlinked committed handoff receipt=%+v", receipt)
+	}
+	f.sweep(t)
+	if got := f.events(t); got != 2 {
+		t.Fatalf("events after unlinked committed handoff = %d, want 2", got)
+	}
+	var bCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled != "" {
+		t.Fatalf("unlinked committed handoff canceled_at=%q err=%v", bCanceled, err)
+	}
+	// A cross-room handoff or lead report woken by something other than the round leaves it open.
+	other, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "other room 2", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), other.ID, "agent", f.lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), other.ID, "agent", f.dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	c := rounds("unlinked cross-room report")
+	distraction, err := f.s.InsertMessage(context.Background(), Message{RoomID: other.ID, AuthorKind: "agent", AuthorID: f.lead.ID, Body: "@stall-dispatcher unrelated request in the other room"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.dispatcherTurnMessage(t, other.ID, "@stall-lead unrelated progress report", "", distraction, "")
+	f.dispatcherMessage(t, other.ID, "unrelated handoff", "", "done")
+	f.sweep(t)
+	if got := f.events(t); got != 3 {
+		t.Fatalf("events after unlinked cross-room report and handoff = %d, want 3", got)
+	}
+	var cCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, c.ID).Scan(&cCanceled); err != nil || cCanceled != "" {
+		t.Fatalf("unlinked cross-room report canceled_at=%q err=%v", cCanceled, err)
+	}
+}
+
+func TestDispatcherStallDurableWaitsAndUnrelatedAttention(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 run the command", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "reply")
+	// Queued/running command job is a durable wait.
+	if _, err := f.s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,label,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('job_stall_1',?,0,'mch_test',?,?,'test','sleep 1','/tmp',60,'running',?)`, f.dispatcher.ID, f.project.ID, f.room.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	f.expectNoNotice(t)
+	if _, err := f.s.db.Exec(`UPDATE command_job SET state='done' WHERE id='job_stall_1'`); err != nil {
+		t.Fatal(err)
+	}
+	// Blocking ask inbox item is another durable wait, after wake it alerts.
+	ask, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "Need a decision"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE message SET ask_json=? WHERE id=?`, `{"kind":"question","text":"Which?","options":["A","B"],"free_text":false}`, ask.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,message_id,requester_kind,requester_id,kind,options_json,state,rev,created_at)
+		VALUES ('inbox_stall_ask',?,?,?,'agent',?,'question','["A","B"]','open',0,?)`, f.project.ID, f.room.ID, ask.ID, f.dispatcher.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	f.expectNoNotice(t)
+	// An unrelated attention card (a needs_attention message from dispatcher) and a nonblocking item do not suppress.
+	if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "FYI not blocking", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE inbox_item SET state='resolved' WHERE id='inbox_stall_ask'`); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	_, _ = f.expectNotice(t)
+}
+
+func TestDispatcherStallQuietGatesStoppedAndInaccessibleLeadRetry(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 work", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "done")
+
+	// Stopped/paused/gated/closed states stay quiet.
+	checks := []struct {
+		name string
+		on   string
+		off  string
+	}{
+		{"dispatcher not accepting", `UPDATE agent SET desired='not_accepting' WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET desired='active' WHERE id='` + f.dispatcher.ID + `'`},
+		{"dispatcher stopped", `UPDATE agent SET desired='stopped',observed='stopped' WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET desired='active',observed='idle' WHERE id='` + f.dispatcher.ID + `'`},
+		{"dispatcher in turn", `UPDATE agent SET observed='in_turn' WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET observed='idle' WHERE id='` + f.dispatcher.ID + `'`},
+		{"dispatcher recovery blocked", `UPDATE agent SET recovery_block=1 WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET recovery_block=0 WHERE id='` + f.dispatcher.ID + `'`},
+		{"dispatcher revoked", `UPDATE agent SET revoked_at='` + timestamp() + `' WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET revoked_at=NULL WHERE id='` + f.dispatcher.ID + `'`},
+		{"room closed", `UPDATE room SET lifecycle='closed' WHERE id='` + f.room.ID + `'`, `UPDATE room SET lifecycle='open' WHERE id='` + f.room.ID + `'`},
+		{"room gated", `UPDATE room SET gate='paused' WHERE id='` + f.room.ID + `'`, `UPDATE room SET gate='open' WHERE id='` + f.room.ID + `'`},
+		{"room control paused", `UPDATE room SET control_desired='paused' WHERE id='` + f.room.ID + `'`, `UPDATE room SET control_desired='active' WHERE id='` + f.room.ID + `'`},
+		{"project gated", `UPDATE project SET gate='paused' WHERE id='` + f.project.ID + `'`, `UPDATE project SET gate='open' WHERE id='` + f.project.ID + `'`},
+		{"project archived", `UPDATE project SET archived_at='` + timestamp() + `' WHERE id='` + f.project.ID + `'`, `UPDATE project SET archived_at=NULL WHERE id='` + f.project.ID + `'`},
+	}
+	for _, check := range checks {
+		if _, err := f.s.db.Exec(check.on); err != nil {
+			t.Fatalf("%s: %v", check.name, err)
+		}
+		f.sweep(t)
+		if got := f.events(t); got != 0 {
+			t.Fatalf("%s: events=%d, want 0", check.name, got)
+		}
+		if _, err := f.s.db.Exec(check.off); err != nil {
+			t.Fatalf("%s restore: %v", check.name, err)
+		}
+	}
+	// No accessible lead now: no alert, no recorded delivery; restore lead and the next sweep delivers.
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	f.expectNoNotice(t)
+	var alerted string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(alerted_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&alerted); err != nil || alerted != "" {
+		t.Fatalf("alerted_at with inaccessible lead = %q, %v; want empty", alerted, err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE id=?`, f.lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	_, _ = f.expectNotice(t)
+}
+
+func TestDispatcherStallConcurrentSweepsAlertOnce(t *testing.T) {
+	f := newStallFixture(t)
+	for i := 0; i < 4; i++ {
+		expected := []string{f.workers[i].ID}
+		a := f.assignment(t, fmt.Sprintf("@stall-w%d independent work", i+1), expected, "")
+		f.reply(t, f.workers[i], a, "done")
+	}
+	f.settleDispatcher(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- f.s.SweepDispatcherStalls(context.Background(), time.Now())
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var events, notes int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE wake_reason=?`, dispatcherStallWakeReason).Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	if events != 4 || notes != 4 {
+		t.Fatalf("events=%d notes=%d, want 4 and 4", events, notes)
+	}
+}
+
+func TestDispatcherStallIgnoresSchedulesAndNonBlockingCards(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 work", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "done")
+	if _, err := f.s.db.Exec(`INSERT INTO schedule(id,project_id,room_id,creator_kind,creator_id,target_lead,body,kind,timezone,next_run_at,created_at,updated_at)
+		VALUES ('sch_stall_1',?,?,'user','usr_test',1,'unrelated reminder','once','UTC',?,?,?)`, f.project.ID, f.room.ID, timestamp(), timestamp(), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	// Non-blocking attention card addressed to the dispatcher cannot suppress the round.
+	if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.lead.ID, Body: "@stall-dispatcher nonblocking FYI", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	_, _ = f.expectNotice(t)
+}
+
+func (f *stallFixture) commitAnswer(t *testing.T, agent Agent, raw string) (AnswerReceipt, Turn) {
+	t.Helper()
+	ctx := context.Background()
+	var gen int
+	if err := f.s.db.QueryRow(`SELECT COALESCE(MAX(generation),-1)+1 FROM session WHERE agent_id=?`, agent.ID).Scan(&gen); err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := newID("ses")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,?,'fresh_with_history',?)`, sessionID, agent.ID, gen, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: agent.ID, SessionID: sessionID, Generation: gen, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := applyCandidate(t, f.s, turn, agent.ID, 0, raw)
+	if err != nil {
+		t.Fatalf("ApplyAnswer: %v", err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled',ended_at=? WHERE id=?`, timestamp(), turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	return receipt, turn
+}
+
+func TestDispatcherExpectsRepliesValidationAndAtomicPersistence(t *testing.T) {
+	f := newStallFixture(t)
+	raw := func(body string, expects ...string) string {
+		data, _ := json.Marshal(map[string]any{"messages": []map[string]any{{"room": f.room.ID, "body": body, "expects_replies": expects}}})
+		return string(data)
+	}
+	validRaw := raw("@stall-w1 @stall-w2 review this", f.workers[0].ID, f.workers[1].ID)
+	receipt, _ := f.commitAnswer(t, f.dispatcher, validRaw)
+	if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+		t.Fatalf("valid assignment receipt=%+v, want committed", receipt)
+	}
+	assignmentID := receipt.MessageIDs[0]
+	var expectedJSON string
+	var rounds int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*),COALESCE(MAX(expected_json),'') FROM dispatcher_round`).Scan(&rounds, &expectedJSON); err != nil {
+		t.Fatal(err)
+	}
+	var expected []string
+	if rounds != 1 || json.Unmarshal([]byte(expectedJSON), &expected) != nil || len(expected) != 2 || expected[0] != f.workers[0].ID || expected[1] != f.workers[1].ID {
+		t.Fatalf("rounds=%d expected=%v json=%s", rounds, expected, expectedJSON)
+	}
+	var storedKey string
+	if err := f.s.db.QueryRow(`SELECT assignment_message_id FROM dispatcher_round`).Scan(&storedKey); err != nil || storedKey != assignmentID {
+		t.Fatalf("round key=%q err=%v, want assignment message ID %s", storedKey, err, assignmentID)
+	}
+	// An ordinary dispatcher mention creates no round.
+	receipt, _ = f.commitAnswer(t, f.dispatcher, raw("@stall-w1 status only"))
+	if receipt.Result != "committed" {
+		t.Fatalf("ordinary dispatcher message receipt=%+v", receipt)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&rounds); err != nil || rounds != 1 {
+		t.Fatalf("ordinary mention created rounds=%d err=%v", rounds, err)
+	}
+
+	// Invalid declarations are rejected and leave no message or round behind.
+	outsider, err := f.s.CreateAgent(context.Background(), Agent{Slug: "stall-outsider", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex",
+		Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-stall-outsider", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE id=?`, outsider.ID); err != nil {
+		t.Fatal(err)
+	}
+	rejects := []struct{ name, raw string }{
+		{"non-dispatcher", raw("@stall-w1 do it", f.workers[0].ID)},
+		{"duplicate recipient", raw("@stall-w1 do it", f.workers[0].ID, f.workers[0].ID)},
+		{"self", raw("@stall-dispatcher do it", f.dispatcher.ID)},
+		{"non-member outsider", raw("@stall-outsider do it", outsider.ID)},
+		{"not addressed", raw("do it with no mention", f.workers[0].ID)},
+		{"malformed id", raw("@stall-w1 do it", " "+f.workers[0].ID)},
+	}
+	for _, tc := range rejects {
+		agent := f.dispatcher
+		if tc.name == "non-dispatcher" {
+			agent = f.workers[0]
+		}
+		beforeMessages, beforeRounds := 0, 0
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='agent'`).Scan(&beforeMessages); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&beforeRounds); err != nil {
+			t.Fatal(err)
+		}
+		receipt, _ := f.commitAnswer(t, agent, tc.raw)
+		if receipt.Result == "committed" {
+			t.Fatalf("%s: receipt=%+v committed", tc.name, receipt)
+		}
+		var afterMessages, afterRounds int
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='agent'`).Scan(&afterMessages); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&afterRounds); err != nil {
+			t.Fatal(err)
+		}
+		if afterRounds != beforeRounds || afterMessages != beforeMessages {
+			t.Fatalf("%s: rejected answer changed messages %d->%d or rounds %d->%d", tc.name, beforeMessages, afterMessages, beforeRounds, afterRounds)
+		}
+	}
+	// Stopped recipient is rejected.
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.workers[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ = f.commitAnswer(t, f.dispatcher, raw("@stall-w3 work", f.workers[2].ID))
+	if receipt.Result == "committed" {
+		t.Fatalf("stopped recipient was committed: %+v", receipt)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE id=?`, f.workers[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	// A multi-message answer with one invalid declaration is atomic: no message and no round is kept.
+	multi := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-w1 valid first","expects_replies":[%q]},{"room":%q,"body":"@stall-outsider invalid second","expects_replies":[%q]}]}`,
+		f.room.ID, f.workers[0].ID, f.room.ID, outsider.ID)
+	beforeMessages, beforeRounds := 0, 0
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='agent'`).Scan(&beforeMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&beforeRounds); err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ = f.commitAnswer(t, f.dispatcher, multi)
+	if receipt.Result == "committed" {
+		t.Fatalf("atomic invalid multi-message committed: %+v", receipt)
+	}
+	var afterMessages, afterRounds int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='agent'`).Scan(&afterMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&afterRounds); err != nil {
+		t.Fatal(err)
+	}
+	if afterMessages != beforeMessages || afterRounds != beforeRounds {
+		t.Fatalf("atomic invalid answer changed messages %d->%d or rounds %d->%d", beforeMessages, afterMessages, beforeRounds, afterRounds)
+	}
+}
+
+func TestDispatcherExpectsRepliesWritePathSupersession(t *testing.T) {
+	f := newStallFixture(t)
+	raw := func(body string, replyTo string, expects ...string) string {
+		msg := map[string]any{"room": f.room.ID, "body": body, "expects_replies": expects}
+		if replyTo != "" {
+			msg["reply_to"] = replyTo
+		}
+		data, _ := json.Marshal(map[string]any{"messages": []map[string]any{msg}})
+		return string(data)
+	}
+	receipt, _ := f.commitAnswer(t, f.dispatcher, raw("@stall-w1 round A", "", f.workers[0].ID))
+	if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+		t.Fatalf("round A receipt=%+v", receipt)
+	}
+	aID := receipt.MessageIDs[0]
+	receipt, _ = f.commitAnswer(t, f.dispatcher, raw("@stall-w2 round B after A", aID, f.workers[1].ID))
+	if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+		t.Fatalf("round B receipt=%+v", receipt)
+	}
+	bID := receipt.MessageIDs[0]
+	var aSuperseded, bSuperseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, aID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
+		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, bID).Scan(&bSuperseded); err != nil || bSuperseded != "" {
+		t.Fatalf("B superseded_at=%q err=%v", bSuperseded, err)
+	}
+	// Replies to both: only B may alert because A was superseded on the write path.
+	f.reply(t, f.workers[0], Message{ID: aID}, "A done")
+	f.reply(t, f.workers[1], Message{ID: bID}, "B done")
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, "assignment message") && !strings.Contains(message.Body, fmt.Sprintf("#%d", 1)) {
+		// Same room notice prints #N; query the assignment number to check B specifically.
+		var bNo int64
+		if err := f.s.db.QueryRow(`SELECT no FROM message WHERE id=?`, bID).Scan(&bNo); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(message.Body, fmt.Sprintf("#%d", bNo)) {
+			t.Fatalf("only B should alert, notice=%q", message.Body)
+		}
+	}
+	var aEvents int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`, dispatcherStallEventKind, aID).Scan(&aEvents); err != nil || aEvents != 0 {
+		t.Fatalf("superseded A events=%d err=%v", aEvents, err)
+	}
+}
+
+func TestDispatcherStallMigrationMatchesFreshSchemaAndPreservesEditedBody(t *testing.T) {
+	ctx := context.Background()
+	old := databaseAtVersion(t, filepath.Join(t.TempDir(), "old.sqlite"), 204)
+	defer old.Close()
+	if err := migrateUpTo(ctx, old, 0); err != nil {
+		t.Fatal(err)
+	}
+	fresh := databaseAtVersion(t, filepath.Join(t.TempDir(), "fresh.sqlite"), 0)
+	defer fresh.Close()
+	schema := func(db interface {
+		Query(string, ...any) (*sql.Rows, error)
+	}) []string {
+		t.Helper()
+		rows, err := db.Query(`SELECT type||':'||name||':'||sql FROM sqlite_master WHERE tbl_name='dispatcher_round' AND sql IS NOT NULL ORDER BY type,name`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var result []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	got, want := schema(old), schema(fresh)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || len(got) == 0 {
+		t.Fatalf("migrated dispatcher_round schema differs from fresh: got %q; want %q", got, want)
+	}
+
+	for _, tc := range []struct {
+		name, before, want string
+	}{
+		{"unedited prior shipped body", silentTurnDispatcherRoleBody, dispatcherStallRoleBody},
+		{"owner edited body", "my customized dispatcher instructions", "my customized dispatcher instructions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := testStore(t, Options{})
+			if _, err := s.db.Exec(`UPDATE role SET body=? WHERE id='role_dispatcher_default'`, tc.before); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version=206`); err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateUpTo(ctx, s.db, 0); err != nil {
+				t.Fatal(err)
+			}
+			var body string
+			if err := s.db.QueryRow(`SELECT body FROM role WHERE id='role_dispatcher_default'`).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body != tc.want {
+				t.Fatalf("dispatcher body after 206 = %q, want %q", body, tc.want)
+			}
+		})
+	}
+}
+
+func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
+	f := newStallFixture(t)
+	// The first dispatcherStallSweepLimit rounds each have a responder message that is not a qualifying reply (it is a
+	// reply to a side thread), so they stay open and keep passing the candidate prefilter; the later rounds are
+	// complete. A bounded sweep must still reach the complete ones instead of starving behind the same oldest window,
+	// so the rounds get explicit, ordered created_at stamps.
+	side, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[2].ID, Body: "side thread root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stampIncomplete, stampComplete := "2026-01-01T00:00:00.000000000Z", "2026-02-01T00:00:00.000000000Z"
+	for i := 0; i < dispatcherStallSweepLimit; i++ {
+		a := f.assignment(t, fmt.Sprintf("@stall-w1 stalled batch %d", i), []string{f.workers[0].ID}, "")
+		if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "noise", ReplyTo: side.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=? WHERE assignment_message_id=?`, stampIncomplete, a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete := 0
+	for i := 0; i < 6; i++ {
+		a := f.assignment(t, fmt.Sprintf("@stall-w2 complete batch %d", i), []string{f.workers[1].ID}, "")
+		f.reply(t, f.workers[1], a, "done")
+		if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=? WHERE assignment_message_id=?`, stampComplete, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		complete++
+	}
+	// Two sweeps: the first judges the incomplete window, the second rotates to the complete ones.
+	f.sweep(t)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after first sweep = %d, want 0", got)
+	}
+	f.sweep(t)
+	if got := f.events(t); got != complete {
+		t.Fatalf("events after second sweep = %d, want %d (complete rounds must not starve)", got, complete)
+	}
+	// The rotation keeps working: the incomplete rounds stay open and are judged again without alerting.
+	f.sweep(t)
+	if got := f.events(t); got != complete {
+		t.Fatalf("events after third sweep = %d, want %d", got, complete)
+	}
+	var open int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if open != dispatcherStallSweepLimit {
+		t.Fatalf("open rounds = %d, want %d", open, dispatcherStallSweepLimit)
+	}
+}
+
+func TestDispatcherStallHistoriesBeyondTwoHundredMessages(t *testing.T) {
+	f := newStallFixture(t)
+	// A qualifying reply sitting beyond a capped history scan is still found: the round alerts.
+	side, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[2].ID, Body: "side thread root for noise"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignment(t, "@stall-w1 long history", []string{f.workers[0].ID}, "")
+	for i := 0; i < dispatcherStallHistoryPage+50; i++ {
+		if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: fmt.Sprintf("noise %d", i), ReplyTo: side.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late := f.reply(t, f.workers[0], a, "the real reply, late")
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", late.No)) {
+		t.Fatalf("notice lacks the late reply #%d: %q", late.No, message.Body)
+	}
+	// An advancing dispatcher action beyond the cap still cancels the round: no false stall alert.
+	b := f.assignment(t, "@stall-w2 long dispatcher history", []string{f.workers[1].ID}, "")
+	bReply := f.reply(t, f.workers[1], b, "B done")
+	for i := 0; i < dispatcherStallHistoryPage+50; i++ {
+		f.dispatcherMessage(t, f.room.ID, fmt.Sprintf("unrelated dispatcher chatter %d", i), "", "")
+	}
+	f.dispatcherMessage(t, f.room.ID, "closing B after the chatter", bReply.ID, "done")
+	f.sweep(t)
+	var bEvents int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`, dispatcherStallEventKind, b.ID).Scan(&bEvents); err != nil || bEvents != 0 {
+		t.Fatalf("events for B beyond the cap = %d, %v; want 0", bEvents, err)
+	}
+	var bCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled == "" {
+		t.Fatalf("B canceled_at=%q err=%v; the late linked handoff must cancel", bCanceled, err)
+	}
+}

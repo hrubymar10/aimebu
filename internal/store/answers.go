@@ -469,6 +469,13 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 				input.Parsed.Messages[i].ReplyTo = ""
 			}
 		}
+		if len(input.Parsed.Messages[i].ExpectsReplies) > 0 {
+			if problem, err := tx.validateExpectsReplies(turn, input.Parsed.Messages[i], i, projectID); err != nil {
+				return "", "", err
+			} else if problem != "" {
+				return "invalid_answer", problem, nil
+			}
+		}
 		if item.Ask != nil || item.NeedsAttention || len(item.ProposedAnswers) > 0 || len(item.OpenQuestions) > 0 {
 			var recipients int
 			query := `SELECT COUNT(*) FROM membership WHERE project_id=? AND role IN ('owner','operator')`

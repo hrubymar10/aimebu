@@ -1,0 +1,870 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
+)
+
+const (
+	dispatcherStallWakeReason = "dispatcher_stall"
+	dispatcherStallEventKind  = "dispatcher_stall_notice"
+	dispatcherStallSweepLimit = 200
+	// dispatcherStallHistoryPage bounds one pagination chunk of a round's history; the walk itself is unbounded and reads
+	// every chunk, so a long room history can no longer hide a qualifying reply or advance behind a hard cap.
+	dispatcherStallHistoryPage = 200
+)
+
+// dispatcherRound is one assignment declaration: the assignment message ID is the round key, expected_json lists the
+// distinct agent IDs whose replies complete it, and the advance/alert timestamps keep the sweep bounded and idempotent.
+type dispatcherRound struct {
+	assignmentID   string
+	projectID      string
+	roomID         string
+	dispatcherID   string
+	expected       []string
+	assignmentSeq  int64
+	assignmentNo   int64
+	supersededAt   string
+	canceledAt     string
+	alertedAt      string
+	alertedEventID string
+	alertedMessage string
+}
+
+type dispatcherReplyRef struct {
+	agentID   string
+	messageID string
+	no        int64
+	seq       int64
+}
+
+// SweepDispatcherStalls notices a declared dispatcher assignment whose expected replies have all arrived, while the
+// dispatcher has settled idle without advancing, handing off, reporting to the lead, or recording a durable wait. It is
+// bounded per sweep and judges each candidate in its own short transaction, re-reading all state inside it. A round is
+// keyed by its assignment message ID and its declaration is persisted in dispatcher_round; replies and waits are
+// recomputed from the existing message, note, turn, command_job and inbox_item rows, so no second wait table exists and a
+// restart re-detects the same round until the durable dispatcher_stall_notice event records its one alert. now is the
+// clock tests pin.
+func (s *Store) SweepDispatcherStalls(ctx context.Context, now time.Time) error {
+	candidates, err := s.stallCandidates(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range candidates {
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			return tx.noticeDispatcherStall(c.assignmentID, c.dispatcherID, c.projectID, now)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type stallCandidate struct{ assignmentID, dispatcherID, projectID string }
+
+// stallCandidates picks the next bounded batch of open rounds to judge, fairly: a keyset cursor on the Store rotates
+// through the whole open set across sweeps. Each sweep judges the rounds after the cursor and then wraps to the oldest
+// ones, so a round beyond the first dispatcherStallSweepLimit window is still judged once the cursor reaches it instead
+// of starving behind the same oldest rounds forever.
+func (s *Store) stallCandidates(ctx context.Context) ([]stallCandidate, error) {
+	s.stallSweepMu.Lock()
+	defer s.stallSweepMu.Unlock()
+	const open = `FROM dispatcher_round dr JOIN message am ON am.id=dr.assignment_message_id
+		WHERE dr.superseded_at IS NULL AND dr.canceled_at IS NULL AND dr.alerted_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM json_each(dr.expected_json) e
+			WHERE NOT EXISTS (SELECT 1 FROM message m WHERE m.room_id=dr.room_id AND m.author_kind='agent'
+				AND m.author_id=e.value AND m.seq>am.seq))`
+	scan := func(rows *sql.Rows) ([]stallCandidate, string, string, error) {
+		var out []stallCandidate
+		var lastCreated, lastID string
+		for rows.Next() {
+			var c stallCandidate
+			var created string
+			if err := rows.Scan(&c.assignmentID, &c.dispatcherID, &c.projectID, &created); err != nil {
+				rows.Close()
+				return nil, "", "", err
+			}
+			out = append(out, c)
+			lastCreated, lastID = created, c.assignmentID
+		}
+		return out, lastCreated, lastID, rows.Err()
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT dr.assignment_message_id,dr.dispatcher_id,dr.project_id,dr.created_at `+open+`
+		AND (dr.created_at,dr.assignment_message_id) > (?,?) ORDER BY dr.created_at,dr.assignment_message_id LIMIT ?`,
+		s.stallSweepCreated, s.stallSweepAssignment, dispatcherStallSweepLimit)
+	if err != nil {
+		return nil, err
+	}
+	batch, lastCreated, lastID, err := scan(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	// Wrap to the oldest rounds at or before the cursor when the window after it left room, so every sweep batch stays
+	// full and no round waits for more than one rotation. The cursor is empty only before the first sweep, where the
+	// first query already returned the oldest rounds.
+	if s.stallSweepAssignment != "" && len(batch) < dispatcherStallSweepLimit {
+		rows, err := s.db.QueryContext(ctx, `SELECT dr.assignment_message_id,dr.dispatcher_id,dr.project_id,dr.created_at `+open+`
+			AND (dr.created_at,dr.assignment_message_id) <= (?,?) ORDER BY dr.created_at,dr.assignment_message_id LIMIT ?`,
+			s.stallSweepCreated, s.stallSweepAssignment, dispatcherStallSweepLimit-len(batch))
+		if err != nil {
+			return nil, err
+		}
+		wrapped, wrapCreated, wrapID, err := scan(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		batch = append(batch, wrapped...)
+		if wrapCreated != "" {
+			lastCreated, lastID = wrapCreated, wrapID
+		}
+	}
+	if lastCreated != "" {
+		s.stallSweepCreated, s.stallSweepAssignment = lastCreated, lastID
+	}
+	return batch, nil
+}
+
+func (tx *Tx) loadDispatcherRound(assignmentID, dispatcherID, projectID string) (dispatcherRound, bool, error) {
+	var r dispatcherRound
+	var expectedJSON string
+	var superseded, canceled, alerted, eventID, messageID sql.NullString
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT dr.room_id,dr.expected_json,dr.superseded_at,dr.canceled_at,dr.alerted_at,
+		dr.alerted_event_id,dr.alerted_message_id,am.seq,am.no
+		FROM dispatcher_round dr JOIN message am ON am.id=dr.assignment_message_id
+		WHERE dr.assignment_message_id=? AND dr.dispatcher_id=? AND dr.project_id=?`,
+		assignmentID, dispatcherID, projectID).Scan(&r.roomID, &expectedJSON, &superseded, &canceled, &alerted, &eventID, &messageID, &r.assignmentSeq, &r.assignmentNo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, err
+	}
+	r.assignmentID, r.dispatcherID, r.projectID = assignmentID, dispatcherID, projectID
+	r.supersededAt, r.canceledAt, r.alertedAt = superseded.String, canceled.String, alerted.String
+	r.alertedEventID, r.alertedMessage = eventID.String, messageID.String
+	if r.supersededAt != "" || r.canceledAt != "" || r.alertedAt != "" {
+		return r, false, nil
+	}
+	if err := json.Unmarshal([]byte(expectedJSON), &r.expected); err != nil || len(r.expected) == 0 {
+		return r, false, nil
+	}
+	return r, true, nil
+}
+
+// noticeDispatcherStall re-checks every trigger inside one transaction and commits the one alert with its dedupe record.
+func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string, now time.Time) error {
+	round, ok, err := tx.loadDispatcherRound(assignmentID, dispatcherID, projectID)
+	if err != nil || !ok {
+		return err
+	}
+	// The durable event is the dedupe record; an existing event means this round was already alerted (for example before
+	// a crash that left the round row stale), so nothing is said again.
+	var already bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE kind=? AND agent_id=?
+		AND json_extract(payload_json,'$.assignment_message_id')=?)`, dispatcherStallEventKind, dispatcherID, assignmentID).Scan(&already); err != nil {
+		return err
+	}
+	if already {
+		return nil
+	}
+	// The assignment must still be a committed agent message in the round room by the named dispatcher.
+	var authorKind, authorID, messageRoom string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT author_kind,author_id,room_id FROM message WHERE id=?`, assignmentID).Scan(&authorKind, &authorID, &messageRoom)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (authorKind != "agent" || authorID != dispatcherID || messageRoom != round.roomID) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Active, healthy and settled idle dispatcher: role, desired/observed state, recovery and revocation.
+	var roleKey, desired, observed, revokedAt string
+	var recoveryBlock int
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,a.desired,a.observed,a.recovery_block,COALESCE(a.revoked_at,'')
+		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, dispatcherID, projectID).Scan(&roleKey, &desired, &observed, &recoveryBlock, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (roleKey != "dispatcher" || desired != "active" || observed != "idle" || recoveryBlock != 0 || revokedAt != "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Open assignment room, with room and project gates open and not paused/stopped/archived.
+	var lifecycle, roomGate, roomControl, roomProject string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,lifecycle,gate,control_desired FROM room WHERE id=?`, round.roomID).Scan(&roomProject, &lifecycle, &roomGate, &roomControl)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (roomProject != projectID || lifecycle != "open" || roomGate != "open" || roomControl != "active") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var projectGate, projectControl, archivedAt string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT gate,control_desired,COALESCE(archived_at,'') FROM project WHERE id=?`, projectID).Scan(&projectGate, &projectControl, &archivedAt)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (projectGate != "open" || projectControl != "active" || archivedAt != "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Queued or unsettled turns, queued notes in open rooms, relevant queued/running commands, and blocking asks are
+	// durable wakes or waits: the dispatcher is not idle or the wait will wake it to reevaluate.
+	var busy bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn WHERE agent_id=? AND (exec IN ('pending','running') OR settle='pending'))`, dispatcherID).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return nil
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM note n JOIN room r ON r.id=n.room_id WHERE n.agent_id=? AND n.state='queued' AND r.lifecycle='open')`, dispatcherID).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return nil
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM command_job WHERE agent_id=? AND state IN ('queued','running'))`, dispatcherID).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return nil
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM inbox_item i JOIN message m ON m.id=i.message_id
+		WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval') AND i.state='open'
+		AND COALESCE(m.ask_json,'') NOT IN ('','null','{}'))`, dispatcherID).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return nil
+	}
+	// Every expected responder needs at least one qualifying committed reply in the assignment room after the assignment.
+	// The replies come from exact linkage queries tied to this assignment, so a long room history neither hides one nor
+	// caps the scan; the collected reply IDs are the causal seeds an advance must be linked to.
+	repliesByResponder, err := tx.dispatcherRoundReplies(round)
+	if err != nil {
+		return err
+	}
+	replies := make([]dispatcherReplyRef, 0, len(round.expected))
+	seeds := map[string]bool{round.assignmentID: true}
+	for _, responder := range round.expected {
+		refs := repliesByResponder[responder]
+		if len(refs) == 0 {
+			return nil
+		}
+		replies = append(replies, refs[0])
+		for _, ref := range refs {
+			seeds[ref.messageID] = true
+		}
+	}
+	// A dispatcher action after the replies advances the round only with assignment-specific causal linkage: a linked
+	// next assignment supersedes it, and a handoff, explicit outcome or report/escalation to the lead cancels it when
+	// the message replies to the assignment or one of the round's replies, or its originating turn was woken by the
+	// assignment or one of those replies. An interim acknowledgement reply keeps the round open, and unrelated messages
+	// — including handoffs and lead reports about other work in any room — leave it open.
+	advanced, superseded, err := tx.dispatcherAdvancedAfter(round, seeds)
+	if err != nil {
+		return err
+	}
+	if advanced {
+		stamp := now.UTC().Format(timestampLayout)
+		set := "canceled_at=?"
+		if superseded {
+			set = "superseded_at=?"
+		}
+		_, err := tx.Exec(`UPDATE dispatcher_round SET `+set+` WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, assignmentID)
+		return err
+	}
+	leadID, noticeRoom, err := tx.dispatcherStallLead(projectID, round.roomID)
+	if err != nil || leadID == "" || noticeRoom == "" {
+		return err // no accessible lead seat now: retry later without recording delivery
+	}
+	// Claim the round and create the targeted lead wake and dedupe event atomically.
+	stamp := now.UTC().Format(timestampLayout)
+	res, err := tx.Exec(`UPDATE dispatcher_round SET alerted_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, assignmentID)
+	if err != nil {
+		return err
+	}
+	claimed, err := res.RowsAffected()
+	if err != nil || claimed == 0 {
+		return err
+	}
+	body := dispatcherStallBody(round, replies, dispatcherID, noticeRoom)
+	message, err := tx.InsertMessage(Message{RoomID: noticeRoom, AuthorKind: "system", AuthorID: "system", Body: body,
+		Summary: "Dispatcher stalled after expected replies", OnlyTargets: []string{}})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.InsertNote(Note{AgentID: leadID, MessageID: message.ID, RoomID: noticeRoom, WakeReason: dispatcherStallWakeReason}); err != nil {
+		return err
+	}
+	event, err := tx.AppendEvent(Event{Kind: dispatcherStallEventKind, ProjectID: projectID, RoomID: noticeRoom,
+		AgentID: dispatcherID, PayloadJSON: payloadJSON(map[string]string{
+			"assignment_message_id": assignmentID,
+			"assignment_no":         fmt.Sprintf("%d", round.assignmentNo),
+			"dispatcher_id":         dispatcherID,
+			"room_id":               round.roomID,
+			"notice_room_id":        noticeRoom,
+			"lead_id":               leadID,
+			"message_id":            message.ID,
+		})})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE dispatcher_round SET alerted_event_id=?,alerted_message_id=? WHERE assignment_message_id=?`,
+		event.ID, message.ID, assignmentID)
+	return err
+}
+
+// dispatcherRoundReplies collects every qualifying committed reply per expected responder after the assignment, in
+// message order, with exact linkage queries instead of a capped history scan: an explicit reply_to the assignment
+// counts, and a mention-only reply counts when its originating turn was woken by the assignment note and the message
+// targets the dispatcher (not a broadcast or group tag). Thread root, reactions, held messages and messages after
+// other turns are never enough.
+func (tx *Tx) dispatcherRoundReplies(round dispatcherRound) (map[string][]dispatcherReplyRef, error) {
+	tokens := map[string]bool{strings.ToLower(round.dispatcherID): true}
+	var slug, roleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.slug,r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, round.dispatcherID).Scan(&slug, &roleKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if slug != "" {
+		tokens[strings.ToLower(slug)] = true
+	}
+	if roleKey != "" {
+		tokens[strings.ToLower(roleKey)] = true
+	}
+	result := make(map[string][]dispatcherReplyRef, len(round.expected))
+	for _, responder := range round.expected {
+		refs, err := tx.responderRoundReplies(round, responder, tokens)
+		if err != nil {
+			return nil, err
+		}
+		result[responder] = refs
+	}
+	return result, nil
+}
+
+func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tokens map[string]bool) ([]dispatcherReplyRef, error) {
+	// Explicit replies to the assignment message, every one of them.
+	bySeq := make(map[int64]dispatcherReplyRef)
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,no,seq FROM message
+		WHERE room_id=? AND author_kind='agent' AND author_id=? AND reply_to=? ORDER BY seq`,
+		round.roomID, responder, round.assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var reply dispatcherReplyRef
+		if err := rows.Scan(&reply.messageID, &reply.no, &reply.seq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		reply.agentID = responder
+		bySeq[reply.seq] = reply
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	// Mention-only replies: only messages whose originating turn consumed the assignment note, joined exactly instead of
+	// scanning a capped window of the responder's history.
+	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.id,m.no,m.seq,m.targets_json,m.body,COALESCE(m.outcome,'')
+		FROM message m
+		JOIN outbox o ON o.id=m.source_out_id
+		JOIN turn_note tn ON tn.turn_id=o.turn_id
+		JOIN note n ON n.id=tn.note_id
+		WHERE m.room_id=? AND m.author_kind='agent' AND m.author_id=? AND m.seq>? AND COALESCE(m.reply_to,'')=''
+		AND n.message_id=? AND n.agent_id=? AND n.room_id=?
+		ORDER BY m.seq`,
+		round.roomID, responder, round.assignmentSeq, round.assignmentID, responder, round.roomID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var reply dispatcherReplyRef
+		var targetsJSON, body, outcome string
+		if err := rows.Scan(&reply.messageID, &reply.no, &reply.seq, &targetsJSON, &body, &outcome); err != nil {
+			return nil, err
+		}
+		reply.agentID = responder
+		if _, seen := bySeq[reply.seq]; seen {
+			continue
+		}
+		if replyTargetsDispatcher(body, targetsJSON, outcome, round.dispatcherID, tokens) {
+			bySeq[reply.seq] = reply
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	refs := make([]dispatcherReplyRef, 0, len(bySeq))
+	for _, seq := range sortedSeqs(bySeq) {
+		refs = append(refs, bySeq[seq])
+	}
+	return refs, nil
+}
+
+func sortedSeqs(bySeq map[int64]dispatcherReplyRef) []int64 {
+	seqs := make([]int64, 0, len(bySeq))
+	for seq := range bySeq {
+		seqs = append(seqs, seq)
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	return seqs
+}
+
+func replyTargetsDispatcher(body, targetsJSON, outcome, dispatcherID string, tokens map[string]bool) bool {
+	var targets []string
+	if json.Unmarshal([]byte(targetsJSON), &targets) != nil {
+		return false
+	}
+	addressed := false
+	for _, id := range targets {
+		if strings.EqualFold(id, dispatcherID) {
+			addressed = true
+			break
+		}
+	}
+	if !addressed {
+		return false
+	}
+	// A handoff outcome targets the coordinator it reaches without a prose mention; otherwise require an explicit live mention of
+	// the dispatcher (by ID, slug or role key). targets_json also lists every agent a broadcast reaches, so a bare broadcast in the
+	// reply turn is not a reply.
+	if outcome != "" {
+		return true
+	}
+	for _, token := range proseMentions(body) {
+		if tokens[strings.ToLower(token)] {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatcherAdvancedAfter walks the dispatcher's committed messages after the assignment in complete paginated chunks —
+// no cap on the total history — and returns whether one advanced the round and whether that advance was a linked next
+// assignment (supersession rather than cancellation). An advance needs assignment-specific causal linkage: a linked
+// next assignment, or a handoff, explicit outcome or report/escalation to the lead whose message replies to the
+// assignment or one of the round's qualifying replies, or whose originating turn was woken by the assignment or one of
+// those replies. An interim acknowledgement reply keeps the round open, and unrelated messages — including handoffs
+// and lead reports about other work, in the round room or any other — leave it open.
+func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bool) (bool, bool, error) {
+	leads, err := tx.projectLeadDirectory(round.projectID)
+	if err != nil {
+		return false, false, err
+	}
+	after := round.assignmentSeq
+	for {
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.id,m.seq,m.room_id,COALESCE(m.reply_to,''),COALESCE(m.source_out_id,''),
+			m.targets_json,m.body,COALESCE(m.outcome,''),
+			EXISTS(SELECT 1 FROM note hn WHERE hn.message_id=m.id AND hn.wake_reason='handoff')
+			FROM message m WHERE m.author_kind='agent' AND m.author_id=? AND m.seq>? ORDER BY m.seq LIMIT ?`,
+			round.dispatcherID, after, dispatcherStallHistoryPage)
+		if err != nil {
+			return false, false, err
+		}
+		type candidate struct {
+			id, replyTo, sourceOutID, targetsJSON, body, outcome string
+			seq                                                  int64
+			roomID                                               string
+			handoffNote                                          bool
+		}
+		var messages []candidate
+		for rows.Next() {
+			var m candidate
+			if err := rows.Scan(&m.id, &m.seq, &m.roomID, &m.replyTo, &m.sourceOutID, &m.targetsJSON, &m.body, &m.outcome, &m.handoffNote); err != nil {
+				rows.Close()
+				return false, false, err
+			}
+			messages = append(messages, m)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return false, false, err
+		}
+		for _, m := range messages {
+			var isNew bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM dispatcher_round WHERE assignment_message_id=?)`, m.id).Scan(&isNew); err != nil {
+				return false, false, err
+			}
+			linked := seeds[m.replyTo]
+			turnLinked, err := tx.turnConsumedRoundReplies(m.sourceOutID, seeds)
+			if err != nil {
+				return false, false, err
+			}
+			if isNew && (linked || turnLinked) {
+				return true, true, nil
+			}
+			action := m.outcome != "" || m.handoffNote || leads.targeted(m.targetsJSON, m.body)
+			if action && (linked || turnLinked) {
+				return true, false, nil
+			}
+		}
+		if len(messages) < dispatcherStallHistoryPage {
+			break
+		}
+		after = messages[len(messages)-1].seq
+	}
+	return false, false, nil
+}
+
+// turnConsumedRoundReplies says a dispatcher message's originating turn was woken by a seed message of the round: the
+// assignment itself or one of its qualifying replies. That is the assignment-specific causal link for an advance.
+func (tx *Tx) turnConsumedRoundReplies(sourceOutID string, seeds map[string]bool) (bool, error) {
+	if sourceOutID == "" || len(seeds) == 0 {
+		return false, nil
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT nm.id FROM outbox o JOIN turn_note tn ON tn.turn_id=o.turn_id
+		JOIN note n ON n.id=tn.note_id JOIN message nm ON nm.id=n.message_id
+		WHERE o.id=?`, sourceOutID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return false, err
+		}
+		if seeds[id] {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// recordDispatcherCommit persists a new assignment round atomically with its message and updates older rounds this
+// dispatcher message explicitly advances or supersedes. Ordinary messages never create a round.
+func (tx *Tx) recordDispatcherCommit(turn answerTurn, item answer.Message, message Message) error {
+	var roleKey string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, turn.agentID).Scan(&roleKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if roleKey != "dispatcher" {
+		return nil
+	}
+	if len(item.ExpectsReplies) > 0 {
+		expected, err := json.Marshal(item.ExpectsReplies)
+		if err != nil {
+			return err
+		}
+		var projectID string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO dispatcher_round(assignment_message_id,project_id,room_id,dispatcher_id,expected_json,created_at)
+			VALUES (?,?,?,?,?,?)`, message.ID, projectID, message.RoomID, turn.agentID, string(expected), timestamp()); err != nil {
+			return err
+		}
+	}
+	return tx.advanceOlderDispatcherRounds(turn, item, message)
+}
+
+// advanceOlderDispatcherRounds marks rounds this dispatcher message explicitly supersedes (a linked next assignment)
+// or cancels (a handoff, explicit outcome or report/escalation to the lead tied to the round by assignment-specific
+// causal linkage). Interim acknowledgement replies, unrelated messages and independent overlapping assignments leave
+// older rounds open; the sweep also re-checks these conditions.
+func (tx *Tx) advanceOlderDispatcherRounds(turn answerTurn, item answer.Message, message Message) error {
+	var projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	leads, err := tx.projectLeadDirectory(projectID)
+	if err != nil {
+		return err
+	}
+	newAssignment := len(item.ExpectsReplies) > 0
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT assignment_message_id,room_id,expected_json
+		FROM dispatcher_round WHERE dispatcher_id=? AND assignment_message_id<>?
+		AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, turn.agentID, message.ID)
+	if err != nil {
+		return err
+	}
+	type older struct{ id, roomID, expectedJSON string }
+	var rounds []older
+	for rows.Next() {
+		var r older
+		if err := rows.Scan(&r.id, &r.roomID, &r.expectedJSON); err != nil {
+			rows.Close()
+			return err
+		}
+		rounds = append(rounds, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	stamp := timestamp()
+	for _, r := range rounds {
+		var assignmentSeq int64
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT seq FROM message WHERE id=?`, r.id).Scan(&assignmentSeq); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		var expected []string
+		if err := json.Unmarshal([]byte(r.expectedJSON), &expected); err != nil {
+			continue
+		}
+		seeds, err := tx.dispatcherRoundSeeds(dispatcherRound{
+			assignmentID: r.id, roomID: r.roomID, expected: expected, assignmentSeq: assignmentSeq,
+		})
+		if err != nil {
+			return err
+		}
+		linked := seeds[message.ReplyTo]
+		turnLinked, err := tx.turnConsumedRoundReplies(message.SourceOutID, seeds)
+		if err != nil {
+			return err
+		}
+		handoff := message.Outcome != "" || tx.messageHasHandoffNote(message.ID)
+		report := leads.targeted(message.TargetsJSON, message.Body)
+		if newAssignment {
+			if linked || turnLinked {
+				if _, err := tx.Exec(`UPDATE dispatcher_round SET superseded_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, r.id); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if (handoff || report) && (linked || turnLinked) {
+			if _, err := tx.Exec(`UPDATE dispatcher_round SET canceled_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, r.id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// dispatcherRoundSeeds lists the causal seed message IDs of a round: the assignment message plus every qualifying
+// reply of its expected responders, so an advance must be linked to this assignment specifically.
+func (tx *Tx) dispatcherRoundSeeds(round dispatcherRound) (map[string]bool, error) {
+	replies, err := tx.dispatcherRoundReplies(round)
+	if err != nil {
+		return nil, err
+	}
+	seeds := map[string]bool{round.assignmentID: true}
+	for _, refs := range replies {
+		for _, ref := range refs {
+			seeds[ref.messageID] = true
+		}
+	}
+	return seeds, nil
+}
+
+func (tx *Tx) messageHasHandoffNote(messageID string) bool {
+	var found bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM note WHERE message_id=? AND wake_reason='handoff')`, messageID).Scan(&found); err != nil {
+		return false
+	}
+	return found
+}
+
+// projectLeadDirectory lists the project's leads by ID, slug and slug@project so a report or escalation mention is
+// recognized in the message targets or its live prose, including a cross-room report.
+type leadDirectory struct {
+	projectID string
+	ids       map[string]bool
+	tokens    map[string]bool
+}
+
+func (tx *Tx) projectLeadDirectory(projectID string) (leadDirectory, error) {
+	d := leadDirectory{projectID: projectID, ids: map[string]bool{}, tokens: map[string]bool{}}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT a.id,a.slug,p.name,r.role_key FROM agent a JOIN role r ON r.id=a.role_id
+		JOIN project p ON p.id=a.project_id WHERE a.project_id=? AND r.cap_is_lead=1`, projectID)
+	if err != nil {
+		return d, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, slug, projectName, roleKey string
+		if err := rows.Scan(&id, &slug, &projectName, &roleKey); err != nil {
+			return d, err
+		}
+		d.ids[strings.ToLower(id)] = true
+		d.tokens[strings.ToLower(id)] = true
+		d.tokens[strings.ToLower(slug)] = true
+		if roleKey != "" {
+			d.tokens[strings.ToLower(roleKey)] = true
+		}
+		if projectName != "" {
+			d.tokens[strings.ToLower(slug+"@"+projectName)] = true
+		}
+	}
+	return d, rows.Err()
+}
+
+func (d leadDirectory) targeted(targetsJSON, body string) bool {
+	if len(d.ids) == 0 {
+		return false
+	}
+	// Only an explicit live mention of a lead in the prose is a report/escalation; an unaddressed broadcast that reaches the lead in
+	// targets_json is not. Stored mentions are by agent ID, and slugs/slug@project are accepted for robustness.
+	_ = targetsJSON
+	for _, token := range proseMentions(body) {
+		if d.tokens[strings.ToLower(token)] {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatcherStallLead chooses an active, healthy lead with an open seat. A lead seated in the assignment room is
+// preferred; otherwise the lead's home or oldest open project seat is used, and an empty result means no accessible
+// seat exists now, so the caller retries without recording delivery.
+func (tx *Tx) dispatcherStallLead(projectID, assignmentRoom string) (string, string, error) {
+	var seated string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+		JOIN room_member mb ON mb.room_id=? AND mb.member_kind='agent' AND mb.member_id=a.id AND mb.left_at IS NULL
+		JOIN room rr ON rr.id=mb.room_id AND rr.project_id=? AND rr.lifecycle='open' AND rr.gate='open'
+		AND rr.control_desired='active' AND rr.kind<>'dm'
+		WHERE a.project_id=? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND a.observed NOT IN ('stopped','lost')
+		ORDER BY a.created_at,a.id LIMIT 1`, assignmentRoom, projectID, projectID).Scan(&seated)
+	if err == nil {
+		return seated, assignmentRoom, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.project_id=? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND a.observed NOT IN ('stopped','lost') ORDER BY a.created_at,a.id`, projectID)
+	if err != nil {
+		return "", "", err
+	}
+	var leads []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return "", "", err
+		}
+		leads = append(leads, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return "", "", err
+	}
+	for _, leadID := range leads {
+		var room string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.id FROM room r
+			JOIN room_member mb ON mb.room_id=r.id AND mb.member_kind='agent' AND mb.member_id=? AND mb.left_at IS NULL
+			WHERE r.project_id=? AND r.lifecycle='open' AND r.gate='open' AND r.control_desired='active' AND r.kind<>'dm'
+			ORDER BY (r.id=(SELECT home_room_id FROM agent WHERE id=?)) DESC, r.created_at, r.id LIMIT 1`,
+			leadID, projectID, leadID).Scan(&room)
+		if err == nil {
+			return leadID, room, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", "", err
+		}
+	}
+	return "", "", nil
+}
+
+func dispatcherStallBody(round dispatcherRound, replies []dispatcherReplyRef, dispatcherID, noticeRoom string) string {
+	expected := make([]string, 0, len(round.expected))
+	for _, id := range round.expected {
+		expected = append(expected, "@"+safeReplyRef(id))
+	}
+	replyRefs := make([]string, 0, len(replies))
+	sameRoom := noticeRoom == round.roomID
+	if sameRoom {
+		for _, r := range replies {
+			replyRefs = append(replyRefs, fmt.Sprintf("#%d @%s", r.no, safeReplyRef(r.agentID)))
+		}
+		return fmt.Sprintf("dispatcher @%s stalled in #%s after expected replies to assignment #%d (message %s); expected %s; replies %s; settled idle without advancing or recording a wait",
+			safeReplyRef(dispatcherID), safeReplyRef(round.roomID), round.assignmentNo, safeReplyRef(round.assignmentID),
+			strings.Join(expected, ", "), strings.Join(replyRefs, ", "))
+	}
+	for _, r := range replies {
+		replyRefs = append(replyRefs, fmt.Sprintf("message %s from @%s in #%s", safeReplyRef(r.messageID), safeReplyRef(r.agentID), safeReplyRef(round.roomID)))
+	}
+	return fmt.Sprintf("dispatcher @%s stalled in #%s after expected replies to assignment message %s in #%s; expected %s; replies %s; settled idle without advancing or recording a wait",
+		safeReplyRef(dispatcherID), safeReplyRef(noticeRoom), safeReplyRef(round.assignmentID), safeReplyRef(round.roomID),
+		strings.Join(expected, ", "), strings.Join(replyRefs, ", "))
+}
+
+// validateExpectsReplies enforces the dispatcher-only assignment declaration: distinct, current, non-self agent
+// recipients actually addressed by this message in its room. Invalid declarations hold/reject the answer instead of
+// creating a round; an ordinary message carries no expects_replies and never creates one.
+func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index int, projectID string) (string, error) {
+	if len(item.ExpectsReplies) == 0 {
+		return "", nil
+	}
+	var roleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, turn.agentID).Scan(&roleKey); err != nil {
+		return "", err
+	}
+	if roleKey != "dispatcher" {
+		return fmt.Sprintf("message %d: expects_replies is only allowed on a dispatcher's assignment message", index), nil
+	}
+	seen := make(map[string]bool, len(item.ExpectsReplies))
+	for _, id := range item.ExpectsReplies {
+		if id == "" || strings.TrimSpace(id) != id {
+			return fmt.Sprintf("message %d: expects_replies has an empty or malformed agent id", index), nil
+		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			return fmt.Sprintf("message %d: expects_replies repeats recipient %s", index, id), nil
+		}
+		seen[key] = true
+		if id == turn.agentID {
+			return fmt.Sprintf("message %d: expects_replies cannot name the dispatcher itself", index), nil
+		}
+		var recipientProject, revokedAt, desired string
+		var member int
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,COALESCE(a.revoked_at,''),a.desired,
+			(SELECT COUNT(*) FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
+			FROM agent a WHERE a.id=?`, item.Room, id).Scan(&recipientProject, &revokedAt, &desired, &member)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current agent of this room", index, id), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if recipientProject != projectID || revokedAt != "" || desired != "active" || member != 1 {
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current active member of this room", index, id), nil
+		}
+	}
+	targetMessage := Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID, Body: item.Body, ReplyTo: item.ReplyTo, Handoff: item.Handoff}
+	if item.Ask != nil {
+		if data, err := json.Marshal(item.Ask); err == nil {
+			targetMessage.AskJSON = string(data)
+		}
+	}
+	if item.NeedsAttention {
+		targetMessage.NeedsAttention = true
+	}
+	_, targets, _, err := tx.resolveMessageTargets(targetMessage)
+	if err != nil {
+		return "", err
+	}
+	for _, id := range item.ExpectsReplies {
+		reason, ok := targets[id]
+		if !ok || reason == "" || reason == "broadcast" {
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not addressed in this message; mention them in the body", index, id), nil
+		}
+	}
+	return "", nil
+}

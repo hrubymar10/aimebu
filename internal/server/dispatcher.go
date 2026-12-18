@@ -20,22 +20,23 @@ import (
 // A pass runs when any committed change can have created dispatch work (the
 // store wakes it) and at a slow fallback tick for everything else.
 type Dispatcher struct {
-	Server                 *Server
-	mu                     sync.Mutex
-	lastRoom               map[string]string
-	inFlight               map[string]specialFlight
-	failures               map[string]dispatchFailure
-	dockerHeld             map[string]bool         // agents held by Only run agents in docker (a native launcher), said once in their rooms
-	dockerUnchecked        map[string]bool         // agents held because their launcher could not be read, said once (apart from dockerHeld, so the native-launcher note is never swallowed)
-	forkHeld               map[string]*machineConn // agents whose copy-of-a-session turn waits for a supervisor that can fork, and the connection told so
-	lastProviderLimitSweep time.Time
-	lastIdleWorkerSweep    time.Time
-	lastWorktreeSweep      time.Time
-	lastWorktreeRecheck    time.Time
-	worktreeSweepRunning   atomic.Bool
-	cleanupMu              sync.Mutex
-	cleanupRunning         bool
-	lastCleanup            time.Time
+	Server                   *Server
+	mu                       sync.Mutex
+	lastRoom                 map[string]string
+	inFlight                 map[string]specialFlight
+	failures                 map[string]dispatchFailure
+	dockerHeld               map[string]bool         // agents held by Only run agents in docker (a native launcher), said once in their rooms
+	dockerUnchecked          map[string]bool         // agents held because their launcher could not be read, said once (apart from dockerHeld, so the native-launcher note is never swallowed)
+	forkHeld                 map[string]*machineConn // agents whose copy-of-a-session turn waits for a supervisor that can fork, and the connection told so
+	lastProviderLimitSweep   time.Time
+	lastIdleWorkerSweep      time.Time
+	lastDispatcherStallSweep time.Time
+	lastWorktreeSweep        time.Time
+	lastWorktreeRecheck      time.Time
+	worktreeSweepRunning     atomic.Bool
+	cleanupMu                sync.Mutex
+	cleanupRunning           bool
+	lastCleanup              time.Time
 	// wake carries one coalesced signal per pass: a write that can create
 	// dispatch work sends into it without blocking, and the run loop consumes
 	// one signal per pass, so a burst of writes costs one pass.
@@ -135,6 +136,14 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		d.lastIdleWorkerSweep = time.Now()
+	}
+	// The dispatcher-stall sweep runs beside the idle-worker watchdog at most once a minute, before queued turns are
+	// dispatched, so a completed assignment whose dispatcher settled idle is noticed within one pass after its wake.
+	if time.Since(d.lastDispatcherStallSweep) >= time.Minute {
+		if err := d.Server.Store.SweepDispatcherStalls(ctx, time.Now()); err != nil {
+			return 0, err
+		}
+		d.lastDispatcherStallSweep = time.Now()
 	}
 	if err := d.Server.Store.AdvanceUsageDays(ctx); err != nil {
 		return 0, err

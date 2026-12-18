@@ -40,6 +40,7 @@ type Message struct {
 	Force           bool              `json:"force,omitempty"`
 	VisualPlan      []json.RawMessage `json:"visual_plan,omitempty"`
 	AppendixPages   []json.RawMessage `json:"appendix_pages,omitempty"`
+	ExpectsReplies  []string          `json:"expects_replies,omitempty"`
 }
 
 // Outcomes a task-result handoff reports: done (the task is complete and verified), partial (some of it is done; the body names the
@@ -149,6 +150,19 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 		for _, attachment := range message.Attachments {
 			if attachment == "" {
 				return candidate, fmt.Errorf("%w: empty attachment ID", ErrInvalid)
+			}
+		}
+		if len(message.ExpectsReplies) > 0 {
+			seen := make(map[string]bool, len(message.ExpectsReplies))
+			for _, id := range message.ExpectsReplies {
+				if id == "" || strings.TrimSpace(id) != id {
+					return candidate, fmt.Errorf("%w: message %d expects_replies has an empty or malformed agent id", ErrInvalid, i)
+				}
+				key := strings.ToLower(id)
+				if seen[key] {
+					return candidate, fmt.Errorf("%w: message %d repeats expects_replies recipient %s", ErrInvalid, i, id)
+				}
+				seen[key] = true
 			}
 		}
 		if message.Ask != nil {
@@ -436,7 +450,7 @@ func unwrapJSONFence(raw []byte) ([]byte, bool) {
 // warning. An object without any of them is not a message, so it keeps the envelope's own shape error.
 var messageFields = map[string]bool{"room": true, "body": true, "reply_to": true, "attachments": true, "ask": true, "needs_attention": true,
 	"proposed_answers": true, "open_questions": true, "handoff": true, "outcome": true, "force": true, "visual_plan": true,
-	"appendix_pages": true, "thread_root": true}
+	"appendix_pages": true, "expects_replies": true, "thread_root": true}
 
 // tolerateAnswerShapes reads three near-miss reply shapes as the envelope they mean, before the strict validation: a lone message object and a
 // bare array of message objects become {"messages":[...]}, and prose around an otherwise empty {"messages":[]} counts as the empty answer
@@ -537,7 +551,7 @@ func tolerateMessageMetadata(raw []byte) ([]byte, []string) {
 	if json.Unmarshal(envelope["messages"], &messages) != nil || len(messages) > 10 {
 		return raw, nil
 	}
-	known := map[string]bool{"room": true, "body": true, "reply_to": true, "attachments": true, "ask": true, "needs_attention": true, "proposed_answers": true, "open_questions": true, "handoff": true, "outcome": true, "force": true, "visual_plan": true, "appendix_pages": true}
+	known := map[string]bool{"room": true, "body": true, "reply_to": true, "attachments": true, "ask": true, "needs_attention": true, "proposed_answers": true, "open_questions": true, "handoff": true, "outcome": true, "force": true, "visual_plan": true, "appendix_pages": true, "expects_replies": true}
 	warnings := []string{}
 	changed := false
 	for i, encoded := range messages {

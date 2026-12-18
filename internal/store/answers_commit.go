@@ -146,6 +146,9 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 			return err
 		}
 		receipt.MessageIDs = append(receipt.MessageIDs, message.ID)
+		if err := tx.recordDispatcherCommit(turn, item, message); err != nil {
+			return err
+		}
 		forwarded := 0
 		if !item.Force {
 			if forwarded, err = tx.forwardMissingMentions(message); err != nil {

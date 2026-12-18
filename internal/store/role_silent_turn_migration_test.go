@@ -15,10 +15,10 @@ func TestDispatcherSilentTurnRuleInShippedBody(t *testing.T) {
 	if !strings.Contains(body, dispatcherSilentTurnRule) {
 		t.Error("the shipped dispatcher body lacks the silent-turn etiquette paragraph")
 	}
-	if body != silentTurnDispatcherRoleBody {
-		t.Error("builtinRoles does not serve silentTurnDispatcherRoleBody for the dispatcher")
+	if body != dispatcherStallRoleBody {
+		t.Error("builtinRoles does not serve dispatcherStallRoleBody for the dispatcher")
 	}
-	if !strings.Contains(markerDispatcherRoleBody, compactDispatcherGuidance) || strings.Contains(markerDispatcherRoleBody, dispatcherSilentTurnRule) {
+	if !strings.Contains(markerDispatcherRoleBody, compactDispatcherGuidance) || strings.Contains(markerDispatcherRoleBody, priorDispatcherSilentTurnRule) {
 		t.Error("markerDispatcherRoleBody is not the previously shipped default migration 204 matches")
 	}
 }
@@ -64,7 +64,7 @@ func TestRoleSilentTurnDispatcherMigrationMovesOnlyUneditedBodies(t *testing.T) 
 			if _, err := db.Exec(`UPDATE role SET body=?,rev=1 WHERE id='role_dispatcher_default' AND project_id IS NULL`, tc.before); err != nil {
 				t.Fatal(err)
 			}
-			if err := migrateUpTo(ctx, db, 0); err != nil {
+			if err := migrateUpTo(ctx, db, 204); err != nil {
 				t.Fatal(err)
 			}
 			check := func(stage string) {
