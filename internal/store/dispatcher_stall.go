@@ -373,7 +373,9 @@ func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tok
 	}
 	rows.Close()
 	// Mention-only replies: only messages whose originating turn consumed the assignment note, joined exactly instead of
-	// scanning a capped window of the responder's history.
+	// scanning a capped window of the responder's history. A turn that also consumed another assignment's note in this
+	// room is ambiguous turn-only evidence: its mention-only message must not credit this round (or the other), so the
+	// rounds stay independent until a reply names its assignment explicitly.
 	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.id,m.no,m.seq,m.targets_json,m.body,COALESCE(m.outcome,'')
 		FROM message m
 		JOIN outbox o ON o.id=m.source_out_id
@@ -381,8 +383,14 @@ func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tok
 		JOIN note n ON n.id=tn.note_id
 		WHERE m.room_id=? AND m.author_kind='agent' AND m.author_id=? AND m.seq>? AND COALESCE(m.reply_to,'')=''
 		AND n.message_id=? AND n.agent_id=? AND n.room_id=?
+		AND NOT EXISTS (SELECT 1 FROM turn_note tn2
+			JOIN note n2 ON n2.id=tn2.note_id
+			JOIN message am2 ON am2.id=n2.message_id
+			JOIN dispatcher_round dr2 ON dr2.assignment_message_id=am2.id
+			WHERE tn2.turn_id=o.turn_id AND am2.id<>? AND am2.room_id=?)
 		ORDER BY m.seq`,
-		round.roomID, responder, round.assignmentSeq, round.assignmentID, responder, round.roomID)
+		round.roomID, responder, round.assignmentSeq, round.assignmentID, responder, round.roomID,
+		round.assignmentID, round.roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -518,28 +526,46 @@ func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bo
 }
 
 // turnConsumedRoundReplies says a dispatcher message's originating turn was woken by a seed message of the round: the
-// assignment itself or one of its qualifying replies. That is the assignment-specific causal link for an advance.
+// assignment itself or one of its qualifying replies, and the turn's consumed notes evidence no other dispatcher round.
+// A turn whose notes name two assignments (an assignment note, or a committed reply to one) is ambiguous turn-only
+// evidence: it must advance neither round, which stay independent; explicit reply linkage takes precedence and is
+// judged by the caller before this.
 func (tx *Tx) turnConsumedRoundReplies(sourceOutID string, seeds map[string]bool) (bool, error) {
 	if sourceOutID == "" || len(seeds) == 0 {
 		return false, nil
 	}
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT nm.id FROM outbox o JOIN turn_note tn ON tn.turn_id=o.turn_id
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT nm.id,COALESCE(nm.reply_to,''),
+		EXISTS(SELECT 1 FROM dispatcher_round d1 WHERE d1.assignment_message_id=nm.id),
+		EXISTS(SELECT 1 FROM dispatcher_round d2 WHERE d2.assignment_message_id=COALESCE(nm.reply_to,''))
+		FROM outbox o JOIN turn_note tn ON tn.turn_id=o.turn_id
 		JOIN note n ON n.id=tn.note_id JOIN message nm ON nm.id=n.message_id
 		WHERE o.id=?`, sourceOutID)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
+	seeded := false
+	rounds := map[string]bool{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, replyTo string
+		var assignment, replyOfAssignment bool
+		if err := rows.Scan(&id, &replyTo, &assignment, &replyOfAssignment); err != nil {
 			return false, err
 		}
 		if seeds[id] {
-			return true, nil
+			seeded = true
+		}
+		switch {
+		case assignment:
+			rounds[id] = true
+		case replyOfAssignment:
+			rounds[replyTo] = true
 		}
 	}
-	return false, rows.Err()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return seeded && len(rounds) <= 1, nil
 }
 
 // recordDispatcherCommit persists a new assignment round atomically with its message and updates older rounds this
@@ -625,7 +651,7 @@ func (tx *Tx) advanceOlderDispatcherRounds(turn answerTurn, item answer.Message,
 			continue
 		}
 		seeds, err := tx.dispatcherRoundSeeds(dispatcherRound{
-			assignmentID: r.id, roomID: r.roomID, expected: expected, assignmentSeq: assignmentSeq,
+			assignmentID: r.id, roomID: r.roomID, dispatcherID: turn.agentID, expected: expected, assignmentSeq: assignmentSeq,
 		})
 		if err != nil {
 			return err

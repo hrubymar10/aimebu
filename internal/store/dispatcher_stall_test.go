@@ -104,29 +104,42 @@ func (f *stallFixture) dispatcherMessage(t *testing.T, roomID, body string, repl
 // dispatcher, with an explicit reply_to and outcome when given: the assignment-specific causal link the sweep and the
 // commit path require for an advance.
 func (f *stallFixture) dispatcherTurnMessage(t *testing.T, roomID, body, outcome string, wokenBy Message, replyTo string) Message {
+	return f.agentTurnMessage(t, f.dispatcher, roomID, body, outcome, replyTo, wokenBy)
+}
+
+// agentTurnMessage commits a message whose originating turn was woken by each woken-by message's note for the agent,
+// with an explicit reply_to and outcome when given: the assignment-specific causal link the sweep and the commit path
+// require for an advance. Several woken-by messages model one turn that consumed batched notes.
+func (f *stallFixture) agentTurnMessage(t *testing.T, agent Agent, roomID, body, outcome, replyTo string, wokenBy ...Message) Message {
 	t.Helper()
 	ctx := context.Background()
-	note, err := f.s.NoteForAgentMessage(ctx, f.dispatcher.ID, wokenBy.ID)
-	if err != nil {
-		t.Fatal(err)
+	var notes []Note
+	for _, woken := range wokenBy {
+		note, err := f.s.NoteForAgentMessage(ctx, agent.ID, woken.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes = append(notes, note)
 	}
 	var gen int
-	if err := f.s.db.QueryRow(`SELECT COALESCE(MAX(generation),-1)+1 FROM session WHERE agent_id=?`, f.dispatcher.ID).Scan(&gen); err != nil {
+	if err := f.s.db.QueryRow(`SELECT COALESCE(MAX(generation),-1)+1 FROM session WHERE agent_id=?`, agent.ID).Scan(&gen); err != nil {
 		t.Fatal(err)
 	}
 	sessionID, err := newID("ses")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,?,'fresh_with_history',?)`, sessionID, f.dispatcher.ID, gen, timestamp()); err != nil {
+	if _, err := f.s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,?,'fresh_with_history',?)`, sessionID, agent.ID, gen, timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: f.dispatcher.ID, SessionID: sessionID, Generation: gen, RoomID: roomID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: agent.ID, SessionID: sessionID, Generation: gen, RoomID: roomID, Attempt: 1, Mode: "normal", Exec: "pending"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
-		t.Fatal(err)
+	for _, note := range notes {
+		if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	outID, err := newID("out")
 	if err != nil {
@@ -137,10 +150,10 @@ func (f *stallFixture) dispatcherTurnMessage(t *testing.T, roomID, body, outcome
 		replyToAny = replyTo
 	}
 	if _, err := f.s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,reply_to,digest,state,dedupe_key)
-		VALUES (?,?,0,0,?,?,?,?,'d','committed',?)`, outID, turn.ID, f.dispatcher.ID, roomID, body, replyToAny, outID); err != nil {
+		VALUES (?,?,0,0,?,?,?,?,'d','committed',?)`, outID, turn.ID, agent.ID, roomID, body, replyToAny, outID); err != nil {
 		t.Fatal(err)
 	}
-	m, err := f.s.InsertMessage(ctx, Message{RoomID: roomID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: body, ReplyTo: replyTo, Outcome: outcome, Handoff: outcome != "", SourceOutID: outID})
+	m, err := f.s.InsertMessage(ctx, Message{RoomID: roomID, AuthorKind: "agent", AuthorID: agent.ID, Body: body, ReplyTo: replyTo, Outcome: outcome, Handoff: outcome != "", SourceOutID: outID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +161,12 @@ func (f *stallFixture) dispatcherTurnMessage(t *testing.T, roomID, body, outcome
 		t.Fatal(err)
 	}
 	return m
+}
+
+// workerTurnMessage commits a worker's mention-only message (no reply_to) whose originating turn consumed each
+// woken-by message's note for the worker: the responder side of the stall linkage rules.
+func (f *stallFixture) workerTurnMessage(t *testing.T, agent Agent, roomID, body string, wokenBy ...Message) Message {
+	return f.agentTurnMessage(t, agent, roomID, body, "", "", wokenBy...)
 }
 
 func (f *stallFixture) events(t *testing.T) int {
@@ -676,6 +695,12 @@ func TestDispatcherStallIgnoresSchedulesAndNonBlockingCards(t *testing.T) {
 }
 
 func (f *stallFixture) commitAnswer(t *testing.T, agent Agent, raw string) (AnswerReceipt, Turn) {
+	return f.commitAnswerWithNotes(t, agent, raw, nil)
+}
+
+// commitAnswerWithNotes commits raw through the real answer path on a turn that consumed each woken-by message's note
+// for the agent, so the commit path sees the same batched-note turns the sweep re-derives.
+func (f *stallFixture) commitAnswerWithNotes(t *testing.T, agent Agent, raw string, wokenBy []Message) (AnswerReceipt, Turn) {
 	t.Helper()
 	ctx := context.Background()
 	var gen int
@@ -692,6 +717,15 @@ func (f *stallFixture) commitAnswer(t *testing.T, agent Agent, raw string) (Answ
 	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: agent.ID, SessionID: sessionID, Generation: gen, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, woken := range wokenBy {
+		note, err := f.s.NoteForAgentMessage(ctx, agent.ID, woken.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	receipt, err := applyCandidate(t, f.s, turn, agent.ID, 0, raw)
 	if err != nil {
@@ -1017,4 +1051,103 @@ func TestDispatcherStallHistoriesBeyondTwoHundredMessages(t *testing.T) {
 	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled == "" {
 		t.Fatalf("B canceled_at=%q err=%v; the late linked handoff must cancel", bCanceled, err)
 	}
+}
+
+func TestDispatcherStallBatchedResponderNotesLeaveRoundsIndependent(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 vote on A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w1 vote on B", []string{f.workers[0].ID}, "")
+	// One turn consumed both assignments' notes; its single mention-only message is ambiguous turn-only evidence:
+	// it must not complete both rounds, which stay independent until a reply names its assignment explicitly.
+	f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher vote yes", a, b)
+	f.sweep(t)
+	f.expectNoNotice(t)
+	// An explicit reply completes exactly its own round.
+	f.reply(t, f.workers[0], a, "A answered")
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) {
+		t.Fatalf("notice after the explicit A reply lacks assignment #%d: %q", a.No, message.Body)
+	}
+	var bEvents int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`,
+		dispatcherStallEventKind, b.ID).Scan(&bEvents); err != nil || bEvents != 0 {
+		t.Fatalf("B events while only explicitly answered A is complete = %d, %v; want 0", bEvents, err)
+	}
+	f.reply(t, f.workers[0], b, "B answered")
+	f.sweep(t)
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`,
+		dispatcherStallEventKind, b.ID).Scan(&bEvents); err != nil || bEvents != 1 {
+		t.Fatalf("B events after its own explicit reply = %d, %v; want 1", bEvents, err)
+	}
+}
+
+func TestDispatcherStallCommittedReplyToOneLeavesBatchedRoundOpen(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
+	aReply := f.reply(t, f.workers[0], a, "A done")
+	bReply := f.reply(t, f.workers[1], b, "B done")
+	// The dispatcher's turn consumed both replies' notes, but its committed handoff explicitly replies to A's reply
+	// only: explicit reply linkage takes precedence, so B stays open and alerts instead of closing on the shared turn.
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing A off","handoff":true,"reply_to":%q}]}`, f.room.ID, aReply.ID)
+	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{aReply, bReply}); receipt.Result != "committed" {
+		t.Fatalf("linked committed handoff receipt=%+v", receipt)
+	}
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("explicitly answered A canceled_at=%q err=%v", aCanceled, err)
+	}
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
+		t.Fatalf("notice should be for the still-open B assignment #%d: %q", b.No, message.Body)
+	}
+	var bCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled != "" {
+		t.Fatalf("B canceled_at=%q err=%v; an explicit reply to A must not close B", bCanceled, err)
+	}
+}
+
+func TestDispatcherStallSweepReplyToOneLeavesBatchedRoundOpen(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 sweep task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 sweep task B", []string{f.workers[1].ID}, "")
+	aReply := f.reply(t, f.workers[0], a, "A done")
+	bReply := f.reply(t, f.workers[1], b, "B done")
+	// Same rule on the sweep path: the report explicitly replying to A's reply closes only A.
+	f.agentTurnMessage(t, f.dispatcher, f.room.ID, "handing A off after the report", "done", aReply.ID, aReply, bReply)
+	f.sweep(t)
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("explicitly answered A canceled_at=%q err=%v", aCanceled, err)
+	}
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
+		t.Fatalf("notice should be for the still-open B assignment #%d: %q", b.No, message.Body)
+	}
+	var bCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled != "" {
+		t.Fatalf("B canceled_at=%q err=%v; an explicit reply to A must not close B", bCanceled, err)
+	}
+}
+
+func TestDispatcherStallCommitParityForMentionOnlyReplies(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 report status", []string{f.workers[0].ID}, "")
+	// A mention-only reply: its turn consumed the assignment note and the message targets the dispatcher without
+	// replying to anything, so it is a qualifying seed of the round exactly as the sweep sees it.
+	vote := f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher status done", a)
+	// The dispatcher commits a linked handoff whose turn consumed that reply's note: the commit path must cancel the
+	// round the same way the sweep would.
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing the report off","handoff":true}]}`, f.room.ID)
+	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{vote}); receipt.Result != "committed" {
+		t.Fatalf("mention-only parity handoff receipt=%+v", receipt)
+	}
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("mention-only reply must seed the commit path too: canceled_at=%q err=%v", aCanceled, err)
+	}
+	f.sweep(t)
+	f.expectNoNotice(t)
 }

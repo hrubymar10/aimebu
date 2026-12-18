@@ -1846,8 +1846,8 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   root alone, a reaction, a held message, or an unrelated reply; read by exact linkage queries, not a capped tail
   of the room's history), and the dispatcher is active, healthy, observed
   idle, with no open/unsettled turn, no queued note in an open room, no queued or running command job,
-  and no open blocking `question`/`approval` inbox item of its own; an open room/project gate or
-  archive, a closed room, or a stopped/lost/revoked dispatcher stays quiet. Those durable waits are
+  and no open blocking `question`/`approval` inbox item of its own; an open room/project gate or a paused room/project
+  control, an archive, a closed room, or a stopped/lost/revoked dispatcher stays quiet. Those durable waits are
   reevaluated after their wake, and unrelated schedules or attention cards do not suppress the round.
   A reaction-only or empty dispatcher turn creates no message and does not advance a completed round;
   advancing needs assignment-specific causal linkage: a linked next assignment (a reply to the assignment or
