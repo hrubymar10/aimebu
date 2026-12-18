@@ -1881,8 +1881,13 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   advancing needs assignment-specific causal linkage: a linked next assignment (a reply to the assignment or
   one of its qualifying replies, or a turn woken by either) supersedes the round, and a handoff (`outcome` or
   handoff note) or a report/escalation to the project lead (live prose, including another room) cancels it
-  only when it is linked the same way. An interim acknowledgement reply keeps the round open, and an
-  unrelated message — including a handoff or lead report about other work, in the round room or any other —
+  only when it is linked the same way. The one exception to the linkage requirement: a later dispatcher
+  message in the same room that creates a new round (`expects_replies`), posted after every expected
+  responder of the older round had at least one qualifying reply, supersedes the older round whatever its
+  recipients — same dispatcher, same room, a new round; a new same-room assignment posted before that, a
+  next assignment in another room, and an interim acknowledgement reply with no new round keep the older
+  round's alert. An unrelated message — including a handoff or lead report about other work, in the round
+  room or any other —
   leaves it open. The dispatcher's history after the assignment is walked in complete paginated chunks, so a
   long room history can neither hide an advance nor cap the scan. A stalled round creates
   atomically one system notice and one targeted lead wake note (reason `dispatcher_stall`) in an
@@ -1893,7 +1898,8 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   seat is available nothing is written and no delivery is recorded, so a later sweep retries. The
   event dedupes each assignment across retries, concurrent sweeps and restarts; existing silent-turn
   and idle-worker behavior is unchanged. Overlapping assignments in a room stay independent unless a
-  later one is explicitly linked; a reply counts only for its own assignment.
+  later one is explicitly linked or supersedes the older one by this same-room rule; a reply counts only
+  for its own assignment.
   **Idle-worker notice:** an agent spawned by another agent that is neither a
   lead nor a flow coordinator, whose latest settled normal turn ended with no
   handoff or only a partial handoff (a committed handoff message whose outcome

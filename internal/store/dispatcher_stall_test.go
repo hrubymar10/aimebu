@@ -644,9 +644,13 @@ func TestDispatcherStallQuietGatesStoppedAndInaccessibleLeadRetry(t *testing.T) 
 
 func TestDispatcherStallConcurrentSweepsAlertOnce(t *testing.T) {
 	f := newStallFixture(t)
+	// Posted before any of their replies (a same-room reassignment posted after every expected reply supersedes the
+	// older round), then answered, so the four rounds stay independent and all four alert.
+	var assignments []Message
 	for i := 0; i < 4; i++ {
-		expected := []string{f.workers[i].ID}
-		a := f.assignment(t, fmt.Sprintf("@stall-w%d independent work", i+1), expected, "")
+		assignments = append(assignments, f.assignment(t, fmt.Sprintf("@stall-w%d independent work", i+1), []string{f.workers[i].ID}, ""))
+	}
+	for i, a := range assignments {
 		f.reply(t, f.workers[i], a, "done")
 	}
 	f.settleDispatcher(t)
@@ -900,6 +904,141 @@ func TestDispatcherExpectsRepliesWritePathSupersession(t *testing.T) {
 	}
 }
 
+// A later dispatcher assignment in the same room, posted after every expected responder of the older round had at
+// least one qualifying reply, supersedes the older round on the sweep path without any causal linkage between the
+// two assignments (crab's third false-alert sequence: the reassignment went to a different worker).
+func TestDispatcherStallSameRoomReassignmentAfterAllRepliesSupersedes(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 @stall-w2 round A", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	f.reply(t, f.workers[0], a, "A done from w1")
+	f.reply(t, f.workers[1], a, "A done from w2")
+	// A plain reassignment: same room, new round, no reply_to, no consumed notes.
+	b := f.assignment(t, "@stall-w3 round B takes over", []string{f.workers[2].ID}, "")
+	f.sweep(t)
+	var aSuperseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
+		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	}
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after same-room reassignment = %d, want 0 (A superseded, B incomplete)", got)
+	}
+	// B still alerts on its own once its responder has replied and the dispatcher stays idle.
+	f.reply(t, f.workers[2], b, "B done")
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
+		t.Fatalf("B alert lacks its assignment #%d: %q", b.No, message.Body)
+	}
+}
+
+// The same reassignment through the real answer commit path, with no reply_to and no consumed notes, supersedes the
+// completed older round at commit time.
+func TestDispatcherStallCommitPathReassignmentAfterAllRepliesSupersedes(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 round A", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "A done")
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-w2 round B takes over","expects_replies":[%q]}]}`, f.room.ID, f.workers[1].ID)
+	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
+		t.Fatalf("round B receipt=%+v", receipt)
+	}
+	var aSuperseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
+		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	}
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after commit-path reassignment = %d, want 0", got)
+	}
+}
+
+// A duplicate correction reply that lands after the reassignment must not resurrect the superseded round: the
+// ordering predicate counts each responder's earliest qualifying reply, so the sweep and the commit path agree.
+func TestDispatcherStallLateDuplicateReplyAfterReassignmentStillSupersedes(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 round A", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "A done")
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-w2 round B takes over","expects_replies":[%q]}]}`, f.room.ID, f.workers[1].ID)
+	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
+		t.Fatalf("round B receipt=%+v", receipt)
+	}
+	// The late duplicate arrives after B exists; it must not stop the supersession or re-open the alert.
+	f.reply(t, f.workers[0], a, "A duplicate correction")
+	f.sweep(t)
+	var aSuperseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
+		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	}
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after late duplicate = %d, want 0 (sweep and commit agree)", got)
+	}
+}
+
+// The next assignment in another room never supersedes the older round, however complete it is: the round alerts.
+func TestDispatcherStallNextAssignmentInAnotherRoomKeepsRoundOpen(t *testing.T) {
+	f := newStallFixture(t)
+	other, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "other room", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignment(t, "@stall-w1 round A", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "A done")
+	next, err := f.s.InsertMessage(context.Background(), Message{RoomID: other.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "@stall-w2 next assignment elsewhere"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO dispatcher_round(assignment_message_id,project_id,room_id,dispatcher_id,expected_json,created_at)
+		VALUES (?,?,?,?,?,?)`, next.ID, f.project.ID, other.ID, f.dispatcher.ID, `["`+f.workers[1].ID+`"]`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) {
+		t.Fatalf("cross-room reassignment must not supersede A: %q", message.Body)
+	}
+}
+
+// A new same-room assignment posted before the older round's replies were all in leaves the older round open:
+// parallel work stays independent, and the completed older round still alerts.
+func TestDispatcherStallBeforeRepliesSameRoomReassignmentKeepsRoundOpen(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 @stall-w2 round A", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	f.reply(t, f.workers[0], a, "A partial from w1 only")
+	// The posting turn consumed no qualifying reply of A (a plain assignment carries no turn notes).
+	f.assignment(t, "@stall-w3 round B in parallel", []string{f.workers[2].ID}, "")
+	f.reply(t, f.workers[1], a, "A late reply from w2")
+	f.sweep(t)
+	var aSuperseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded != "" {
+		t.Fatalf("A superseded_at=%q err=%v; want open before all replies", aSuperseded, err)
+	}
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events = %d, want 1 (A alerts, B incomplete)", got)
+	}
+}
+
+// A round row with an empty or malformed expected list is neither vacuously complete nor alertable: a reassignment
+// leaves it open instead of treating it as satisfied.
+func TestDispatcherStallEmptyOrMalformedExpectedRoundNotVacuouslySuperseded(t *testing.T) {
+	f := newStallFixture(t)
+	empty := f.assignment(t, "@stall-w1 empty-expected round", []string{f.workers[0].ID}, "")
+	malformed := f.assignment(t, "@stall-w1 malformed-expected round", []string{f.workers[0].ID}, "")
+	if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET expected_json='[]' WHERE assignment_message_id=?`, empty.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET expected_json='not-json' WHERE assignment_message_id=?`, malformed.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-w2 round B takes over","expects_replies":[%q]}]}`, f.room.ID, f.workers[1].ID)
+	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
+		t.Fatalf("round B receipt=%+v", receipt)
+	}
+	for _, id := range []string{empty.ID, malformed.ID} {
+		var superseded string
+		if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, id).Scan(&superseded); err != nil || superseded != "" {
+			t.Fatalf("round %s superseded_at=%q err=%v; want open", id, superseded, err)
+		}
+	}
+}
+
 func TestDispatcherStallMigrationMatchesFreshSchemaAndPreservesEditedBody(t *testing.T) {
 	ctx := context.Background()
 	old := databaseAtVersion(t, filepath.Join(t.TempDir(), "old.sqlite"), 204)
@@ -984,14 +1123,18 @@ func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	complete := 0
+	// Posted before any of their replies (a same-room reassignment posted after every expected reply supersedes the
+	// older round), then answered: the batch stays independent and every round alerts.
+	var complete []Message
 	for i := 0; i < 6; i++ {
 		a := f.assignment(t, fmt.Sprintf("@stall-w2 complete batch %d", i), []string{f.workers[1].ID}, "")
-		f.reply(t, f.workers[1], a, "done")
 		if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=? WHERE assignment_message_id=?`, stampComplete, a.ID); err != nil {
 			t.Fatal(err)
 		}
-		complete++
+		complete = append(complete, a)
+	}
+	for _, a := range complete {
+		f.reply(t, f.workers[1], a, "done")
 	}
 	// Two sweeps: the first judges the incomplete window, the second rotates to the complete ones.
 	f.sweep(t)
@@ -999,13 +1142,13 @@ func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
 		t.Fatalf("events after first sweep = %d, want 0", got)
 	}
 	f.sweep(t)
-	if got := f.events(t); got != complete {
-		t.Fatalf("events after second sweep = %d, want %d (complete rounds must not starve)", got, complete)
+	if got := f.events(t); got != len(complete) {
+		t.Fatalf("events after second sweep = %d, want %d (complete rounds must not starve)", got, len(complete))
 	}
 	// The rotation keeps working: the incomplete rounds stay open and are judged again without alerting.
 	f.sweep(t)
-	if got := f.events(t); got != complete {
-		t.Fatalf("events after third sweep = %d, want %d", got, complete)
+	if got := f.events(t); got != len(complete) {
+		t.Fatalf("events after third sweep = %d, want %d", got, len(complete))
 	}
 	var open int
 	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`).Scan(&open); err != nil {
