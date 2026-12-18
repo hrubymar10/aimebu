@@ -25,9 +25,11 @@ const silentTurnEvent = "silent_turn"
 // it has not answered or acknowledged the address since (after the address a message of its own in that room mentions the author or replies
 // to one of the author's messages, or it reacted to the address or to a later message of the author there). That notice goes to whoever
 // addressed it last among the addresses it has not answered, in the room that note came from. A turn that carried a broadcast or a group tag
-// stays excluded either way. It is said once until the agent next posts a message, so a worker that keeps answering nothing does not wake
-// its author again and again, and an address the owed path has announced is not announced again even after the agent posts elsewhere; the
-// notice itself is a system note for the author, so the author's own silent answer to it never raises another one.
+// stays excluded either way. A direct notice is said once per requester (the address author, by kind and ID) and room, until the agent posts
+// a message in that room, so a worker that keeps answering nothing does not wake its author again and again while a different requester in
+// the same room still gets one and a post in another room re-arms nothing here; an address the owed path has announced is not announced
+// again even after the agent posts elsewhere. The notice itself is a system note for the author, so the author's own silent answer to it
+// never raises another one.
 func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	var isLead, spawn bool
 	var roleKey, cardinality, projectID, flowKey string
@@ -81,21 +83,11 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 		// A turn woken by a broadcast or a group tag is not an answer to anybody in particular: it stays excluded even when the worker owes work.
 		return nil
 	}
-	// Debounce: a notice already given since the agent's last message is not repeated. Messages and events share one sequence.
-	var lastSeq int64
-	var lastAt sql.NullString
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(MAX(seq),0),MAX(created_at) FROM message WHERE author_kind='agent' AND author_id=?`, turn.agentID).Scan(&lastSeq, &lastAt); err != nil {
-		return err
-	}
-	var already bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE agent_id=? AND created_at>=? AND kind=? AND seq>?)`, turn.agentID, lastAt.String, silentTurnEvent, lastSeq).Scan(&already); err != nil {
-		return err
-	}
-	if already {
-		return nil
-	}
-	lines := map[string]string{} // room → the notice's message ID
-	woken := map[string]bool{}
+	// Debounce: a notice already given for a requester in a room is not repeated until the agent posts a message in that room, so the
+	// check runs per note below (silentTurnAnnounced), not once for the whole turn: one requester's notice must not consume another's.
+	lines := map[string]string{}   // room → the notice's message ID
+	woken := map[string]bool{}     // agent authors woken this turn, across rooms
+	announced := map[string]bool{} // the requester and room pairs this turn announces, for the event's payload
 	var authors []string
 	if len(notes) == 0 {
 		// Woken only by system notes (or by nothing): the worker may still owe work from an earlier address. Only a role that owes work is
@@ -103,12 +95,47 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 		// count uses). A dispatcher, coordinator or advisor never hands off, so its "since" would reach back to its spawn and its lead's
 		// newest address would look owed forever; the direct path above still holds such an agent to the address its current turn served.
 		if !spawn && !flowCoreRole(flowKey, roleKey, isLead, cardinality) {
-			if err := tx.silentTurnOwedNotice(turn, lines, woken, &authors); err != nil {
+			if err := tx.silentTurnOwedNotice(turn, lines, woken, announced, &authors); err != nil {
 				return err
 			}
 		}
 	}
+	seen := map[string]bool{} // the requester and room pairs this turn's notes already judged
 	for _, item := range notes {
+		key := silentTurnAddressKey(item.roomID, item.authorKind, item.authorID)
+		// The note's own exclusions are judged before the requester dedup: an answered note does not announce its requester or take its
+		// slot in this turn, so an unanswered note of the same requester later in the turn (or in a later turn, the address never having
+		// been announced) still warns, and a reaction to the waking message is the acknowledgement the prompt asks for. A note judged
+		// answered or reacted gives no line and no wake: the worker answered, and a line would repeat on every later silent turn nothing
+		// dedups (no event is written without an announced requester).
+		if item.authorKind == "agent" {
+			answered, err := tx.answeredAfter(turn.agentID, item.roomID, item.authorID, item.seq)
+			if err != nil {
+				return err
+			}
+			if answered {
+				continue
+			}
+			var reacted bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM reaction WHERE message_id=? AND member_kind='agent' AND member_id=?)`,
+				item.messageID, turn.agentID).Scan(&reacted); err != nil {
+				return err
+			}
+			if reacted {
+				continue
+			}
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		already, err := tx.silentTurnAnnounced(turn.agentID, item.roomID, item.authorKind, item.authorID)
+		if err != nil {
+			return err
+		}
+		if already {
+			continue
+		}
 		var open bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, item.roomID).Scan(&open); err != nil {
 			return err
@@ -127,24 +154,8 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 			messageID = message.ID
 			lines[item.roomID] = messageID
 		}
+		announced[key] = true
 		if item.authorKind != "agent" || woken[item.authorID] {
-			continue
-		}
-		// The worker already answered this author after the note, or reacted to the message that woke it: its wake is skipped (the room
-		// line above wakes nobody).
-		answered, err := tx.answeredAfter(turn.agentID, item.roomID, item.authorID, item.seq)
-		if err != nil {
-			return err
-		}
-		if answered {
-			continue
-		}
-		var reacted bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM reaction WHERE message_id=? AND member_kind='agent' AND member_id=?)`,
-			item.messageID, turn.agentID).Scan(&reacted); err != nil {
-			return err
-		}
-		if reacted {
 			continue
 		}
 		var live bool
@@ -168,14 +179,67 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	if len(lines) == 0 {
 		return nil
 	}
-	// notices names the notice messages, so a delivery of one to an agent that addressed the worker can add the end of this turn's output.
+	// notices names the notice messages, so a delivery of one to an agent that addressed the worker can add the end of this turn's output;
+	// addresses names the requester and room pairs this notice announced, so the next silent turn can skip an already announced requester
+	// (silentTurnAnnounced) without also skipping a different one.
 	notices := make([]string, 0, len(lines))
 	for _, messageID := range lines {
 		notices = append(notices, messageID)
 	}
 	slices.Sort(notices)
-	_, err = tx.AppendEvent(Event{Kind: silentTurnEvent, ProjectID: projectID, RoomID: turn.roomID, AgentID: turn.agentID, TurnID: turn.id, PayloadJSON: payloadJSON(map[string]string{"woken": strings.Join(authors, ","), "notices": strings.Join(notices, ",")})})
+	addresses := make([]string, 0, len(announced))
+	for key := range announced {
+		addresses = append(addresses, key)
+	}
+	slices.Sort(addresses)
+	_, err = tx.AppendEvent(Event{Kind: silentTurnEvent, ProjectID: projectID, RoomID: turn.roomID, AgentID: turn.agentID, TurnID: turn.id, PayloadJSON: payloadJSON(map[string]string{"woken": strings.Join(authors, ","), "notices": strings.Join(notices, ","), "addresses": strings.Join(addresses, ",")})})
 	return err
+}
+
+// silentTurnAddressKey marks one announced requester: the room and the address author's kind and ID, "|" joined. The IDs are
+// server-generated (room_, agt_, usr_) and carry neither character.
+func silentTurnAddressKey(roomID, authorKind, authorID string) string {
+	return roomID + "|" + authorKind + "|" + authorID
+}
+
+// silentTurnAnnounced is whether a silent-turn event of this agent written after the agent's last message in the room has already announced
+// this requester (the address author's kind and ID): the direct notice is one per silent agent, room and requester until the agent posts a
+// message in that room, so a different requester in the room still gets one, a repeated mention from the same requester before such a post
+// gets no second notice, and a post in another room re-arms nothing here. Messages and events share one sequence.
+func (tx *Tx) silentTurnAnnounced(agentID, roomID, authorKind, authorID string) (bool, error) {
+	var lastSeq int64
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(MAX(seq),0) FROM message WHERE room_id=? AND author_kind='agent' AND author_id=?`, roomID, agentID).Scan(&lastSeq); err != nil {
+		return false, err
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.addresses'),'') FROM event WHERE agent_id=? AND kind=? AND seq>?`, agentID, silentTurnEvent, lastSeq)
+	if err != nil {
+		return false, err
+	}
+	want := silentTurnAddressKey(roomID, authorKind, authorID)
+	found := false
+	for rows.Next() {
+		var addresses string
+		if err := rows.Scan(&addresses); err != nil {
+			rows.Close()
+			return false, err
+		}
+		for _, entry := range strings.Split(addresses, ",") {
+			if entry == want {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 // answeredAfter is whether the silent agent already posted in the room, after the message at seq by waker, a message that mentions waker or
@@ -211,9 +275,9 @@ func (tx *Tx) reactedAfter(agentID, roomID, authorKind string, authorID string, 
 // command's end will wake it); no note is queued for it; and it has not already answered or acknowledged the address (after the address a
 // message of its own in that room mentions the author or replies to one of the author's messages, or it reacted to the address or to a later
 // message of the author that made it — the reaction is the acknowledgement the prompt asks for). The notice goes to whoever addressed it last among
-// the addresses it has not answered, in the room that note came from: the same line, wake reason and debounce as the notice for an addressed
-// turn; a person author reads the line, an agent author is woken only while still a live member there.
-func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, woken map[string]bool, authors *[]string) error {
+// the addresses it has not answered, in the room that note came from: the same line, wake reason and per-requester debounce as the notice for an
+// addressed turn; a person author reads the line, an agent author is woken only while still a live member there.
+func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, woken map[string]bool, announced map[string]bool, authors *[]string) error {
 	// The worker's last handoff: a handoff wake note (reason handoff, written for the lead or the coordinator the handoff reached) on a
 	// message the worker authored; before that, its spawn.
 	var since string
@@ -327,6 +391,7 @@ func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, wok
 		messageID = message.ID
 		lines[roomID] = messageID
 	}
+	announced[silentTurnAddressKey(roomID, authorKind, authorID)] = true
 	if authorKind != "agent" || woken[authorID] {
 		return nil
 	}

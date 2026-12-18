@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -31,20 +32,26 @@ func newSilentFixture(t *testing.T) silentFixture {
 // turnWith records a new normal turn for the worker carrying one note: a message by authorKind/authorID that reached the worker for reason.
 func (sf silentFixture) turnWith(t *testing.T, authorKind, authorID, reason string) Turn {
 	t.Helper()
+	return sf.turnIn(t, sf.f.room.ID, authorKind, authorID, reason)
+}
+
+// turnIn is turnWith for a note in any room of the fixture's project.
+func (sf silentFixture) turnIn(t *testing.T, roomID, authorKind, authorID, reason string) Turn {
+	t.Helper()
 	ctx := context.Background()
 	if _, err := sf.s.db.Exec(`UPDATE turn SET exec='exited' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	// OnlyTargets empty: the message wakes nobody by itself, so the note below is the only one and carries the reason under test.
-	message, err := sf.s.InsertMessage(ctx, Message{RoomID: sf.f.room.ID, AuthorKind: authorKind, AuthorID: authorID, Body: "@worker please do it", OnlyTargets: []string{}})
+	message, err := sf.s.InsertMessage(ctx, Message{RoomID: roomID, AuthorKind: authorKind, AuthorID: authorID, Body: "@worker please do it", OnlyTargets: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	note, err := sf.s.InsertNote(ctx, Note{AgentID: sf.f.agent.ID, MessageID: message.ID, RoomID: sf.f.room.ID, WakeReason: reason})
+	note, err := sf.s.InsertNote(ctx, Note{AgentID: sf.f.agent.ID, MessageID: message.ID, RoomID: roomID, WakeReason: reason})
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := sf.s.RecordTurn(ctx, Turn{AgentID: sf.f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: sf.f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	turn, err := sf.s.RecordTurn(ctx, Turn{AgentID: sf.f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: roomID, Attempt: 1, Mode: "normal", Exec: "pending"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +79,86 @@ func (sf silentFixture) notices(t *testing.T) (lines, wakes int) {
 		t.Fatal(err)
 	}
 	return lines, wakes
+}
+
+// wakesFor counts the silent_turn notes an agent was given.
+func (sf silentFixture) wakesFor(t *testing.T, agentID string) int {
+	t.Helper()
+	var wakes int
+	if err := sf.s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='silent_turn'`, agentID).Scan(&wakes); err != nil {
+		t.Fatal(err)
+	}
+	return wakes
+}
+
+// roomLines counts the silent-turn lines in the fixture's room.
+func (sf silentFixture) roomLines(t *testing.T) int {
+	t.Helper()
+	var lines int
+	if err := sf.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body=?`, sf.f.room.ID, "@"+sf.f.agent.ID+" ended its turn without a message").Scan(&lines); err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// otherAgent adds another agent of the worker's role to the fixture's room and to every room given, and returns it: a second requester.
+func (sf silentFixture) otherAgent(t *testing.T, slug string, rooms ...Room) Agent {
+	t.Helper()
+	ctx := context.Background()
+	peer, err := sf.s.CreateAgent(ctx, Agent{Slug: slug, ProjectID: sf.f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash_" + slug, CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.s.AddMember(ctx, sf.f.room.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range rooms {
+		if err := sf.s.AddMember(ctx, room.ID, "agent", peer.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return peer
+}
+
+// secondRoom opens another open task room of the project with the worker as a member.
+func (sf silentFixture) secondRoom(t *testing.T) Room {
+	t.Helper()
+	ctx := context.Background()
+	room, err := sf.s.CreateRoom(ctx, Room{ProjectID: sf.f.project.ID, Kind: "task", Title: "elsewhere", CreatedBy: "usr_answers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.s.AddMember(ctx, room.ID, "agent", sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	return room
+}
+
+// turnWithTwo records a new normal turn for the worker carrying two notes, one addressed by each author, in the fixture's room.
+func (sf silentFixture) turnWithTwo(t *testing.T, author1, author2 string) Turn {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := sf.s.db.Exec(`UPDATE turn SET exec='exited' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := sf.s.RecordTurn(ctx, Turn{AgentID: sf.f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: sf.f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, author := range []string{author1, author2} {
+		message, err := sf.s.InsertMessage(ctx, Message{RoomID: sf.f.room.ID, AuthorKind: "agent", AuthorID: author, Body: "@worker please do it", OnlyTargets: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		note, err := sf.s.InsertNote(ctx, Note{AgentID: sf.f.agent.ID, MessageID: message.ID, RoomID: sf.f.room.ID, WakeReason: "mention"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sf.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return turn
 }
 
 const emptyAnswer = `{"messages":[]}`
@@ -149,8 +236,8 @@ func TestSilentTurnNoticeNotGiven(t *testing.T) {
 	})
 }
 
-// The notice is said once until the agent next posts: a second silent turn gives none, and after the agent posts a message the next silent
-// turn is announced again.
+// The notice is said once per requester until the agent posts in that room: a second silent turn for the same requester gives none, and after
+// the agent posts a message in the room the next silent turn is announced again.
 func TestSilentTurnNoticeDebouncedUntilTheAgentPosts(t *testing.T) {
 	sf := newSilentFixture(t)
 	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "mention"), emptyAnswer)
@@ -368,7 +455,13 @@ func TestSilentTurnNoticeSkipsATurnThatReacted(t *testing.T) {
 // of band of the silent turn under test. replyTo, when set, is the message it replies to.
 func (sf silentFixture) workerPosts(t *testing.T, body string, wake []string, replyTo string) Message {
 	t.Helper()
-	message, err := sf.s.InsertMessage(context.Background(), Message{RoomID: sf.f.room.ID, AuthorKind: "agent", AuthorID: sf.f.agent.ID, Body: body, OnlyTargets: wake, ReplyTo: replyTo})
+	return sf.workerPostsIn(t, sf.f.room.ID, body, wake, replyTo)
+}
+
+// workerPostsIn is workerPosts for any room of the fixture's project.
+func (sf silentFixture) workerPostsIn(t *testing.T, roomID, body string, wake []string, replyTo string) Message {
+	t.Helper()
+	message, err := sf.s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: "agent", AuthorID: sf.f.agent.ID, Body: body, OnlyTargets: wake, ReplyTo: replyTo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +479,8 @@ func (sf silentFixture) noteMessage(t *testing.T, turn Turn) string {
 }
 
 // A silent turn whose waker the worker already answered after the note that woke it does not wake that waker again: the worker posted a
-// message in the room, after the note, that mentions the waker or replies to its message. The room line is still given (it wakes nobody).
+// message in the room, after the note, that mentions the waker or replies to its message. The note is judged answered before the requester
+// dedup, so it gives no line and no wake: the worker answered, and the notice is for an unanswered requester.
 func TestSilentTurnNoticeSkipsTheWakeWhenTheWakerWasAnsweredAfterTheNote(t *testing.T) {
 	cases := map[string]func(t *testing.T, sf silentFixture, turn Turn){
 		"a mention of the waker": func(t *testing.T, sf silentFixture, turn Turn) {
@@ -402,8 +496,8 @@ func TestSilentTurnNoticeSkipsTheWakeWhenTheWakerWasAnsweredAfterTheNote(t *test
 			turn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
 			post(t, sf, turn)
 			sf.answer(t, turn, emptyAnswer)
-			if lines, wakes := sf.notices(t); lines != 1 || wakes != 0 {
-				t.Fatalf("lines=%d wakes=%d, want 1 and 0", lines, wakes)
+			if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+				t.Fatalf("lines=%d wakes=%d, want 0 and 0", lines, wakes)
 			}
 		})
 	}
@@ -478,15 +572,15 @@ func (sf silentFixture) react(t *testing.T, messageID string) {
 
 // A silent turn whose waking message the worker reacted to does not wake its author again. The reaction comes before the note, as it does
 // when the worker acknowledged the message in an earlier turn and a later note for it wakes a silent turn: the in-turn reaction check does
-// not see it, so only this rule does.
+// not see it, so only this rule does. The note is judged reacted before the requester dedup, so it gives no line and no wake.
 func TestSilentTurnNoticeSkipsTheWakeWhenTheWakingMessageWasReacted(t *testing.T) {
 	sf := newSilentFixture(t)
 	message := sf.bossMessage(t)
 	sf.react(t, message.ID)
 	turn := sf.noteTurn(t, message.ID, "mention")
 	sf.answer(t, turn, emptyAnswer)
-	if lines, wakes := sf.notices(t); lines != 1 || wakes != 0 {
-		t.Fatalf("lines=%d wakes=%d, want 1 and 0", lines, wakes)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("lines=%d wakes=%d, want 0 and 0", lines, wakes)
 	}
 }
 
@@ -558,6 +652,46 @@ func TestSilentTurnNoticeForASystemTurnOfADispatcherThatNeverOwes(t *testing.T) 
 	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
 		t.Fatalf("a dispatcher was announced for an address its role cannot owe: lines=%d wakes=%d", lines, wakes)
 	}
+}
+
+// The note's own exclusions are judged before the requester dedup: a turn addressed twice by the same author — an older note the worker's
+// post between the two addresses answered, a newer one nothing answered — still warns that author for the newer note, and the answered
+// older note announces nothing, so a later silent turn is not deduplicated away either.
+func TestSilentTurnNoticeWarnsTheSameAuthorForAnUnansweredNoteAmongAnsweredOnes(t *testing.T) {
+	sf := newSilentFixture(t)
+	older := sf.bossMessage(t)
+	// The worker's post sits between the two addresses: it answers the older note (it mentions the author and follows it) and not the newer.
+	sf.workerPosts(t, "progress, @"+sf.boss.ID, []string{sf.boss.ID}, "")
+	newer := sf.bossMessage(t)
+	sf.deliver(t)
+	turn := sf.noteTurnTwo(t, older.ID, newer.ID, "mention")
+	sf.answer(t, turn, emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("the same author with an answered and an unanswered note: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+}
+
+// noteTurnTwo gives the worker two notes, older and newer, and records the normal turn that carries both.
+func (sf silentFixture) noteTurnTwo(t *testing.T, olderID, newerID, reason string) Turn {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := sf.s.db.Exec(`UPDATE turn SET exec='exited' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := sf.s.RecordTurn(ctx, Turn{AgentID: sf.f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: sf.f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, messageID := range []string{olderID, newerID} {
+		note, err := sf.s.InsertNote(ctx, Note{AgentID: sf.f.agent.ID, MessageID: messageID, RoomID: sf.f.room.ID, WakeReason: reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sf.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return turn
 }
 
 // The owed notice is said once per address: an unrelated message of the worker elsewhere resets the per-message debounce, but the same
@@ -642,5 +776,149 @@ func TestSilentTurnNoticeKeepsTheWakeForAReactionToAnotherMessage(t *testing.T) 
 	sf.answer(t, turn, emptyAnswer)
 	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
 		t.Fatalf("lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+}
+
+// The incident after #99063 and #99205: a silent turn serving one requester's handoff warns that requester, and a later silent turn serving a
+// different requester's direct mention in the same room — before the silent agent has posted there — still warns the new requester. The
+// notice is one per silent agent, room and requester, not one per agent, so the first requester's event must not consume the second's
+// warning: on the parent the second requester was never woken and its mention was consumed.
+func TestSilentTurnNoticePerRequesterInTheSameRoom(t *testing.T) {
+	sf := newSilentFixture(t)
+	second := sf.otherAgent(t, "second")
+	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "handoff"), emptyAnswer)
+	if lines := sf.roomLines(t); lines != 1 {
+		t.Fatalf("after the first silent turn: lines=%d, want 1", lines)
+	}
+	if wakes := sf.wakesFor(t, sf.boss.ID); wakes != 1 {
+		t.Fatalf("the first requester was woken %d times, want 1", wakes)
+	}
+	sf.answer(t, sf.turnWith(t, "agent", second.ID, "mention"), emptyAnswer)
+	if lines := sf.roomLines(t); lines != 2 {
+		t.Fatalf("after the second requester's silent turn: lines=%d, want 2", lines)
+	}
+	if wakes := sf.wakesFor(t, second.ID); wakes != 1 {
+		t.Fatalf("the second requester was woken %d times, want 1", wakes)
+	}
+}
+
+// A person requester's notice does not consume an agent requester's warning either: the person reads the room line, the agent author of the
+// next address is still woken.
+func TestSilentTurnNoticeForAPersonDoesNotConsumeAnAgentRequester(t *testing.T) {
+	sf := newSilentFixture(t)
+	sf.answer(t, sf.turnWith(t, "user", "usr_answers", "mention"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 0 {
+		t.Fatalf("after the person's silent turn: lines=%d wakes=%d, want 1 and 0", lines, wakes)
+	}
+	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "mention"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 2 || wakes != 1 {
+		t.Fatalf("after the agent's silent turn: lines=%d wakes=%d, want 2 and 1", lines, wakes)
+	}
+}
+
+// One turn addressed by two requesters wakes both of them, with one system line for the room.
+func TestSilentTurnNoticeWakesEachRequesterOfTheTurn(t *testing.T) {
+	sf := newSilentFixture(t)
+	second := sf.otherAgent(t, "second")
+	sf.answer(t, sf.turnWithTwo(t, sf.boss.ID, second.ID), emptyAnswer)
+	if lines := sf.roomLines(t); lines != 1 {
+		t.Fatalf("lines=%d, want 1", lines)
+	}
+	if wakes := sf.wakesFor(t, sf.boss.ID); wakes != 1 {
+		t.Fatalf("the first requester was woken %d times, want 1", wakes)
+	}
+	if wakes := sf.wakesFor(t, second.ID); wakes != 1 {
+		t.Fatalf("the second requester was woken %d times, want 1", wakes)
+	}
+}
+
+// A post by the silent agent in the room re-arms a requester's notice; a post in another room does not: the debounce is per room, and an
+// unrelated post elsewhere must not silence the warning an outstanding address still owes.
+func TestSilentTurnNoticeReArmsOnAPostInTheRoomOnly(t *testing.T) {
+	sf := newSilentFixture(t)
+	other := sf.secondRoom(t)
+	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "mention"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("after the first silent turn: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+	sf.workerPostsIn(t, other.ID, "chatter in another room", nil, "")
+	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "mention"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("a post in another room re-armed the room: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+	sf.workerPosts(t, "report, @"+sf.boss.ID, []string{sf.boss.ID}, "")
+	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "mention"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 2 || wakes != 2 {
+		t.Fatalf("a post in the room did not re-arm the requester: lines=%d wakes=%d, want 2 and 2", lines, wakes)
+	}
+}
+
+// A requester warned in one room is still warned in another: the rooms are debounced separately, so an event from the first room cannot
+// suppress the second room's requester.
+func TestSilentTurnNoticePerRequesterAcrossRooms(t *testing.T) {
+	sf := newSilentFixture(t)
+	other := sf.secondRoom(t)
+	peer := sf.otherAgent(t, "peer", other)
+	sf.answer(t, sf.turnWith(t, "agent", sf.boss.ID, "mention"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("after the first room's silent turn: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+	sf.answer(t, sf.turnIn(t, other.ID, "agent", peer.ID, "mention"), emptyAnswer)
+	var otherLines int
+	if err := sf.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body=?`, other.ID, "@"+sf.f.agent.ID+" ended its turn without a message").Scan(&otherLines); err != nil {
+		t.Fatal(err)
+	}
+	if otherLines != 1 {
+		t.Fatalf("the other room's lines=%d, want 1", otherLines)
+	}
+	if wakes := sf.wakesFor(t, peer.ID); wakes != 1 {
+		t.Fatalf("the other room's requester was woken %d times, want 1", wakes)
+	}
+}
+
+// An address the owed path has announced is not announced again, and the owed path's event does not consume a different requester's direct
+// warning in the same room.
+func TestSilentTurnOwedNoticeKeepsTheDirectRequester(t *testing.T) {
+	sf := newSilentFixture(t)
+	second := sf.otherAgent(t, "second")
+	sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("after the owed notice: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "agent", second.ID, "mention"), emptyAnswer)
+	if lines := sf.roomLines(t); lines != 2 {
+		t.Fatalf("after the direct requester's silent turn: lines=%d, want 2", lines)
+	}
+	if wakes := sf.wakesFor(t, second.ID); wakes != 1 {
+		t.Fatalf("the direct requester was woken %d times, want 1", wakes)
+	}
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 2 || wakes != 1 {
+		t.Fatalf("the owed address was announced again: lines=%d wakes=%d, want 2 and 1", lines, wakes)
+	}
+}
+
+// The notice's event still names every woken requester for NoticeSourcesAfter when a turn woke two of them.
+func TestNoticeSourcesAfterListsBothRequesters(t *testing.T) {
+	sf := newSilentFixture(t)
+	second := sf.otherAgent(t, "second")
+	ctx := context.Background()
+	_, start, err := sf.s.NoticeSourcesAfter(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := sf.turnWithTwo(t, sf.boss.ID, second.ID)
+	sf.answer(t, turn, emptyAnswer)
+	notices, _, err := sf.s.NoticeSourcesAfter(ctx, start)
+	if err != nil || len(notices) != 2 {
+		t.Fatalf("notices=%+v err=%v", notices, err)
+	}
+	slices.SortFunc(notices, func(a, b NoticeSource) int { return strings.Compare(a.RecipientID, b.RecipientID) })
+	if notices[0] != (NoticeSource{AgentID: sf.f.agent.ID, TurnID: turn.ID, RecipientID: sf.boss.ID}) || notices[1] != (NoticeSource{AgentID: sf.f.agent.ID, TurnID: turn.ID, RecipientID: second.ID}) {
+		t.Fatalf("notices=%+v", notices)
 	}
 }

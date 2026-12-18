@@ -227,7 +227,7 @@ type builtinRole struct {
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: markerDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: silentTurnDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: etiquetteWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
@@ -363,6 +363,25 @@ func roleNeedsAttentionEtiquetteMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_worker_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
 		quote(etiquetteWorkerRoleBody), quote(selfCompactWorkerRoleBody))
+}
+
+// dispatcherSilentTurnRule is the silent-turn etiquette paragraph the shipped dispatcher role text gains: a turn woken by a
+// handoff, a mention or a message from an agent or a person either takes its next action or escalates a concrete blocker in
+// that turn, and only legitimate waiting or a bare acknowledgement ends quietly.
+const dispatcherSilentTurnRule = `On the final expected handoff or an actionable direct request, take the next action or escalate a concrete blocker in that turn; preserve legitimate waiting for more responses or a running command, and a reaction is enough when an acknowledgement is all that is needed.`
+
+// priorSilentTurnDispatcherRoleBody is the dispatcher body the earlier migrations left, which migration 204 rewrites;
+// silentTurnDispatcherRoleBody is the shipped default with the silent-turn etiquette paragraph.
+var priorSilentTurnDispatcherRoleBody = markerDispatcherRoleBody
+var silentTurnDispatcherRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + dispatcherSilentTurnRule
+
+// roleSilentTurnDispatcherMigration moves a stored built-in dispatcher body that still carries exactly the previously shipped
+// default onto the body with the silent-turn etiquette paragraph; an owner's edit, however small, stays untouched. It
+// follows roleNeedsAttentionEtiquetteMigration. Numbered 204 after the disk threshold notice and refusal change (203).
+func roleSilentTurnDispatcherMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(silentTurnDispatcherRoleBody), quote(priorSilentTurnDispatcherRoleBody))
 }
 
 func roleSelfCompactGuidanceMigration() string {

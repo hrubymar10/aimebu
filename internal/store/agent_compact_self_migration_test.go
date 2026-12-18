@@ -21,12 +21,12 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"unedited",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, silentTurnDispatcherRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited leader",
 			priorSelfCompactLeadRoleBody + " owner edit", priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			priorSelfCompactLeadRoleBody + " owner edit", markerDispatcherRoleBody, etiquetteWorkerRoleBody,
+			priorSelfCompactLeadRoleBody + " owner edit", silentTurnDispatcherRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited dispatcher",
@@ -36,12 +36,12 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"edited worker",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, councilWorkerRoleBody + " owner edit",
-			markerLeadRoleBody, markerDispatcherRoleBody, councilWorkerRoleBody + " owner edit",
+			markerLeadRoleBody, silentTurnDispatcherRoleBody, councilWorkerRoleBody + " owner edit",
 		},
 		{
 			"already new",
 			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
-			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, silentTurnDispatcherRoleBody, etiquetteWorkerRoleBody,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("after a replay")
-			for _, body := range []string{markerLeadRoleBody, markerDispatcherRoleBody, selfCompactWorkerRoleBody} {
+			for _, body := range []string{markerLeadRoleBody, silentTurnDispatcherRoleBody, selfCompactWorkerRoleBody} {
 				if !strings.Contains(body, "Compact your own session with compact_agent") && !strings.Contains(body, "Compact yourself between parts of a long task") {
 					t.Error("the shipped bodies lost the self-compaction guidance")
 				}

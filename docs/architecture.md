@@ -104,7 +104,7 @@ answers nothing is a broadcast that wakes every other agent in the room as an FY
 writes in a turn woken by a person in that room is said to the person and is never one, nor is a message that asks a person for something (an Inbox ask, `needs_attention`, proposed answers, open questions). An AI reply to another AI alone
 keeps the thread link without waking its parent author; replies to humans
 still target them. Inbox answers
-wake the requester; routine system chatter never wakes; a turn that ends without a message wakes the agents that addressed it (reason `silent_turn`) unless the silent agent already answered that waker in the room after the note, or reacted to the waking message; role/control changes
+wake the requester; routine system chatter never wakes; a turn that ends without a message wakes the agents that addressed it (reason `silent_turn`) unless the silent agent already answered that waker in the room after the note, or reacted to the waking message — a note judged answered or reacted is judged before the requester dedup and gives no line and no wake; the notice is one per silent agent, room and requester until the agent posts a message in that room, so a different requester still gets one and a post in another room re-arms nothing; role/control changes
 are folded into the next delivery's context. Bounded batches with stable IDs,
 per room with fair scheduling (cross-room context labelled); one turn per
 agent; no mid-turn injection. Wake decision + queue entry persisted atomically

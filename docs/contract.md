@@ -1752,8 +1752,10 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   member there (reason `silent_turn`), unless the silent agent already answered
   that author: after the note it posted a message in that room that mentions the
   author or replies to one of the author's messages, or it reacted to the
-  author's message that woke it (the room line is still posted, and wakes
-  nobody); a person author reads the line. A turn
+  author's message that woke it; a note judged answered or reacted is judged
+  before the requester dedup and gives no line and no wake (the worker answered,
+  and nothing records it, so a later unanswered note of the same author still
+  warns); a person author reads the line. A turn
   woken only by system notes (a command's end, a scheduled note) gives none —
   unless the agent still owes work and its role can neither spawn nor manage
   the flow (a worker, researcher or reviewer; not a dispatcher, coordinator or
@@ -1774,9 +1776,15 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   The `react` MCP tool is in the role-independent catalog for normal turns over both stdio and HTTP. Claude Code exposes it as `mcp__aimebu-agent__react`, and its acknowledgement instruction names that callable tool and says to load it with ToolSearch when it is listed as deferred.
   A turn in which the agent added a reaction (to any
   message, from when the turn started running) has answered, since the prompt
-  asks for a reaction instead of an acknowledgement message: it gives none. It is said once until the agent next posts a
-  message (event `silent_turn` with the agent and turn; a later one is skipped
-  while no message of the agent follows it), and an address the owed path has
+  asks for a reaction instead of an acknowledgement message: it gives none. A direct notice is said once per requester (the author of
+  the note that woke the turn, by kind and ID) and room, until the silent agent
+  posts a message in that room (event `silent_turn` with the agent and turn,
+  its payload also naming the requester and room pairs it announced in
+  `addresses`; a later notice to a requester it has already announced there is
+  skipped while no message of the agent follows it in that room, and a post in
+  another room re-arms nothing), so a different requester in the same room
+  still gets one and the same requester's repeated mentions before such a post
+  get no second one; an address the owed path has
   announced is not announced again even after the agent posts elsewhere; the
   author's own silent
   answer to it never raises another, since that note is a system note.
