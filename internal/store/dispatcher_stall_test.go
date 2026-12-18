@@ -1151,3 +1151,133 @@ func TestDispatcherStallCommitParityForMentionOnlyReplies(t *testing.T) {
 	f.sweep(t)
 	f.expectNoNotice(t)
 }
+
+func assertRoundCanceled(t *testing.T, f *stallFixture, assignment Message, want bool, label string) {
+	t.Helper()
+	var canceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, assignment.ID).Scan(&canceled); err != nil {
+		t.Fatalf("%s: round lookup: %v", label, err)
+	}
+	if (canceled != "") != want {
+		t.Fatalf("%s: canceled_at=%q, want canceled=%v", label, canceled, want)
+	}
+}
+
+func assertRoundAlerted(t *testing.T, f *stallFixture, assignment Message, label string) {
+	t.Helper()
+	var alerted string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(alerted_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, assignment.ID).Scan(&alerted); err != nil {
+		t.Fatalf("%s: round lookup: %v", label, err)
+	}
+	if alerted == "" {
+		t.Fatalf("%s: alerted_at is empty; the stall alert is missing", label)
+	}
+}
+
+func TestDispatcherStallBatchedMentionOnlyConsumptionAdvancesNeither(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
+	// Two independently valid mention-only replies, one per assignment, consumed by one dispatcher turn: the turn's
+	// evidence spans both rounds, so the committed handoff must advance neither.
+	replyA := f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher A done", a)
+	replyB := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing the batch off","handoff":true}]}`, f.room.ID)
+	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{replyA, replyB}); receipt.Result != "committed" {
+		t.Fatalf("batched mention-only handoff receipt=%+v", receipt)
+	}
+	assertRoundCanceled(t, f, a, false, "A after batched mention-only consumption")
+	assertRoundCanceled(t, f, b, false, "B after batched mention-only consumption")
+	f.sweep(t)
+	if got := f.events(t); got != 2 {
+		t.Fatalf("events after sweep = %d, want 2", got)
+	}
+	assertRoundAlerted(t, f, a, "A after its stall alert")
+	assertRoundAlerted(t, f, b, "B after its stall alert")
+}
+
+func TestDispatcherStallMixedReplyBatchAdvancesNeither(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
+	// A direct reply to A plus a mention-only reply for B in one dispatcher turn: the explicit reply completes A, the
+	// mention-only reply completes B, and the batched turn must not advance both.
+	aReply := f.reply(t, f.workers[0], a, "A done")
+	bMention := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing the batch off","handoff":true}]}`, f.room.ID)
+	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{aReply, bMention}); receipt.Result != "committed" {
+		t.Fatalf("mixed batch handoff receipt=%+v", receipt)
+	}
+	assertRoundCanceled(t, f, a, false, "A after mixed batch consumption")
+	assertRoundCanceled(t, f, b, false, "B after mixed batch consumption")
+	f.sweep(t)
+	if got := f.events(t); got != 2 {
+		t.Fatalf("events after sweep = %d, want 2", got)
+	}
+	assertRoundAlerted(t, f, a, "A after its stall alert")
+	assertRoundAlerted(t, f, b, "B after its stall alert")
+}
+
+func TestDispatcherStallExplicitReplyBeatsBatchedConsumption(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
+	aReply := f.reply(t, f.workers[0], a, "A done")
+	// The dispatcher's turn consumed only B's mention-only reply, but its committed handoff explicitly replies to A's
+	// reply: explicit reply linkage resolves A, and the turn-only consumption must not close B with it.
+	bMention := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing A off","handoff":true,"reply_to":%q}]}`, f.room.ID, aReply.ID)
+	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{bMention}); receipt.Result != "committed" {
+		t.Fatalf("explicit-reply handoff receipt=%+v", receipt)
+	}
+	assertRoundCanceled(t, f, a, true, "explicitly answered A")
+	assertRoundCanceled(t, f, b, false, "B after an explicit reply to A only")
+	f.sweep(t)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after sweep = %d, want 1", got)
+	}
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
+		t.Fatalf("notice should name the still-open B assignment #%d: %q", b.No, message.Body)
+	}
+}
+
+func TestDispatcherStallSweepBatchedMentionOnlyConsumptionAdvancesNeither(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 sweep task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 sweep task B", []string{f.workers[1].ID}, "")
+	// Sweep-path parity for the batched mention-only case: the committed dispatcher message the sweep judges spans
+	// both rounds through its turn's consumed notes, so neither round may advance.
+	replyA := f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher sweep A done", a)
+	replyB := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher sweep B done", b)
+	f.agentTurnMessage(t, f.dispatcher, f.room.ID, "handing the batch off", "done", "", replyA, replyB)
+	f.sweep(t)
+	assertRoundCanceled(t, f, a, false, "A after batched mention-only consumption on the sweep path")
+	assertRoundCanceled(t, f, b, false, "B after batched mention-only consumption on the sweep path")
+	f.sweep(t)
+	if got := f.events(t); got != 2 {
+		t.Fatalf("events after sweep = %d, want 2", got)
+	}
+}
+
+func TestDispatcherStallSweepExplicitReplyBeatsBatchedConsumption(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 sweep task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 sweep task B", []string{f.workers[1].ID}, "")
+	aReply := f.reply(t, f.workers[0], a, "A done")
+	// Sweep-path parity for the precedence case: the explicit reply resolves A, and the turn-only consumption of B's
+	// mention-only reply must not close B with it.
+	bMention := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher sweep B done", b)
+	f.agentTurnMessage(t, f.dispatcher, f.room.ID, "handing A off", "done", aReply.ID, bMention)
+	f.sweep(t)
+	assertRoundCanceled(t, f, a, true, "explicitly answered A on the sweep path")
+	assertRoundCanceled(t, f, b, false, "B after an explicit reply to A only on the sweep path")
+	f.sweep(t)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after sweep = %d, want 1", got)
+	}
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
+		t.Fatalf("notice should name the still-open B assignment #%d: %q", b.No, message.Body)
+	}
+}
