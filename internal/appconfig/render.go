@@ -3,7 +3,6 @@ package appconfig
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,21 +81,13 @@ func flagNotes(s Setting) []string {
 func tomlValue(s Setting, value string) string {
 	switch s.Kind {
 	case KindBool:
-		// The same reading the resolver uses (Bool): a value the
-		// environment would accept enables the setting, so the generated
-		// file says true for it. tomlValue sees file values, defaults and
-		// the environment's effective value; an env value parses by the
-		// setting's own rule, a file value is the TOML bool "1"/"0".
-		if value, set := os.LookupEnv(s.Env); set {
-			switch s.boolRule {
-			case "eq1":
-				return boolText(value == "1")
-			case "present":
-				return boolText(value != "")
-			default: // "ne0"
-				return boolText(value != "0")
-			}
-		}
+		// The value the map carries decides: a file value is the TOML bool
+		// as the reader stored it ("1"/"0"), and `config init` snapshots
+		// an environment-sourced bool as the resolver's canonical
+		// "true"/"false" (InitValues). The environment is never consulted
+		// here at render time, so saving one setting cannot bake an env
+		// override into the file — the file keeps its own value while the
+		// variable is set.
 		return boolText(value == "1" || value == "true")
 	case KindInt:
 		return value
@@ -125,7 +116,10 @@ func boolText(enabled bool) string {
 // effective value of every setting, except a secret, which is left out (the
 // environment's secret never lands on disk by accident). An environment-
 // overridden setting keeps its effective value, and the caller can say so in
-// the surrounding text; overrides[name] marks those names.
+// the surrounding text; overrides[name] marks those names. An environment-
+// sourced bool is normalized through the resolver (Bool) to the canonical
+// "true"/"false" — a set-but-empty value resolves by the setting's own rule,
+// which can differ from the default, so it is recorded too.
 func InitValues() (values map[string]string, overrides map[string]bool) {
 	values = map[string]string{}
 	overrides = map[string]bool{}
@@ -138,7 +132,9 @@ func InitValues() (values map[string]string, overrides map[string]bool) {
 		switch {
 		case source == SourceEnv:
 			overrides[s.Env] = true
-			if value != "" {
+			if s.Kind == KindBool {
+				values[s.Table+"."+s.Key] = boolText(Bool(s.Env))
+			} else if value != "" {
 				values[s.Table+"."+s.Key] = value
 			} else if s.Default != "" {
 				values[s.Table+"."+s.Key] = s.Default

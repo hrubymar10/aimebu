@@ -251,6 +251,53 @@ func TestControlCharacterRefusedAtPutAndNamedAtLoad(t *testing.T) {
 	}
 }
 
+// Saving must never bake an environment bool override into the file: while
+// the variable is set the file keeps its own value, and `config init` — which
+// does snapshot the effective values — writes the resolver's answer in the
+// canonical true/false spelling, a set-but-empty value included, because the
+// rule may read an empty value differently from the default.
+func TestEnvBoolOverrideNeverLandsInTheFile(t *testing.T) {
+	t.Setenv("AIMEBU_USAGES", "false")
+	values, overrides := InitValues()
+	if !overrides["AIMEBU_USAGES"] {
+		t.Fatal("AIMEBU_USAGES is an override")
+	}
+	if got := values["server.usages"]; got != "true" {
+		t.Fatalf("AIMEBU_USAGES=false snapshots %q, want the canonical true (anything but 0 enables)", got)
+	}
+	if got := tomlValue(byEnv["AIMEBU_USAGES"], values["server.usages"]); got != "true" {
+		t.Fatalf("AIMEBU_USAGES=false renders %q, want true", got)
+	}
+	t.Setenv("AIMEBU_USAGES", "2")
+	values, _ = InitValues()
+	if got := values["server.usages"]; got != "true" {
+		t.Fatalf("AIMEBU_USAGES=2 snapshots %q, want the canonical true (anything but 0 enables)", got)
+	}
+	t.Setenv("AIMEBU_USAGES", "")
+	values, _ = InitValues()
+	if got := values["server.usages"]; got != "true" {
+		t.Fatalf("a set-but-empty AIMEBU_USAGES snapshots %q, want the canonical true (anything but 0 enables)", got)
+	}
+	t.Setenv("AIMEBU_EFFORT", "")
+	values, _ = InitValues()
+	if got := values["server.effort_enabled"]; got != "false" {
+		t.Fatalf("a set-but-empty AIMEBU_EFFORT snapshots %q, want the canonical false (only 1 enables)", got)
+	}
+}
+
+// The rendered file keeps the file's own bool under an environment override:
+// the map value is what lands in the file, never a fresh read of the
+// environment at render time.
+func TestRenderFileKeepsTheFileBoolUnderAnEnvOverride(t *testing.T) {
+	t.Setenv("AIMEBU_USAGES", "1")
+	if got := tomlValue(byEnv["AIMEBU_USAGES"], "0"); got != "false" {
+		t.Fatalf("the file's own 0 renders %q under an env override, want false", got)
+	}
+	if got := tomlValue(byEnv["AIMEBU_USAGES"], "1"); got != "true" {
+		t.Fatalf("the file's own 1 renders %q under an env override, want true", got)
+	}
+}
+
 func TestEffortSwitchIsRegisteredAndDefaultsOff(t *testing.T) {
 	setting, ok := ByEnv("AIMEBU_EFFORT")
 	if !ok || setting.Table != "server" || setting.Key != "effort_enabled" || setting.Kind != KindBool || setting.Default != "false" {

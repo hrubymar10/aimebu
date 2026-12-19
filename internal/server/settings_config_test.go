@@ -223,6 +223,36 @@ func TestSettingsConfigPutNeedsTheOwnerPasswordForSensitiveKeys(t *testing.T) {
 	}
 }
 
+// Saving one setting must not rewrite a bool the file already holds through
+// the environment's spelling: the file's own value survives the save, and the
+// resolved effective value keeps coming from the environment.
+func TestSettingsConfigPutKeepsFileBoolsUnderAnEnvOverride(t *testing.T) {
+	dir := writeConfigFile(t, "[server]\nusages = false\n[debug]\nbase_drift_min = 7\n")
+	t.Setenv("AIMEBU_USAGES", "false")
+	t.Cleanup(func() { _ = appconfig.Load() })
+	if err := appconfig.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t)
+	resp := f.request(http.MethodPut, "/api/settings/config", map[string]any{"values": map[string]string{"update.remote": "upstream"}}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT: %d: %s", resp.StatusCode, readAll(t, resp))
+	}
+	resp.Body.Close()
+	body, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"usages = false", "base_drift_min = 7", "remote = \"upstream\""} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("the saved file misses %q:\n%s", want, body)
+		}
+	}
+	if !appconfig.Bool("AIMEBU_USAGES") {
+		t.Fatal("the env override still decides usages at runtime")
+	}
+}
+
 func TestSettingsConfigPutIsOwnerOnly(t *testing.T) {
 	writeConfigFile(t, "")
 	f := newFixture(t)
