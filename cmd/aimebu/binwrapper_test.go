@@ -619,6 +619,78 @@ func TestBinWrapperChannelFileAndPrereleaseTags(t *testing.T) {
 	}
 }
 
+func TestBinWrapperChannelValidationMatchesGo(t *testing.T) {
+	repo, env, script, pushTag := binWrapperWithTaggedRemote(t)
+	pushTag("v2.1.0", "two")
+	gitIn(t, repo, env, "checkout", "-q", "trunk")
+	configDir := t.TempDir()
+
+	for _, tc := range []struct {
+		word    string
+		warning bool
+		offer   bool
+		edge    bool
+	}{
+		{word: "edge:main x", warning: true},
+		{word: "edge:\tmain", warning: true},
+		{word: " stable ", offer: true},
+		{word: "edge:main", edge: true},
+		{word: "edge:", warning: true},
+	} {
+		e := append(append([]string{}, env...), "AIMEBU_UPDATE_CHANNEL="+tc.word, "AIMEBU_CONFIG_DIR="+configDir)
+		out, errs, code := runBinWrapperStatus(t, script, e, "update", "--check")
+		if code != 0 {
+			t.Fatalf("%q: --check exited %d: stdout=%q stderr=%q", tc.word, code, out, errs)
+		}
+		warned := strings.Contains(errs, "ignoring invalid channel")
+		if warned != tc.warning {
+			t.Fatalf("%q: invalid-channel warning = %v, want %v; stdout=%q stderr=%q", tc.word, warned, tc.warning, out, errs)
+		}
+		offered := strings.Contains(out, "aimebu update available:")
+		if offered != tc.offer {
+			t.Fatalf("%q: update offered = %v, want %v; stdout=%q stderr=%q", tc.word, offered, tc.offer, out, errs)
+		}
+		if tc.offer && !strings.HasPrefix(out, "aimebu update available: v2.0.0 -> v2.1.0.") {
+			t.Fatalf("%q: stable offer = %q, want v2.1.0", tc.word, out)
+		}
+		if tc.edge && !strings.Contains(out, "not 'main'") {
+			t.Fatalf("%q: check = %q, want the branch 'main' target", tc.word, out)
+		}
+	}
+}
+
+func TestBinWrapperChannelFileUsesWholeTrimmedContent(t *testing.T) {
+	repo, env, script, pushTag := binWrapperWithTaggedRemote(t)
+	pushTag("v2.1.0", "two")
+	gitIn(t, repo, env, "checkout", "-q", "trunk")
+	root := t.TempDir()
+	e := append(append([]string{}, env...), "AIMEBU_UPDATE_CHANNEL=", "AIMEBU_CONFIG_DIR="+root)
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		warning bool
+		offer   bool
+	}{
+		{name: "crlf", content: " stable \r\n", offer: true},
+		{name: "multiline", content: "stable\nprerelease\n", warning: true},
+	} {
+		writeBinWrapperFile(t, filepath.Join(root, "update-channel"), tc.content, 0o644)
+		out, errs, code := runBinWrapperStatus(t, script, e, "update", "--check")
+		if code != 0 {
+			t.Fatalf("%s: --check exited %d: stdout=%q stderr=%q", tc.name, code, out, errs)
+		}
+		warned := strings.Contains(errs, "ignoring invalid channel")
+		if warned != tc.warning {
+			t.Fatalf("%s: invalid-channel warning = %v, want %v; stdout=%q stderr=%q", tc.name, warned, tc.warning, out, errs)
+		}
+		offered := strings.Contains(out, "aimebu update available:")
+		if offered != tc.offer {
+			t.Fatalf("%s: update offered = %v, want %v; stdout=%q stderr=%q", tc.name, offered, tc.offer, out, errs)
+		}
+	}
+}
+
 func TestBinWrapperIgnoresLightweightTags(t *testing.T) {
 	repo, env, script, pushTag := binWrapperWithTaggedRemote(t)
 	pushTag("v2.1.0", "two")

@@ -10,7 +10,7 @@
 # and rebuild; "aimebu update [--check]" does it on demand. A release channel chooses
 # what to track: `stable` and `prerelease` follow the newest annotated tag of the
 # running major, `edge` and `edge:<branch>` follow a branch. The channel comes from
-# AIMEBU_UPDATE_CHANNEL or the one-word file <config root>/update-channel; with no
+# AIMEBU_UPDATE_CHANNEL or the trimmed content of <config root>/update-channel; with no
 # channel set, a checkout on the remote's default branch keeps the old default-branch
 # update and any other checkout computes one (prerelease while the remote has no stable
 # tag of the running major, otherwise stable). See the "Installing, building and
@@ -111,10 +111,10 @@ update_seconds() {
 update_short_oid() { printf '%.12s' "$1"; }
 
 # resolve_channel prints the configured release channel: AIMEBU_UPDATE_CHANNEL, else the
-# one word in <config root>/update-channel, else nothing. An invalid word warns and
-# counts as unset, so a typo cannot brick the update path.
+# trimmed content of <config root>/update-channel, else nothing. An invalid word warns
+# and counts as unset, so a typo cannot brick the update path.
 resolve_channel() {
-    local word="" root file
+    local word="" root file branch valid=true
     if [ -n "${AIMEBU_UPDATE_CHANNEL:-}" ]; then
         word="$AIMEBU_UPDATE_CHANNEL"
     else
@@ -126,13 +126,26 @@ resolve_channel() {
         esac
         file="$root/update-channel"
         if [ -f "$file" ]; then
-            read -r word <"$file" || true
+            IFS= read -r -d '' word <"$file" || true
         fi
     fi
+    word="${word#"${word%%[![:space:]]*}"}"
+    word="${word%"${word##*[![:space:]]}"}"
     case "$word" in
-        ''|stable|prerelease|edge|edge:[!\ ]*) printf '%s' "$word" ;;
-        *) echo "aimebu update: ignoring invalid channel '$word' (use stable, prerelease, edge or edge:<branch>)" >&2 ;;
+        ''|stable|prerelease|edge) ;;
+        edge:*)
+            branch="${word#edge:}"
+            case "$branch" in
+                ''|*' '*|*$'\t'*|*$'\n'*) valid=false ;;
+            esac
+            ;;
+        *) valid=false ;;
     esac
+    if $valid; then
+        printf '%s' "$word"
+    else
+        echo "aimebu update: ignoring invalid channel '$word' (use stable, prerelease, edge or edge:<branch>)" >&2
+    fi
 }
 
 # running_major prints the major of the checkout's newest tag, or fails when the

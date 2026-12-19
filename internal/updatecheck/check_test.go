@@ -150,6 +150,11 @@ func TestCheckFollowsTheChannelAndIgnoresLightweightTags(t *testing.T) {
 	if err != nil || status.State != "available" || status.Version != "v2.1.0" || status.Channel != "stable" {
 		t.Fatalf("invalid channel status = %+v, %v; want the computed default", status, err)
 	}
+	// channelFromEnvironment trims the environment word before ParseChannel.
+	t.Setenv("AIMEBU_UPDATE_CHANNEL", " stable ")
+	if got := channelFromEnvironment(t.TempDir()); got != Stable {
+		t.Fatalf("channelFromEnvironment with padded env = %q, want %q", got, Stable)
+	}
 }
 
 // buildStandIn compiles a tiny Go program stamped with the version the wrapper would
