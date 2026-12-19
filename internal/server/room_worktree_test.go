@@ -1256,3 +1256,70 @@ func TestCloseSweepRestartsAfterAFullRotation(t *testing.T) {
 		t.Fatalf("A's worktree survived: %v", err)
 	}
 }
+
+// A queued or running command whose working directory sits inside a closed room's clean, merged worktree holds the folder: the
+// sweep leaves it and the record exactly as they were, with no preserved notice, and once the command ends a later pass removes
+// the worktree and records it removed.
+func TestCloseSweepSkipsAWorktreeWithARunningCommand(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "done.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "done.txt")
+	gitTest(t, item.Path, "commit", "-qm", "room work")
+	pin := gitRevParse(t, item.Path, "rev-parse", "HEAD")
+	gitTest(t, root, "cherry-pick", pin)
+	closeForSweep(t, f)
+	// A command runs from a project-root checkout with its working directory inside the worktree.
+	if _, err := f.exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_sweep_cmd',?,?,?)`, f.project.ID, f.machineID, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,desired,observed)
+		VALUES ('agt_sweep_cmd','sweepcmd',?,(SELECT id FROM role WHERE role_key='worker'),'fake','test','test','fake',?,'chk_sweep_cmd','key','owner','now','stopped','stopped')`, f.project.ID, f.machineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('job_sweep_cmd','agt_sweep_cmd',1,?,?,?,?,?,60,'running','now')`, f.machineID, f.project.ID, f.room.ID, "sleep 1", item.Path); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("a running command's worktree was swept: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "ready" {
+		t.Fatalf("running command: recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+	messages, err := f.db.ListMessagesAfter(t.Context(), f.room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range messages {
+		if message.AuthorKind == "system" && strings.HasPrefix(message.Body, "Room worktree was preserved") {
+			t.Fatal("a guard skip must not post a preserved notice")
+		}
+	}
+	if _, err := f.exec(`UPDATE command_job SET state='done',ended_at='now' WHERE id='job_sweep_cmd'`); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("the ended command's worktree survived the sweep: %v", err)
+	}
+	recorded, found, err = f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" {
+		t.Fatalf("after the command: recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+}

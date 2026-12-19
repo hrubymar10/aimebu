@@ -562,6 +562,22 @@ func removalRefusal(err error) *worktree.Error {
 	return nil
 }
 
+// guardSkip names the guard's expected skips on a clean, merged worktree: an active agent or command still works
+// in the folder, or another room or agent record owns it. The sweep leaves the row exactly as it was — ready,
+// with no new record and no room notice — and the next pass asks again, so a command that ends frees the
+// worktree for the ordinary removal without a person's hand.
+func guardSkip(err error) bool {
+	var problem *worktree.Error
+	if !errors.As(err, &problem) {
+		return false
+	}
+	switch problem.Code {
+	case "worktree_in_use", "worktree_owned":
+		return true
+	}
+	return false
+}
+
 // removeMergedClosedRoomWorktrees removes the worktrees of closed rooms that the ordinary removal accepts: no agent checkout uses the
 // worktree, and the removal can prove it clean and the room branch merged into its base (patch-equivalent commits count; the decision and
 // its keep rules are internal/worktree). It is the manual DELETE /api/rooms/{room}/worktree route's non-force removal with one difference:
@@ -631,6 +647,12 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
 				continue
 			}
+			// A guard skip on a clean worktree (a queued or running command inside, another owner) is as expected
+			// as a refusal: the row stays as it was, with no record and no notice, and a later pass asks again.
+			if guardSkip(err) {
+				log.Printf("closed-room worktree sweep %s: %v", item.RoomID, err)
+				continue
+			}
 			// A refusal that says the worktree is not provably safe to remove (another branch at the path, the path occupied,
 			// the path in another repository) is an expected keep, not a failure: it is recorded as the room's worktree state
 			// with its reason and the worktree's real path, so the cleanup views keep showing the row and what is left for a
@@ -698,8 +720,9 @@ func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
 			for _, issue := range result.CleanupIssues {
 				log.Printf("closed-room worktree re-check %s: reclaim kept %s (%s: %s)", item.RoomID, issue.Path, issue.Code, issue.Message)
 			}
-			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep.
-			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil {
+			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep,
+			// and so is a guard skip (a queued or running command inside, another owner): the preserved row stays preserved.
+			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil || guardSkip(err) {
 				continue
 			}
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)

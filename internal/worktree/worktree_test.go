@@ -1158,3 +1158,35 @@ func TestRemoveClosedRoomGuardedSkipsReclaimWhileInUse(t *testing.T) {
 		t.Fatalf("idle worktree's build output survived: %v", err)
 	}
 }
+
+// A clean, merged closed-room worktree whose folder a queued or running command still works in is refused before Git runs: the
+// removal answers the guard's typed error, the directory and the branch stand, and nothing is reclaimed. With the guard idle the
+// same removal removes the worktree.
+func TestRemoveClosedRoomGuardedRefusesCleanRemovalWhileInUse(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_guarded_clean", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUse := true
+	_, err = RemoveClosedRoomGuarded(ctx, root, "room_guarded_clean", item.BaseRef, DefaultReclaimableBuildDirs,
+		func(context.Context, string) (bool, bool, error) { return inUse, false, nil })
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Code != "worktree_in_use" {
+		t.Fatalf("a clean worktree with a live command must be refused, got %v", err)
+	}
+	if _, statErr := os.Stat(item.Path); statErr != nil {
+		t.Fatalf("refused removal removed the directory: %v", statErr)
+	}
+	gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch)
+	inUse = false
+	removed, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_clean", item.BaseRef, DefaultReclaimableBuildDirs,
+		func(context.Context, string) (bool, bool, error) { return inUse, false, nil })
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("an idle guard must not keep a clean worktree: %+v err=%v", removed, err)
+	}
+	if _, statErr := os.Stat(item.Path); !os.IsNotExist(statErr) {
+		t.Fatalf("idle removal left the directory: %v", statErr)
+	}
+}

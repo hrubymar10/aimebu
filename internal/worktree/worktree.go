@@ -582,9 +582,11 @@ func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaim
 	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, nil)
 }
 
-// RemoveClosedRoomGuarded is RemoveClosedRoom with the supervisor's last look before it reclaims build output from a worktree it keeps:
-// when the guard reports an active agent or command in the folder, another owner, or fails, nothing is reclaimed and the keep stands as
-// it was (the next sweep asks again). A removal needs no guard here: `git worktree remove` already refuses what it cannot prove safe.
+// RemoveClosedRoomGuarded is RemoveClosedRoom with the supervisor's last look: when the guard reports an active agent or command in
+// the folder, another owner, or fails, nothing is reclaimed and the keep stands as it was (the next sweep asks again). On a clean,
+// merged worktree the guard runs once more before the removal itself, so a queued or running command that has its working directory in
+// the folder blocks the removal even though Git would accept it: Git can only prove what it sees on disk, and a live process the
+// records name is not on disk.
 func RemoveClosedRoomGuarded(ctx context.Context, root, roomID, baseRef string, reclaimable []string, guard Guard) (Result, error) {
 	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, guard)
 }
@@ -675,6 +677,13 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 			}
 			if !merged {
 				return keepPreserved("room branch has unmerged commits", false)
+			}
+		}
+		// The clean, merged closed-room worktree's last look: a queued or running command with its working
+		// directory inside is still work the folder holds, and Git would remove it without asking.
+		if closedRoom && !force {
+			if err := checkGuard(ctx, guard, path); err != nil {
+				return Result{}, err
 			}
 		}
 		args := []string{"worktree", "remove"}

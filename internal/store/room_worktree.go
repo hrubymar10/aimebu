@@ -84,7 +84,10 @@ func (s *Store) ClosedRoomWorktrees(ctx context.Context, afterRoomID, afterMachi
 }
 
 // queryClosedRoomWorktrees runs one page of the ClosedRoomWorktrees query: the shared column list, the per-pass limit, and the cursor
-// bounds (two for the first page, three for the wrap, which names the cursor room twice).
+// bounds (two for the first page, three for the wrap, which names the cursor room twice). After the page is read, each row's InUse is
+// widened to the guard's own answer: a queued or running command whose working directory sits inside the worktree holds it the same
+// way an active agent at the path does, so the sweep and the re-check leave such a worktree for a later pass. It is a pre-filter only:
+// the removal's last-look guard stays the authority.
 func queryClosedRoomWorktrees(ctx context.Context, s *Store, query string, limit int, bounds ...string) ([]RoomWorktreeInstance, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -98,16 +101,28 @@ func queryClosedRoomWorktrees(ctx context.Context, s *Store, query string, limit
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []RoomWorktreeInstance
 	for rows.Next() {
 		var item RoomWorktreeInstance
 		if err := rows.Scan(&item.RoomID, &item.RoomTitle, &item.Lifecycle, &item.ProjectID, &item.ProjectName, &item.MachineID, &item.Path, &item.BaseRef, &item.BaseCommit, &item.DirtyBase, &item.InUse, &item.AgentSlug, &item.Name, &item.AgentID); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		inUse, err := s.CheckoutInUse(ctx, out[i].MachineID, out[i].Path)
+		if err != nil {
+			return nil, err
+		}
+		out[i].InUse = out[i].InUse || inUse
+	}
+	return out, nil
 }
 
 // PreservedRoomWorktrees lists the worktree instances of closed task rooms that stand recorded as preserved with their real path

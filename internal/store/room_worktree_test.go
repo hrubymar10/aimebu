@@ -99,3 +99,71 @@ func TestClosedRoomWorktreesRotateOverEveryMachineOfARoom(t *testing.T) {
 		}
 	}
 }
+
+// A queued or running command whose working directory sits inside a closed room's worktree holds it, relative or absolute, and
+// the hold ends when the command does: the sweep's pre-filter must say so, the last-look guard stays the authority.
+func TestClosedRoomWorktreesMarkAQueuedOrRunningCommandInUse(t *testing.T) {
+	t.Parallel()
+	s, project, room, agent, other := wakeFixture(t)
+	ctx := t.Context()
+	path := "/tmp/wake/.aimebu/worktrees/" + room.ID
+	if _, err := s.RequestRoomWorktree(ctx, room.ID, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordRoomWorktree(ctx, room.ID, agent.MachineID, path, "main", "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id IN (?,?)`, agent.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_cmd',?,'mch_wake',?)`, project.ID, project.Folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,desired,observed)
+		VALUES ('agt_cmd','cmdrunner',?,(SELECT id FROM role WHERE role_key='worker'),'fake','test','test','fake','mch_wake','chk_cmd','key','owner','t','stopped','stopped')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	seedJob := func(cwd string) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at)
+			VALUES ('job_cmd','agt_cmd',1,'mch_wake',?,?,'sleep 1',?,60,'queued',?)`, project.ID, room.ID, cwd, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool, why string) {
+		t.Helper()
+		items, err := s.ClosedRoomWorktrees(ctx, "", "", 10)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%s: items=%d err=%v", why, len(items), err)
+		}
+		if items[0].InUse != want {
+			t.Fatalf("%s: in use=%v, want %v", why, items[0].InUse, want)
+		}
+	}
+	seedJob(".aimebu/worktrees/" + room.ID)
+	check(true, "a queued command with a nested relative cwd")
+	if _, err := s.db.Exec(`UPDATE command_job SET state='running' WHERE id='job_cmd'`); err != nil {
+		t.Fatal(err)
+	}
+	check(true, "a running command with a nested relative cwd")
+	if _, err := s.db.Exec(`UPDATE command_job SET state='done' WHERE id='job_cmd'`); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "the command ended")
+	if _, err := s.db.Exec(`DELETE FROM command_job WHERE id='job_cmd'`); err != nil {
+		t.Fatal(err)
+	}
+	seedJob(path)
+	check(true, "a queued command with an absolute cwd inside")
+	if _, err := s.db.Exec(`DELETE FROM command_job WHERE id='job_cmd'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('job_cmd','agt_cmd',1,'mch_wake',?,?,'sleep 1',?,60,'queued',?)`, project.ID, room.ID, "/tmp/wake/other", timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "a command outside the worktree does not hold it")
+}

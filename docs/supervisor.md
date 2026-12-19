@@ -672,7 +672,10 @@ and waits for `worktree_guard_result`; the server answers with `worktree_owned`
 and `worktree_in_use` from its room/agent/checkout and queued/running command
 records, while the supervisor also checks its own live turns and command cwd.
 An owned or in-use target is refused as `worktree_owned` or `worktree_in_use`
-before removal. Older supervisors that lack the capability receive none of
+before removal, and the same two answers also stop a clean, merged closed
+room's worktree from being removed by the close sweep: the sweep leaves the
+row exactly as it was for a later pass, and the hourly re-check keeps a
+preserved row preserved. Older supervisors that lack the capability receive none of
 these actions.
 ### Worktree removal
 

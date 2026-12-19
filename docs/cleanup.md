@@ -59,7 +59,12 @@ own once, outside this routine: when a task room's closure finishes, a sweep
 runs a non-force removal close to the manual one (plain `git worktree remove`
 without `force`, with the keep rules of [the supervisor](supervisor.md)) on a
 closed room's worktree when no agent checkout uses it and the room branch is
-merged into its base. Unlike a manual removal, the sweep does not keep a
+merged into its base. A queued or running command whose working directory sits
+inside the worktree holds it the same way an active agent checkout does, and a
+guard that reports an active agent or command in the folder — or another room
+or agent record that owns it — leaves the row exactly as it was, with no
+record and no room notice, for a later pass: a command that ends frees the
+worktree for the ordinary removal on its own. Unlike a manual removal, the sweep does not keep a
 worktree for ignored build output in a directory the project lists in its
 "reclaimable build dirs" setting (default `target`, `node_modules`, `dist`,
 `build`, `.venv`, `__pycache__`, `.gradle`; a nested `node_modules` counts), so

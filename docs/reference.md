@@ -52,7 +52,10 @@ settings. Dirty, other-ignored or unmerged worktrees stay
 on disk with a room notice and require explicit removal in Room settings.
 Pending or failed opt-ins can be canceled while the room is open, and failed
 creation can be retried. Removal waits while any active agent uses the
-worktree checkout, including when forced.
+worktree checkout, including when forced. A queued or running command whose
+working directory sits inside the worktree holds it the same way: the close
+sweep leaves such a clean, merged worktree for a later pass, with the row and
+the room notices unchanged, and removes it once the command ends.
 A machine runs harnesses: the Claude Code, Codex, Pi, OpenCode and Mistral Vibe installs the owner sets up
 under Settings → Agents → Harnesses & models (a harness is stored as a named launcher). A new machine has none:
 nothing is seeded, and nothing is added until the owner adds it by hand or ticks what
