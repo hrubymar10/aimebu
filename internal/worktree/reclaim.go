@@ -70,9 +70,23 @@ func ReclaimBuildOutputGuarded(ctx context.Context, path string, reclaimable []s
 		return Result{}, err
 	}
 	result := Result{Path: root}
-	_, err = locked(exclude, func() (Result, error) {
+	_, err = locked(ctx, exclude, func() (Result, error) {
 		if err := checkGuard(ctx, guard, root); err != nil {
 			return Result{}, err
+		}
+		if !dryRun {
+			projectRoot, err := projectWorktreeRoot(ctx, root)
+			if err != nil {
+				return Result{}, err
+			}
+			marker, err := beginOperation(projectRoot, "reclaim", root)
+			if err != nil {
+				return Result{}, err
+			}
+			defer marker.remove()
+			if err := checkActiveOperations(filepath.Join(projectRoot, ".aimebu", "worktrees", operationMarkerDir), marker); err != nil {
+				return Result{}, err
+			}
 		}
 		result.Reclaimed, result.CleanupIssues, err = reclaimBuildOutputLocked(ctx, root, reclaimable, dryRun)
 		return Result{}, err

@@ -731,6 +731,22 @@ worktree the host creates gets LFS pointer files instead of their content,
 the git-lfs `post-checkout` hook is skipped with the other hooks, and a file
 such a driver cleans counts as modified once its timestamp changes. A global
 `git lfs install` is unaffected.
+
+Mutating worktree operations serialize on one lock file and wait for it at
+most 15 seconds or the request's deadline, whichever is shorter, polling a
+non-blocking exclusive `flock` with backoff; a caller that cannot get the
+lock is refused with typed `worktree_locked` instead of waiting forever.
+Each mutating operation also writes an atomic owner marker under
+`.aimebu/worktrees/.ops/` naming the operation, target, pid, the process's
+start string and a nonce, and removes it on success or failure. Before a
+destructive removal, reclaim or orphan removal changes anything, it scans
+those markers: an overlapping marker whose owner is live (the recorded start
+matches the pid) or whose process state cannot be determined refuses with
+typed `worktree_operation_active`; markers whose owner is gone or whose pid
+now belongs to a process with a different start are ignored and cleaned, and
+the operation's own marker is excluded. The marker folder is reserved and is
+never listed or removed as an orphan worktree.
+
 The close sweep's removal of a closed room's worktree treats ignored files
 differently from a manual removal: an ignored file keeps the worktree unless one of the path's directory components is one of the
 project's "reclaimable build dirs" (a project setting, default `target, node_modules, dist, build, .venv,

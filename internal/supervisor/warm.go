@@ -22,6 +22,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/credtarget"
+	"github.com/hrubymar10/aimebu/v2/internal/processid"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
@@ -1672,38 +1673,20 @@ func ProcessStart(pid int) string { return processStart(pid) }
 // and reports no such process (StartGone), or it could not tell (StartUnknown: ps missing, not runnable, out of permission, or answering
 // anything else). Only StartGone, and a StartKnown whose start differs, prove a pid's process changed; StartUnknown proves nothing and
 // must never be read as either.
-type ProcessStartState int
+type ProcessStartState = processid.StartState
 
 const (
-	StartKnown ProcessStartState = iota
-	StartGone
-	StartUnknown
+	StartKnown   = processid.StartKnown
+	StartGone    = processid.StartGone
+	StartUnknown = processid.StartUnknown
 )
 
 // processStartState is processStart with three outcomes: the start string when ps reports one, gone only when the system confirms the
 // pid is absent, and unknown when neither can be established. The old callers of processStart keep reading "" for both gone and unknown.
-func processStartState(pid int) (ProcessStartState, string) {
-	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
-	if err == nil {
-		if start := strings.TrimSpace(string(out)); start != "" {
-			return StartKnown, start
-		}
-		return StartUnknown, ""
-	}
-	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		return StartGone, ""
-	}
-	return StartUnknown, ""
-}
+func processStartState(pid int) (ProcessStartState, string) { return processid.State(pid) }
 
 // processStart is the system's own record of when a process started, for telling a process from a later one that reuses its pid.
-func processStart(pid int) string {
-	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
+func processStart(pid int) string { return processid.Start(pid) }
 
 // groupRSS is the resident memory of a process group, in bytes, or 0 where it cannot be read.
 func groupRSS(pgid int) int64 {

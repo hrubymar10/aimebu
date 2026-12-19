@@ -118,7 +118,16 @@ func Validate(ctx context.Context, root string) error {
 	return err
 }
 
-func locked(exclude string, fn func() (Result, error)) (Result, error) {
+const (
+	worktreeLockWait      = 15 * time.Second
+	worktreeLockPollStart = 10 * time.Millisecond
+	worktreeLockPollMax   = 100 * time.Millisecond
+)
+
+func locked(ctx context.Context, exclude string, fn func() (Result, error)) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := os.MkdirAll(filepath.Dir(exclude), 0700); err != nil {
 		return Result{}, err
 	}
@@ -128,11 +137,52 @@ func locked(exclude string, fn func() (Result, error)) (Result, error) {
 		return Result{}, err
 	}
 	defer file.Close()
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		return Result{}, err
+	deadline := time.Now().Add(worktreeLockWait)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	delay := worktreeLockPollStart
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return Result{}, err
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return Result{}, lockWaitError(ctx)
+		}
+		wait := delay
+		if remaining := time.Until(deadline); wait > remaining {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return Result{}, lockWaitError(ctx)
+		case <-timer.C:
+		}
+		if delay < worktreeLockPollMax {
+			delay *= 2
+			if delay > worktreeLockPollMax {
+				delay = worktreeLockPollMax
+			}
+		}
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 	return fn()
+}
+
+func lockWaitError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return problem("worktree_locked", "could not acquire the worktree lock: "+err.Error())
+	}
+	return problem("worktree_locked", "timed out waiting for the worktree lock")
 }
 
 func ensureDirectories(root string) error {
@@ -501,7 +551,7 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return locked(exclude, func() (Result, error) {
+	return locked(ctx, exclude, func() (Result, error) {
 		path, branch, err := pathAndBranch(root, roomID)
 		if err != nil {
 			return Result{}, err
@@ -523,6 +573,11 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 				return Result{}, err
 			}
 		}
+		marker, err := beginOperation(root, "ensure", path)
+		if err != nil {
+			return Result{}, err
+		}
+		defer marker.remove()
 		if err := ensureDirectories(root); err != nil {
 			return Result{}, err
 		}
@@ -596,9 +651,17 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 	if err != nil {
 		return Result{}, err
 	}
-	return locked(exclude, func() (Result, error) {
+	return locked(ctx, exclude, func() (Result, error) {
 		path, branch, err := pathAndBranch(root, roomID)
 		if err != nil {
+			return Result{}, err
+		}
+		marker, err := beginOperation(root, "remove", path)
+		if err != nil {
+			return Result{}, err
+		}
+		defer marker.remove()
+		if err := checkActiveOperations(filepath.Join(root, ".aimebu", "worktrees", operationMarkerDir), marker); err != nil {
 			return Result{}, err
 		}
 		result := Result{Path: path, Branch: branch, BaseRef: baseRef, State: "removed"}
@@ -707,11 +770,16 @@ func Retire(ctx context.Context, root, roomID string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return locked(exclude, func() (Result, error) {
+	return locked(ctx, exclude, func() (Result, error) {
 		path, branch, err := pathAndBranch(root, roomID)
 		if err != nil {
 			return Result{}, err
 		}
+		marker, err := beginOperation(root, "retire", path)
+		if err != nil {
+			return Result{}, err
+		}
+		defer marker.remove()
 		result := Result{Path: path, State: "removed"}
 		if _, err := os.Lstat(path); err == nil {
 			return Result{}, problem("worktree_exists", "the worktree is still there: remove it before its branch is set aside")

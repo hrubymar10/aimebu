@@ -94,6 +94,7 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		ownedCanonical[canonicalOrphanPath(path)] = true
 	}
 	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	opsRoot := filepath.Join(worktreeRoot, operationMarkerDir)
 	registered, err := registeredLinkedWorktrees(ctx, root, rootCommon)
 	if err != nil {
 		return nil, err
@@ -109,6 +110,9 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		// Only a folder under the worktrees folder is an orphan: a worktree anyone registered elsewhere (a gate or feature
 		// worktree made by hand) is the person's own, never listed and never reclaimed.
 		if !folderIsReal || !underFolder(worktreeRoot, path) || !realBetween(worktreeRoot, filepath.Clean(path)) {
+			continue
+		}
+		if filepath.Clean(path) == opsRoot || underFolder(opsRoot, path) {
 			continue
 		}
 		if ownedCanonical[filepath.Clean(path)] || ownedCanonical[canonicalOrphanPath(path)] {
@@ -128,6 +132,9 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		}
 	}
 	for _, entry := range entries {
+		if entry.Name() == operationMarkerDir {
+			continue
+		}
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
@@ -276,8 +283,16 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 	}
 	target = filepath.Clean(target)
 	result := Result{Path: target}
-	return locked(exclude, func() (Result, error) {
+	return locked(ctx, exclude, func() (Result, error) {
 		if err := checkGuard(ctx, guard, target); err != nil {
+			return Result{}, err
+		}
+		marker, err := beginOperation(root, "remove_orphan", target)
+		if err != nil {
+			return Result{}, err
+		}
+		defer marker.remove()
+		if err := checkActiveOperations(filepath.Join(root, ".aimebu", "worktrees", operationMarkerDir), marker); err != nil {
 			return Result{}, err
 		}
 		info, err := os.Lstat(target)
@@ -300,6 +315,10 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 		}
 		if !realWorktreesFolder(root) || !realBetween(worktreeRoot, target) {
 			return Result{}, problem("unsafe_path", ".aimebu worktree parent must be a real directory")
+		}
+		opsRoot := filepath.Join(worktreeRoot, operationMarkerDir)
+		if target == opsRoot || underFolder(opsRoot, target) {
+			return Result{}, problem("unsafe_path", "the worktree operation markers folder is not an orphan worktree")
 		}
 		rootCommon, err := commonDir(ctx, root)
 		if err != nil {
