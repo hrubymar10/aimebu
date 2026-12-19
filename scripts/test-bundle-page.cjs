@@ -63,9 +63,11 @@ async function main() {
     // GET /api/pool-gaps to every signed-in load. The page's own polls repeat while it settles (the favicon, the room's
     // messages, the machines and the project rooms each appeared twice in one window), so the count that does not race
     // the load is the number of distinct URLs, not of requests.
+    // The shared popover-owner chunk (the 48th script below) adds one distinct URL to the page's 100; the page measures 101 URLs, and
+    // the ceiling of 102 leaves one of slack for a background poll that lands while the idle prefetch chain settles.
     const unique = [...new Set(requests)];
-    assert.ok(unique.length <= 100, `a page load is ${unique.length} distinct request URLs (it was about 290 with the modules): ${unique.join(' ')}`);
-    // 26 shared chunks and the entry are hinted (and the settings-nav-page asserts the hint count); the lazy chunks fetched on a settled home
+    assert.ok(unique.length <= 102, `a page load is ${unique.length} distinct request URLs (it was about 290 with the modules): ${unique.join(' ')}`);
+    // 27 shared chunks and the entry are hinted (and the settings-nav-page asserts the hint count); the lazy chunks fetched on a settled home
     // room are the four the idle prefetch asks for (Settings, Memory, the handbook, the team setup) plus the six a mount draws at once
     // (the usages panel, the health disk, the agent log, the project page's commit guard, command env and live agents) and their shared
     // chunks. The count that does not race the idle work is the number of distinct scripts, like the URL count above: the answer
@@ -73,9 +75,10 @@ async function main() {
     // while the chain finishes (46 entries, 45 distinct on the failing run 3 on 9e1fd4d8). A chunk fetched twice never moves a ceiling, so the
     // scripts are counted distinct, the way `unique` counts the request URLs above. The instance-usage page joins the settings chunk (the
     // Settings dialog imports it), which is the 46th. The project settings' reclaimable-build-dirs field lazy-loads its own
-    // reclaimable-build-dirs chunk with the project page's chunks, which is the 47th.
+    // reclaimable-build-dirs chunk with the project page's chunks, which is the 47th. The one popover owner (web/js/popover-owner.js) is
+    // imported by both the entry's overlays and lazy chunks, so esbuild moves it into a shared chunk of its own, which is the 48th.
     const uniqueScripts = [...new Set(scripts)];
-    assert.ok(uniqueScripts.length <= 47, `scripts fetched: ${scripts}`);
+    assert.ok(uniqueScripts.length <= 48, `scripts fetched: ${scripts}`);
     assert.ok(!scripts.some(pathname => /import-v1/.test(pathname)), `the import wizard was fetched with nothing to import: ${scripts}`);
     const bundle = responses.get('/bundle/app.js');
     assert.equal(bundle.headers()['content-encoding'], 'gzip', 'the bundle is gzipped');
