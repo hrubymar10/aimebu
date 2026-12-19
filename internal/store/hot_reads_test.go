@@ -59,8 +59,8 @@ func TestHotLookupPlans(t *testing.T) {
 			name:  "room agent states",
 			query: agentRoomStatesQuery(),
 			args:  []any{"usr_example", "usr_example", "usr_example", "usr_example", "room_example"},
-			want:  []string{"held_winner", "rec_winner", "card_winner", "hold_item"},
-			scan:  []string{"i", "hold_item", "held_winner", "rec_winner", "card_winner", "inbox_item"},
+			want:  []string{"held_winner", "rec_winner", "hold_item"},
+			scan:  []string{"i", "hold_item", "held_winner", "rec_winner", "inbox_item"},
 		},
 		{
 			name:  "recovery card state",
@@ -87,6 +87,28 @@ func TestHotLookupPlans(t *testing.T) {
 		}
 		for _, alias := range check.want {
 			requireIndexedCorrelatedSearch(t, check.name, plan, alias)
+		}
+		requireOnlyIndexedCorrelatedSearches(t, check.name, plan, check.want)
+	}
+}
+
+func requireOnlyIndexedCorrelatedSearches(t *testing.T, name string, plan []queryPlanRow, allowed []string) {
+	t.Helper()
+	allowedSet := map[string]bool{}
+	for _, alias := range allowed {
+		allowedSet[alias] = true
+	}
+	for _, row := range plan {
+		if !strings.Contains(row.detail, "inbox_open_agent_kind") {
+			continue
+		}
+		i := strings.Index(row.detail, "SEARCH ")
+		if i < 0 {
+			continue
+		}
+		alias, _, _ := strings.Cut(row.detail[i+len("SEARCH "):], " ")
+		if !allowedSet[alias] {
+			t.Errorf("%s: unexpected Inbox search of %s: %s", name, alias, row.detail)
 		}
 	}
 }

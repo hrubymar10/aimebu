@@ -55,10 +55,9 @@ func agentRoomStatesQuery() string {
 		rt.id IS NOT NULL,COALESCE(rt.started_at,''),
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.turn_id=rt.id AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),''),
 		pl.agent_id IS NOT NULL,pl.reset_at,COALESCE(pl.detected_at,''),
-		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),
-		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),
+		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),COALESCE(held_i.created_at,''),
+		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),COALESCE(rec_i.created_at,''),
 		` + legitimateRecoveryHoldSQL("a.id") + `,
-		COALESCE(card_i.id,''),COALESCE(card_i.lead_due_at IS NULL,0),COALESCE(card_i.recovery_lead_id,''),COALESCE(card_m.slug,''),
 		COALESCE(machine.is_host,0),l.id IS NOT NULL,COALESCE(l.containerized,0),
 CASE WHEN ?=` + firstUserSQL + ` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
 		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running'))
@@ -80,8 +79,6 @@ CASE WHEN ?=` + firstUserSQL + ` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM
 		LEFT JOIN agent held_m ON held_m.id=held_i.recovery_lead_id
 		LEFT JOIN inbox_item rec_i ON rec_i.id=(SELECT rec_winner.id FROM inbox_item rec_winner WHERE rec_winner.agent_id=a.id AND rec_winner.state='open' AND rec_winner.kind='recovery' ORDER BY ` + recoveryItemOrderFor("rec_winner") + ` LIMIT 1)
 		LEFT JOIN agent rec_m ON rec_m.id=rec_i.recovery_lead_id
-		LEFT JOIN inbox_item card_i ON card_i.id=(SELECT card_winner.id FROM inbox_item card_winner WHERE card_winner.agent_id=a.id AND card_winner.state='open' AND card_winner.kind IN ('recovery','delivery_failed') ORDER BY ` + recoveryItemOrderFor("card_winner") + ` LIMIT 1)
-		LEFT JOIN agent card_m ON card_m.id=card_i.recovery_lead_id
 		WHERE m.room_id=? ORDER BY a.created_at,a.id`
 }
 
@@ -100,9 +97,8 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		var st AgentRoomState
 		c := &st.Card
 		c.RoomID = roomID
-		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, heldPeople, recoveryPeople, recoveryHeld, cardPeople bool
-		var heldID, heldManagerID, heldManagerSlug, recoveryID, recoveryManagerID, recoveryManagerSlug string
-		var cardID, cardManagerID, cardManagerSlug string
+		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, heldPeople, recoveryPeople, recoveryHeld bool
+		var heldID, heldManagerID, heldManagerSlug, heldCreatedAt, recoveryID, recoveryManagerID, recoveryManagerSlug, recoveryCreatedAt string
 		var sw AgentSwitch
 		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline, handoffCompleted string
 		var input, output, used, window, configured sql.NullInt64
@@ -117,16 +113,19 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &handoffCompleted, &turnOpen, &c.WokenBy,
 			&hasUsage, &input, &output, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
 			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected,
-			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug,
-			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug,
+			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug, &heldCreatedAt,
+			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug, &recoveryCreatedAt,
 			&recoveryHeld,
-			&cardID, &cardPeople, &cardManagerID, &cardManagerSlug,
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
 		}
 		c.MachineIsHost = st.MachineIsHost
 		c.EffortEnabled = EffortEnabled()
-		applyRecoveryRef(c, recoveryItemRef{ID: cardID, People: cardPeople, ManagerID: cardManagerID, ManagerSlug: cardManagerSlug}, cardID != "", recoveryHeld)
+		ref := mergeRecoveryItemRefs(
+			recoveryItemRef{ID: heldID, People: heldPeople, ManagerID: heldManagerID, ManagerSlug: heldManagerSlug, CreatedAt: heldCreatedAt},
+			recoveryItemRef{ID: recoveryID, People: recoveryPeople, ManagerID: recoveryManagerID, ManagerSlug: recoveryManagerSlug, CreatedAt: recoveryCreatedAt},
+		)
+		applyRecoveryRef(c, ref, ref.ID != "", recoveryHeld)
 		if hasSwitch {
 			c.Switch = &sw
 		}

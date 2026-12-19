@@ -13,6 +13,7 @@ type recoveryItemRef struct {
 	People      bool
 	ManagerID   string
 	ManagerSlug string
+	CreatedAt   string
 }
 
 const recoveryItemOrderSQL = `(i.lead_due_at IS NULL) DESC,i.created_at,i.id`
@@ -52,6 +53,31 @@ func scanRecoveryCardState(scan func(dest ...any) error) (recoveryItemRef, bool,
 	}
 	ref = recoveryItemRef{ID: id, People: people, ManagerID: managerID, ManagerSlug: managerSlug}
 	return ref, true, held, nil
+}
+
+func mergeRecoveryItemRefs(held, recovery recoveryItemRef) recoveryItemRef {
+	if held.ID == "" {
+		return recovery
+	}
+	if recovery.ID == "" {
+		return held
+	}
+	if held.People != recovery.People {
+		if held.People {
+			return held
+		}
+		return recovery
+	}
+	if held.CreatedAt != recovery.CreatedAt {
+		if held.CreatedAt < recovery.CreatedAt {
+			return held
+		}
+		return recovery
+	}
+	if held.ID <= recovery.ID {
+		return held
+	}
+	return recovery
 }
 
 func applyRecoveryRef(card *AgentCard, ref recoveryItemRef, found, held bool) {

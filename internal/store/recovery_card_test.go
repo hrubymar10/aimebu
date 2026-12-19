@@ -143,6 +143,44 @@ func (f recoveryCardFixture) checkCard(t *testing.T, ctx context.Context, state,
 	}
 }
 
+func (f recoveryCardFixture) checkCardMatchesOracle(t *testing.T, ctx context.Context, state, inboxID, managerID, managerSlug string) {
+	t.Helper()
+	oracle := AgentCard{ID: f.worker, RecoveryBlock: true}
+	ref, found, held, err := scanRecoveryCardState(f.s.readDB.QueryRowContext(ctx, recoveryCardStateQuery(), f.worker).Scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyRecoveryRef(&oracle, ref, found, held)
+	if oracle.RecoveryState != state || oracle.RecoveryInboxID != inboxID || oracle.RecoveryManagerID != managerID || oracle.RecoveryManagerSlug != managerSlug {
+		t.Fatalf("recovery oracle=(%q,%q,%q,%q), want (%q,%q,%q,%q)", oracle.RecoveryState, oracle.RecoveryInboxID, oracle.RecoveryManagerID, oracle.RecoveryManagerSlug, state, inboxID, managerID, managerSlug)
+	}
+	check := func(label string, card AgentCard) {
+		t.Helper()
+		if card.RecoveryState != oracle.RecoveryState || card.RecoveryInboxID != oracle.RecoveryInboxID || card.RecoveryManagerID != oracle.RecoveryManagerID || card.RecoveryManagerSlug != oracle.RecoveryManagerSlug {
+			t.Fatalf("%s recovery=(%q,%q,%q,%q), oracle=(%q,%q,%q,%q)", label, card.RecoveryState, card.RecoveryInboxID, card.RecoveryManagerID, card.RecoveryManagerSlug, oracle.RecoveryState, oracle.RecoveryInboxID, oracle.RecoveryManagerID, oracle.RecoveryManagerSlug)
+		}
+	}
+	check("AgentCardByID", f.card(t, ctx))
+	cards, err := f.s.AgentCardsForRoom(ctx, f.room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, card := range cards {
+		if card.ID == f.worker {
+			check("AgentCardsForRoom", card)
+		}
+	}
+	states, err := f.s.AgentRoomStates(ctx, f.room, f.owner, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID == f.worker {
+			check("AgentRoomStates", state.Card)
+		}
+	}
+}
+
 func healthFlag(flags []HealthFlag, code string) HealthFlag {
 	for _, flag := range flags {
 		if flag.Code == code {
@@ -180,6 +218,15 @@ func (f recoveryCardFixture) checkHealth(t *testing.T, ctx context.Context, code
 	for _, agent := range all {
 		if agent.ID == f.worker {
 			check("HealthForUser", agent.Flags)
+		}
+	}
+	states, err := f.s.AgentRoomStates(ctx, f.room, f.owner, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID == f.worker {
+			check("AgentRoomStates", state.Flags)
 		}
 	}
 }
@@ -392,4 +439,132 @@ func TestRecoveryOwnershipDerivesFromRecoveryAndDeliveryFailedItems(t *testing.T
 		}
 	}
 	f.checkCard(t, ctx, "manager", "", f.lead.ID, "lead")
+}
+
+func TestRecoveryRoomMatchesSingleCardOracle(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryCardFixture(t)
+	ctx := context.Background()
+	other, err := f.s.CreateAgent(ctx, Agent{Slug: "other-lead", ProjectID: f.exec.project.ID, RoleID: "role_leader_default", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "card-other-lead-key", CreatedBy: f.owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type itemSpec struct {
+		id, kind, createdAt, managerID, closeState string
+		people                                     bool
+	}
+	cases := []struct {
+		name                                   string
+		items                                  []itemSpec
+		state, inboxID, managerID, managerSlug string
+	}{
+		{name: "neither kind", state: "orphaned"},
+		{
+			name:  "delivery failed alone",
+			items: []itemSpec{{id: "inb_held_alone", kind: "delivery_failed", createdAt: "2026-01-02T00:00:00.000000000Z", people: true}},
+			state: "people", inboxID: "inb_held_alone",
+		},
+		{
+			name:  "recovery alone",
+			items: []itemSpec{{id: "inb_recovery_alone", kind: "recovery", createdAt: "2026-01-02T00:00:00.000000000Z", managerID: f.lead.ID}},
+			state: "manager", managerID: f.lead.ID, managerSlug: "lead",
+		},
+		{
+			name: "multiple candidates per kind",
+			items: []itemSpec{
+				{id: "inb_rec_late", kind: "recovery", createdAt: "2026-01-05T00:00:00.000000000Z", people: true},
+				{id: "inb_df_late", kind: "delivery_failed", createdAt: "2026-01-06T00:00:00.000000000Z", people: true},
+				{id: "inb_df_early", kind: "delivery_failed", createdAt: "2026-01-02T00:00:00.000000000Z", people: true},
+				{id: "inb_rec_early", kind: "recovery", createdAt: "2026-01-01T00:00:00.000000000Z", people: true},
+			},
+			state: "people", inboxID: "inb_rec_early",
+		},
+		{
+			name: "older manager delivery failed versus people recovery",
+			items: []itemSpec{
+				{id: "inb_older_manager_df", kind: "delivery_failed", createdAt: "2026-01-01T00:00:00.000000000Z", managerID: f.lead.ID},
+				{id: "inb_newer_people_recovery", kind: "recovery", createdAt: "2026-01-05T00:00:00.000000000Z", people: true},
+			},
+			state: "people", inboxID: "inb_newer_people_recovery",
+		},
+		{
+			name: "older manager recovery versus people delivery failed",
+			items: []itemSpec{
+				{id: "inb_older_manager_recovery", kind: "recovery", createdAt: "2026-01-01T00:00:00.000000000Z", managerID: f.lead.ID},
+				{id: "inb_newer_people_df", kind: "delivery_failed", createdAt: "2026-01-05T00:00:00.000000000Z", people: true},
+			},
+			state: "people", inboxID: "inb_newer_people_df",
+		},
+		{
+			name: "both manager owned",
+			items: []itemSpec{
+				{id: "inb_manager_recovery_late", kind: "recovery", createdAt: "2026-01-03T00:00:00.000000000Z", managerID: other.ID},
+				{id: "inb_manager_delivery_failed_early", kind: "delivery_failed", createdAt: "2026-01-02T00:00:00.000000000Z", managerID: f.lead.ID},
+			},
+			state: "manager", managerID: f.lead.ID, managerSlug: "lead",
+		},
+		{
+			name: "equal timestamps reversed ID order",
+			items: []itemSpec{
+				{id: "inb_tie_z", kind: "delivery_failed", createdAt: "2026-01-01T00:00:00.000000000Z", people: true},
+				{id: "inb_tie_a", kind: "recovery", createdAt: "2026-01-01T00:00:00.000000000Z", people: true},
+			},
+			state: "people", inboxID: "inb_tie_a",
+		},
+		{
+			name: "resolved and withdrawn distractors",
+			items: []itemSpec{
+				{id: "inb_open_manager", kind: "recovery", createdAt: "2026-01-03T00:00:00.000000000Z", managerID: f.lead.ID},
+				{id: "inb_resolved_people", kind: "recovery", createdAt: "2026-01-01T00:00:00.000000000Z", people: true, closeState: "resolved"},
+				{id: "inb_withdrawn_people", kind: "delivery_failed", createdAt: "2026-01-02T00:00:00.000000000Z", people: true, closeState: "withdrawn"},
+			},
+			state: "manager", managerID: f.lead.ID, managerSlug: "lead",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := f.s.db.Exec(`UPDATE inbox_item SET state='resolved' WHERE agent_id=?`, f.worker); err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range tc.items {
+				f.item(t, item.id, item.kind, item.createdAt, item.managerID, item.people)
+				if item.closeState != "" {
+					f.closeItem(t, item.id, item.closeState)
+				}
+			}
+			f.checkCardMatchesOracle(t, ctx, tc.state, tc.inboxID, tc.managerID, tc.managerSlug)
+		})
+	}
+}
+
+func TestRecoveryHoldTransitionsMatchSingleCard(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryCardFixture(t)
+	ctx := context.Background()
+	f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
+	f.checkHealth(t, ctx, "recovery_orphaned", "", "", "", "")
+
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, f.exec.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
+	f.checkHealth(t, ctx, "recovery_orphaned", "", "", "", "")
+
+	f.activeTurn(t, "trn_hold_item_cycle", "diagnostic", "pending")
+	f.checkCardMatchesOracle(t, ctx, "", "", "", "")
+	f.checkNoHealthFlag(t, ctx, "recovery_orphaned")
+
+	f.item(t, "inb_hold_cycle", "recovery", "2026-01-02T00:00:00.000000000Z", "", true)
+	f.checkCardMatchesOracle(t, ctx, "people", "inb_hold_cycle", "", "")
+	f.checkHealth(t, ctx, "recovery_waiting", "people", "inb_hold_cycle", "", "")
+
+	f.closeItem(t, "inb_hold_cycle", "resolved")
+	f.checkCardMatchesOracle(t, ctx, "", "", "", "")
+	f.checkNoHealthFlag(t, ctx, "recovery_orphaned")
+
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited' WHERE id='trn_hold_item_cycle'`); err != nil {
+		t.Fatal(err)
+	}
+	f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
+	f.checkHealth(t, ctx, "recovery_orphaned", "", "", "", "")
 }
