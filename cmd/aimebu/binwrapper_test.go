@@ -469,6 +469,20 @@ func TestBinWrapperUpdateCommand(t *testing.T) {
 	}
 }
 
+func TestBinWrapperUpdateRejectsExtraArguments(t *testing.T) {
+	repo, env := binWrapperRepo(t, "v9.9.9")
+	script := filepath.Join(repo, "bin", "aimebu")
+	for _, args := range [][]string{
+		{"update", "--check", "junk"},
+		{"update", "--check", "--bogus"},
+	} {
+		out, errs, code := runBinWrapperStatus(t, script, env, args...)
+		if code != 1 || out != "" || strings.TrimSpace(errs) != "usage: aimebu update [--check]" {
+			t.Fatalf("%v: code=%d out=%q stderr=%q, want exit 1 and the usage error", args, code, out, errs)
+		}
+	}
+}
+
 func TestBinWrapperUpdateKeepsThePreviousVersionWhenTheNewSourceDoesNotBuild(t *testing.T) {
 	repo, env, script, publish := binWrapperWithRemote(t)
 	publish("two")
