@@ -119,11 +119,10 @@ func TestClosedRoomWorktreesMarkAQueuedOrRunningCommandInUse(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_cmd',?,'mch_wake',?)`, project.ID, project.Folder); err != nil {
-		t.Fatal(err)
-	}
+	// The fake runner shares the fixture's checkout chk_wake (/tmp/wake on mch_wake): a second checkout row with the
+	// same (project, machine, path) triple would trip the unique index, and the relative cwds resolve against /tmp/wake.
 	if _, err := s.db.Exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,desired,observed)
-		VALUES ('agt_cmd','cmdrunner',?,(SELECT id FROM role WHERE role_key='worker'),'fake','test','test','fake','mch_wake','chk_cmd','key','owner','t','stopped','stopped')`, project.ID); err != nil {
+		VALUES ('agt_cmd','cmdrunner',?,(SELECT id FROM role WHERE role_key='worker'),'fake','test','test','fake','mch_wake','chk_wake','key','owner','t','stopped','stopped')`, project.ID); err != nil {
 		t.Fatal(err)
 	}
 	seedJob := func(cwd string) {
