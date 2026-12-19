@@ -118,7 +118,7 @@ export class Chat {
     this.sendBar.addEventListener('drop', event => { this.sendBar.classList.remove('drag-attachment'); if (event.dataTransfer?.files.length) { event.preventDefault(); this.addFiles([...event.dataTransfer.files]); } });
     setInterval(() => refreshRelativeTimes(this.list), 30000);
     this.lightbox = document.querySelector('#image-lightbox'); // the native <dialog> stays static: its showModal/close are the browser's API; the frame draws its contents
-    this.agents = new Map(); this.threadPanel = document.querySelector('#thread-panel'); this.threadList = document.querySelector('#thread-messages'); this.threadForm = document.querySelector('#thread-composer'); this.threadDraft = this.threadForm.elements.body; this.threadFormatting = new ComposerFormatting(this.threadDraft);
+    this.agents = new Map(); this.roster = null; this.threadPanel = document.querySelector('#thread-panel'); this.threadList = document.querySelector('#thread-messages'); this.threadForm = document.querySelector('#thread-composer'); this.threadDraft = this.threadForm.elements.body; this.threadFormatting = new ComposerFormatting(this.threadDraft);
     this.threadOlderStatus = new Control(OlderStatus, { text: 'Loading older replies…', className: 'thread-older', hidden: true });
     this.threadLatestButton = new Control(LatestButton, { label: 'Latest replies', count: 0, className: 'thread-latest', hidden: true, onClick: () => { if (this.threadRoot) this.openThread(this.threadRoot); } });
     this.threadNewButton = new Control(LatestButton, { label: 'New replies', count: 0, className: 'thread-new', hidden: true, onClick: () => { if (this.threadRoot) this.openThread(this.threadRoot); } });
@@ -220,7 +220,7 @@ export class Chat {
     this.store.reset(); this.pendingDraft = null; if (this.recall) this.recall.index = null; this.announcer.reset();
     this.room = null; this.syncEmpty(); this.panel.reset();
     this.frameView.replyIn.visible = false; this.closeReplyIn();
-    this.say(''); this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
+    this.say(''); this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.roster = null; this.agentSigs = new Map(); this.legacyAgents = new Map(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
     this.receiptsByMessage = new Map(); this.receiptSigs = new Map();
     this.setReply(null); this.closeThread(); this.renderPending(); this.draft.value = ''; this.recall.index = null; this.resizeDraft();
     this.frameView.lightbox.url = ''; this.paintFrame(); this.lightbox.close();
@@ -617,7 +617,11 @@ export class Chat {
     this.mentionAutocomplete?.setIndex(index); this.threadMentionAutocomplete?.setIndex(index);
     this.listUpdate(); this.threadUpdate();
   }
-  setAgents(agents) {
+  setAgents(input) {
+    const payload = Array.isArray(input) ? { roomID: this.room?.id || '', state: 'ready', agents: input }
+      : input && typeof input === 'object' && Array.isArray(input.agents) ? input : { roomID: this.room?.id || '', state: 'ready', agents: [] };
+    const agents = payload.agents;
+    this.roster = { roomID: String(payload.roomID || ''), state: ['loading', 'ready', 'unavailable'].includes(payload.state) ? payload.state : 'ready' };
     this.agents = new Map(agents.map(agent => [agent.id, agent]));
     // One signature per agent record, so a row whose sender did not change between polls is not drawn again.
     this.agentSigs = new Map(agents.map(agent => [agent.id, JSON.stringify(agent)]));
@@ -627,9 +631,15 @@ export class Chat {
     this.listUpdate(); this.threadUpdate();
     if (this.reply) { this.frameView.chip.text = this.replyChipText(this.reply); this.paintFrame(); }
   }
+  rosterState() {
+    if (!this.roster) return 'ready';
+    if (!this.room || this.roster.roomID !== this.room.id) return 'loading';
+    return this.roster.state;
+  }
   // The live agent behind a message's author: the agent itself, or the v2 agent that continues the v1 author of an imported message.
   authorAgent(message) {
     if (message.author_kind !== 'agent') return undefined;
+    if (this.roster && this.room && this.roster.roomID !== this.room.id) return undefined;
     return this.agents.get(message.author_id) || this.legacyAgents?.get(message.author_id);
   }
   authorName(message) {
@@ -644,7 +654,13 @@ export class Chat {
     // An agent that was removed: the server sends the name it had (and its project), and the row says so.
     if (message.author_kind === 'agent' && message.author_name) return `${agentLabel({ slug: message.author_name, project_id: message.author_project_id })} (removed)`;
     // A native agent whose record is gone has only an opaque id; an imported v1 author's id is already the readable name.
-    return message.author_id.startsWith('agt_') ? `Agent ${message.author_id.slice(-6)}` : message.author_id;
+    if (message.author_id.startsWith('agt_')) {
+      const kind = senderKind(message, agent, this.rosterState());
+      if (kind === 'loading') return 'Agent details loading';
+      if (kind === 'unavailable') return 'Agent details unavailable';
+      return `Agent ${message.author_id.slice(-6)}`;
+    }
+    return message.author_id;
   }
   // The name of the room's agent as it is shown: the plain slug, or `name-2` for the later of two agents that share the name
   // (the room's agents arrive in creation order, so order in the list is the display order). Null when the name is unambiguous.
@@ -675,9 +691,10 @@ export class Chat {
     if (written) this.openSender(written);
   }
   openSender(message) {
-    const agent = this.authorAgent(message), kind = senderKind(message, agent);
+    const agent = this.authorAgent(message), rosterState = this.rosterState(), kind = senderKind(message, agent, rosterState);
+    if (kind === 'loading' || kind === 'unavailable') return;
     if (kind === 'live') { if (message.author_kind === 'agent') this.legacyOpener?.(agent.id); return; }
-    return openSenderProfile({ name: this.authorName(message), authorID: message.author_id, kind, roomID: this.room?.id, messages: this.messages.values(), identity: senderIdentity(message, undefined), onStartAgent: this.legacyStarter, onOpenAgent: this.legacyOpener });
+    return openSenderProfile({ name: this.authorName(message), authorID: message.author_id, kind, roomID: this.room?.id, messages: this.messages.values(), identity: senderIdentity(message, undefined, rosterState), onStartAgent: this.legacyStarter, onOpenAgent: this.legacyOpener });
   }
   // The viewer's own messages in this room, oldest first, consecutive duplicates collapsed; in the thread panel, those of the open conversation.
   recallCandidates(thread = false) { return ownMessages(thread ? this.store.threadEntries : this.messages.values(), currentUser); }
@@ -756,9 +773,10 @@ export class Chat {
   }
   // What a row shows that is not in its record: the author as the page knows it, the answer state, and the keys that make the row draw again.
   rowView(message, main = false) {
-    const agent = this.authorAgent(message), kind = senderKind(message, agent), live = kind === 'live' && message.author_kind === 'agent';
-    const author = { name: this.authorName(message), kind, link: kind !== 'live' || live, title: live ? 'Open profile' : `${kind === 'historical' ? 'Historical sender' : 'Departed agent'}: open profile`,
-      identity: senderIdentity(message, agent), roleEmoji: agent?.role_emoji || '', roleTitle: agent?.role || '' };
+    const rosterState = this.rosterState(), agent = this.authorAgent(message), kind = senderKind(message, agent, rosterState), live = kind === 'live' && message.author_kind === 'agent';
+    const unknown = kind === 'loading' || kind === 'unavailable';
+    const author = { name: this.authorName(message), kind, link: !unknown && (kind !== 'live' || live), title: unknown ? '' : live ? 'Open profile' : `${kind === 'historical' ? 'Historical sender' : 'Departed agent'}: open profile`,
+      identity: senderIdentity(message, agent, rosterState), roleEmoji: agent?.role_emoji || '', roleTitle: agent?.role || '' };
     const answer = this.answerView(message), bodyKey = `${this.raw}|${this.mentionIndex?.signature ?? ''}|${this.roomOrdinalKey ?? ''}`;
     const canDebug = this.room?.agent_chat ? this.room.can_write === true : ['owner', 'operator'].includes(this.projectRole?.(this.room?.project_id));
     const view = { author, answer, bodyKey, raw: this.raw, mentionKey: this.mentionIndex?.signature ?? '', usageTitle: message.usage ? usageTooltip(message.usage) : '', needsAttention: !!message.needs_attention, canDebug };
@@ -777,7 +795,8 @@ export class Chat {
       view.receipts = this.receiptsByMessage?.get(message.id);
       extra += `|${count}|${view.expired}|${view.boundary}|${this.receiptSigs?.get(message.id) ?? ''}`;
     }
-    view.key = `${this.agentSigs?.get(this.authorAgent(message)?.id ?? message.author_id) ?? ''}|${bodyKey}|${answer.key}|${canDebug}${extra}|${openActionsID.value === `${main ? 'main' : 'thread'}:${message.id}` ? 'open' : ''}`;
+    const unresolvedNative = message.author_kind === 'agent' && !agent && !message.author_name && String(message.author_id).startsWith('agt_');
+    view.key = `${unresolvedNative ? rosterState : ''}|${this.agentSigs?.get(this.authorAgent(message)?.id ?? message.author_id) ?? ''}|${bodyKey}|${answer.key}|${canDebug}${extra}|${openActionsID.value === `${main ? 'main' : 'thread'}:${message.id}` ? 'open' : ''}`;
     return view;
   }
   answerView(message) {

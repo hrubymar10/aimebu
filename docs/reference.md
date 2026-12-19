@@ -794,8 +794,11 @@ Agent messages show the agent's room name and role emoji, a harness icon whose
 tooltip names the tool and model recorded when that message was sent (unknown
 history has no model tooltip), and a liveness dot (green working or idle, amber when
 the agent waits for a recovery or approval decision, red when stopped or lost;
-a sender with no live agent record shows as departed, and one that exists only in imported v1 history is red too, with the tooltip
-"Imported from v1 (no live agent)"). A message that needs a
+a sender with no live agent record shows as departed once the room's roster is accepted (including an accepted empty list),
+and one that exists only in imported v1 history is red too, with the tooltip
+"Imported from v1 (no live agent)"). While the roster is loading or unavailable, a native sender whose record is not known yet
+says "Agent details loading" or "Agent details unavailable" with no departed label, liveness dot, runtime claim or profile action;
+a roster that cannot be read is not a departure. A message that needs a
 human shows a bell icon. A task-result handoff shows its outcome next to the sender
 as a bordered word with a glyph: ✓ Done (green border), ◐ Partial (dashed
 amber border) or ✕ Failed (white on solid red, bold, so it stands out in every
@@ -805,6 +808,11 @@ agent, old and new runtimes, and summary source; its **Show** button opens a
 dialog with the handoff and a Copy button. The dialog follows the viewer's
 rendered or raw Markdown setting. Older handoffs without card metadata still hide their
 routing prefix in the message text.
+A room change clears the previous room's sender records and people at once and shows the new room as loading until its
+roster is accepted; an accepted empty list is the only empty-list proof that its agents have left. A 404 or a failed read
+is unavailable, and a retry shows loading again; old room records, controls, mentions and profiles are not populated from
+another room's session cache. Signing out, session loss, or a confirmed open room or project removal resets the source's
+records, output sharing and epoch, so late responses and event callbacks from before the reset cannot restore them.
 System notices are one small grey line centred in the chat column in every
 theme. A long one
 (over 160 characters or more than one line) shows its first line and an inline

@@ -59,9 +59,11 @@ async function main() {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: owner });
       const { AgentsPanel } = await import(module);
       const { HttpAgentSource } = await import('/js/agent-source.js');
-      window.__calls = [];
-      window.__panel = new AgentsPanel(new HttpAgentSource(), agent => window.__calls.push(['recovery', agent.id]), list => window.__calls.push(['change', list.map(item => item.id).join(',')]),
-        agent => window.__calls.push(['private', agent.id]), human => window.__calls.push(['human', human.id]));
+      window.__calls = []; window.__rosters = [];
+      window.__panel = new AgentsPanel(new HttpAgentSource(), agent => window.__calls.push(['recovery', agent.id]), roster => {
+        window.__rosters.push({ roomID: roster.roomID, state: roster.state, ids: (roster.agents || []).map(item => item.id), available: window.__panel?.store.available.peek() });
+        window.__calls.push(['change', (roster.agents || []).map(item => item.id).join(',')]);
+      }, agent => window.__calls.push(['private', agent.id]), human => window.__calls.push(['human', human.id]));
       window.__panel.projectRole = () => role;
     }, { module: PANEL, owner, role });
     return page;
@@ -1588,6 +1590,72 @@ async function main() {
       titles: ['Waiting for @lead: its last turn did not finish cleanly, so nothing new starts until the manager decides.', 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.', 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'],
       switchTitles: ['Switch is unavailable: wait for @lead to decide the recovery', 'Switch is unavailable: repair the recovery block with no open item first', 'Switch is unavailable: wait for the recovery in progress to finish']
     });
+    await page.close();
+  }
+
+  // Pin C: roster state distinguishes loading, ready and unavailable; destination changes clear immediately, a 404 or failed read is not departure,
+  // retry returns to loading, and reset returns source, maps, availability and output sharing to their defaults without stale completions reviving them.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada')]);
+    assert.deepEqual(await page.evaluate(() => {
+      const store = window.__panel.store;
+      return { state: store.state.peek(), ids: [...store.agents.peek().keys()], available: store.available.peek(), humans: store.humans.peek().length, last: window.__rosters.at(-1) };
+    }), { state: 'ready', ids: ['a1'], available: true, humans: 2, last: { roomID: 'r1', state: 'ready', ids: ['a1'], available: true } }, 'a successful list confirms readiness and publishes the room, state and cards');
+    // A room change retires the old cards and people at once and publishes the new room as loading, before its list arrives.
+    await page.evaluate(room => { window.__shown = window.__panel.setRoom(room); }, room('r2'));
+    assert.deepEqual(await page.evaluate(() => {
+      const store = window.__panel.store;
+      return { state: store.state.peek(), ids: [...store.agents.peek().keys()], humans: store.humans.peek().length, cards: document.querySelectorAll('#agents-list .agent-card').length, last: window.__rosters.at(-1).state === 'loading' && window.__rosters.at(-1).roomID === 'r2' && window.__rosters.at(-1).ids.length === 0 };
+    }), { state: 'loading', ids: [], humans: 0, cards: 0, last: true }, 'a destination change clears live cards and people while the new list is loading');
+    // 404 is unavailable, not a departed-agent confirmation: it confirms nothing, leaves the source unavailable and returns to loading on retry.
+    const list404 = await waitRequest(page, 'GET', '/api/rooms/r2/agents');
+    await answer(page, list404, 404, { message: 'not found' });
+    await page.evaluate(() => window.__shown); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ state: window.__panel.store.state.peek(), available: window.__panel.store.available.peek(), ids: [...window.__panel.store.agents.peek().keys()], last: window.__rosters.at(-1) })), { state: 'unavailable', available: false, ids: [], last: { roomID: 'r2', state: 'unavailable', ids: [], available: false } }, '404 marks the roster unavailable and publishes no departure');
+    const retry = await page.evaluate(() => { window.__again = window.__panel.refresh(); return new Promise(resolve => setTimeout(() => resolve({ state: window.__panel.store.state.peek(), last: window.__rosters.at(-1).state }), 20)); });
+    const retryIndex = await waitRequest(page, 'GET', '/api/rooms/r2/agents');
+    assert.deepEqual({ retry, pending: retryIndex >= 0 }, { retry: { state: 'loading', last: 'loading' }, pending: true }, 'a retry returns to loading immediately');
+    await answer(page, retryIndex, 500, { message: 'failed' }); await page.evaluate(() => window.__again); await settle(page);
+    assert.equal(await page.evaluate(() => window.__panel.store.state.peek()), 'unavailable', 'a failed refresh cannot establish departure');
+    await page.evaluate(() => { window.__again = window.__panel.refresh(); });
+    const emptyIndex = await waitRequest(page, 'GET', '/api/rooms/r2/agents');
+    await answer(page, emptyIndex, 200, []); await page.evaluate(() => window.__again); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ state: window.__panel.store.state.peek(), available: window.__panel.store.available.peek(), ids: [...window.__panel.store.agents.peek().keys()], cards: document.querySelectorAll('#agents-list .agent-card').length })), { state: 'ready', available: true, ids: [], cards: 0 }, 'an accepted empty list is ready and confirms no live agents');
+    // A pending list and a pending control across reset leave the source maps, availability and cards empty; the default availability returns and output sharing resets.
+    const held = await page.evaluate(() => {
+      const panel = window.__panel, source = panel.source;
+      let outputResets = 0; const original = source.outputShare.reset.bind(source.outputShare); source.outputShare.reset = () => { outputResets++; original(); };
+      let changed = 0; const unsubscribe = source.subscribe(() => changed++);
+      source.agents.set('old', { id: 'old', room_id: 'r2' }); source.activity.set('old', { summary: 'old' }); source.turns.set('old', { turnID: 't' }); source.available = false;
+      window.__heldList = source.list('r2');
+      window.__heldControl = source.control('old', 'stop').catch(error => ({ error: error.message }));
+      panel.reset();
+      return { agents: source.agents.size, activity: source.activity.size, turns: source.turns.size, available: source.available, cards: panel.cards.size, storeState: panel.store.state.peek(), storeAvailable: panel.store.available.peek(), outputResets, changed };
+    });
+    const heldListIndex = await waitRequest(page, 'GET', '/api/rooms/r2/agents');
+    const heldControlIndex = await waitRequest(page, 'POST', '/api/agents/old/control');
+    assert.deepEqual(held, { agents: 0, activity: 0, turns: 0, available: true, cards: 0, storeState: 'loading', storeAvailable: true, outputResets: 1, changed: 0 }, 'reset clears all source maps, restores default availability, resets output sharing and keeps listeners without firing them');
+    await answer(page, heldListIndex, 200, [agent('old', 'ghost')]);
+    await answer(page, heldControlIndex, 200, agent('old', 'ghost', { desired: 'stopped' }));
+    await page.evaluate(() => Promise.all([window.__heldList, window.__heldControl])); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ agents: window.__panel.source.agents.size, activity: window.__panel.source.activity.size, turns: window.__panel.source.turns.size, available: window.__panel.source.available, cards: window.__panel.cards.size, storeState: window.__panel.store.state.peek() })), { agents: 0, activity: 0, turns: 0, available: true, cards: 0, storeState: 'loading' }, 'late list and control completions from the old epoch cannot repopulate records or cards');
+    await page.close();
+  }
+  // A stale event callback captured before reset is dropped before it can write activity or turns.
+  {
+    const page = await mount();
+    const result = await page.evaluate(async () => {
+      const source = window.__panel.source;
+      let changed = 0; source.subscribe(() => changed++);
+      const oldEpoch = source.epoch;
+      source.reset();
+      await source.onEvent({ agent_id: 'a1', kind: 'turn_ack_1', turn_id: 't1', created_at: '2026-01-01T10:05:00Z', payload_json: '{}' }, oldEpoch);
+      const stale = { activity: source.activity.size, turns: source.turns.size, changed };
+      await source.onEvent({ agent_id: 'a1', kind: 'turn_ack_1', turn_id: 't1', created_at: '2026-01-01T10:05:00Z', payload_json: '{}' });
+      return { stale, fresh: { activity: source.activity.size, turns: source.turns.size, changed } };
+    });
+    assert.deepEqual(result, { stale: { activity: 0, turns: 0, changed: 0 }, fresh: { activity: 1, turns: 1, changed: 1 } }, 'an old-epoch event is rejected before writing maps; the current epoch is accepted');
     await page.close();
   }
 

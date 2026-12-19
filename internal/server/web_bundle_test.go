@@ -490,8 +490,12 @@ func TestAcceptsGzip(t *testing.T) {
 // TestTheBundleStaysWithinItsCeilings, so both ceilings go to the next 1024
 // above the measure (entry 634,880 = 620 x 1024; all scripts 1,342,464 =
 // 1,311 x 1024). The unbound-agent journal turn label on top measures 634,682
-// entry bytes and 1,342,210 across scripts, inside both ceilings.
-const entryCeiling = 634_880
+// entry bytes and 1,342,210 across scripts, inside both ceilings. The roster
+// lifetime work (agent-source.js, the agents store and page, chat.js,
+// sender-identity.js, app.js) on top measures 637,670 entry bytes and
+// 1,345,198 across scripts, so both ceilings go to the next 1024 above the
+// measure (entry 637,952 = 623 x 1024; all scripts 1,345,536 = 1,314 x 1024).
+const entryCeiling = 637_952
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -516,7 +520,9 @@ const entryCeiling = 634_880
 // measures 1,337,548 across scripts, so the all-scripts ceiling goes to
 // 1,338,368 = 1,307 x 1024. The one-popover-owner conversion measures
 // 1,342,119 across scripts, so the ceiling goes to 1,342,464 = 1,311 x 1024.
-const allScriptsCeiling = 1_342_464
+// The roster lifetime work on top measures 1,345,198, so it goes to
+// 1,345,536 = 1,314 x 1024.
+const allScriptsCeiling = 1_345_536
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

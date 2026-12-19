@@ -87,7 +87,8 @@ export class MockAgentSource {
 
 export class HttpAgentSource {
   constructor() {
-    this.available = true; this.agents = new Map(); this.activity = new Map(); this.turns = new Map(); this.listeners = new Set();
+    this.epoch = 0; this.defaultAvailable = true; this.available = this.defaultAvailable;
+    this.agents = new Map(); this.activity = new Map(); this.turns = new Map(); this.listeners = new Set();
     let channel = null; try { channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('aimebu-agent-output') : null; } catch { channel = null; }
     this.outputShare = new OutputShare({ fetch: (roomID, key, lines) => { const [agentID, stream] = String(key).split(STREAM_KEY); return this.output(roomID, agentID, lines, stream || 'stderr'); }, channel, user: () => currentUser || '' });
   }
@@ -112,9 +113,17 @@ export class HttpAgentSource {
   }
   // Sign-out (or the session ending): every shared read and answer of the person who was signed in goes.
   resetOutput() { this.outputShare.reset(); }
+  reset() {
+    this.epoch += 1;
+    this.agents.clear(); this.activity.clear(); this.turns.clear();
+    this.available = this.defaultAvailable;
+    this.outputShare.reset();
+  }
   async list(roomID) {
+    const epoch = this.epoch;
     try {
       const cards = await request(`/api/rooms/${roomID}/agents`);
+      if (epoch !== this.epoch) return [];
       this.available = true;
       const current = cards.map(card => {
         const prior = this.agents.get(card.id);
@@ -128,6 +137,7 @@ export class HttpAgentSource {
       });
       return current.map(card => this.normalize(card));
     } catch (error) {
+      if (epoch !== this.epoch) return [];
       if (error.status === 404) { this.available = false; return []; }
       throw error;
     }
@@ -144,6 +154,7 @@ export class HttpAgentSource {
   // A free name for the next agent of the room's project (nothing is reserved; the spawn decides if it is still free).
   async suggestName(roomID, exclude = '') { return (await request(`/api/rooms/${roomID}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`)).name; }
   async spawn(roomID, params) {
+    const epoch = this.epoch;
     const card = await request(`/api/rooms/${roomID}/agents`, {
       method: 'POST', headers: { 'Idempotency-Key': uuid() },
       body: { role_key: params.role, tool: params.tool, variant: params.variant, model: params.model, ...(params.effort ? { effort: params.effort } : {}), ...(params.name ? { name: params.name } : {}), ...(params.launcher_id ? { launcher_id: params.launcher_id } : {}), ...(params.provider ? { provider: params.provider } : {}), ...(params.machine_id ? { machine_id: params.machine_id } : {}), ...(params.resume_legacy ? { resume_legacy: params.resume_legacy, ...(params.resume_mode ? { resume_mode: params.resume_mode } : {}), confirm_v1_idle: !!params.confirm_v1_idle } : {}), ...(params.resume_session ? { resume_session: params.resume_session, ...(params.resume_mode ? { resume_mode: params.resume_mode } : {}), confirm_session_closed: !!params.confirm_session_closed, ...(params.new_room ? { new_room: true } : {}) } : {}),
@@ -151,15 +162,18 @@ export class HttpAgentSource {
         // The dialog's worktree choice reaches the server; it used to be dropped here, so the checkbox did nothing.
         ...(params.worktree ? { worktree: true, ...(params.base_ref ? { base_ref: params.base_ref } : {}) } : {}) },
     });
+    if (epoch !== this.epoch) return null;
     this.agents.set(card.id, card); await this.changed(); return this.normalize(card);
   }
   async switch(id, params) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
+    const epoch = this.epoch;
     const card = await request(`/api/agents/${id}/switch`, {
       method: 'POST', headers: { 'Idempotency-Key': uuid() },
       body: { room_id: params.room_id, tool: params.tool, variant: params.variant, ...(params.launcher_id ? { launcher_id: params.launcher_id } : {}), model: params.model, effort: params.effort || '', machine_id: params.machine_id, rev: current.desired_rev },
     });
+    if (epoch !== this.epoch) return null;
     this.agents.set(card.id, card); await this.changed(); return this.normalize(card);
   }
   async switchPreview(id, params) {
@@ -168,7 +182,9 @@ export class HttpAgentSource {
     return request(`/api/agents/${encodeURIComponent(id)}/switch/preview`, { method: 'POST', body: { ...params, rev: current.desired_rev } });
   }
   async switchProgress(id) {
+    const epoch = this.epoch;
     const progress = await request(`/api/agents/${encodeURIComponent(id)}/switch`);
+    if (epoch !== this.epoch) return null;
     const current = this.agents.get(id);
     if (current && progress.desired_rev >= current.desired_rev && JSON.stringify(current.switch || null) !== JSON.stringify(progress.switch || null)) {
       this.agents.set(id, { ...current, switch: progress.switch, desired_rev: progress.desired_rev });
@@ -179,34 +195,45 @@ export class HttpAgentSource {
   async switchAction(id, action) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
+    const epoch = this.epoch;
     const card = await request(`/api/agents/${encodeURIComponent(id)}/switch/${action}`, { method: 'POST', headers: { 'Idempotency-Key': uuid() }, body: { rev: current.desired_rev } });
+    if (epoch !== this.epoch) return null;
     this.agents.set(card.id, card); await this.changed(); return this.normalize(card);
   }
   // The server answers for the whole removal (the agent leaves its rooms, its worktree goes); the room's list is read again afterwards.
   async remove(id) {
+    const epoch = this.epoch;
     await request(`/api/agents/${id}`, { method: 'DELETE', body: {} });
+    if (epoch !== this.epoch) return;
     this.agents.delete(id); await this.changed();
   }
   async clearContext(id) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
+    const epoch = this.epoch;
     const card = await request(`/api/agents/${encodeURIComponent(id)}/clear-context`, { method: 'POST', body: { rev: current.desired_rev } });
+    if (epoch !== this.epoch) return null;
     this.agents.set(id, card); await this.changed(); return this.normalize(card);
   }
   async compact(id) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
+    const epoch = this.epoch;
     const card = await request(`/api/agents/${encodeURIComponent(id)}/compact`, { method: 'POST', body: { rev: current.desired_rev } });
+    if (epoch !== this.epoch) return null;
     this.agents.set(id, card); await this.changed(); return this.normalize(card);
   }
   async control(id, action, { cancelCommands } = {}) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
+    const epoch = this.epoch;
     const desired = { stop: 'stopped', pause: 'not_accepting', reactivate: 'active', 'start-fresh': 'active' }[action];
     const card = await request(`/api/agents/${id}/control`, { method: 'POST', body: { desired, rev: current.desired_rev, ...(action === 'start-fresh' ? { start_fresh: true } : {}), cancel_commands: cancelCommands } });
+    if (epoch !== this.epoch) return null;
     this.agents.set(id, card); await this.changed(); return this.normalize(card);
   }
-  async onEvent(event) {
+  async onEvent(event, epoch = this.epoch) {
+    if (epoch !== this.epoch) return;
     if (event.agent_id) {
       let payload = {}; try { payload = JSON.parse(event.payload_json); } catch {}
       const labels = { turn_recorded: 'Queued', turn_dispatch_requested: 'Starting', answer_committed: 'Replied', answer_held: 'Reply held', turn_process_exit: 'Finished', turn_finished: 'Finished', turn_lost: 'Needs recovery', turn_never_started: 'Never started', command_started: 'Started a command', command_finished: 'Finished a command' };

@@ -20,6 +20,7 @@ export class AgentsStore {
     this.agents = signal(new Map());
     this.humans = signal([]);
     this.loaded = signal(false);
+    this.state = signal('loading');
     this.profileId = signal(null);
     this.profileData = signal(null);
     this.output = signal(null);
@@ -36,9 +37,15 @@ export class AgentsStore {
 
   clear() {
     this.clearCompactRefresh();
-    batch(() => { this.agents.value = new Map(); this.humans.value = []; this.loaded.value = false; this.profileId.value = null; this.profileData.value = null; this.output.value = null; });
+    batch(() => { this.agents.value = new Map(); this.humans.value = []; this.loaded.value = false; this.state.value = 'loading'; this.profileId.value = null; this.profileData.value = null; this.output.value = null; });
     this.outputToken++;
   }
+
+  roster() {
+    return { roomID: this.room?.id || this.cardsRoomID || '', state: this.state.peek(), agents: [...this.agents.peek().values()] };
+  }
+
+  publish() { this.onChange?.(this.roster()); }
 
   clearCompactRefresh() {
     if (this.compactRefreshTimer) { clearTimeout(this.compactRefreshTimer); this.compactRefreshTimer = 0; }
@@ -67,13 +74,13 @@ export class AgentsStore {
   // Room facts change before the chat and the agent list finish loading. A new room retires the old cards at once.
   setRoomFacts(room) {
     const changed = this.cardsRoomID !== room.id;
+    this.room = room;
     if (changed) {
       this.generation++; this.cardsRoomID = room.id; this.humansWanted = false;
       this.clear();
       this.onCards();
-      this.onChange?.([]);
+      this.publish();
     }
-    this.room = room;
     const info = { kind: room.kind || '', lifecycle: room.lifecycle || 'open' }, held = this.roomInfo.peek();
     if (info.kind !== held.kind || info.lifecycle !== held.lifecycle) this.roomInfo.value = info;
     return changed;
@@ -93,19 +100,40 @@ export class AgentsStore {
     }).catch(() => { if (this.remoteFor === projectID) this.remoteFor = ''; });
   }
 
-  reset() { this.generation++; this.room = null; this.cardsRoomID = null; this.clear(); }
+  reset() {
+    this.generation++; this.room = null; this.cardsRoomID = null; this.humansWanted = false; this.remoteFor = '';
+    this.clear();
+    this.available.value = this.source.available !== false;
+  }
 
   // `humans: false` leaves the members read out: an agent event says nothing about who is in the room (a person joining, leaving or coming online has
   // its own event, see refreshPresence), and the members list was most of the server's polling reads.
   // A read that a newer one supersedes (an agent event during a room's first load) hands its wish for the members to the newer one: `humansWanted`.
   async refresh({ humans = true } = {}) {
-    if (!this.alive || !this.room) return;
+    if (!this.alive || !this.room) return false;
     if (humans) this.humansWanted = true;
     const generation = this.generation, roomID = this.room.id, ticket = ++this.listTicket;
-    const list = await this.source.list(roomID);
+    const sourceEpoch = this.source.epoch;
+    if (this.state.peek() === 'unavailable') {
+      this.state.value = 'loading';
+      this.publish();
+    }
+    let list = null, failed = false;
+    try { list = await this.source.list(roomID); } catch { failed = true; }
     // Two reads for the same room can finish in either order: only the newest may draw.
-    if (!this.alive || generation !== this.generation || this.room?.id !== roomID || ticket !== this.listTicket) return;
-    batch(() => { this.agents.value = reconcile(this.agents.peek(), list); this.loaded.value = true; this.available.value = this.source.available !== false; });
+    if (!this.alive || generation !== this.generation || this.room?.id !== roomID || ticket !== this.listTicket
+      || (this.source.epoch !== undefined && this.source.epoch !== sourceEpoch)) return false;
+    if (failed || list == null || this.source.available === false) {
+      batch(() => { this.loaded.value = false; this.state.value = 'unavailable'; this.available.value = this.source.available !== false; });
+      this.onCards();
+      this.onSync();
+      this.publish();
+      return false;
+    }
+    batch(() => {
+      this.agents.value = reconcile(this.agents.peek(), list); this.loaded.value = true; this.state.value = 'ready';
+      this.available.value = true;
+    });
     this.scheduleCompactRefresh();
     this.onCards();
     this.onSync();
@@ -113,8 +141,9 @@ export class AgentsStore {
     const id = this.profileId.peek();
     if (id && !this.agents.peek().has(id)) this.closeProfile();
     else if (id && Date.now() - this.profileLoadedAt > PROFILE_MAX_AGE_MS) this.loadProfile(id);
-    this.onChange?.(list);
+    this.publish();
     if (this.humansWanted) { this.humansWanted = false; this.refreshHumans(roomID, generation); }
+    return true;
   }
 
   // The people in the room come from the members list (the agents already come from the agent source).

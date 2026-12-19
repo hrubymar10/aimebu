@@ -134,6 +134,26 @@ const throughRoom = action => async room => {
   if (chat.room?.id === room.id) await action();
 };
 sidebar.roomActions = { settings: throughRoom(() => chat.showRoomInfo()), archive: throughRoom(() => chat.changeRoomLifecycle('archive')), leave: throughRoom(() => chat.leaveChat()) };
+let agentsLossReset = '', agentsSourceLoss = '';
+function resetAgentsForAccessLoss() {
+  const room = chat.room;
+  if (!room) return;
+  const key = `${sessionGeneration}:${roomSelectionGeneration}:${room.id}`;
+  if (agentsLossReset === key) return;
+  agentsLossReset = key;
+  agents.reset();
+}
+function invalidateAgentsForAccessLoss(target) {
+  const key = `${sessionGeneration}:${target}`;
+  if (agentsSourceLoss === key) return;
+  agentsSourceLoss = key;
+  if (typeof agents.source.reset === 'function') agents.source.reset(); else agents.source.resetOutput?.();
+  if (chat.room) void agents.refresh().catch(() => {});
+}
+function agentsLostTarget(roomID, target = `room:${roomID}`) {
+  if (chat.room?.id === roomID) resetAgentsForAccessLoss();
+  else invalidateAgentsForAccessLoss(target);
+}
 // A room that was open here is closed: no chat or project content, and no room in the address.
 function closeOpenRoom() {
   chat.reset(); teamFlowHome.reset(); knowledge.setRoom(null); handbook.setRoom(null);
@@ -143,6 +163,7 @@ function closeOpenRoom() {
 async function roomRemoved(projectID, roomID) {
   const generation = sessionGeneration;
   const removedChat = sidebar.isAgentChatProject(projectID) && chat.room?.id === roomID ? chat.room : null;
+  agentsLostTarget(roomID);
   sidebar.forgetRoom(roomID);
   await sidebar.refreshProject(projectID);
   if (generation !== sessionGeneration || chat.room?.id !== roomID) return;
@@ -165,6 +186,7 @@ async function roomGone(room) {
 // Leaving a chat between agents: it drops out of the list, and if it was open the person goes to a project's home room.
 chat.onChatLeft = async room => {
   const generation = sessionGeneration;
+  agentsLostTarget(room.id);
   sidebar.forgetRoom(room.id);
   try { await sidebar.refreshProject(room.project_id); } catch (error) { captureError(error, 'sidebar.chats'); /* the list is read again with the next event; the chat is already gone from here */ }
   if (generation !== sessionGeneration || chat.room?.id !== room.id) return;
@@ -176,6 +198,7 @@ async function projectRemoved(projectID) {
   if (sidebar.isAgentChatProject(projectID)) return; // the reserved project of the chats between agents is never removed
   const generation = sessionGeneration;
   const wasOpen = chat.room?.project_id === projectID;
+  if (wasOpen) resetAgentsForAccessLoss(); else invalidateAgentsForAccessLoss(`project:${projectID}`);
   sidebar.forgetProject(projectID);
   if (generation !== sessionGeneration) return;
   if (wasOpen) closeOpenRoom();
@@ -446,6 +469,7 @@ function resetWorkspace() {
   endLazySession(); // calls queued for the session that ends (an Onboarding to show, a refresh) are dropped
   cancelStartup();
   sessionGeneration++;
+  agentsLossReset = ''; agentsSourceLoss = '';
   stream?.stop(); stream = null;
   presence.stop();
   sidebar.reset(); chat.reset(); teamFlowHome.reset(); inbox.reset(); agents.reset(); knowledge.setRoom(null); handbook.setRoom(null);
@@ -571,7 +595,7 @@ async function openRoom(room, messageID, { listed = false, keepShown = false } =
     // room. A 403 is the same: the person no longer reaches it.
     if (![403, 404].includes(error?.status) || !current()) throw error;
     handbook.setRoom(null);
-    if (keepShown) { showToast(`${room.title || 'That room'} no longer exists.`); sidebar.forgetRoom(room.id); sidebar.refreshProject(room.project_id).catch(() => {}); return false; }
+    if (keepShown) { agentsLostTarget(room.id); showToast(`${room.title || 'That room'} no longer exists.`); sidebar.forgetRoom(room.id); sidebar.refreshProject(room.project_id).catch(() => {}); return false; }
     await roomGone(room);
     return false;
   }
@@ -690,6 +714,7 @@ async function signedIn(session) {
     systemEvents.load();
     stream = new EventStream(async event => {
       if (!active()) return;
+      const agentsEpoch = agents.source.epoch;
       if (event.kind === 'snapshot_required') { await resync(generation); return; }
       if (event.kind === 'pool_gap_detected') void poolGaps.check();
       let payload = {}; try { payload = JSON.parse(event.payload_json); } catch {}
@@ -742,7 +767,7 @@ async function signedIn(session) {
       if ((event.agent_id && agents.cards.has(event.agent_id)) || event.kind.startsWith('inbox_item_') || event.kind.startsWith('machine_')) health.schedule();
       knowledge.onEvent(event);
       systemEvents.onEvent(event);
-      await agents.source.onEvent?.(event);
+      await agents.source.onEvent?.(event, agentsEpoch);
     }, () => resync(generation), state => {
       if (!active()) return;
       if (state === 'Live') retryStale();

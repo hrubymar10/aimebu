@@ -4110,6 +4110,59 @@ async function main() {
     await page.close();
   }
 
+  // Pin C: an unresolved native author is loading or unavailable, never departed; a roster list resolving to another empty list still redraws
+  // the row, its quote and the reply chip; removed, historical and human identities keep their meaning.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      Object.assign(messages[119], { author_kind: 'agent', author_id: 'agt_abcdef', author_name: '', author_tool: 'claude', author_model: 'opus', body: 'native message' });
+      Object.assign(messages[118], { author_kind: 'agent', author_id: 'agt_removed', author_name: 'opal', author_project_id: '', body: 'removed message' });
+      Object.assign(messages[117], { author_kind: 'agent', author_id: 'veteran', author_name: '', body: 'historical message' });
+      Object.assign(messages[116], { author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'human message' });
+      Object.assign(messages[120], { author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', reply_to: 'rm_a_m120', reply_preview: null, body: 'reply to native' });
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    const read = () => page.evaluate(() => {
+      const info = id => {
+        const row = document.querySelector(`#messages [data-message-id="${id}"]`), name = row.querySelector('.chat-msg-from-name'), dot = row.querySelector('.msg-sender-dot'), icon = row.querySelector('.msg-sender-icon');
+        return { name: name.textContent, kind: name.dataset.senderKind, link: name.classList.contains('agent-profile-link'), title: name.title, dot: dot.hidden ? null : [dot.className.replace('msg-sender-dot ', ''), dot.title], iconTitle: icon.title, quote: row.querySelector('.quote')?.textContent || '' };
+      };
+      return { native: info('rm_a_m120'), removed: info('rm_a_m119'), historical: info('rm_a_m118'), human: info('rm_a_m117'), reply: info('rm_a_m121'), chip: window.__chat.frameView.chip.text };
+    });
+    await page.evaluate(() => { window.__chat.setAgents({ roomID: 'rm_a', state: 'loading', agents: [] }); window.__chat.setReply(window.__chat.messages.get('rm_a_m120')); });
+    const loading = await read();
+    assert.deepEqual(loading.native, { name: 'Agent details loading', kind: 'loading', link: false, title: '', dot: null, iconTitle: '', quote: '' }, 'an unresolved native author says details are loading with no departed dot, link or runtime claim');
+    assert.equal(loading.removed.name, 'opal (removed)', 'a removed author with its server name keeps the removed label while loading');
+    assert.equal(loading.removed.kind, 'departed', 'a removed author is still departed');
+    assert.deepEqual([loading.historical.name, loading.historical.kind, loading.historical.dot?.[0]], ['veteran', 'historical', 'dot-historical'], 'a historical author is unchanged while the roster loads');
+    assert.deepEqual([loading.human.name, loading.human.kind, loading.human.link], ['ann', 'live', false], 'a human sender is unchanged while the roster loads');
+    assert.equal(loading.reply.quote, '↪ #120 Agent details loading: native message', 'a quote names the loading author');
+    assert.equal(loading.chip, 'Replying to Agent details loading: native message', 'the reply chip names the loading author');
+    // An accepted empty list is departure, not loading, and empty-to-empty still redraws the row, quote and chip without a new message.
+    await page.evaluate(() => { window.__chat.setAgents({ roomID: 'rm_a', state: 'ready', agents: [] }); });
+    const ready = await read();
+    assert.deepEqual(ready.native, { name: 'Agent abcdef', kind: 'departed', link: true, title: 'Departed agent: open profile', dot: ['dot-departed', 'departed'], iconTitle: 'opus · Claude Code (departed)', quote: '' }, 'a ready empty list shows the departed author and restores the profile link');
+    assert.equal(ready.reply.quote, '↪ #120 Agent abcdef: native message', 'the quote redraws to the ready author');
+    assert.equal(ready.chip, 'Replying to Agent abcdef: native message', 'the reply chip redraws to the ready author');
+    // An unavailable list is not departure either: no departed label, liveness dot, profile link or runtime claim.
+    await page.evaluate(() => { window.__chat.setAgents({ roomID: 'rm_a', state: 'unavailable', agents: [] }); });
+    const unavailable = await read();
+    assert.deepEqual(unavailable.native, { name: 'Agent details unavailable', kind: 'unavailable', link: false, title: '', dot: null, iconTitle: '', quote: '' }, 'an unavailable list says details are unavailable, never departed');
+    assert.equal(unavailable.reply.quote, '↪ #120 Agent details unavailable: native message', 'the quote follows unavailable');
+    assert.equal(unavailable.chip, 'Replying to Agent details unavailable: native message', 'the reply chip follows unavailable');
+    // A successful populated list resolves the live agent; historical, removed and human keep their own identities.
+    await page.evaluate(() => { window.__chat.setAgents({ roomID: 'rm_a', state: 'ready', agents: [{ id: 'agt_abcdef', slug: 'ada', name: 'ada', room_id: 'rm_a', project_id: 'prj_a', tool: 'claude', model: 'opus', observed: 'in_turn' }] }); });
+    const live = await read();
+    assert.deepEqual(live.native, { name: 'ada', kind: 'live', link: true, title: 'Open profile', dot: ['dot-active', 'working'], iconTitle: 'opus · Claude Code', quote: '' }, 'a ready populated list resolves the live agent');
+    assert.equal(live.reply.quote, '↪ #120 ada: native message');
+    assert.equal(live.chip, 'Replying to ada: native message');
+    assert.equal(live.removed.name, 'opal (removed)');
+    assert.deepEqual([live.historical.name, live.historical.kind], ['veteran', 'historical']);
+    assert.deepEqual([live.human.name, live.human.kind], ['ann', 'live']);
+    await page.close();
+  }
+
   assert.deepEqual(errors, []);
   await browser.close(); server.close();
   console.log('chat page: ok');

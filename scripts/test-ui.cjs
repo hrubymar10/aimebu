@@ -8386,9 +8386,8 @@ async function main() {
       await domClick(first, '.mobile-tab[data-tab="agents"]');
       await first.waitForFunction(() => Math.abs(document.querySelector('#agents-panel').getBoundingClientRect().right - innerWidth) < 1);
       await first.screenshot({ path: `${process.env.AIMEBU_UI_SCREENSHOT_PREFIX}-agents-drawer.png` });
-      await domClick(first, '#agents-close');
       await domClick(first, '.mobile-tab[data-tab="rooms"]');
-      await first.waitForFunction(() => Math.abs(document.querySelector('.sidebar').getBoundingClientRect().left) < 1);
+      await first.waitForFunction(() => Math.abs(document.querySelector('.sidebar').getBoundingClientRect().left) < 1 && !document.querySelector('#agents-panel').classList.contains('mobile-open'));
       await first.screenshot({ path: `${process.env.AIMEBU_UI_SCREENSHOT_PREFIX}-rooms-drawer.png` });
       await first.setViewport({ width: 1100, height: 720 });
     }
@@ -9705,6 +9704,146 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       await first.setViewport({ width: 1100, height: 720 });
       await domClick(first, '#spawn-cancel');
 
+    }
+    // Pin C integration: a held roster shows loading rather than departure, 404/500 are unavailable, retry returns to loading and a populated
+    // answer resolves the live agent and controls without a new message. Session loss, explicit logout and a new login reset the source and
+    // keep old sender records off the held room; confirmed loss of an unrelated room or project refreshes the still-authorized room in place.
+    {
+      const rosterContext = await browser.createBrowserContext();
+      const rosterPage = await rosterContext.newPage();
+      try {
+        await rosterPage.setViewport({ width: 1100, height: 800 });
+        await rosterPage.evaluateOnNewDocument(target => {
+          const original = window.fetch.bind(window);
+          window.__rosterTarget = target; window.__rosterMode = 'live'; window.__rosterHolders = []; window.__rosterCalls = 0;
+          window.fetch = (input, options = {}) => {
+            let url; try { url = new URL(String(input), location.href); } catch { return original(input, options); }
+            if (url.pathname === `/api/rooms/${window.__rosterTarget}/agents` && (!options.method || options.method === 'GET')) {
+              window.__rosterCalls++;
+              const mode = window.__rosterMode;
+              if (mode === 'hold') return new Promise((resolve, reject) => {
+                window.__rosterHolders.push({ input, options, resolve, reject });
+                options.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+              });
+              if (mode === 'empty') return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+              if (['401', '404', '500'].includes(mode)) return Promise.resolve(new Response(JSON.stringify({ error: 'fault', message: 'faked roster' }), { status: Number(mode), headers: { 'Content-Type': 'application/json' } }));
+            }
+            return original(input, options);
+          };
+          window.__rosterRelease = mode => {
+            const holders = window.__rosterHolders.splice(0); window.__rosterMode = mode;
+            for (const holder of holders) {
+              if (mode === 'live') original(holder.input, holder.options).then(holder.resolve, holder.reject);
+              else if (mode === 'empty') holder.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+              else holder.resolve(new Response(JSON.stringify({ error: 'fault', message: 'faked roster' }), { status: Number(mode), headers: { 'Content-Type': 'application/json' } }));
+            }
+            return holders.length;
+          };
+        }, roomID);
+        const signIn = async () => {
+          await rosterPage.locator('#login-form [name=login]').fill('owner');
+          await rosterPage.locator('#login-form [name=password]').fill('test-password-123');
+          await rosterPage.locator('#login-form button').click();
+        };
+        const waitAgentRow = (name, kind) => rosterPage.waitForFunction(({ name, kind }) => [...document.querySelectorAll('.chat-msg-from-name')].some(node => node.textContent === name && (!kind || node.dataset.senderKind === kind)), { timeout: 15000 }, { name, kind });
+        const rowState = name => rosterPage.evaluate(name => {
+          const label = [...document.querySelectorAll('.chat-msg-from-name')].find(node => node.textContent === name);
+          if (!label) return null;
+          const dot = label.closest('.chat-msg-from').querySelector('.msg-sender-dot');
+          return { kind: label.dataset.senderKind, link: label.classList.contains('agent-profile-link'), title: label.title, dot: dot.hidden ? null : dot.className.replace('msg-sender-dot ', '') };
+        }, name);
+        await login(rosterPage, `${origin}/#${encodeURIComponent(roomID)}`);
+        await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
+        await waitAgentRow(realAgentName, 'live');
+        // A room switch retires the old cards at once; holding the returning room's roster leaves native senders loading, not departed.
+        await domClick(rosterPage, `[data-room-id="${uploadRoomB}"] .room-item-name`);
+        await rosterPage.waitForFunction(id => decodeURIComponent(location.hash.slice(1)) === id, {}, uploadRoomB);
+        await rosterPage.evaluate(() => { window.__rosterMode = 'hold'; });
+        await domClick(rosterPage, `[data-room-id="${roomID}"] .room-item-name`);
+        await rosterPage.waitForFunction(() => window.__rosterHolders.length > 0);
+        await waitAgentRow('Agent details loading', 'loading');
+        assert.deepEqual(await rowState('Agent details loading'), { kind: 'loading', link: false, title: '', dot: null }, 'a held roster shows loading with no departed dot, link or title');
+        assert.deepEqual(await rosterPage.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, spawn: document.querySelector('#spawn-open').disabled })), { cards: 0, spawn: true }, 'a held roster keeps old controls and the spawn control off');
+        // An accepted empty list confirms departure and redraws the existing row without a new message.
+        const messagesBefore = await rosterPage.evaluate(() => document.querySelectorAll('#messages > article.chat-msg').length);
+        await rosterPage.evaluate(() => window.__rosterRelease('empty'));
+        const departedName = `Agent ${realAgentID.slice(-6)}`;
+        await waitAgentRow(departedName, 'departed');
+        assert.deepEqual(await rowState(departedName), { kind: 'departed', link: true, title: 'Departed agent: open profile', dot: 'dot-departed' }, 'an accepted empty roster shows the departed author and link');
+        assert.deepEqual(await rosterPage.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, spawn: document.querySelector('#spawn-open').disabled, messages: document.querySelectorAll('#messages > article.chat-msg').length })), { cards: 0, spawn: false, messages: messagesBefore }, 'the accepted empty roster confirms no live agent without a new message');
+        // 404 is unavailable, not departure; retrying returns to loading and a populated answer restores the live name, card and profile link.
+        await rosterPage.evaluate(() => { window.__rosterMode = '404'; });
+        await domClick(rosterPage, `[data-room-id="${roomID}"] .room-item-name`);
+        await waitAgentRow('Agent details unavailable', 'unavailable');
+        assert.deepEqual(await rowState('Agent details unavailable'), { kind: 'unavailable', link: false, title: '', dot: null }, '404 shows unavailable, never departed, with no profile link or liveness claim');
+        assert.deepEqual(await rosterPage.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, spawn: document.querySelector('#spawn-open').disabled })), { cards: 0, spawn: true }, '404 keeps controls off');
+        await rosterPage.evaluate(() => { window.__rosterMode = 'hold'; });
+        await domClick(rosterPage, `[data-room-id="${roomID}"] .room-item-name`);
+        await rosterPage.waitForFunction(() => window.__rosterHolders.length > 0);
+        await waitAgentRow('Agent details loading', 'loading');
+        await rosterPage.evaluate(() => window.__rosterRelease('live'));
+        await waitAgentRow(realAgentName, 'live');
+        await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
+        assert.deepEqual(await rowState(realAgentName), { kind: 'live', link: true, title: 'Open profile', dot: 'dot-active' }, 'a populated answer resolves the live sender, link and active dot');
+        assert.deepEqual(await rosterPage.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length > 0, spawn: document.querySelector('#spawn-open').disabled })), { cards: true, spawn: false }, 'the populated answer restores cards and controls');
+        // Loss of session while signed in resets the page; a fresh login with the roster held does not show the previous session's agent name or cards.
+        await rosterPage.evaluate(() => { window.__rosterMode = '401'; });
+        await domClick(rosterPage, `[data-room-id="${roomID}"] .room-item-name`);
+        await rosterPage.waitForSelector('#login-view:not([hidden])', { timeout: 15000 });
+        assert.equal(await rosterPage.$eval('#app-view', view => view.hidden), true, 'a 401 during a roster refresh returns to sign-in');
+        await rosterPage.evaluate(() => { window.__rosterMode = 'hold'; });
+        await signIn();
+        await waitAgentRow('Agent details loading', 'loading');
+        assert.deepEqual(await rosterPage.evaluate(name => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, oldName: [...document.querySelectorAll('.chat-msg-from-name')].some(node => node.textContent === name) }), realAgentName), { cards: 0, oldName: false }, 'a new session after session loss starts from loading with no previous roster');
+        await rosterPage.evaluate(() => window.__rosterRelease('live'));
+        await appReady(rosterPage);
+        await waitAgentRow(realAgentName, 'live');
+        await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
+        // Explicit logout and login on the same held endpoint: the source, cards and sender names are reset, then repopulate fresh.
+        await rosterPage.evaluate(() => { window.__rosterMode = 'hold'; });
+        await domClick(rosterPage, '#logout');
+        await rosterPage.waitForSelector('#login-view:not([hidden])', { timeout: 15000 });
+        await signIn();
+        await waitAgentRow('Agent details loading', 'loading');
+        assert.deepEqual(await rosterPage.evaluate(name => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, oldName: [...document.querySelectorAll('.chat-msg-from-name')].some(node => node.textContent === name) }), realAgentName), { cards: 0, oldName: false }, 'logout clears the roster before the next login list is accepted');
+        await rosterPage.evaluate(() => window.__rosterRelease('live'));
+        await appReady(rosterPage);
+        await waitAgentRow(realAgentName, 'live');
+        await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
+        // Confirmed loss of an unrelated room and of an unrelated project invalidates source records and refreshes this room in place.
+        const call = (method, path, body) => rosterPage.evaluate(async (method, path, body) => {
+          const { csrf_token } = await (await fetch('/api/me')).json();
+          const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token }, body: body ? JSON.stringify(body) : undefined });
+          return { status: response.status, body: response.status === 204 ? null : await response.json().catch(() => null) };
+        }, method, path, body);
+        const scratchRoom = (await call('POST', `/api/projects/${actualProjectID}/rooms`, { title: 'Roster loss room' })).body.id;
+        await rosterPage.waitForSelector(`[data-room-id="${scratchRoom}"]`);
+        await rosterPage.evaluate(() => { window.__rosterHolders = []; window.__rosterMode = 'hold'; });
+        const roomState = await call('GET', `/api/rooms/${scratchRoom}`);
+        assert.ok((await call('POST', `/api/rooms/${scratchRoom}/close`, { lifecycle_rev: roomState.body.lifecycle_rev || 0 })).status < 300);
+        assert.equal((await call('DELETE', `/api/rooms/${scratchRoom}`)).status, 204);
+        await rosterPage.waitForFunction(() => window.__rosterHolders.length > 0, { timeout: 10000 }).catch(async error => { throw new Error(`removing an unrelated room did not refresh the current room: ${error.message}; calls ${await rosterPage.evaluate(() => window.__rosterCalls)}`); });
+        assert.equal(await rosterPage.evaluate(id => decodeURIComponent(location.hash.slice(1)) === id, roomID), true, 'removing an unrelated room leaves the open room selected');
+        await rosterPage.evaluate(() => window.__rosterRelease('live'));
+        await waitAgentRow(realAgentName, 'live');
+        await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
+        const projectName = 'Roster loss project', folder = fs.mkdtempSync(path.join(tmp, 'roster-loss-'));
+        const scratchProject = await rosterPage.evaluate(async (name, folder) => {
+          const { csrf_token } = await (await fetch('/api/me')).json();
+          const response = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token }, body: JSON.stringify({ name, folder }) });
+          return response.json();
+        }, projectName, folder);
+        const scratchProjectHome = await call('GET', `/api/projects/${scratchProject.id}/rooms`);
+        await rosterPage.waitForSelector(`[data-room-id="${scratchProjectHome.body.find(room => room.kind === 'home').id}"]`);
+        const beforeProjectLoss = await rosterPage.evaluate(() => window.__rosterCalls);
+        await rosterPage.evaluate(() => { window.__rosterHolders = []; window.__rosterMode = 'hold'; });
+        assert.equal((await call('DELETE', `/api/projects/${scratchProject.id}`, { name: projectName })).status, 204);
+        await rosterPage.waitForFunction(before => window.__rosterCalls > before && window.__rosterHolders.length > 0, { timeout: 10000 }, beforeProjectLoss).catch(async error => { throw new Error(`removing an unrelated project did not refresh the current room: ${error.message}; calls ${await rosterPage.evaluate(() => window.__rosterCalls)}`); });
+        assert.equal(await rosterPage.evaluate(id => decodeURIComponent(location.hash.slice(1)) === id, roomID), true, 'removing an unrelated project leaves the open room selected');
+        await rosterPage.evaluate(() => window.__rosterRelease('live'));
+        await waitAgentRow(realAgentName, 'live');
+        await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
+      } finally { await rosterContext.close(); }
     }
     // Two workers in one task room both start and share that room's checkout.
     {

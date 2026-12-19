@@ -122,7 +122,8 @@ export class AgentsPanel {
   }
   notifyCards() { for (const listener of this.cardListeners) listener(); }
   reset() {
-    this.closeLogs(); this.source.resetOutput?.();
+    this.closeLogs();
+    if (typeof this.source.reset === 'function') this.source.reset(); else this.source.resetOutput?.();
     this.store.reset();
     this.drawerRoomID = null;
     this.setMobileOpen(false); this.spawn.invalidate(); this.switch.invalidate(); document.querySelector('#spawn-open').disabled = true;
@@ -136,7 +137,7 @@ export class AgentsPanel {
   syncSpawnControl() {
     if (!this.room) return;
     const spawn = document.querySelector('#spawn-open'), viewer = this.projectRole?.(this.room.project_id) === 'viewer';
-    spawn.disabled = !this.source.available || this.room.kind === 'dm' || !!this.room.lifecycle && this.room.lifecycle !== 'open' || viewer;
+    spawn.disabled = !this.source.available || this.store.state.peek() !== 'ready' || this.room.kind === 'dm' || !!this.room.lifecycle && this.room.lifecycle !== 'open' || viewer;
     this.spawnTitle ||= spawn.title; spawn.title = viewer ? 'Viewers cannot spawn agents' : this.spawnTitle;
   }
   // What the Spawn form asks of the panel.
