@@ -479,13 +479,16 @@ func (c *Client) watchStuck(pool *warmPool, slot *warmSlot, entry *warmEntry) {
 // the backoff has grown: about five minutes.
 var warmStuckRetryMax = 5 * time.Minute
 
+const omittedWarmEndReason = "the agent was omitted from the server's desired snapshot"
+
 // plannedWarmEnd says why a warm process was ended on purpose: a stop of its
-// agent, or the supervisor shutting down. The quarantine such an end runs and
-// the release when it is over are the normal course of that decision, not a
-// failure to report; anything else (a process that would not die on its own,
-// a start that could not be tracked) is worth the report.
+// agent, its omission from the server's desired snapshot, or the supervisor
+// shutting down. The quarantine such an end runs and the release when it is
+// over are the normal course of that decision, not a failure to report;
+// anything else (a process that would not die on its own, a start that could
+// not be tracked) is worth the report.
 func plannedWarmEnd(reason string) bool {
-	return reason == "the agent was stopped" || reason == "the supervisor is stopping"
+	return reason == "the agent was stopped" || reason == "the supervisor is stopping" || reason == omittedWarmEndReason
 }
 
 // warmNudgeEvery bounds how often one stuck process's watcher is woken early: a stopping agent's retry loop asks every couple of seconds, and
@@ -762,7 +765,8 @@ func (c *Client) stopWarmUntilGone(agentID string, then func()) {
 		for {
 			time.Sleep(every)
 			c.mu.Lock()
-			stillStopped := c.desired[agentID].Desired == "stopped"
+			item, ok := c.desired[agentID]
+			stillStopped := !ok || item.Desired == "stopped"
 			c.mu.Unlock()
 			if !stillStopped { // the agent was started again: the stop no longer waits for anything
 				return
@@ -1307,10 +1311,13 @@ func (c *Client) warmTurnEnded(turn adapter.Turn, exit adapter.ExitInfo) (kept b
 	if !keep {
 		c.mu.Lock()
 		// A turn the server asked to be interrupted ends its process on purpose too.
-		entry.plannedEnd = c.desired[entry.agentID].Desired != "active" || c.stopping || exit.CancelIntent || exit.ErrorEvent == turnInterruptedOnRequest
+		item, ok := c.desired[entry.agentID]
+		entry.plannedEnd = !ok || item.Desired != "active" || c.stopping || exit.CancelIntent || exit.ErrorEvent == turnInterruptedOnRequest
 		c.mu.Unlock()
 		reason := "its turn did not end cleanly, or the agent was stopped, or its lifetime is over"
-		if entry.loginMoved {
+		if !ok {
+			reason = omittedWarmEndReason
+		} else if entry.loginMoved {
 			reason = loginChangedReason
 		}
 		if claimErr != nil {

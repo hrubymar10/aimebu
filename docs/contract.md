@@ -2890,6 +2890,10 @@ CLI takes that same lock before opening the database to snapshot it.
   project folders mapped to that machine (`harness_probe_dir` the first, `harness_probe_dirs` all of them in project order,
   each once, at most 8), used only for launcher version discovery: a container launcher answers only from a folder its
   container mounts, which the server cannot know, so the supervisor asks from each in turn until one answers.
+- `hello_ack.desired` is the full authoritative snapshot of the machine's non-revoked agents: an absent or empty list means
+  none, and the supervisor drops an omitted agent's desired state, keep-alive, warm process, key and generated config state
+  (a local turn already running is left to settle before its key is dropped).
+- The machine WebSocket handshake is bounded; a peer that hangs the handshake is an ordinary failed attempt that reconnects.
 - S→M `telemetry_config{v, telemetry:{enabled, dsn?, environment?, traces_sample_rate?}}`, and the same object as `telemetry` in `hello_ack`: the
   server's effective error and performance reporting settings (its environment, else the stored Settings once the owner answered the consent popup), sent
   when a supervisor connects and again whenever they change. It carries no identity of a person. A supervisor announces `supports_telemetry_config=true`

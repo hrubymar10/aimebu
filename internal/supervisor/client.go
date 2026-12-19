@@ -105,6 +105,7 @@ type Client struct {
 	NoCommandReport       bool
 	TurnLimits            TurnLimitOverrides
 	ReconnectDelay        time.Duration
+	HandshakeTimeout      time.Duration
 	// IdleDisconnectLimit lets a detached supervisor retire after the server has
 	// been absent for a long time. Zero keeps the standalone behavior.
 	IdleDisconnectLimit time.Duration
@@ -153,6 +154,7 @@ type Client struct {
 	detectMu           sync.Mutex
 	mu                 sync.Mutex
 	desired            map[string]protocol.DesiredAgent
+	desiredTombstones  map[string]desiredTombstone
 	active             map[string]string
 	running            map[string]adapter.Turn
 	pendingStopAck     map[string]protocol.Frame
@@ -243,7 +245,7 @@ type Client struct {
 }
 
 func NewClient(machineID, machineKey, serverURL string, journal *Journal, implementation adapter.Adapter) *Client {
-	client := &Client{MachineID: machineID, MachineKey: machineKey, ServerURL: serverURL, HTTPClient: tlsclient.NewHTTPClient(0), SupervisorVersion: "aimebu-v2", Journal: journal, Adapter: implementation, PingInterval: 15 * time.Second, ReconnectDelay: time.Second, launcherReprobeInterval: time.Minute, desired: make(map[string]protocol.DesiredAgent), active: make(map[string]string), running: make(map[string]adapter.Turn), unrecordedExits: make(map[string]unrecordedExit), unrecordedStop: make(chan struct{}), commands: newCommandRunner()}
+	client := &Client{MachineID: machineID, MachineKey: machineKey, ServerURL: serverURL, HTTPClient: tlsclient.NewHTTPClient(0), SupervisorVersion: "aimebu-v2", Journal: journal, Adapter: implementation, PingInterval: 15 * time.Second, ReconnectDelay: time.Second, HandshakeTimeout: defaultHandshakeTimeout, launcherReprobeInterval: time.Minute, desired: make(map[string]protocol.DesiredAgent), active: make(map[string]string), running: make(map[string]adapter.Turn), unrecordedExits: make(map[string]unrecordedExit), unrecordedStop: make(chan struct{}), commands: newCommandRunner()}
 	client.quietWindowOriginal, client.quietWindowExplicit = appconfig.LookupSet("AIMEBU_TEST_LOCK_QUIET")
 	client.quietZoneOriginal, client.quietZoneExplicit = appconfig.LookupSet("AIMEBU_TEST_LOCK_QUIET_TZ")
 	if journal != nil {
@@ -332,9 +334,22 @@ func (c *Client) capabilityReportsSnapshot() []protocol.CapabilityReport {
 // reconnectHealthy is how long a connection must have lasted to count as one that worked; reconnectPersistent is how many failed attempts in a row are
 // reported.
 const (
-	reconnectHealthy    = 30 * time.Second
-	reconnectPersistent = 5
+	reconnectHealthy        = 30 * time.Second
+	reconnectPersistent     = 5
+	defaultHandshakeTimeout = 20 * time.Second
 )
+
+type desiredTombstone struct {
+	Generation int
+	DesiredRev int64
+}
+
+func (c *Client) handshakeTimeout() time.Duration {
+	if c.HandshakeTimeout > 0 {
+		return c.HandshakeTimeout
+	}
+	return defaultHandshakeTimeout
+}
 
 // reconnectOutage is how long a server unreachable (with the failures in a row) must last to be reported; a shorter outage only reaches the local log.
 var reconnectOutage = 10 * time.Minute
@@ -445,7 +460,9 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	header := http.Header{}
 	header.Set("X-Machine-ID", c.MachineID)
 	header.Set("Authorization", "Bearer "+c.MachineKey)
-	conn, _, err := websocket.Dial(ctx, parsed.String(), &websocket.DialOptions{HTTPHeader: header, HTTPClient: c.HTTPClient})
+	dialCtx, cancelDial := context.WithTimeout(ctx, c.handshakeTimeout())
+	conn, _, err := websocket.Dial(dialCtx, parsed.String(), &websocket.DialOptions{HTTPHeader: header, HTTPClient: c.HTTPClient})
+	cancelDial()
 	if err != nil {
 		return err
 	}
@@ -565,11 +582,36 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	c.mu.Lock()
 	c.currentConn = conn
 	stoppedTurns := []adapter.Turn{}
+	present := make(map[string]bool, len(ack.Desired))
 	for _, item := range ack.Desired {
+		present[item.AgentID] = true
 		c.desired[item.AgentID] = item
+		if c.desiredTombstones != nil {
+			delete(c.desiredTombstones, item.AgentID)
+		}
 		if item.Desired == "stopped" && c.running[item.AgentID] != nil {
 			stoppedTurns = append(stoppedTurns, c.running[item.AgentID])
 		}
+	}
+	type omittedAgent struct {
+		agentID  string
+		inFlight bool
+	}
+	var omitted []omittedAgent
+	for id, old := range c.desired {
+		if present[id] {
+			continue
+		}
+		delete(c.desired, id)
+		if c.desiredTombstones == nil {
+			c.desiredTombstones = make(map[string]desiredTombstone)
+		}
+		if prev, ok := c.desiredTombstones[id]; !ok || old.Generation > prev.Generation || (old.Generation == prev.Generation && old.DesiredRev > prev.DesiredRev) {
+			c.desiredTombstones[id] = desiredTombstone{Generation: old.Generation, DesiredRev: old.DesiredRev}
+		}
+		delete(c.pendingStopAck, id)
+		c.clearTurnInterrupt(id)
+		omitted = append(omitted, omittedAgent{agentID: id, inFlight: c.active[id] != "" || c.running[id] != nil})
 	}
 	listed := make(map[string]bool, len(ack.Desired))
 	for _, item := range ack.Desired {
@@ -581,6 +623,20 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
+	for _, item := range omitted {
+		c.killAgentCommands(item.agentID)
+		if item.inFlight {
+			c.keepAliveForget(item.agentID)
+			c.retireWarm(item.agentID, omittedWarmEndReason)
+			continue
+		}
+		if c.stopWarm(item.agentID, omittedWarmEndReason) {
+			c.forgetAgentKey(item.agentID)
+			continue
+		}
+		agentID := item.agentID
+		c.stopWarmUntilGone(agentID, func() { c.forgetAgentKey(agentID) })
+	}
 	c.startLauncherReprobe(probeCtx)
 	if c.warmCapable() {
 		telemetry.Go(probeCtx, func() { c.sendWarmReports(probeCtx) })
@@ -1116,6 +1172,9 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 	old, exists := c.desired[frame.AgentID]
 	stale := exists && (frame.Generation < old.Generation ||
 		frame.Generation == old.Generation && (frame.DesiredRev < old.DesiredRev || old.Desired != "active"))
+	if tombstone, gone := c.desiredTombstones[frame.AgentID]; !exists && gone && frame.Generation <= tombstone.Generation {
+		stale = true
+	}
 	c.mu.Unlock()
 	if stale {
 		result.Result, result.Message = "error", "stale spawn generation or revision"
@@ -1184,6 +1243,7 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 	c.mu.Lock()
 	c.desired[frame.AgentID] = protocol.DesiredAgent{AgentID: frame.AgentID, Generation: frame.Generation,
 		Desired: "active", DesiredRev: frame.DesiredRev}
+	delete(c.desiredTombstones, frame.AgentID)
 	c.mu.Unlock()
 	return result
 }
@@ -1459,6 +1519,9 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 				delete(c.active, delivery.AgentID)
 			}
 			c.mu.Unlock()
+			// A start that never reached the running turn still settles an omitted agent here; the cleanup is idempotent with the paths
+			// that freed the slot before reporting their Process frame.
+			c.forgetSettledAgent(delivery.AgentID)
 		}
 	}()
 	notes, err = json.Marshal(delivery.Notes)
@@ -1654,6 +1717,7 @@ func (c *Client) reportStartFailureWithResource(ctx context.Context, conn *webso
 		delete(c.active, delivery.AgentID)
 	}
 	c.mu.Unlock()
+	c.forgetSettledAgent(delivery.AgentID)
 	sendErr := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: delivery.AgentID,
 		Generation: delivery.Generation, TurnID: delivery.TurnID, Exit: &exit})
 	if c.startFailureSent != nil {
@@ -1773,9 +1837,40 @@ func (c *Client) reportStoppedBeforeStart(ctx context.Context, conn *websocket.C
 	if err := c.Journal.RecordExitInfo(ctx, delivery.TurnID, exit); err != nil {
 		return err
 	}
+	c.mu.Lock()
+	if c.active[delivery.AgentID] == delivery.TurnID {
+		delete(c.active, delivery.AgentID)
+	}
+	c.mu.Unlock()
+	c.forgetSettledAgent(delivery.AgentID)
 	// The stop's own path (stopWarmUntilGone) acknowledges it once the process is confirmed gone; nothing is acknowledged here.
 	return c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: delivery.AgentID,
 		Generation: delivery.Generation, TurnID: delivery.TurnID, Exit: &exit})
+}
+
+// forgetSettledAgent drops an omitted or stopped agent's key and generated config once its admission slot and process are free. A start that
+// fails, or a stop that lands while the start is waiting, settles the turn without the ordinary turn-end path, so cleanup has to happen here
+// too; otherwise the key and config outlive the server's snapshot and heldKeys keeps reporting an agent the server has forgotten. A pending
+// stop acknowledgement is left to its own stopWarmUntilGone path, and no acknowledgement is sent from here.
+func (c *Client) forgetSettledAgent(agentID string) {
+	c.mu.Lock()
+	item, ok := c.desired[agentID]
+	_, pendingStopAck := c.pendingStopAck[agentID]
+	settled := c.active[agentID] == "" && c.running[agentID] == nil
+	_, held := c.agentKeys[agentID]
+	c.mu.Unlock()
+	if !settled || !held || (ok && (item.Desired != "stopped" || pendingStopAck)) {
+		return
+	}
+	reason := omittedWarmEndReason
+	if ok {
+		reason = "the agent was stopped"
+	}
+	if c.stopWarm(agentID, reason) {
+		c.forgetAgentKey(agentID)
+		return
+	}
+	c.stopWarmUntilGone(agentID, func() { c.forgetAgentKey(agentID) })
 }
 
 // turnEventFrame builds the wire frame for a turn event. Live sends and
@@ -2133,10 +2228,15 @@ func (c *Client) sendDeferredStopAck(ctx context.Context, agentID string) {
 	c.mu.Lock()
 	ack, pending := c.pendingStopAck[agentID]
 	delete(c.pendingStopAck, agentID)
-	stopped := c.desired[agentID].Desired == "stopped" && c.running[agentID] == nil
+	item, ok := c.desired[agentID]
+	stopped := (!ok || item.Desired == "stopped") && c.running[agentID] == nil
 	c.mu.Unlock()
 	if stopped {
-		if !c.stopWarm(agentID, "the agent was stopped") {
+		reason := "the agent was stopped"
+		if !ok {
+			reason = omittedWarmEndReason
+		}
+		if !c.stopWarm(agentID, reason) {
 			// A process of the agent is not confirmed gone: the ack and the key's drop wait for it, and it is tried again.
 			c.mu.Lock()
 			if pending {
@@ -2358,13 +2458,21 @@ func controlAck(frame protocol.Frame) protocol.Frame {
 // handleControl returns true when the stop ack must wait for process exit.
 func (c *Client) handleControl(frame protocol.Frame) bool {
 	c.mu.Lock()
-	old := c.desired[frame.AgentID]
-	if frame.Generation < old.Generation || (frame.Generation == old.Generation &&
-		(frame.DesiredRev < old.DesiredRev || (frame.DesiredRev == old.DesiredRev && frame.DesiredState != old.Desired))) {
+	old, exists := c.desired[frame.AgentID]
+	if !exists {
+		if tombstone, gone := c.desiredTombstones[frame.AgentID]; gone && (frame.Generation < tombstone.Generation ||
+			(frame.Generation == tombstone.Generation && frame.DesiredRev <= tombstone.DesiredRev)) {
+			c.mu.Unlock()
+			return false
+		}
+	}
+	if exists && (frame.Generation < old.Generation || (frame.Generation == old.Generation &&
+		(frame.DesiredRev < old.DesiredRev || (frame.DesiredRev == old.DesiredRev && frame.DesiredState != old.Desired)))) {
 		c.mu.Unlock()
 		return false
 	}
 	c.desired[frame.AgentID] = protocol.DesiredAgent{AgentID: frame.AgentID, Generation: frame.Generation, Desired: frame.DesiredState, DesiredRev: frame.DesiredRev}
+	delete(c.desiredTombstones, frame.AgentID)
 	turn := c.running[frame.AgentID]
 	turnID := c.active[frame.AgentID]
 	if frame.DesiredState == "stopped" {
@@ -2506,7 +2614,7 @@ func (c *Client) agentStopped(agentID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	item, ok := c.desired[agentID]
-	return ok && item.Desired != "active"
+	return !ok || item.Desired != "active"
 }
 
 // report says what went wrong: to the local log (OnError), with the whole error, and, while telemetry is on, to Sentry, once per cause, with `cause` alone: a fixed

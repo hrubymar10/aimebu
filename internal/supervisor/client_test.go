@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +23,107 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
+
+func setHandshakeTimeout(c *Client, timeout time.Duration) bool {
+	field := reflect.ValueOf(c).Elem().FieldByName("HandshakeTimeout")
+	if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.Int64 {
+		return false
+	}
+	field.SetInt(int64(timeout))
+	return true
+}
+
+type handshakeDeadlineTransport struct {
+	observed chan handshakeDeadline
+}
+
+type handshakeDeadline struct {
+	deadline  time.Time
+	remaining time.Duration
+	ok        bool
+}
+
+func (transport *handshakeDeadlineTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	deadline, ok := request.Context().Deadline()
+	observed := handshakeDeadline{deadline: deadline, ok: ok}
+	if ok {
+		observed.remaining = time.Until(deadline)
+	}
+	transport.observed <- observed
+	return nil, errors.New("handshake round trip stopped by test")
+}
+
+type helloAckPeer struct {
+	server *httptest.Server
+	frames chan protocol.Frame
+}
+
+func serveHelloAckPeer(t *testing.T, desired []protocol.DesiredAgent) *helloAckPeer {
+	t.Helper()
+	peer := &helloAckPeer{frames: make(chan protocol.Frame, 32)}
+	peer.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		if _, err := readFrame(r.Context(), conn); err != nil {
+			return
+		}
+		raw, err := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Desired: desired})
+		if err != nil {
+			return
+		}
+		if err := conn.Write(r.Context(), websocket.MessageText, raw); err != nil {
+			return
+		}
+		for {
+			frame, err := readFrame(r.Context(), conn)
+			if err != nil {
+				return
+			}
+			select {
+			case peer.frames <- frame:
+			default:
+			}
+		}
+	}))
+	t.Cleanup(peer.server.Close)
+	return peer
+}
+
+func runHelloAckOnce(t *testing.T, client *Client, desired []protocol.DesiredAgent) *helloAckPeer {
+	t.Helper()
+	peer := serveHelloAckPeer(t, desired)
+	client.ServerURL = peer.server.URL
+	ready := make(chan struct{}, 1)
+	client.OnReady = func() { ready <- struct{}{} }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- client.RunOnce(ctx) }()
+	stopped := false
+	t.Cleanup(func() {
+		if stopped {
+			return
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	})
+	select {
+	case <-ready:
+	case err := <-done:
+		stopped = true
+		cancel()
+		t.Fatalf("RunOnce ended before hello_ack: %v", err)
+	case <-time.After(waitGuard):
+		cancel()
+		t.Fatal("supervisor did not connect")
+	}
+	return peer
+}
 
 func TestRunOnceCancellationDoesNotWaitForCloseHandshake(t *testing.T) {
 	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
@@ -873,4 +977,240 @@ func (transport localOriginFixtureTransport) RoundTrip(request *http.Request) (*
 	copy.URL.Host = transport.host
 	copy.Host = ""
 	return transport.base.RoundTrip(copy)
+}
+
+func TestRunOnceSetsHandshakeDeadline(t *testing.T) {
+	client := NewClient("machine", "key", "http://127.0.0.1:1", nil, adapter.NewFake())
+	configured := 7 * time.Second
+	bound := configured
+	if !setHandshakeTimeout(client, configured) {
+		bound = 20 * time.Second
+	}
+	transport := &handshakeDeadlineTransport{observed: make(chan handshakeDeadline, 1)}
+	client.HTTPClient = &http.Client{Transport: transport}
+	before := time.Now()
+	if err := client.RunOnce(t.Context()); err == nil {
+		t.Fatal("RunOnce succeeded against a handshake transport that fails")
+	}
+	var observed handshakeDeadline
+	select {
+	case observed = <-transport.observed:
+	case <-time.After(time.Second):
+		t.Fatal("the WebSocket handshake never reached the HTTP transport")
+	}
+	if !observed.ok {
+		t.Fatal("the WebSocket handshake request had no deadline")
+	}
+	if observed.deadline.Before(before) || observed.deadline.After(before.Add(bound+time.Second)) {
+		t.Fatalf("handshake deadline %v is outside [%v, %v]", observed.deadline, before, before.Add(bound+time.Second))
+	}
+	if observed.remaining <= 0 || observed.remaining > bound+time.Second {
+		t.Fatalf("handshake deadline remaining %v is outside the configured bound %v", observed.remaining, bound)
+	}
+}
+
+func TestRunOnceHandshakeTimeoutReturnsForRetry(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var connsMu sync.Mutex
+	var conns []net.Conn
+	accepted := make(chan struct{}, 8)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connsMu.Lock()
+			conns = append(conns, conn)
+			connsMu.Unlock()
+			accepted <- struct{}{}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		connsMu.Lock()
+		defer connsMu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	client := NewClient("machine", "key", "http://"+listener.Addr().String(), journal, adapter.NewFake())
+	client.OnError = func(error) {}
+	client.ReconnectDelay = 25 * time.Millisecond
+	configured := 150 * time.Millisecond
+	if !setHandshakeTimeout(client, configured) {
+		configured = 2 * time.Second
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	started := time.Now()
+	go func() { first <- client.RunOnce(ctx) }()
+	select {
+	case err := <-first:
+		if err == nil {
+			t.Fatal("RunOnce returned nil against a stalled handshake")
+		}
+		if elapsed := time.Since(started); elapsed > configured+time.Second {
+			t.Fatalf("stalled handshake took %v, configured bound %v", elapsed, configured)
+		}
+	case <-time.After(configured + time.Second):
+		cancel()
+		t.Fatal("RunOnce did not return on a stalled WebSocket handshake")
+	}
+	select {
+	case <-accepted:
+	case <-time.After(time.Second):
+		t.Fatal("the stalled peer never accepted the first handshake")
+	}
+	runCtx, runCancel := context.WithCancel(t.Context())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		_ = client.Run(runCtx)
+	}()
+	select {
+	case <-accepted:
+	case <-time.After(configured + time.Second):
+		runCancel()
+		t.Fatal("the supervisor did not retry after the handshake timeout")
+	}
+	runCancel()
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+}
+
+func TestHelloAckDropsOmittedDesiredAgents(t *testing.T) {
+	h := newWarmHarness(t)
+	h.ka = &protocol.KeepAliveSettings{IntervalSeconds: 3000, StopAfterSeconds: 24 * 3600}
+	h.spawn("agt_survivor")
+	h.spawn("agt_omitted")
+	h.run("agt_omitted", func(spec *adapter.TurnSpec) {
+		spec.NativeSessionHandle = "sess-omitted"
+		spec.NativeSessionStarted = true
+	})
+	if !h.idle("agt_omitted") || !h.f.sessions[0].Alive() || h.c.keyOf("agt_omitted") == "" {
+		t.Fatalf("setup: idle=%v alive=%v key=%q", h.idle("agt_omitted"), h.f.sessions[0].Alive(), h.c.keyOf("agt_omitted"))
+	}
+	var mu sync.Mutex
+	var ended []string
+	h.c.warmEnded = func(agentID, reason string) {
+		mu.Lock()
+		ended = append(ended, agentID+"\x00"+reason)
+		mu.Unlock()
+	}
+	h.c.mu.Lock()
+	h.c.warmRefusals = map[string]protocol.WarmRefusal{
+		"agt_omitted":  {AgentID: "agt_omitted", Reason: "omitted refusal"},
+		"agt_survivor": {AgentID: "agt_survivor", Reason: "survivor refusal"},
+	}
+	h.c.mu.Unlock()
+	runHelloAckOnce(t, h.c, []protocol.DesiredAgent{{AgentID: "agt_survivor", Generation: 1, Desired: "active", DesiredRev: 1}})
+	h.c.mu.Lock()
+	_, omittedPresent := h.c.desired["agt_omitted"]
+	survivor := h.c.desired["agt_survivor"]
+	omittedRefusal := h.c.warmRefusals["agt_omitted"]
+	survivorRefusal := h.c.warmRefusals["agt_survivor"]
+	h.c.mu.Unlock()
+	if omittedPresent {
+		t.Fatal("an agent omitted from hello_ack.desired stayed in the desired state")
+	}
+	if survivor.AgentID != "agt_survivor" || survivor.Desired != "active" {
+		t.Fatalf("the listed agent was changed: %+v", survivor)
+	}
+	if survivorRefusal.Reason != "survivor refusal" || omittedRefusal.AgentID != "" {
+		t.Fatalf("warm refusals were not reconciled: survivor=%+v omitted=%+v", survivorRefusal, omittedRefusal)
+	}
+	if h.f.sessions[0].Alive() || h.idle("agt_omitted") {
+		t.Fatal("the omitted agent's idle warm process survived the snapshot")
+	}
+	if h.c.keyOf("agt_omitted") != "" || h.c.keyOf("agt_survivor") == "" {
+		t.Fatalf("agent keys were not reconciled: omitted=%q survivor=%q", h.c.keyOf("agt_omitted"), h.c.keyOf("agt_survivor"))
+	}
+	h.c.kaMu.Lock()
+	keepAliveEntry := h.c.ka["agt_omitted"]
+	h.c.kaMu.Unlock()
+	if keepAliveEntry != nil {
+		t.Fatalf("the omitted agent kept its keep-alive: %+v", keepAliveEntry)
+	}
+	if live := h.liveTimers(); len(live) != 0 {
+		t.Fatalf("a timer remained armed for the omitted agent: %d", len(live))
+	}
+	mu.Lock()
+	gotEnded := append([]string(nil), ended...)
+	mu.Unlock()
+	if len(gotEnded) != 1 || gotEnded[0] != "agt_omitted\x00the agent was omitted from the server's desired snapshot" {
+		t.Fatalf("warm process end reports = %q", gotEnded)
+	}
+}
+
+func TestHelloAckEmptyDesiredSnapshotClearsAllAgents(t *testing.T) {
+	for name, desired := range map[string][]protocol.DesiredAgent{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer journal.Close()
+			client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+			client.OnError = func(error) {}
+			if err := client.setAgentKey("agt_a", "aak_"+strings.Repeat("a", 43)); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.setAgentKey("agt_b", "aak_"+strings.Repeat("b", 43)); err != nil {
+				t.Fatal(err)
+			}
+			client.mu.Lock()
+			client.desired["agt_a"] = protocol.DesiredAgent{AgentID: "agt_a", Generation: 1, Desired: "active", DesiredRev: 1}
+			client.desired["agt_b"] = protocol.DesiredAgent{AgentID: "agt_b", Generation: 1, Desired: "not_accepting", DesiredRev: 2}
+			client.mu.Unlock()
+			runHelloAckOnce(t, client, desired)
+			client.mu.Lock()
+			remaining := len(client.desired)
+			client.mu.Unlock()
+			if remaining != 0 {
+				t.Fatalf("an empty snapshot left %d desired agents", remaining)
+			}
+			if keys := client.heldKeys(); len(keys) != 0 {
+				t.Fatalf("an empty snapshot left keys held: %v", keys)
+			}
+		})
+	}
+}
+
+func TestOmittedDesiredAgentRejectsReplayedControl(t *testing.T) {
+	h := newWarmHarness(t)
+	h.spawn("agt_omitted")
+	runHelloAckOnce(t, h.c, nil)
+	h.c.mu.Lock()
+	_, present := h.c.desired["agt_omitted"]
+	h.c.mu.Unlock()
+	if present {
+		t.Fatal("the omitted agent stayed in the desired state")
+	}
+	h.c.handleControl(protocol.Frame{AgentID: "agt_omitted", Generation: 1, DesiredRev: 1, DesiredState: "stopped"})
+	h.c.mu.Lock()
+	_, present = h.c.desired["agt_omitted"]
+	h.c.mu.Unlock()
+	if present {
+		t.Fatal("a replayed control at the omitted snapshot's revision resurrected the agent")
+	}
+	h.c.handleControl(protocol.Frame{AgentID: "agt_omitted", Generation: 1, DesiredRev: 2, DesiredState: "active"})
+	h.c.mu.Lock()
+	item := h.c.desired["agt_omitted"]
+	h.c.mu.Unlock()
+	if item.Desired != "active" || item.DesiredRev != 2 {
+		t.Fatalf("a newer control was not applied: %+v", item)
+	}
 }

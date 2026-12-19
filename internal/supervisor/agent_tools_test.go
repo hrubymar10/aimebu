@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -665,5 +666,54 @@ func TestStoppingAnAgentDropsItsKey(t *testing.T) {
 	c.sendDeferredStopAck(context.Background(), "agt_test")
 	if exists() {
 		t.Fatal("the key file outlived the turn it was stopped during")
+	}
+}
+
+type forgetAgentFake struct {
+	adapter.Adapter
+	mu        sync.Mutex
+	forgotten []string
+}
+
+func (fake *forgetAgentFake) ForgetAgent(agentID string) {
+	fake.mu.Lock()
+	fake.forgotten = append(fake.forgotten, agentID)
+	fake.mu.Unlock()
+}
+
+func TestHelloAckDropsKeyAndConfigForOmittedAgent(t *testing.T) {
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	fake := &forgetAgentFake{Adapter: adapter.NewFake()}
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, fake)
+	client.OnError = func(error) {}
+	if err := client.setAgentKey("agt_omitted", "aak_"+strings.Repeat("o", 43)); err != nil {
+		t.Fatal(err)
+	}
+	client.reviewerAgents.Store("agt_omitted", true)
+	client.mu.Lock()
+	client.desired["agt_omitted"] = protocol.DesiredAgent{AgentID: "agt_omitted", Generation: 1, Desired: "active", DesiredRev: 1}
+	client.mu.Unlock()
+	if keys := client.heldKeys(); len(keys) != 1 || keys[0] != "agt_omitted" {
+		t.Fatalf("setup: held keys=%v", keys)
+	}
+	runHelloAckOnce(t, client, nil)
+	if keys := client.heldKeys(); len(keys) != 0 {
+		t.Fatalf("an omitted agent's key stayed held: %v", keys)
+	}
+	if client.keyOf("agt_omitted") != "" {
+		t.Fatal("an omitted agent's key stayed in memory")
+	}
+	if _, ok := client.reviewerAgents.Load("agt_omitted"); ok {
+		t.Fatal("an omitted agent's reviewer flag stayed set")
+	}
+	fake.mu.Lock()
+	forgotten := append([]string(nil), fake.forgotten...)
+	fake.mu.Unlock()
+	if len(forgotten) != 1 || forgotten[0] != "agt_omitted" {
+		t.Fatalf("adapter ForgetAgent calls = %v", forgotten)
 	}
 }

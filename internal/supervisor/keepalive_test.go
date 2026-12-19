@@ -682,7 +682,7 @@ func TestCleanStopSendsAFinalEmptyWarmState(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
-		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Desired: []protocol.DesiredAgent{{AgentID: "agt_a", Generation: 1, Desired: "active", DesiredRev: 1}}}
 	})
 	h := newKAHarness(t)
 	h.c.ServerURL = peer.server.URL
@@ -1314,5 +1314,49 @@ func TestKeepAliveLongScopeRefusalStaysOutOfSentry(t *testing.T) {
 	}
 	if _, sent := run(prefix + "then it timed out"); sent != 1 {
 		t.Fatalf("a real failure must be reported once, got %d", sent)
+	}
+}
+
+func TestHelloAckStopsKeepAliveForOmittedAgent(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_survivor")
+	h.spawn("agt_omitted")
+	h.run("agt_omitted", nil)
+	h.c.kaMu.Lock()
+	entry := h.c.ka["agt_omitted"]
+	h.c.kaMu.Unlock()
+	if entry == nil {
+		t.Fatal("setup: the omitted agent has no keep-alive")
+	}
+	armed := h.timerList()
+	if len(armed) == 0 {
+		t.Fatal("setup: no keep-alive timer was armed")
+	}
+	if h.f.cold != 1 {
+		t.Fatalf("setup: real turn cold=%d", h.f.cold)
+	}
+	runHelloAckOnce(t, h.c, []protocol.DesiredAgent{{AgentID: "agt_survivor", Generation: 1, Desired: "active", DesiredRev: 1}})
+	h.c.kaMu.Lock()
+	entry = h.c.ka["agt_omitted"]
+	h.c.kaMu.Unlock()
+	if entry != nil {
+		t.Fatalf("the omitted agent kept its keep-alive: %+v", entry)
+	}
+	if live := h.liveTimers(); len(live) != 0 {
+		t.Fatalf("the omitted agent's ping timer stayed armed: %d", len(live))
+	}
+	for _, timer := range armed {
+		timer.f()
+	}
+	never(t, "an omitted agent was pinged", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.reports) != 0 || len(h.scopes) != 0
+	})
+	h.f.mu.Lock()
+	cold := h.f.cold
+	h.f.mu.Unlock()
+	if cold != 1 {
+		t.Fatalf("an omitted agent's timer started a ping: cold=%d", cold)
 	}
 }

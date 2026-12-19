@@ -60,7 +60,8 @@ func (c *Client) noteActiveTurn(agentID string, turn activeTurn) {
 func (c *Client) handleTurnInterrupt(frame protocol.Frame) string {
 	c.mu.Lock()
 	turnID := c.active[frame.AgentID]
-	if frame.TurnID == "" || turnID != frame.TurnID || c.desired[frame.AgentID].Generation != frame.Generation {
+	item, ok := c.desired[frame.AgentID]
+	if frame.TurnID == "" || turnID != frame.TurnID || !ok || item.Generation != frame.Generation {
 		c.mu.Unlock()
 		return "not_running"
 	}
@@ -71,7 +72,7 @@ func (c *Client) handleTurnInterrupt(frame protocol.Frame) string {
 	}
 	// A supervisor that is only retiring (it takes no new work and exits once idle) still cuts a turn: that is how the server bounds its
 	// drain. One that is shutting down is ending every turn already.
-	if c.desired[frame.AgentID].Desired == "stopped" || c.shutdownRequested.Load() {
+	if item.Desired == "stopped" || c.shutdownRequested.Load() {
 		c.mu.Unlock()
 		return "ok"
 	}

@@ -2025,7 +2025,7 @@ func TestWarmTurnReportsIdleBeforeProcessExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
-		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Desired: []protocol.DesiredAgent{{AgentID: "agt_a", Generation: 1, Desired: "active", DesiredRev: 1}}}
 	})
 	h := newWarmHarness(t)
 	h.c.ServerURL = peer.server.URL
@@ -2592,5 +2592,38 @@ func TestWarmCredentialsRefusalIsOnlyLogged(t *testing.T) {
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0].Error(), "the turn runs cold") {
 		t.Fatalf("local log lost the refusal: %v", logged)
+	}
+}
+
+func TestHelloAckEndsOmittedWarmProcess(t *testing.T) {
+	h := newWarmHarness(t)
+	h.spawn("agt_survivor")
+	h.spawn("agt_omitted")
+	h.run("agt_omitted", nil)
+	if !h.idle("agt_omitted") || !h.f.sessions[0].Alive() {
+		t.Fatalf("setup: omitted agent is idle=%v alive=%v", h.idle("agt_omitted"), h.f.sessions[0].Alive())
+	}
+	if live := h.liveTimers(); len(live) != 1 {
+		t.Fatalf("setup: expected one idle timer, got %d", len(live))
+	}
+	var mu sync.Mutex
+	var ended []string
+	h.c.warmEnded = func(agentID, reason string) {
+		mu.Lock()
+		ended = append(ended, agentID+"\x00"+reason)
+		mu.Unlock()
+	}
+	runHelloAckOnce(t, h.c, []protocol.DesiredAgent{{AgentID: "agt_survivor", Generation: 1, Desired: "active", DesiredRev: 1}})
+	if h.f.sessions[0].Alive() || h.idle("agt_omitted") {
+		t.Fatal("the omitted agent's idle warm process did not end promptly")
+	}
+	if live := h.liveTimers(); len(live) != 0 {
+		t.Fatalf("the idle timer was left armed instead of ending the process: %d", len(live))
+	}
+	mu.Lock()
+	got := append([]string(nil), ended...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "agt_omitted\x00the agent was omitted from the server's desired snapshot" {
+		t.Fatalf("warm process end reports = %q", got)
 	}
 }

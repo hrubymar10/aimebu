@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -473,5 +474,64 @@ func TestStartFailureForgetsTheTurnInterrupt(t *testing.T) {
 	defer client.mu.Unlock()
 	if client.turnInterrupts["agent"] != nil {
 		t.Fatalf("the interrupt of a turn that never started was kept: %+v", client.turnInterrupts["agent"])
+	}
+}
+
+func TestHelloAckOmissionLeavesInFlightTurnToSettle(t *testing.T) {
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	client.OnError = func(error) {}
+	if err := client.setAgentKey("agt_omitted", "aak_"+strings.Repeat("o", 43)); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	turn := newHoldTurn(release)
+	t.Cleanup(func() { close(release) })
+	client.mu.Lock()
+	client.desired["agt_omitted"] = protocol.DesiredAgent{AgentID: "agt_omitted", Generation: 1, Desired: "active", DesiredRev: 1}
+	client.active["agt_omitted"] = "turn_inflight"
+	client.running["agt_omitted"] = turn
+	client.pendingStopAck = map[string]protocol.Frame{
+		"agt_omitted": controlAck(protocol.Frame{AgentID: "agt_omitted", Generation: 1, DesiredRev: 1, DesiredState: "stopped"}),
+	}
+	client.mu.Unlock()
+	peer := runHelloAckOnce(t, client, nil)
+	client.mu.Lock()
+	_, present := client.desired["agt_omitted"]
+	client.mu.Unlock()
+	if present {
+		t.Fatal("the omitted agent stayed in the desired state")
+	}
+	if turn.cancelled.Load() {
+		t.Fatal("omission must not cancel a local in-flight turn")
+	}
+	if client.keyOf("agt_omitted") == "" {
+		t.Fatal("the key was dropped while the omitted agent's turn still ran")
+	}
+	if !client.agentStopped("agt_omitted") {
+		t.Fatal("an omitted agent must read as non-active")
+	}
+	client.mu.Lock()
+	delete(client.running, "agt_omitted")
+	delete(client.active, "agt_omitted")
+	client.mu.Unlock()
+	client.sendDeferredStopAck(t.Context(), "agt_omitted")
+	if client.keyOf("agt_omitted") != "" {
+		t.Fatal("the key stayed after the omitted agent's turn settled")
+	}
+	deadline := time.After(150 * time.Millisecond)
+	for {
+		select {
+		case frame := <-peer.frames:
+			if frame.Type == protocol.Ack && frame.Level == "control" && frame.AgentID == "agt_omitted" {
+				t.Fatalf("an omitted agent was sent a control ack: %+v", frame)
+			}
+		case <-deadline:
+			return
+		}
 	}
 }

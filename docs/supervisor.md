@@ -503,7 +503,10 @@ full to the log.
 
 Machine frames use `v:2`; the supervisor sends `hello`
 with its open journaled turns, receives `hello_ack`, and exchanges
-`ping`/`pong` every 15 seconds. The server records each frame's reception in
+`ping`/`pong` every 15 seconds. The WebSocket handshake is bounded by a handshake timeout; a peer that hangs it is an ordinary
+failed attempt that reconnects. `hello_ack.desired` is the full authoritative snapshot of the machine's non-revoked agents: an absent or
+empty list means none, and an omitted agent loses its desired state, keep-alive, warm process, key and generated config (a
+local turn already running is left to settle before its key is dropped). The server records each frame's reception in
 memory and flushes `machine.last_seen` on that cadence, so a busy database
 writer never delays a heartbeat reply or the frames queued behind it. Agent frames are checked against the
 machine binding, revocation, and current generation before server state is
@@ -1326,9 +1329,9 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   (an older supervisor) always applies.
 - **Waits never hold up the supervisor's frame loop.** A delivery that has to wait for a ping runs in a goroutine
   of its own; a stop or spawn waits a moment for the ping it ends and leaves the rest to the stop's own retry.
-- **Stops.** After the owner's hours without real work, when the agent is stopped, spawned again or loses its key,
-  when the setting is off, at shutdown, and after three failed pings in a row (a success in between starts the
-  count again). A fork, a correction, a diagnostic or a tool whose adapter cannot ping arms nothing.
+- **Stops.** After the owner's hours without real work, when the agent is stopped, omitted from the machine's desired
+  snapshot, spawned again or loses its key, when the setting is off, at shutdown, and after three failed pings in a row
+  (a success in between starts the count again). A fork, a correction, a diagnostic or a tool whose adapter cannot ping arms nothing.
 - **Cost.** (The cost of the first ping after a supervisor restart is 0 in the supervisor's own report, which has
   no earlier total to take a difference from; the server records a ping's cost as the difference from the
   session's last total it holds, which survives a restart, so the usage figures and the card are not affected.
@@ -1487,6 +1490,9 @@ processes are never on one session.
   window leaves the running turn alone but the process does not go idle afterwards; and a turn
   that ends as a stop lands is settled against the desired state the stop already set, so no
   process is left idle after a stop. An idle process is not an active turn.
+- **Omitted from the snapshot.** When `hello_ack.desired` omits an agent, its idle warm process is ended promptly and
+  reported with that reason, and its keep-alive, key and generated config are dropped once the process is confirmed gone;
+  a local turn already running is left to settle, and its key is dropped when it ends.
 - **Fingerprint.** At every delivery the supervisor asks the adapter what a process for the turn
   would be started with (command, arguments including the system prompt and MCP configuration,
   environment with the agent key as a hash, directory) and adds the login (below); a live process
