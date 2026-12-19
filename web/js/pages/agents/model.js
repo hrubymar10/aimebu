@@ -35,20 +35,24 @@ const commandTitle = (command, now = Date.now()) => {
 export function stateOf(agent) {
   const interrupted = agent.observed === 'interrupting' || (agent.desired === 'stopped' && agent.observed !== 'stopped');
   const observed = agent.observed === 'in_turn' ? 'Working' : agent.observed === 'lost' ? 'Lost' : agent.observed === 'stopped' ? 'Stopped' : agent.observed === 'interrupting' ? 'Interrupting' : 'Idle';
-  const name = agent.boundary_pending ? 'awaiting approval' : interrupted ? 'stopping' : agent.observed === 'in_turn' ? 'working' : agent.observed === 'lost' ? 'lost' : agent.desired === 'stopped' ? 'stopped' : agent.desired === 'not_accepting' ? 'paused' : 'idle';
-  const kind = agent.boundary_pending ? 'paused' : interrupted || agent.observed === 'in_turn' ? 'working' : agent.observed === 'lost' ? 'error' : agent.desired === 'stopped' ? 'stopped' : agent.desired === 'not_accepting' ? 'paused' : 'idle';
+  const spawnFailed = Boolean(agent.spawn_refusal) && !agent.boundary_pending && !interrupted && agent.observed !== 'in_turn' && agent.observed !== 'lost' && agent.desired !== 'stopped' && agent.desired !== 'not_accepting';
+  const name = agent.boundary_pending ? 'awaiting approval' : interrupted ? 'stopping' : agent.observed === 'in_turn' ? 'working' : agent.observed === 'lost' ? 'lost' : agent.desired === 'stopped' ? 'stopped' : agent.desired === 'not_accepting' ? 'paused' : spawnFailed ? 'spawn failed' : 'idle';
+  const kind = agent.boundary_pending ? 'paused' : interrupted || agent.observed === 'in_turn' ? 'working' : agent.observed === 'lost' ? 'error' : agent.desired === 'stopped' ? 'stopped' : agent.desired === 'not_accepting' ? 'paused' : spawnFailed ? 'error' : 'idle';
   let title = agent.boundary_pending ? 'Waiting for project owner approval in Inbox.'
     : agent.desired === 'stopped' ? 'Stopped; no new work is accepted.'
     : agent.desired === 'not_accepting' ? 'Paused; no new work is accepted.'
     : agent.observed === 'in_turn' ? 'Working on a turn.'
     : agent.observed === 'lost' ? 'The previous process is unconfirmed; recovery is needed.'
+    : spawnFailed ? (agent.spawn_refusal === 'worktree_gone' ? "Starting the agent failed: the room's worktree was removed; reopen the room and start a worktree again before resuming it."
+      : agent.spawn_refusal === 'previous_process_unconfirmed' ? 'Starting the agent failed: its previous process could not be confirmed ended.'
+      : 'Starting the agent failed; the supervisor refused the spawn.')
     : 'Idle; waiting for new work.';
   if (agent.recovery_block && agent.last_exit_evidence) title += `\n${agent.last_exit_evidence}`;
   // A working agent counts from the start of its turn, any other state from the last thing it did.
   const since = kind === 'stopped' ? '' : (agent.observed === 'in_turn' ? agent.activity_at || agent.last_activity_at : agent.last_activity_at) || '';
   // An idle agent that accepts work but will not start is not "idle": its last turn needs the person's decision, or the limit guard is
   // holding new turns of its tool. The dot goes orange and the state says which, and `why` is the sentence the card shows beside it.
-  const free = agent.desired === 'active' && agent.observed === 'idle' && !agent.boundary_pending;
+  const free = agent.desired === 'active' && agent.observed === 'idle' && !agent.boundary_pending && !spawnFailed;
   if (free && agent.recovery_block) {
     const recovery = recoveryKind(agent);
     const slug = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';

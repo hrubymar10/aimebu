@@ -2150,6 +2150,25 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   request paths only, so the other stop callers keep working unchanged:
   recovery `abandon_stop` (StopAgentAsTool), room close, team flow and the
   machine's stop-all still end agents with open jobs.
+- **Removed room worktree:** a transition that would make an agent
+  `desired='active'` while its home room's worktree is `removed` and its
+  checkout is that worktree on its machine is refused with
+  `ErrResumeWorktreeGone`: the folder it would return to is gone. The check
+  runs in the same transaction as the desired-state write and covers every
+  path that can activate an agent: person control (`409 worktree_gone`, checked
+  before launchers are loaded or the machine probed), the lead's
+  `resume_agent` (`409 room_worktree_removed`), the person Inbox decision route
+  for boundary approvals/denials and recovery Continue (`409 worktree_gone`
+  with the person-control message, leaving the item open), bulk Resume (the
+  refused agent appears as an error in `results` and a failure with
+  `action:"resume"`; an all-refused Resume leaves the scope's hold, dispatch
+  gate, desired/effective state and revision unchanged, while a Resume with at
+  least one successful agent still resumes the others and releases the gate),
+  room-close restores, automatic switch advance (the switch is marked
+  `failed` with a clear error and an `agent_switch_failed` event instead of
+  aborting the pass), switches, recovery Continue, automatic restores and
+  retries. Pause and Stop stay allowed, and a detached agent worktree is not
+  this case because detaching re-points the worker to its room's checkout.
 - Admission (supervisor-side, serialised with control application): a new
   turn is admitted only when `deliver.desired_rev` **equals** the latest
   desired_rev the supervisor has applied, desired=active, and no other turn
@@ -3241,11 +3260,18 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.2 Agent channel frames (bound to agent_id + generation)
 - M→S `spawn_result{v, req_id, agent_id, generation, result:"ok"|"error",
   message?}`
-  A supervisor's refusal because the agent's previous process is not confirmed
-  ended (result "error" with that message) is terminal for the generation; the
-  server records it and logs it, and answers no error frame — the refusal is
-  the supervisor's outcome, not a server error. Any other error spawn_result is
-  recorded and reported as a server error.
+  A supervisor's refusal because its checkout folder does not exist on the
+  machine (result "error" whose message starts `checkout folder does not exist
+  on this machine: `) is stored as the path-free terminal failure reason
+  `worktree_gone` (never the folder path); the server logs it locally and
+  answers no error frame. A supervisor's refusal because the agent's previous
+  process is not confirmed ended (result "error" with that message) is also
+  terminal for the generation; the server records it and logs it, and answers
+  no error frame — each refusal is the supervisor's outcome, not a server
+  error. Any other error spawn_result is recorded and reported as a server
+  error. Agent cards expose the newest failed spawn of the current generation
+  as `spawn_refusal`: `worktree_gone`, `previous_process_unconfirmed`, or
+  `spawn_refused` for any other stored reason; the class never echoes a path.
 - S→M `control{v, agent_id, generation, desired_state, desired_rev}` — acked
   by `ack{level:"control", ref:"<desired_rev>"}` so the server knows the
   newest rev is applied. A stop ack waits until any running process exits.
@@ -4055,7 +4081,7 @@ verification).
 ## 9. Error codes
 
 `room_closed`, `room_closing`, `not_member`,
-`stale_generation`, `stale_rev`, `snapshot_required`, `spawn_limit`,
+`worktree_gone`, `stale_generation`, `stale_rev`, `snapshot_required`, `spawn_limit`,
 `invalid_answer`, `conflict`, `unauthorized`,
 `forbidden`, `depth_exceeded`, `already_resolved`, `already_withdrawn`,
 `agent_not_active`, `invalid_transition`, `already_terminal`, `invalid_request`, `not_found`,

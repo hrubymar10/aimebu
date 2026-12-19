@@ -218,7 +218,9 @@ func (s *Store) AdvanceAgentSwitches(ctx context.Context) ([]AgentCard, error) {
 // policy predicate over the switch's target machine (nil allows everything),
 // called inside the advance transaction so it can read the store. A switch the
 // predicate refuses fails with a clear error naming the policy, and the agent
-// keeps its old tool, session and checkout: nothing moves.
+// keeps its old tool, session and checkout: nothing moves. A switch whose room
+// worktree was removed likewise fails per item with a clear error and an
+// agent_switch_failed event instead of aborting the whole advance.
 func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine func(tx *Tx, machineID string) bool) ([]AgentCard, error) {
 	controls := []AgentCard{}
 	err := s.Tx(ctx, func(tx *Tx) error {
@@ -462,6 +464,18 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			}
 			if open != 0 {
 				continue
+			}
+			if err := tx.guardActiveWorktree(item.id); err != nil {
+				if errors.Is(err, ErrResumeWorktreeGone) {
+					if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=?`, "The room's worktree was removed; reopen the room and start a worktree again before switching the agent.", item.id); updateErr != nil {
+						return updateErr
+					}
+					if _, eventErr := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); eventErr != nil {
+						return eventErr
+					}
+					continue
+				}
+				return err
 			}
 			moved := false
 			if item.machineID != "" {

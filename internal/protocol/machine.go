@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -1045,3 +1046,16 @@ type AttachmentSaved struct {
 // agent's previous process is not confirmed ended. The server treats only this message as a refusal the supervisor reports
 // itself; every other error spawn_result keeps its report.
 const SpawnRefusedUnconfirmed = "the agent's previous process could not be confirmed ended"
+
+// SpawnRefusedWorktreeGone is the path-free class the server stores for a spawn_result error whose checkout folder does
+// not exist on the machine: the room worktree was removed. A card's spawn_refusal names it, never the folder path.
+const SpawnRefusedWorktreeGone = "worktree_gone"
+
+// SpawnCheckoutGonePrefix is how a supervisor's spawn_result error starts when the checkout folder is missing on its
+// machine. The server recognizes it before storing the failure, so the path is kept out of the classified refusal.
+const SpawnCheckoutGonePrefix = "checkout folder does not exist on this machine: "
+
+// IsSpawnCheckoutGone reports whether a spawn_result error message says the checkout folder is missing.
+func IsSpawnCheckoutGone(message string) bool {
+	return strings.HasPrefix(message, SpawnCheckoutGonePrefix)
+}

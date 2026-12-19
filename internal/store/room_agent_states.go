@@ -64,7 +64,8 @@ CASE WHEN ?=` + firstUserSQL + ` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM
 			AND NOT EXISTS(SELECT 1 FROM command_job cj WHERE cj.agent_id=a.id AND cj.room_id=m.room_id AND cj.state='running')
 			AND EXISTS(SELECT 1 FROM message fm WHERE fm.room_id=m.room_id
 			AND fm.author_kind='agent' AND fm.author_id=a.id AND ` + messageForPersonSQL + `
-			AND fm.seq>COALESCE((SELECT rc.last_read_seq FROM room_read_cursor rc WHERE rc.user_id=? AND rc.room_id=m.room_id),0))
+			AND fm.seq>COALESCE((SELECT rc.last_read_seq FROM room_read_cursor rc WHERE rc.user_id=? AND rc.room_id=m.room_id),0)),
+		COALESCE((SELECT json_extract(e.payload_json,'$.reason') FROM event e WHERE e.agent_id=a.id AND e.kind='agent_spawn_failed' AND json_extract(e.payload_json,'$.generation')=a.generation ORDER BY e.seq DESC LIMIT 1),'')
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL
 		LEFT JOIN machine ON machine.id=a.machine_id
 		LEFT JOIN machine_launcher l ON l.machine_id=a.machine_id AND l.id=a.launcher_id
@@ -108,6 +109,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		var estimated bool
 		var started, lastEvent, detected string
 		var reset sql.NullString
+		var spawnRefusal string
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.EffortPreference,
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error,
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &handoffCompleted, &turnOpen, &c.WokenBy,
@@ -116,11 +118,12 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug, &heldCreatedAt,
 			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug, &recoveryCreatedAt,
 			&recoveryHeld,
-			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
+			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen, &spawnRefusal); err != nil {
 			return RoomAgentStates{}, err
 		}
 		c.MachineIsHost = st.MachineIsHost
 		c.EffortEnabled = EffortEnabled()
+		c.SpawnRefusal = spawnRefusalClass(spawnRefusal)
 		ref := mergeRecoveryItemRefs(
 			recoveryItemRef{ID: heldID, People: heldPeople, ManagerID: heldManagerID, ManagerSlug: heldManagerSlug, CreatedAt: heldCreatedAt},
 			recoveryItemRef{ID: recoveryID, People: recoveryPeople, ManagerID: recoveryManagerID, ManagerSlug: recoveryManagerSlug, CreatedAt: recoveryCreatedAt},

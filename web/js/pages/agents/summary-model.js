@@ -45,6 +45,7 @@ export function chipOf(agent, { formatClock } = {}) {
     if (recovery === 'manager' && agent?.recovery_manager_slug) return { kind: 'recovery', label: `Recovery with @${agent.recovery_manager_slug}` };
     return { kind: 'recovery', label: 'Needs recovery' };
   }
+  if (agent?.spawn_refusal) return { kind: 'failed', label: 'Spawn failed' };
   if (agent?.observed === 'in_turn' || agent?.observed === 'interrupting') return { kind: 'working', label: 'Working' };
   if ((agent?.running_commands || []).length) return { kind: 'working', label: 'Running' };
   if (agent?.warm?.state === 'sleeping') return { kind: 'sleeping', label: 'Sleeping' };

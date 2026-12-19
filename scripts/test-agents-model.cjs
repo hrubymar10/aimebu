@@ -43,6 +43,16 @@ assert.deepEqual([state({ desired: 'stopped', observed: 'stopped' }).name, state
 assert.deepEqual([state({ observed: 'lost' }).kind, state({ boundary_pending: true }).kind, state({ desired: 'stopped', observed: 'stopped' }).kind], ['error', 'paused', 'stopped']);
 assert.equal(state({ recovery_block: true, last_exit_evidence: 'The process vanished', observed: 'lost' }).title, 'The previous process is unconfirmed; recovery is needed.\nThe process vanished');
 assert.equal(state({ last_activity_at: '' }).since, '');
+// A failed spawn is a path-free refusal class on the card: the agent says so instead of looking idle, and its stopped/paused states still win.
+const spawnGone = state({ spawn_refusal: 'worktree_gone' });
+assert.deepEqual([spawnGone.name, spawnGone.kind], ['spawn failed', 'error']);
+assert.match(spawnGone.title, /worktree was removed/);
+assert.match(state({ spawn_refusal: 'previous_process_unconfirmed' }).title, /previous process could not be confirmed ended/);
+assert.match(state({ spawn_refusal: 'spawn_refused' }).title, /supervisor refused the spawn/);
+assert.equal(state({ desired: 'stopped', observed: 'stopped', spawn_refusal: 'worktree_gone' }).name, 'stopped');
+assert.equal(state({ desired: 'not_accepting', spawn_refusal: 'worktree_gone' }).name, 'paused');
+assert.equal(state({ observed: 'lost', spawn_refusal: 'worktree_gone' }).name, 'lost');
+assert.equal(state({ boundary_pending: true, spawn_refusal: 'worktree_gone' }).name, 'awaiting approval');
 // An idle agent that will not start is not "idle": it needs a decision (orange), or the limit guard holds its tool's new turns (orange, with why).
 const needs = state({ recovery_block: true, recovery_state: 'people', last_exit_evidence: 'OAuth session expired' });
 assert.deepEqual([needs.name, needs.kind], ['needs decision', 'attention']);

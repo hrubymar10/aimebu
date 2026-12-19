@@ -355,6 +355,8 @@ func (s *Server) decideRecovery(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 409, "no_paused_agents", "this account card has no paused agents in its project anymore; the account's other paused agents have their own card")
 		case errors.Is(err, store.ErrProjectArchived):
 			apiError(w, 409, "project_archived", "this project is archived: only Abandon is possible, and it ends with the agent stopped; reopen the project to continue")
+		case errors.Is(err, store.ErrResumeWorktreeGone):
+			apiError(w, 409, "worktree_gone", worktreeGoneMessage)
 		default:
 			fail(w, err)
 		}

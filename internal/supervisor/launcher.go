@@ -405,7 +405,7 @@ func launcherCheckout(def protocol.LauncherDefinition, hostPath string) (string,
 	// would hide that behind the canonical message. A path that exists (a folder, a mapped file, a command's working
 	// directory) goes on to the canonical check as before.
 	if _, err := os.Stat(hostPath); err != nil && os.IsNotExist(err) {
-		return "", fmt.Errorf("checkout folder does not exist on this machine: %s", hostPath)
+		return "", errors.New(protocol.SpawnCheckoutGonePrefix + hostPath)
 	}
 	canonical, err := filepath.EvalSymlinks(hostPath)
 	if err != nil || canonical != hostPath {

@@ -21,6 +21,55 @@ var ErrResumeWorktreeGone = errors.New("resume_worktree_gone")
 var ErrRoomClosingByPerson = errors.New("room_closing_by_person")
 var ErrRoomClosingActorUnknown = errors.New("room_closing_actor_unknown")
 
+// resumeWorktreeGone reports whether the agent's home room has a removed
+// worktree and the agent's checkout is that removed worktree on its machine.
+// A detached agent worktree is not this case: detaching re-points the
+// worker's checkout to its room's checkout.
+func (tx *Tx) resumeWorktreeGone(agentID string) (bool, error) {
+	var treeState, treePath, checkoutPath sql.NullString
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT c.canonical_path,
+		(SELECT state FROM room_worktree WHERE room_id=a.home_room_id),
+		(SELECT i.canonical_path FROM room_worktree_instance i WHERE i.room_id=a.home_room_id AND i.machine_id=a.machine_id)
+		FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.id=?`, agentID).
+		Scan(&checkoutPath, &treeState, &treePath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return treeState.Valid && treeState.String == "removed" && treePath.Valid && checkoutPath.Valid &&
+		treePath.String != "" && treePath.String == checkoutPath.String, nil
+}
+
+// guardActiveWorktree refuses a transition that would make the agent active
+// when the room worktree its checkout pointed at was removed: there is no
+// folder for it to return to. It is checked in the same transaction as the
+// desired-state write.
+func (tx *Tx) guardActiveWorktree(agentID string) error {
+	gone, err := tx.resumeWorktreeGone(agentID)
+	if err != nil {
+		return err
+	}
+	if gone {
+		return ErrResumeWorktreeGone
+	}
+	return nil
+}
+
+// AgentResumeWorktreeGone reports whether resuming the agent would start it in
+// a room worktree that was removed, so a person's resume can refuse before
+// loading launchers or probing a machine.
+func (s *Store) AgentResumeWorktreeGone(ctx context.Context, agentID string) (bool, error) {
+	var gone bool
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		gone, err = tx.resumeWorktreeGone(agentID)
+		return err
+	})
+	return gone, err
+}
+
 // ResumeAgentAsTool keeps the worker's checkout and native session. The room
 // transition and agent reactivation commit together, so a refused resume
 // cannot leave a closing room open.
@@ -77,23 +126,14 @@ func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []A
 	if err := tx.flowActorMayTargetAgent(projectID, actorID, agentID, roleKey, "resume"); err != nil {
 		return AgentCard{}, nil, err
 	}
+	// A worker whose checkout is the room worktree that was removed has no
+	// folder to return to. A detached agent worktree is not this case: the
+	// detach re-points the worker to its room's checkout.
+	if err := tx.guardActiveWorktree(agentID); err != nil {
+		return AgentCard{}, nil, err
+	}
 	var restored []AgentCard
 	if lifecycle == "closing" || lifecycle == "closed" {
-		// A worker whose checkout is the room worktree that was removed has
-		// no folder to return to. A detached agent worktree is not this
-		// case: the detach re-points the worker to its room's checkout.
-		var treeState, treePath, checkoutPath sql.NullString
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT c.canonical_path,
-				(SELECT state FROM room_worktree WHERE room_id=?),
-				(SELECT i.canonical_path FROM room_worktree_instance i WHERE i.room_id=? AND i.machine_id=a.machine_id)
-				FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.id=?`, roomID, roomID, agentID).
-			Scan(&checkoutPath, &treeState, &treePath); err != nil {
-			return AgentCard{}, nil, err
-		}
-		if treeState.Valid && treeState.String == "removed" && treePath.Valid && checkoutPath.Valid &&
-			treePath.String != "" && treePath.String == checkoutPath.String {
-			return AgentCard{}, nil, ErrResumeWorktreeGone
-		}
 		var closingActorKind sql.NullString
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT json_extract(payload_json,'$.actor_kind') FROM event
 			WHERE room_id=? AND kind='room_closing' ORDER BY seq DESC LIMIT 1`, roomID).Scan(&closingActorKind)
@@ -862,18 +902,23 @@ func (tx *Tx) StopAgentAsTool(agentID, actorID string, rev int64) (AgentCard, er
 
 func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 	var card AgentCard
+	var spawnRefusal string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug,a.project_id,r.role_key,r.emoji,r.deleted_at IS NOT NULL,
 		EXISTS(SELECT 1 FROM role current WHERE current.project_id IS NULL AND current.role_key=r.role_key AND current.id<>r.id AND current.deleted_at IS NULL AND (current.body<>r.body OR current.extends<>r.extends OR current.label<>r.label OR current.emoji<>r.emoji OR current.cardinality<>r.cardinality OR current.cap_is_lead<>r.cap_is_lead OR current.cap_can_spawn<>r.cap_can_spawn OR current.cap_singleton_writer<>r.cap_singleton_writer)),
 		a.tool,a.variant,a.model,a.provider,a.effort_preference,
 		a.machine_id,COALESCE(machine.is_host,0),a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,m.room_id,
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.approved_by,''),
-		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),'')
+		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),
+		COALESCE((SELECT json_extract(e.payload_json,'$.reason') FROM event e WHERE e.agent_id=a.id AND e.kind='agent_spawn_failed' AND json_extract(e.payload_json,'$.generation')=a.generation ORDER BY e.seq DESC LIMIT 1),'')
 		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine ON machine.id=a.machine_id JOIN room_member m ON m.member_id=a.id
 			AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).
 		Scan(&card.ID, &card.Slug, &card.ProjectID, &card.RoleKey, &card.RoleEmoji, &card.RoleDeleted, &card.RoleUpdated, &card.Tool, &card.Variant,
 			&card.Model, &card.Provider, &card.EffortPreference, &card.MachineID, &card.MachineIsHost, &card.Desired, &card.DesiredRev,
-			&card.Observed, &card.Generation, &card.RecoveryBlock, &card.RoomID, &card.BoundaryPending, &card.ApprovedBy, &card.ApprovedByScope)
+			&card.Observed, &card.Generation, &card.RecoveryBlock, &card.RoomID, &card.BoundaryPending, &card.ApprovedBy, &card.ApprovedByScope, &spawnRefusal)
 	card.EffortEnabled = EffortEnabled()
+	if err == nil {
+		card.SpawnRefusal = spawnRefusalClass(spawnRefusal)
+	}
 	if err == nil {
 		var item AgentSwitch
 		switchErr := tx.tx.QueryRowContext(tx.ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error FROM agent_switch WHERE agent_id=?`, id).

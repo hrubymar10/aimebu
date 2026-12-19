@@ -287,6 +287,11 @@ func (s *Store) DecideBoundary(ctx context.Context, itemID, userID, key, choice 
 				if priorDesired != "not_accepting" {
 					priorDesired = "active"
 				}
+				if priorDesired == "active" {
+					if err := tx.guardActiveWorktree(agentID); err != nil {
+						return "", err
+					}
+				}
 				if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,
 					stopped_at=CASE WHEN ?='stopped' THEN COALESCE(stopped_at,?) ELSE NULL END WHERE id=?`, priorDesired, priorDesired, timestamp(), agentID); err != nil {
 					return "", err
@@ -353,6 +358,11 @@ func (s *Store) DecideBoundary(ctx context.Context, itemID, userID, key, choice 
 				resume, err := tx.switchResumeDesired(agentID)
 				if err != nil {
 					return "", err
+				}
+				if resume == "active" {
+					if err := tx.guardActiveWorktree(agentID); err != nil {
+						return "", err
+					}
 				}
 				if _, err := tx.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, agentID); err != nil {
 					return "", err

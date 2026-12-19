@@ -222,7 +222,10 @@ func (tx *Tx) ControlScope(kind, id, action, actor string, rev int64) (ScopeCont
 // over each agent's machine (nil allows everything), called inside the
 // transaction so it can read the store. A resume the predicate refuses is not
 // applied: the agent keeps its stopped state and the refusal is recorded as the
-// scope failure for it, with the reason, so the response names it.
+// scope failure for it, with the reason, so the response names it. A resume
+// that succeeds for no agent (for example every held agent's worktree was
+// removed or refused by the predicate) leaves the scope's hold, dispatch gate,
+// desired state and revision unchanged.
 func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, allowedMachine func(agentID, machineID string) bool) (ScopeControl, error) {
 	table, err := scopeTable(kind)
 	if err != nil {
@@ -274,6 +277,7 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 		return ScopeControl{}, ErrInvalidTransition
 	}
 	changed := current != target
+	refusedResume, resumedResume := false, false
 	var rows *sql.Rows
 	if kind == "room" {
 		rows, err = tx.tx.QueryContext(tx.ctx, `SELECT a.id,a.desired,a.desired_rev,a.observed FROM agent a
@@ -354,11 +358,29 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 					// not runnable. The skip is persisted as this scope's failure for the agent (with its id), so it
 					// survives this resume's failure cleanup and a reload still shows why the agent is not running; the
 					// scope keeps its hold on it, so the gate does not open while it cannot run and a retry stays possible.
+					refusedResume = true
 					if err := tx.recordScopeFailure(kind, id, a.id, "resume", a.id+" is not runnable: the agent's machine is refused by server policy (remote machines disabled)"); err != nil {
 						return ScopeControl{}, err
 					}
 					out.Results = append(out.Results, ScopeAgentResult{Error: a.id + " is not runnable: the agent's machine is refused by server policy (remote machines disabled)"})
 					continue
+				}
+			}
+			willActivate := newDesired == "active" || (a.desired == "stopped" && newDesired == "not_accepting")
+			if own >= 0 && newDesired != a.desired && willActivate {
+				if err := tx.guardActiveWorktree(a.id); err != nil {
+					if errors.Is(err, ErrResumeWorktreeGone) {
+						// The agent's checkout is the room worktree that was removed: skip it like a machine policy refusal,
+						// keeping this scope's hold and recording the reason for the room's agent list and a later retry.
+						refusedResume = true
+						message := "the room's worktree was removed; reopen the room and start a worktree again"
+						if err := tx.recordScopeFailure(kind, id, a.id, "resume", message); err != nil {
+							return ScopeControl{}, err
+						}
+						out.Results = append(out.Results, ScopeAgentResult{Error: a.id + ": " + message})
+						continue
+					}
+					return ScopeControl{}, err
 				}
 			}
 			if err := tx.clearScopeFailure(kind, id, a.id); err != nil {
@@ -384,6 +406,7 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 			if err := tx.syncScopeLedgers(a.id, base, newDesired, newRev); err != nil {
 				return ScopeControl{}, err
 			}
+			resumedResume = true
 			changed = true
 		} else {
 			hold := "not_accepting"
@@ -433,6 +456,9 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 		}
 	}
 	if action == "resume" {
+		if refusedResume && !resumedResume {
+			changed = false
+		}
 		// A refused agent's skip row (action 'resume') survives: it is why the
 		// agent is not running, and the loop clears it when a later resume can
 		// actually start the agent again.

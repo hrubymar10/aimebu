@@ -45,6 +45,10 @@ assert.deepEqual(chip({ observed: 'in_turn', recovery_block: true }), { kind: 'r
 assert.deepEqual(chip({ observed: 'in_turn', health_flags: [{ code: 'machine_offline' }] }), { kind: 'offline', label: 'Machine offline' }, 'an offline machine outranks everything');
 assert.deepEqual(chip({ recovery_block: true, health_flags: [{ code: 'machine_offline' }] }), { kind: 'offline', label: 'Machine offline' });
 assert.deepEqual(chip({ observed: 'in_turn', health_flags: [{ code: 'stuck' }] }), { kind: 'working', label: 'Working' }, 'stuck is a flag beside the chip, not a state');
+assert.deepEqual(chip({ spawn_refusal: 'worktree_gone' }), { kind: 'failed', label: 'Spawn failed' });
+assert.deepEqual(chip({ observed: 'in_turn', spawn_refusal: 'worktree_gone' }), { kind: 'failed', label: 'Spawn failed' }, 'a failed spawn outranks working and idle');
+assert.deepEqual(chip({ desired: 'stopped', observed: 'stopped', spawn_refusal: 'worktree_gone' }), { kind: 'stopped', label: 'Stopped' }, 'a stopped agent stays stopped');
+assert.deepEqual(chip({ recovery_block: true, spawn_refusal: 'worktree_gone' }), { kind: 'recovery', label: 'Recovery in progress' }, 'recovery outranks a failed spawn');
 
 // The summary's lines.
 const summary = patch => plain(m.summaryOf(card(patch), now, { formatClock }));

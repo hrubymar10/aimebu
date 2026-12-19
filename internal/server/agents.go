@@ -1622,6 +1622,8 @@ func spawnErrorFor(w http.ResponseWriter, err error, actorKind string) {
 	spawnError(w, err)
 }
 
+const worktreeGoneMessage = "the room's worktree was removed; reopen the room and start a worktree again before resuming the agent"
+
 func spawnError(w http.ResponseWriter, err error) {
 	var unknownRole *store.UnknownRoleError
 	var flowRule *store.TeamFlowRuleError
@@ -1640,6 +1642,8 @@ func spawnError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "project_archived", "this project is archived and read-only; reopen it to change anything")
 	case errors.Is(err, store.ErrInvalidScope):
 		apiError(w, 409, "invalid_scope", "bulk controls are unavailable in private chats")
+	case errors.Is(err, store.ErrResumeWorktreeGone):
+		apiError(w, 409, "worktree_gone", worktreeGoneMessage)
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "actor is not allowed to manage this agent")
 	case errors.As(err, new(*store.AgentCommandsOpenError)):
@@ -1723,6 +1727,15 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 		// would answer about things that cannot matter. (Stopping and pausing pass, to free an agent.) The store refuses it as well.
 		if archived, err := s.Store.ArchivedScope(r.Context(), userID(r), "agent", id); err == nil && archived {
 			apiError(w, 409, "project_archived", "this project is archived and read-only; reopen it to change anything")
+			return
+		}
+		gone, err := s.Store.AgentResumeWorktreeGone(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if gone {
+			apiError(w, 409, "worktree_gone", worktreeGoneMessage)
 			return
 		}
 		card, err := s.Store.AgentCardByID(r.Context(), id)

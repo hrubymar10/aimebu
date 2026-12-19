@@ -107,6 +107,9 @@ func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant,
 		return AgentCard{}, err
 	}
 	if prior == "active" {
+		if err := tx.guardActiveWorktree(id); err != nil {
+			return AgentCard{}, err
+		}
 		if _, err := tx.Exec(`UPDATE agent SET desired='active',desired_rev=desired_rev+1 WHERE id=?`, id); err != nil {
 			return AgentCard{}, err
 		}
@@ -267,6 +270,11 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 				return err
 			}
 			if desired != prior {
+				if prior == "active" {
+					if err := tx.guardActiveWorktree(agentID); err != nil {
+						return err
+					}
+				}
 				if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1 WHERE id=?`, prior, agentID); err != nil {
 					return err
 				}
@@ -302,6 +310,9 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 				return err
 			}
 			if desired != "active" {
+				if err := tx.guardActiveWorktree(agentID); err != nil {
+					return err
+				}
 				if _, err := tx.Exec(`UPDATE agent SET desired='active',desired_rev=desired_rev+1 WHERE id=?`, agentID); err != nil {
 					return err
 				}

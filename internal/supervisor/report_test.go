@@ -271,7 +271,7 @@ func TestServerErrorFramesAreReportedOnlyWhenTheyAreFailures(t *testing.T) {
 	transport := startReporting(t)
 	var logged int
 	c := &Client{OnError: func(error) { logged++ }}
-	for _, code := range []string{"stale_generation", "stale_rev", "conflict", "forbidden", "invalid_transition"} {
+	for _, code := range []string{"stale_generation", "stale_rev", "conflict", "forbidden", "invalid_transition", "worktree_gone"} {
 		c.handleServerError(protocol.Frame{Type: protocol.Error, Code: code, Message: "refused"})
 	}
 	if got := transport.sent(); len(got) != 0 {
@@ -283,8 +283,23 @@ func TestServerErrorFramesAreReportedOnlyWhenTheyAreFailures(t *testing.T) {
 	if len(got) != 1 || got[0].Level != sentry.LevelError || got[0].Exception[0].Value != "server error frame: invalid_request" {
 		t.Fatalf("an unclassified code is reported once, by its code: %+v", got)
 	}
-	if logged != 7 {
+	if logged != 8 {
 		t.Fatalf("every error frame stays in the local log, got %d", logged)
+	}
+}
+
+// A worktree_gone error frame is a classified refusal: the local log keeps it, Sentry gets nothing.
+func TestWorktreeGoneErrorFrameIsQuiet(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := startReporting(t)
+	var logged int
+	c := &Client{OnError: func(error) { logged++ }}
+	c.handleServerError(protocol.Frame{Type: protocol.Error, Code: "worktree_gone", Message: "the room's worktree was removed /Users/alice/removed"})
+	if got := transport.sent(); len(got) != 0 {
+		t.Fatalf("a classified worktree_gone refusal was reported: %+v", got)
+	}
+	if logged != 1 {
+		t.Fatalf("the refusal must stay in the local log, got %d", logged)
 	}
 }
 

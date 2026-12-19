@@ -963,25 +963,8 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if err := s.handleAgentFrame(ctx, c, frame); err != nil {
-					code := "invalid_request"
-					if errors.Is(err, store.ErrConflict) {
-						code = "conflict"
-					} else if errors.Is(err, store.ErrForbidden) {
-						code = "forbidden"
-					} else if errors.Is(err, store.ErrStaleGeneration) {
-						code = "stale_generation"
-					} else if errors.Is(err, store.ErrStaleRev) {
-						// A control (or a spawn) that an older desired_rev left behind: the expected race of a stop or a
-						// change arriving while the supervisor acks what it had. The newer control is already on its way, so
-						// the machine converges; nothing is reported.
-						code = "stale_rev"
-					} else if errors.Is(err, store.ErrAlreadyTerminal) {
-						// A process exit for a turn that is already terminal in the other state (exited vs killed): the turn cannot change any
-						// more, so the supervisor's journal settles the refused exit instead of resending it forever.
-						code = "already_terminal"
-					} else if errors.Is(err, store.ErrInvalidTransition) {
-						code = "invalid_transition"
-					} else {
+					code, report := agentFrameError(err)
+					if report {
 						// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
 						telemetry.ReportError(ctx, "machine", fmt.Errorf("agent frame %s failed: %w", frame.Type, err))
 					}
@@ -1200,6 +1183,36 @@ func (s *Server) authorizeAgentFrame(ctx context.Context, c *machineConn, frame 
 	return "", false
 }
 
+// agentFrameError classifies an agent frame handler error for the supervisor's error frame. Only unclassified
+// failures are reported; a refusal the protocol knows is logged only.
+func agentFrameError(err error) (code string, report bool) {
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		return "conflict", false
+	case errors.Is(err, store.ErrForbidden):
+		return "forbidden", false
+	case errors.Is(err, store.ErrStaleGeneration):
+		return "stale_generation", false
+	case errors.Is(err, store.ErrStaleRev):
+		// A control (or a spawn) that an older desired_rev left behind: the expected race of a stop or a
+		// change arriving while the supervisor acks what it had. The newer control is already on its way, so
+		// the machine converges; nothing is reported.
+		return "stale_rev", false
+	case errors.Is(err, store.ErrAlreadyTerminal):
+		// A process exit for a turn that is already terminal in the other state (exited vs killed): the turn cannot change any
+		// more, so the supervisor's journal settles the refused exit instead of resending it forever.
+		return "already_terminal", false
+	case errors.Is(err, store.ErrInvalidTransition):
+		return "invalid_transition", false
+	case errors.Is(err, store.ErrResumeWorktreeGone):
+		// The room worktree was removed: the supervisor treats worktree_gone as a quiet refusal, like the other
+		// classified codes, and never reports it.
+		return "worktree_gone", false
+	default:
+		return "invalid_request", true
+	}
+}
+
 // connRetiring says the connection is the machine's retiring instance. The flag is written by a newer instance's hello under machineMu
 // while this connection's frames are being read on another goroutine, so the read takes the lock too. The caller holds no lock.
 func (s *Server) connRetiring(c *machineConn) bool {
@@ -1217,16 +1230,25 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 			return store.ErrConflict
 		}
 		if frame.Result != "ok" {
-			if err := s.Store.FailSpawn(ctx, frame.AgentID, frame.Generation, frame.Message); err != nil {
+			reason := frame.Message
+			checkoutGone := protocol.IsSpawnCheckoutGone(frame.Message)
+			if checkoutGone {
+				reason = protocol.SpawnRefusedWorktreeGone
+			}
+			if err := s.Store.FailSpawn(ctx, frame.AgentID, frame.Generation, reason); err != nil {
 				return err
 			}
 			s.spawnMu.Lock()
 			delete(s.spawnKeys, fmt.Sprintf("%s/%d", frame.AgentID, frame.Generation))
 			s.spawnMu.Unlock()
-			// A supervisor's refusal of an unconfirmed previous process is the protocol working: it would not start a second
-			// process on a session whose previous process is unconfirmed, and it reports the outcome itself. The failure is
-			// recorded above and logged here; a report to telemetry or an error frame back would report the supervisor's own
-			// decision to it a second time. Every other error spawn_result is an unclassified failure and keeps its report.
+			// A supervisor's refusal of an unconfirmed previous process or of a checkout folder that is gone is the
+			// protocol working: it reports the outcome itself. The failure is recorded above and logged here; a report
+			// to telemetry or an error frame back would report the supervisor's own decision to it a second time. Every
+			// other error spawn_result is an unclassified failure and keeps its report.
+			if checkoutGone {
+				log.Printf("spawn refused by the supervisor: agent=%s generation=%d reason=%s detail=%s", frame.AgentID, frame.Generation, reason, frame.Message)
+				return nil
+			}
 			if frame.Message == protocol.SpawnRefusedUnconfirmed {
 				log.Printf("spawn refused by the supervisor: agent=%s generation=%d reason=%s", frame.AgentID, frame.Generation, frame.Message)
 				return nil

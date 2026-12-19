@@ -1127,7 +1127,7 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 	}
 	info, err := os.Stat(frame.CheckoutPath)
 	if err != nil || !info.IsDir() {
-		result.Result, result.Message = "error", "checkout folder does not exist on this machine: "+frame.CheckoutPath
+		result.Result, result.Message = "error", protocol.SpawnCheckoutGonePrefix+frame.CheckoutPath
 		return result
 	}
 	canonical, err := filepath.EvalSymlinks(frame.CheckoutPath)
@@ -2419,12 +2419,12 @@ func (c *Client) handleControl(frame protocol.Frame) bool {
 }
 
 // handleServerError is what an error frame from the server gets. The refusals the server classifies (a stale generation, a turn already terminal in
-// another state, a conflict, a forbidden or invalid transition) are the protocol working: logged only. Any other code is a failure on the server's side of
+// another state, a conflict, a forbidden, a worktree gone or an invalid transition) are the protocol working: logged only. Any other code is a failure on the server's side of
 // the frame, reported to Sentry by its code (the frame's message is the server's own text and stays in the local log).
 func (c *Client) handleServerError(frame protocol.Frame) {
 	c.reportLocal(fmt.Errorf("server %s: %s", frame.Code, frame.Message))
 	switch frame.Code {
-	case "stale_generation", "stale_rev", "conflict", "forbidden", "invalid_transition", "already_terminal":
+	case "stale_generation", "stale_rev", "conflict", "forbidden", "invalid_transition", "already_terminal", "worktree_gone":
 		return
 	}
 	if frame.Code == "unauthorized" && c.agentStopped(frame.AgentID) {

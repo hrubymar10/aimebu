@@ -1477,3 +1477,61 @@ func TestSpawnRefusalsNameTheLimitTheyHit(t *testing.T) {
 		}
 	})
 }
+
+func TestPersonResumeRefusesRemovedRoomWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agent, _, _, _ := f.execution(t)
+	stop := f.request("POST", "/api/agents/"+agent.ID+"/control", map[string]any{"desired": "stopped", "rev": 0}, true)
+	var stopped store.AgentCard
+	if err := json.NewDecoder(stop.Body).Decode(&stopped); err != nil {
+		t.Fatal(err)
+	}
+	stop.Body.Close()
+	if stop.StatusCode != 200 || stopped.Desired != "stopped" {
+		t.Fatalf("stop status=%d card=%+v", stop.StatusCode, stopped)
+	}
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	treePath := filepath.Join(f.project.Folder, "removed-tree")
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE checkout SET canonical_path=? WHERE id=?`, treePath, agent.CheckoutID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+			VALUES (?,'abc123def456abc123def456abc123def456abc1','gone-branch','gone','removed',?,?)`, f.room.ID, ts, ts); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+			SELECT ?,?,?, 'removed',?`, f.room.ID, agent.MachineID, treePath, ts)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resume := f.request("POST", "/api/agents/"+agent.ID+"/control", map[string]any{"desired": "active", "rev": stopped.DesiredRev}, true)
+	var failure map[string]any
+	if err := json.NewDecoder(resume.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resume.Body.Close()
+	if resume.StatusCode != http.StatusConflict || failure["error"] != "worktree_gone" ||
+		failure["message"] != "the room's worktree was removed; reopen the room and start a worktree again before resuming the agent" {
+		t.Fatalf("resume status=%d failure=%v", resume.StatusCode, failure)
+	}
+	after, err := f.db.AgentCardByID(context.Background(), agent.ID)
+	if err != nil || after.Desired != "stopped" {
+		t.Fatalf("refused resume changed the agent: %+v err=%v", after, err)
+	}
+}
+
+func TestSpawnErrorMapsRemovedWorktreeToWorktreeGone(t *testing.T) {
+	rec := httptest.NewRecorder()
+	spawnError(rec, fmt.Errorf("wrapped: %w", store.ErrResumeWorktreeGone))
+	var body map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusConflict || body["error"] != "worktree_gone" ||
+		body["message"] != "the room's worktree was removed; reopen the room and start a worktree again before resuming the agent" {
+		t.Fatalf("spawnError status=%d body=%v", rec.Code, body)
+	}
+}
