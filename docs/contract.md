@@ -41,6 +41,7 @@ message ID, without quoting candidate content; the receipt offers
 `dm_agent` or `force:true` when no shared task room exists.
 The held-answer hint names no room that the author cannot post in. A future agent toolbox room-send
 tool must apply the same guard and report the missed agent and alternatives.
+The answer validator resolves an `@slug` to the target room's current member first, then to a live agent.
 
 An agent's final answer is also held when a live-prose id-shaped token
 (`@agt_…`, `@usr_…`) matches no known entity, room role key, or project

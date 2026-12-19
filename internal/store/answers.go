@@ -587,6 +587,9 @@ func (tx *Tx) mentionCandidates(roomID string) (string, error) {
 // person at all is not a mention (a package name, a Java annotation) and is
 // left alone, as is any @ glued to a preceding word character (an email
 // address); code, fenced and indented, and escaped @ are never live prose.
+// An unqualified @slug picks the best matching row: a current member of the
+// target room first, then a live agent, else the previous arbitrary pick; a
+// project-qualified token keeps its original lookup.
 func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (miss, warning string, dbErr error) {
 	type absentMention struct{ token, id string }
 	var absent []absentMention
@@ -600,10 +603,27 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 			continue
 		}
 		var id, slug string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug FROM agent a JOIN project p ON p.id=a.project_id
-			WHERE a.project_id=? AND a.revoked_at IS NULL AND
-			(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=?)`,
-			projectID, token, token, token).Scan(&id, &slug)
+		var err error
+		if strings.Contains(token, "@") {
+			// A project-qualified token keeps its original lookup unchanged.
+			err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug FROM agent a JOIN project p ON p.id=a.project_id
+				WHERE a.project_id=? AND a.revoked_at IS NULL AND
+				(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=?)`,
+				projectID, token, token, token).Scan(&id, &slug)
+		} else {
+			// An unqualified token picks the best row: a current member of the
+			// target room, then a live agent (the name-free rule), else the
+			// previous arbitrary pick.
+			err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug FROM agent a JOIN project p ON p.id=a.project_id
+				WHERE a.project_id=? AND a.revoked_at IS NULL AND
+				(LOWER(a.id)=? OR LOWER(a.slug)=?)
+				ORDER BY CASE
+					WHEN EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=? AND m.member_kind='agent' AND m.member_id=a.id AND m.left_at IS NULL) THEN 0
+					WHEN `+liveAgentCondition+` THEN 1
+					ELSE 2
+				END, a.created_at, a.id`,
+				projectID, token, token, roomID, nameFreeCutoff()).Scan(&id, &slug)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // the agent scan has not judged this token; the person scan reads it
 		}
