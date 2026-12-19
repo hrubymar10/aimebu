@@ -79,7 +79,11 @@ An older schema is restored and migrates when the server next starts. Before
 moving the current data root, restore leaves relative attachment paths
 unchanged: they resolve against the new root. It rebases absolute attachment
 paths in older archives from the manifest's source root to the target data root.
-It refuses an absolute attachment path outside the source root. For older archives
+The rebase and the source-root inference consider only active attachment rows
+(`removed_at` is null); rows removed by retention are skipped and their stored
+path is left unchanged, so an archive of a database whose removed rows still
+name paths outside the old data root restores. The refusal of an absolute
+attachment path outside the source root applies to active rows. For older archives
 without `source_root`, restore uses the target root if every attachment path
 already points there or the snapshot has no attachment rows. Otherwise it
 infers the source root from the common `server/attachments/` path prefix and

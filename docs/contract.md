@@ -587,7 +587,9 @@ Content
   resolve relative paths against the current data root; absolute paths retain
   their existing meaning. Backup resolves paths against its source root.
   Restore keeps relative paths unchanged and rebases absolute paths from older
-  archives, including archives without `source_root`. The migration never
+  archives, including archives without `source_root`; that rebase and the
+  source-root inference consider only active rows (`removed_at` is null) and
+  leave removed rows' paths unchanged. The migration never
   rewrites a path it cannot prove is inside the current root's
   `server/attachments/`.
 - **reaction**(message_id, member_kind, member_id, emoji, created_at) —

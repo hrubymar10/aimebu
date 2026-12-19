@@ -536,6 +536,106 @@ func TestRestoreRefusesAttachmentPathOutsideSourceRoot(t *testing.T) {
 	}
 }
 
+func TestBackupRestoreIgnoresRemovedOutsideRootAttachment(t *testing.T) {
+	root, archive := backupFixture(t)
+	insertBackupAttachment(t, root, "legacy", "old data")
+	outside := filepath.Join(t.TempDir(), "other.bin")
+	db, err := sql.Open("sqlite", sqliteutil.DSN(filepath.Join(root, "server", "aimebu.sqlite"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE attachment SET path=?, removed_at='2026-11-27T00:00:00Z' WHERE id='legacy'`, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config, err := resolveServerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := makeBackup(context.Background(), config, root, archive, &output); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := extractVerified(archive, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.MissingAttachments) != 0 {
+		t.Fatalf("removed attachment reported missing: %v", manifest.MissingAttachments)
+	}
+	if strings.Contains(output.String(), "Warning:") {
+		t.Fatalf("backup warned about removed attachment: %q", output.String())
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	if err := restoreArchive(context.Background(), target, archive, true, io.Discard); err != nil {
+		t.Fatalf("a removed outside-root attachment must not fail the restore: %v", err)
+	}
+	restored, err := sql.Open("sqlite", sqliteutil.DSN(filepath.Join(target, "server", "aimebu.sqlite"), true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	var kept string
+	if err := restored.QueryRow(`SELECT path FROM attachment WHERE id='legacy'`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != outside {
+		t.Fatalf("removed row path = %q, want unchanged %q", kept, outside)
+	}
+}
+
+func TestRestoreWithoutSourceRootIgnoresRemovedOutsideRootAttachment(t *testing.T) {
+	root, archive := backupFixture(t)
+	insertBackupAttachment(t, root, "kept", "data")
+	insertBackupAttachment(t, root, "legacy", "old data")
+	outside := filepath.Join(t.TempDir(), "other.bin")
+	db, err := sql.Open("sqlite", sqliteutil.DSN(filepath.Join(root, "server", "aimebu.sqlite"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE attachment SET path=?, removed_at='2026-11-27T00:00:00Z' WHERE id='legacy'`, outside); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config, err := resolveServerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := makeBackup(context.Background(), config, root, archive, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(t.TempDir(), "legacy.tar.gz")
+	rewriteArchive(t, archive, legacy, func(m *archiveManifest) { m.SourceRoot = "" })
+	target := filepath.Join(t.TempDir(), "restored")
+	if err := restoreArchive(context.Background(), target, legacy, true, io.Discard); err != nil {
+		t.Fatalf("a removed outside-root attachment must not fail the inference: %v", err)
+	}
+	restored, err := sql.Open("sqlite", sqliteutil.DSN(filepath.Join(target, "server", "aimebu.sqlite"), true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	var keptPath string
+	if err := restored.QueryRow(`SELECT path FROM attachment WHERE id='kept'`).Scan(&keptPath); err != nil {
+		t.Fatal(err)
+	}
+	if keptPath != filepath.Join(target, "server", "attachments", "kept.bin") {
+		t.Fatalf("active path = %q, want rebased", keptPath)
+	}
+	var gonePath string
+	if err := restored.QueryRow(`SELECT path FROM attachment WHERE id='legacy'`).Scan(&gonePath); err != nil {
+		t.Fatal(err)
+	}
+	if gonePath != outside {
+		t.Fatalf("removed row path = %q, want unchanged %q", gonePath, outside)
+	}
+}
+
 func TestRestoreRefusesRunningServerAndBadArchive(t *testing.T) {
 	root, archive := backupFixture(t)
 	config, err := resolveServerConfig()

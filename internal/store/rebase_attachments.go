@@ -10,8 +10,41 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 )
 
+// attachmentQueryActiveOnly picks the attachment row query for a private
+// snapshot or extracted database. columns is the selected column list, for
+// example "id,path". Migration 60 added removed_at; a schema that has it lets
+// restore consider only active rows, matching what backup copied, while an
+// older schema keeps every row (none can be removed yet).
+func attachmentQueryActiveOnly(ctx context.Context, db *sql.DB, columns string) (string, error) {
+	columnsInfo, err := db.QueryContext(ctx, `PRAGMA table_info(attachment)`)
+	if err != nil {
+		return "", err
+	}
+	defer columnsInfo.Close()
+	hasRemovedAt := false
+	for columnsInfo.Next() {
+		var cid, notNull, primaryKey int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err := columnsInfo.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			return "", err
+		}
+		if name == "removed_at" {
+			hasRemovedAt = true
+		}
+	}
+	if err := columnsInfo.Err(); err != nil {
+		return "", err
+	}
+	if hasRemovedAt {
+		return `SELECT ` + columns + ` FROM attachment WHERE removed_at IS NULL`, nil
+	}
+	return `SELECT ` + columns + ` FROM attachment`, nil
+}
+
 // RebaseSnapshotAttachments changes only attachment file paths in a verified
 // extracted database. It refuses any path outside the manifest's source root.
+// Removed rows (removed_at set) are skipped, matching what backup snapshots.
 func RebaseSnapshotAttachments(ctx context.Context, snapshot, sourceRoot, targetRoot string) error {
 	if !filepath.IsAbs(sourceRoot) || !filepath.IsAbs(targetRoot) || filepath.Clean(sourceRoot) != sourceRoot {
 		return fmt.Errorf("invalid backup source or target root")
@@ -26,7 +59,11 @@ func RebaseSnapshotAttachments(ctx context.Context, snapshot, sourceRoot, target
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,path FROM attachment`)
+	query, err := attachmentQueryActiveOnly(ctx, db, "id,path")
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}
@@ -66,14 +103,19 @@ func RebaseSnapshotAttachments(ctx context.Context, snapshot, sourceRoot, target
 }
 
 // InferSnapshotAttachmentSourceRoot finds the data root encoded in attachment
-// paths of an older archive whose manifest omitted source_root.
+// paths of an older archive whose manifest omitted source_root. Removed rows
+// (removed_at set) are skipped, matching what backup snapshots.
 func InferSnapshotAttachmentSourceRoot(ctx context.Context, snapshot, targetRoot string) (string, error) {
 	db, err := sql.Open(SQLDriverName, sqliteutil.DSN(snapshot, true))
 	if err != nil {
 		return "", err
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, `SELECT path FROM attachment`)
+	query, err := attachmentQueryActiveOnly(ctx, db, "path")
+	if err != nil {
+		return "", err
+	}
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return "", err
 	}
