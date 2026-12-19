@@ -82,7 +82,8 @@ type commandCall struct {
 	body   []byte
 }
 
-// startCommandCall calls run_command in the background and returns the run frame the machine receives.
+// startCommandCall calls run_command in the background and returns the run frame the machine receives. A rejected call fails at once with
+// its answer instead of waiting out the frame deadline, so a server-side refusal is never reported as a missing machine frame.
 func (f *fixture) startCommandCall(t *testing.T, conn *websocket.Conn, key, requestKey string) (chan commandCall, protocol.Frame) {
 	t.Helper()
 	answer := make(chan commandCall, 1)
@@ -92,11 +93,59 @@ func (f *fixture) startCommandCall(t *testing.T, conn *websocket.Conn, key, requ
 		body, _ := io.ReadAll(resp.Body)
 		answer <- commandCall{resp.StatusCode, body}
 	}()
-	run := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandRun })
-	if run.Command == nil || run.JobID == "" {
-		t.Fatalf("run frame %+v", run)
+	type frameResult struct {
+		frame protocol.Frame
+		err   error
 	}
-	return answer, run
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	frames := make(chan frameResult, 1)
+	go func() {
+		for {
+			_, raw, err := conn.Read(ctx)
+			if err != nil {
+				frames <- frameResult{err: err}
+				return
+			}
+			var frame protocol.Frame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				frames <- frameResult{err: err}
+				return
+			}
+			if frame.Type == protocol.CommandRun {
+				frames <- frameResult{frame: frame}
+				return
+			}
+		}
+	}()
+	var early *commandCall
+	for {
+		var calls <-chan commandCall
+		if early == nil {
+			calls = answer
+		}
+		select {
+		case result := <-frames:
+			if result.err != nil {
+				t.Fatalf("waiting for a frame: %v", result.err)
+			}
+			run := result.frame
+			if run.Command == nil || run.JobID == "" {
+				t.Fatalf("run frame %+v", run)
+			}
+			if early != nil {
+				ready := make(chan commandCall, 1)
+				ready <- *early
+				answer = ready
+			}
+			return answer, run
+		case call := <-calls:
+			if call.status >= 400 {
+				t.Fatalf("run_command %d %s", call.status, call.body)
+			}
+			early = &call
+		}
+	}
 }
 
 func waitCommandCall(t *testing.T, answer chan commandCall) commandCall {
@@ -128,6 +177,83 @@ func waitCommandAck(t *testing.T, conn *websocket.Conn, jobID string) {
 	})
 	if frame.Type != protocol.Ack || frame.JobID != jobID {
 		t.Fatalf("the end was not acknowledged: %+v", frame)
+	}
+}
+
+// A supervisor that has received its hello_ack is dispatchable at once: the server queues the acknowledgement and marks the connection ready
+// together, so a run_command racing the rest of the handshake reaches the machine instead of failing 503 machine_unavailable. Tests hold the
+// handshake after the acknowledgement is queued to make that race deterministic.
+func TestRunCommandAfterHelloAckDoesNotWaitForTheRestOfTheHandshake(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	handshake := make(chan struct{})
+	release := make(chan struct{})
+	released := false
+	releaseHandshake := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	defer releaseHandshake()
+	f.srv.machineMu.Lock()
+	f.srv.machineHelloAckQueued = func() {
+		close(handshake)
+		<-release
+	}
+	f.srv.machineMu.Unlock()
+	conn := f.dialCommandMachine(t, nil, nil)
+	select {
+	case <-handshake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handshake never queued its hello acknowledgement")
+	}
+	answer := make(chan commandCall, 1)
+	go func() {
+		resp := f.toolPost(t, "/api/agent/commands", key, "after-ack", map[string]any{"cmd": "make test", "room_id": f.room.ID})
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		answer <- commandCall{resp.StatusCode, body}
+	}()
+	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelRead()
+	run := make(chan protocol.Frame, 1)
+	readErr := make(chan error, 1)
+	go func() {
+		for {
+			_, raw, err := conn.Read(readCtx)
+			if err != nil {
+				readErr <- err
+				return
+			}
+			var frame protocol.Frame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				readErr <- err
+				return
+			}
+			if frame.Type == protocol.CommandRun {
+				run <- frame
+				return
+			}
+		}
+	}()
+	select {
+	case call := <-answer:
+		t.Fatalf("run_command answered before the machine received its run frame: %d %s", call.status, call.body)
+	case err := <-readErr:
+		t.Fatalf("waiting for the run frame: %v", err)
+	case frame := <-run:
+		if frame.Command == nil || frame.JobID == "" {
+			t.Fatalf("run frame %+v", frame)
+		}
+		releaseHandshake()
+		writeCommandFrame(t, conn, commandStartedFrame(frame))
+		call := waitCommandCall(t, answer)
+		if call.status != 201 || !strings.Contains(string(call.body), `"state":"running"`) {
+			t.Fatalf("run_command %d %s", call.status, call.body)
+		}
 	}
 }
 

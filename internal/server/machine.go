@@ -675,16 +675,24 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		unknown = append(unknown, protocol.UnknownTurn{AgentID: item.agentID, Generation: item.generation, TurnID: item.turnID})
 	}
 	diskWatch := s.diskWatchForMachine(ctx, c)
+	// Queue the acknowledgement and mark the connection ready under the same lock that dispatch takes: once HelloAck is on its way the
+	// supervisor may call run_command, so dispatch must already choose this connection instead of refusing it as unacknowledged or routing
+	// around it to the previous instance.
+	s.machineMu.Lock()
 	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), DiskWatch: diskWatch, AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, UnknownTurns: unknown, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
+		s.machineMu.Unlock()
 		return
 	}
-	s.rememberDiskWatchSent(c, diskWatch)
 	c.helloAcked.Store(true)
-	s.machineMu.Lock()
 	if s.machines[machineID] == c {
 		c.pendingRetire = nil
 	}
+	helloAckQueued := s.machineHelloAckQueued
 	s.machineMu.Unlock()
+	s.rememberDiskWatchSent(c, diskWatch)
+	if helloAckQueued != nil {
+		helloAckQueued()
+	}
 	if retiring != nil {
 		_ = s.Store.SetSupervisorInstanceState(ctx, machineID, retiring.journalID, "retiring")
 		_ = retiring.send(protocol.Frame{V: protocol.Version, Type: protocol.RetireAtIdle})

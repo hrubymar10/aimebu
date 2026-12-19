@@ -213,6 +213,7 @@ type Server struct {
 	backupSnapshot         func(context.Context, string) error       // tests can pause snapshot creation
 	backupStream           func(io.Writer, io.Reader) (int64, error) // tests can interrupt a response stream
 	machineMu              sync.Mutex
+	machineHelloAckQueued  func()                         // tests hold the handshake after its HelloAck is queued
 	machineOutages         map[string]machineOutage       // last closed socket, for reconnect diagnostics
 	machineInboundLimits   machineInboundLimits           // zero values use the production queue limits
 	kaScopeMu              sync.Mutex                     // guards kaScope

@@ -38,6 +38,9 @@ command jobs, including native jobs, until their results and acknowledgements
 are complete. A new matching instance can serve other agents immediately.
 During a swap, dispatch keeps using the connected old instance until the new
 instance's `hello_ack` is queued; only then is the old one told to retire.
+Queuing the acknowledgement also makes the new instance dispatchable at once,
+so work sent after a supervisor reads `hello_ack` is not refused while the
+remainder of the handshake runs.
 For each agent, the server waits for the retiring instance's open turn and warm
 process to end before sending that agent's next turn to the new instance.
 A retiring instance whose connection dropped keeps its last warm report gating
