@@ -1463,9 +1463,10 @@ async function main() {
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
     reduced = await read('f1');
     assert.deepEqual([reduced.ring, reduced.animation], [true, 'presence-pulse'], 'and pulses again when motion is allowed');
-    // The minutes in the tooltip follow the clock, with no request of its own.
+    // The minutes in the tooltip follow the clock, with no request of its own. The store's own one-second tick would
+    // put the real time back between the write and the read: it is stopped for this check.
     const before = await count(page, 'GET', '/api/rooms/r1/agents');
-    await page.evaluate(() => { window.__panel.store.now.value = Date.now() + 3 * 60000; });
+    await page.evaluate(() => { clearInterval(window.__panel.store.tick); window.__panel.store.now.value = Date.now() + 3 * 60000; });
     await settle(page);
     assert.match((await read('f1')).tooltip, /\u2248[12] min left\)$/, 'three minutes later the tooltip counts fewer minutes');
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), before, 'no new request for it');
