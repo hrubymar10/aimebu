@@ -16,7 +16,7 @@ var updateGolden = flag.Bool("update-golden", false, "rewrite the prompt golden 
 
 func TestPromptNamesReactionToolForVariant(t *testing.T) {
 	listed := false
-	for _, tool := range agenttools.Definitions(false) {
+	for _, tool := range agenttools.Definitions(false, false) {
 		listed = listed || tool.Name == "react"
 	}
 	if !listed {

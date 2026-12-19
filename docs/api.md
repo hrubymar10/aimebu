@@ -1021,12 +1021,18 @@ blocked or revoked manager or a closed lead room settles silently, and a late
 manager decision still reports `already resolved by system (auto-settled)
 (choice dismiss)`. An invalid optional decoration (`proposed_answers`, `open_questions`, `visual_plan`, `appendix_pages`, or an `ask` with attention controls) never holds an answer: it is dropped and the receipt carries a warning naming the field and the rule. A malformed final answer never reaches people first, a lead's included (a lead with nobody above it is told the same way and gets the card and room notice only if its resend is held too). The author gets
 the system note "Your previous reply was held: <error>. Send your final answer
-again…" — the error names the exact cause (which message, which field, what was
-wrong and how to fix it, for example "message 0 is a handoff without an
+again…" — the error names the exact cause (which zero-based message, which field,
+what was wrong and how to fix it, for example "message 0 is a handoff without an
 outcome; set outcome to done, partial or failed"), while
 anything that would quote the agent's own text stays out (the note is readable
-in the room) — and is woken by it to resend, and no
-card is raised. When the note cannot wake the agent into a repair turn at all
+in the room). Every reader of the reason — receipt, Inbox card, held or dropped
+note, retry note and lead recovery note — uses the same canonical form
+(`answer.CanonicalHeldReason`): semantic validator detail verbatim, while a raw
+JSON decoder failure becomes one fixed sentence because the decoder can quote
+candidate text; the internal `invalid_answer:` prefix is stripped, control
+characters and spacing are normalised, and a detail is capped at 480 runes. The
+candidate excerpt stays separate on the authorised Inbox card. The author is
+woken by the note to resend, and no card is raised. When the note cannot wake the agent into a repair turn at all
 (stopped or not accepting, blocked, recorded lost, or its machine unseen for
 five minutes), the failure surfaces at once instead — the card for a lead or a
 worker with no lead, the lead's `answer_held` recovery for a worker with a
@@ -1037,7 +1043,12 @@ the failure goes to the project lead as a `delivery_failed` item with phase
 escalated like any worker recovery; the lead's note says whether a
 held-reply resend note or a correction note did not settle it, carries the
 same reason (`Reason: …`) as its evidence, and the lead's Retry sends the
-worker a correction note that repeats it. Two empty answers (`invalid_answer: EOF`) in
+worker a correction note that repeats it. When that card is raised, the author also gets
+one agent-only drop note in an open room where it is a member (the parent room,
+else its home room, else the earliest open member room), naming each message's
+zero-based index, safe room and canonical reason, never candidate text; a room
+replay cannot add a second drop note, and if no such room exists the server
+records `answer_drop_note_skipped` with reason `no_open_member_room`. Two empty answers (`EOF`) in
 a row from one agent, with no tool activity in either turn, are a broken
 session: the lead gets one `recovery` item with phase `broken_session`
 (choices `restart`, for the lead through `resolve_recovery` and for people after escalation, which clears the native session so the next turn starts

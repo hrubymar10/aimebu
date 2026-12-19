@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 )
 
@@ -123,8 +124,10 @@ func TestCorrectionTurnStoresItsOwnAnswerToolAndLeavesTheParents(t *testing.T) {
 	ctx := context.Background()
 	s, f := answerFixture(t, true)
 	parentTool, correctionTool := true, false
-	if receipt := applyToolCandidate(t, s, f, `{"messages":[`, &parentTool); receipt.Result != "correction_requested" {
-		t.Fatalf("first=%+v", receipt)
+	const badAnswer = `{"messages":[{"room":"room_1","body":"hi","attachments":[1]}]}`
+	first := applyToolCandidate(t, s, f, badAnswer, &parentTool)
+	if first.Result != "correction_requested" || first.ErrorClass != "json_decode" || first.Error != answer.RawDecoderHeldReason {
+		t.Fatalf("first=%+v", first)
 	}
 	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 0, true, false); err != nil {
 		t.Fatal(err)
@@ -133,10 +136,23 @@ func TestCorrectionTurnStoresItsOwnAnswerToolAndLeavesTheParents(t *testing.T) {
 	if err != nil || correction.Mode != "correction" {
 		t.Fatalf("correction turn=%+v %v", correction, err)
 	}
-	parsed, parseErr := answer.Parse([]byte(`{"messages":[`), false)
-	sum := sha256.Sum256([]byte(`{"messages":[`))
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	delivery, ready, err := s.PrepareDispatch(ctx, f.agent.ID, "")
+	if err != nil || !ready || delivery.TurnID != correction.ID {
+		t.Fatalf("dispatch=%+v ready=%t err=%v", delivery, ready, err)
+	}
+	var contextData struct {
+		CorrectionError string `json:"correction_error"`
+	}
+	if err := json.Unmarshal(delivery.Context, &contextData); err != nil || contextData.CorrectionError != answer.RawDecoderHeldReason {
+		t.Fatalf("correction context=%s err=%v", delivery.Context, err)
+	}
+	parsed, parseErr := answer.Parse([]byte(badAnswer), false)
+	sum := sha256.Sum256([]byte(badAnswer))
 	input := AnswerInput{TurnID: correction.ID, AgentID: f.agent.ID, Generation: correction.Generation, AnswerRev: 1,
-		Digest: hex.EncodeToString(sum[:]), Candidate: []byte(`{"messages":[`), AnswerTool: &correctionTool}
+		Digest: hex.EncodeToString(sum[:]), Candidate: []byte(badAnswer), AnswerTool: &correctionTool}
 	if parseErr == nil {
 		input.Parsed = &parsed
 	} else {

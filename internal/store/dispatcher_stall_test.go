@@ -84,6 +84,15 @@ func (f *stallFixture) assignment(t *testing.T, body string, expected []string, 
 
 func (f *stallFixture) reply(t *testing.T, worker Agent, assignment Message, body string) Message {
 	t.Helper()
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID, Outcome: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func (f *stallFixture) plainReply(t *testing.T, worker Agent, assignment Message, body string) Message {
+	t.Helper()
 	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +175,7 @@ func (f *stallFixture) agentTurnMessage(t *testing.T, agent Agent, roomID, body,
 // workerTurnMessage commits a worker's mention-only message (no reply_to) whose originating turn consumed each
 // woken-by message's note for the worker: the responder side of the stall linkage rules.
 func (f *stallFixture) workerTurnMessage(t *testing.T, agent Agent, roomID, body string, wokenBy ...Message) Message {
-	return f.agentTurnMessage(t, agent, roomID, body, "", "", wokenBy...)
+	return f.agentTurnMessage(t, agent, roomID, body, "done", "", wokenBy...)
 }
 
 func (f *stallFixture) events(t *testing.T) int {
@@ -355,7 +364,7 @@ func TestDispatcherStallMentionOnlyVote(t *testing.T) {
 		VALUES (?,?,0,0,?,?,?,'d','committed','stall_mention_vote')`, outID, turn.ID, f.workers[0].ID, f.room.ID, "vote yes"); err != nil {
 		t.Fatal(err)
 	}
-	vote, err := f.s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "@stall-dispatcher vote yes", SourceOutID: outID})
+	vote, err := f.s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "@stall-dispatcher vote yes", Outcome: "done", SourceOutID: outID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1423,4 +1432,76 @@ func TestDispatcherStallSweepExplicitReplyBeatsBatchedConsumption(t *testing.T) 
 	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
 		t.Fatalf("notice should name the still-open B assignment #%d: %q", b.No, message.Body)
 	}
+}
+
+// A worker forwarding the brief to another agent is not a completed assignment until it reports a handoff or outcome:
+// the parent counted the explicit reply as completion and raised a false stall alert.
+func TestDispatcherStallWorkerRelayBriefDoesNotComplete(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 relay the brief to @stall-w2", []string{f.workers[0].ID}, "")
+	f.plainReply(t, f.workers[0], a, "Relayed the brief to @stall-w2")
+	f.sweep(t)
+	f.expectNoNotice(t)
+}
+
+// A worker's interim status does not complete the round even while its command job is still running; only a later
+// handoff or outcome completes it, and repeated sweeps keep the alert idempotent.
+func TestDispatcherStallInterimWorkerStatusDoesNotComplete(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 run the checks", []string{f.workers[0].ID}, "")
+	if _, err := f.s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,label,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('job_stall_interim',?,0,'mch_test',?,?,'checks','go test ./...','/tmp',600,'running',?)`,
+		f.workers[0].ID, f.project.ID, f.room.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	f.plainReply(t, f.workers[0], a, "Still running the checks; next I will report.")
+	f.sweep(t)
+	f.expectNoNotice(t)
+	// A real handoff completes it once; repeated sweeps do not alert again.
+	f.reply(t, f.workers[0], a, "Checks are done.")
+	f.sweep(t)
+	f.expectNotice(t)
+	f.sweep(t)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after repeat sweep = %d, want 1", got)
+	}
+}
+
+// A stopped worker's plain status line ("cora stopped mia") never completes its round, so repeated sweeps do not
+// raise a stall notice for work that was never reported as handed off. The parent treated the first plain reply as
+// completion and alerted.
+func TestDispatcherStallStoppedWorkerPlainStatusDoesNotComplete(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 investigate", []string{f.workers[0].ID}, "")
+	f.plainReply(t, f.workers[0], a, "cora stopped mia")
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.workers[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		f.sweep(t)
+		f.expectNoNotice(t)
+	}
+}
+
+// A non-worker role's plain qualifying answer completes the round: the role filter is for workers, not every agent.
+func TestDispatcherStallReviewerPlainAnswerCompletes(t *testing.T) {
+	f := newStallFixture(t)
+	if _, err := f.s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_stall_reviewer','stall-reviewer','Reviewer','body','reviewer')`); err != nil {
+		t.Fatal(err)
+	}
+	reviewer, err := f.s.CreateAgent(context.Background(), Agent{Slug: "stall-reviewer", ProjectID: f.project.ID, RoleID: "role_stall_reviewer", Tool: "codex",
+		Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-stall-reviewer", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), f.room.ID, "agent", reviewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='active',observed='idle',recovery_block=0,revoked_at=NULL WHERE id=?`, reviewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignment(t, "@stall-reviewer review this", []string{reviewer.ID}, "")
+	f.plainReply(t, reviewer, a, "Review complete; no blocking findings.")
+	f.sweep(t)
+	f.expectNotice(t)
 }

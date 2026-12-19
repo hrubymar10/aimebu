@@ -30,15 +30,15 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 	var delivery protocol.Delivery
 	ready := false
 	err := s.Tx(ctx, func(tx *Tx) error {
-		var projectID, machineID, desired, observed, tool, variant, launcherID, model, provider, sessionID, roleID, roleBody, checkoutPath string
+		var projectID, machineID, desired, observed, tool, variant, launcherID, model, provider, sessionID, roleID, roleKey, roleBody, checkoutPath string
 		var generation int
 		var desiredRev int64
 		var blocked, revoked bool
 		var effortPreference *string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.machine_id,a.desired,a.observed,a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,
-			a.generation,a.desired_rev,a.recovery_block,a.revoked_at IS NOT NULL,r.id,c.canonical_path,a.effort_preference
+			a.generation,a.desired_rev,a.recovery_block,a.revoked_at IS NOT NULL,r.id,r.role_key,c.canonical_path,a.effort_preference
 			FROM agent a JOIN role r ON r.id=a.role_id JOIN checkout c ON c.id=a.checkout_id WHERE a.id=?`, agentID).
-			Scan(&projectID, &machineID, &desired, &observed, &tool, &variant, &launcherID, &model, &provider, &generation, &desiredRev, &blocked, &revoked, &roleID, &checkoutPath, &effortPreference)
+			Scan(&projectID, &machineID, &desired, &observed, &tool, &variant, &launcherID, &model, &provider, &generation, &desiredRev, &blocked, &revoked, &roleID, &roleKey, &checkoutPath, &effortPreference)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -342,7 +342,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			}
 			delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: special.ID, Providers: providers,
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
-				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON, AllowedTools: allowedTools,
+				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, RoleKey: roleKey, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON, AllowedTools: allowedTools,
 				NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
 			if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 				return err
@@ -738,7 +738,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			return err
 		}
 		delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: turn.ID, Mode: adapter.ModeNormal, Notes: notes, Providers: providers,
-			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON,
+			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, RoleKey: roleKey, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON,
 			NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer}
 		if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 			return err

@@ -54,7 +54,7 @@ func TestMixedReplyDeliversValidMessageAndHoldsOnlyOtherProjectRoom(t *testing.T
 			if note == "" || !strings.Contains(note, "`dm_agent`") || !strings.Contains(note, "another project") || strings.Contains(note, "hello agent over there") || !strings.Contains(note, "must not be sent again") {
 				t.Fatalf("note=%q", note)
 			}
-			if !strings.Contains(row, "message 2 of 2") || !strings.Contains(row, "the other 1 delivered") || !strings.Contains(row, "The author was asked to resend it.") || strings.Contains(row, "Inbox") {
+			if !strings.Contains(row, "message 1 of 2") || !strings.Contains(row, "the other 1 delivered") || !strings.Contains(row, "The author was asked to resend it.") || strings.Contains(row, "Inbox") {
 				t.Fatalf("system row=%q", row)
 			}
 			if got, _ := s.ListMessagesAfter(ctx, other.ID, 0); len(got) != 0 {

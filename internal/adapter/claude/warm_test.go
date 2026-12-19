@@ -794,3 +794,29 @@ func TestWarmSessionKnowsALauncherThatStartedNothing(t *testing.T) {
 		t.Fatalf("the end of a launcher that exited 1: %v", err)
 	}
 }
+
+// A role change changes the system prompt and --json-schema arguments, so Claude's warm fingerprint changes and the process is replaced.
+func TestWarmFingerprintRoleAware(t *testing.T) {
+	a := &Adapter{Command: "claude", Variant: "native", AllowNative: true}
+	workerSpec := warmSpec(t, "t1")
+	workerSpec.Agent.RoleKey = "worker"
+	dispatcherSpec := warmSpec(t, "t1")
+	dispatcherSpec.Agent.RoleKey = "dispatcher"
+	fp := func(spec adapter.TurnSpec) string {
+		t.Helper()
+		got, err := a.WarmFingerprint(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if fp(workerSpec) == fp(dispatcherSpec) {
+		t.Fatal("role change left the warm fingerprint unchanged")
+	}
+	if strings.Contains(systemPromptFor(workerSpec), "expects_replies") || strings.Contains(string(responseSchemaFor(workerSpec)), `"expects_replies"`) {
+		t.Fatal("worker turn carries dispatcher expects_replies")
+	}
+	if !strings.Contains(systemPromptFor(dispatcherSpec), "expects_replies") || !strings.Contains(string(responseSchemaFor(dispatcherSpec)), `"expects_replies"`) {
+		t.Fatal("dispatcher turn lacks expects_replies")
+	}
+}

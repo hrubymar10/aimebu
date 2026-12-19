@@ -12,6 +12,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
@@ -218,16 +219,18 @@ func (tx *Tx) restoreRoomClosePausedAgents(projectID, roomID, actorID string) ([
 }
 
 type AgentToolIdentity struct {
-	ID        string
-	Slug      string
-	ProjectID string
-	Tool      string
-	Provider  string
-	IsLead    bool
-	CanSpawn  bool
-	CanManage bool
-	Desired   string
-	Running   bool
+	ID           string
+	Slug         string
+	ProjectID    string
+	Tool         string
+	Provider     string
+	RoleKey      string
+	IsDispatcher bool
+	IsLead       bool
+	CanSpawn     bool
+	CanManage    bool
+	Desired      string
+	Running      bool
 }
 
 type ProjectAgent struct {
@@ -638,6 +641,8 @@ func (s *Store) AgentToolIdentityByKeyHash(ctx context.Context, hash string) (Ag
 		WHERE a.key_hash=? AND a.revoked_at IS NULL AND p.archived_at IS NULL
 		AND (a.key_machine_id IS NULL OR (a.key_machine_id=a.machine_id AND a.key_generation=a.generation))`, hash).
 		Scan(&identity.ID, &identity.Slug, &identity.ProjectID, &identity.Tool, &identity.Provider, &identity.IsLead, &identity.CanSpawn, &identity.Desired, &identity.Running, &roleKey, &flowKey)
+	identity.RoleKey = roleKey
+	identity.IsDispatcher = answer.IsDispatcherRole(roleKey)
 	identity.CanManage = flowManages(flowKey, roleKey, identity.IsLead, identity.CanSpawn)
 	return identity, err
 }

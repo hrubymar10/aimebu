@@ -55,7 +55,7 @@ func TestStandInCatalogIsProductions(t *testing.T) {
 	}
 	defer m.Close()
 	production := map[string]agenttools.Definition{}
-	for _, def := range agenttools.Definitions(true) {
+	for _, def := range agenttools.Definitions(true, false) {
 		production[def.Name] = def
 	}
 	all, err := eval.LoadDir("../testdata/live")

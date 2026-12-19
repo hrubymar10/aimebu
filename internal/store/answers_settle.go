@@ -132,6 +132,7 @@ func (tx *Tx) deliveryFailedInbox(parent answerTurn, toLead, resendNote bool) er
 	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 		return err
 	}
+	view := viewHeldReceipt(saved.AnswerReceipt)
 	ask := inboxAsk{Text: "An agent reply could not be delivered.", Preview: candidatePreview(saved.CandidateRaw), TargetRooms: candidateTargetRooms(saved.CandidateRaw)}
 	leadID := ""
 	if toLead {
@@ -155,9 +156,12 @@ func (tx *Tx) deliveryFailedInbox(parent answerTurn, toLead, resendNote bool) er
 		VALUES (?,?,?,?,?,'agent',?,'delivery_failed',?,?)`, id, projectID, parent.roomID, parent.id, parent.agentID, parent.agentID, string(options), timestamp()); err != nil {
 		return err
 	}
+	if err := tx.droppedAnswerNote(parent, projectID, id, saved.AnswerReceipt, saved.CandidateRaw); err != nil {
+		return err
+	}
 	if leadID != "" {
 		// A worker's undeliverable answer is the lead's to settle first; people see it only once the lead's interval passes (SweepWorkerRecoveries).
-		_, err := tx.handRecoveryToLead(id, projectID, parent.roomID, parent.agentID, parent.id, answerHeldReason, saved.Error, resendNote)
+		_, err := tx.handRecoveryToLead(id, projectID, parent.roomID, parent.agentID, parent.id, answerHeldReason, view.Detail, resendNote)
 		return err
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: parent.roomID, AgentID: parent.agentID, TurnID: parent.id,
@@ -171,7 +175,7 @@ func (tx *Tx) deliveryFailedInbox(parent answerTurn, toLead, resendNote bool) er
 	if lifecycle == "open" {
 		// The notice names the author by its stored @agt_<id> token (names are reusable); the human view translates it.
 		_, err := tx.InsertMessage(Message{RoomID: parent.roomID, AuthorKind: "system", AuthorID: "system",
-			Body: fmt.Sprintf("@%s reply was held (%s). Review the delivery failure in Inbox.", parent.agentID, saved.HeldReason)})
+			Body: fmt.Sprintf("@%s reply was held (%s): %s. Review the delivery failure in Inbox.", parent.agentID, saved.HeldReason, view.Detail)})
 		if err != nil {
 			return err
 		}
@@ -339,16 +343,6 @@ func deliveryFailureSettled(itemTurnID, itemRoomID, options, turnID string, post
 		}
 	}
 	return false
-}
-
-// partialHeldText says which messages of a reply were held alone, for the Inbox card and the room's system row.
-func partialHeldText(held []HeldMessage, total int) string {
-	parts := make([]string, 0, len(held))
-	for _, h := range held {
-		parts = append(parts, fmt.Sprintf("message %d of %d (%s: %s)", h.Index+1, total, h.Reason, h.Error))
-	}
-	delivered := total - len(held)
-	return fmt.Sprintf("%s held; the other %d delivered", strings.Join(parts, ", "), delivered)
 }
 
 // partialHeldRow says in the originating room, when it is open, that only part of a reply was held and which messages. It raises no Inbox item:

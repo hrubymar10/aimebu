@@ -44,6 +44,7 @@ type dispatcherReplyRef struct {
 	messageID string
 	no        int64
 	seq       int64
+	completes bool
 }
 
 // SweepDispatcherStalls notices a declared dispatcher assignment whose expected replies have all arrived, while the
@@ -258,9 +259,19 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 		if len(refs) == 0 {
 			return nil
 		}
-		replies = append(replies, refs[0])
-		if refs[0].seq > completeSeq {
-			completeSeq = refs[0].seq
+		completing := -1
+		for i := range refs {
+			if refs[i].completes {
+				completing = i
+				break
+			}
+		}
+		if completing < 0 {
+			return nil
+		}
+		replies = append(replies, refs[completing])
+		if refs[completing].seq > completeSeq {
+			completeSeq = refs[completing].seq
 		}
 		for _, ref := range refs {
 			seeds[ref.messageID] = true
@@ -339,7 +350,11 @@ func (tx *Tx) dispatcherRoundReplies(round dispatcherRound) (map[string][]dispat
 	}
 	result := make(map[string][]dispatcherReplyRef, len(round.expected))
 	for _, responder := range round.expected {
-		refs, err := tx.responderRoundReplies(round, responder, tokens)
+		var roleKey string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?),'')`, responder).Scan(&roleKey); err != nil {
+			return nil, err
+		}
+		refs, err := tx.responderRoundReplies(round, responder, tokens, roleKey == "worker")
 		if err != nil {
 			return nil, err
 		}
@@ -348,22 +363,26 @@ func (tx *Tx) dispatcherRoundReplies(round dispatcherRound) (map[string][]dispat
 	return result, nil
 }
 
-func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tokens map[string]bool) ([]dispatcherReplyRef, error) {
+func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tokens map[string]bool, worker bool) ([]dispatcherReplyRef, error) {
 	// Explicit replies to the assignment message, every one of them.
 	bySeq := make(map[int64]dispatcherReplyRef)
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,no,seq FROM message
-		WHERE room_id=? AND author_kind='agent' AND author_id=? AND reply_to=? ORDER BY seq`,
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.id,m.no,m.seq,COALESCE(m.outcome,''),
+		EXISTS(SELECT 1 FROM note hn WHERE hn.message_id=m.id AND hn.wake_reason='handoff')
+		FROM message m WHERE m.room_id=? AND m.author_kind='agent' AND m.author_id=? AND m.reply_to=? ORDER BY m.seq`,
 		round.roomID, responder, round.assignmentID)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var reply dispatcherReplyRef
-		if err := rows.Scan(&reply.messageID, &reply.no, &reply.seq); err != nil {
+		var outcome string
+		var handoff bool
+		if err := rows.Scan(&reply.messageID, &reply.no, &reply.seq, &outcome, &handoff); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		reply.agentID = responder
+		reply.completes = !worker || handoff || outcome != ""
 		bySeq[reply.seq] = reply
 	}
 	if err := rows.Err(); err != nil {
@@ -375,7 +394,8 @@ func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tok
 	// scanning a capped window of the responder's history. A turn that also consumed another assignment's note in this
 	// room is ambiguous turn-only evidence: its mention-only message must not credit this round (or the other), so the
 	// rounds stay independent until a reply names its assignment explicitly.
-	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.id,m.no,m.seq,m.targets_json,m.body,COALESCE(m.outcome,'')
+	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.id,m.no,m.seq,m.targets_json,m.body,COALESCE(m.outcome,''),
+		EXISTS(SELECT 1 FROM note hn WHERE hn.message_id=m.id AND hn.wake_reason='handoff')
 		FROM message m
 		JOIN outbox o ON o.id=m.source_out_id
 		JOIN turn_note tn ON tn.turn_id=o.turn_id
@@ -397,10 +417,12 @@ func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tok
 	for rows.Next() {
 		var reply dispatcherReplyRef
 		var targetsJSON, body, outcome string
-		if err := rows.Scan(&reply.messageID, &reply.no, &reply.seq, &targetsJSON, &body, &outcome); err != nil {
+		var handoff bool
+		if err := rows.Scan(&reply.messageID, &reply.no, &reply.seq, &targetsJSON, &body, &outcome, &handoff); err != nil {
 			return nil, err
 		}
 		reply.agentID = responder
+		reply.completes = !worker || handoff || outcome != ""
 		if _, seen := bySeq[reply.seq]; seen {
 			continue
 		}
@@ -784,12 +806,17 @@ func (tx *Tx) advanceOlderDispatcherRounds(turn answerTurn, item answer.Message,
 		var completeSeq int64
 		for _, responder := range expected {
 			refs := repliesByResponder[responder]
-			if len(refs) == 0 {
-				complete = false
-				continue
+			completing := -1
+			for i := range refs {
+				if refs[i].completes {
+					completing = i
+					break
+				}
 			}
-			if refs[0].seq > completeSeq {
-				completeSeq = refs[0].seq
+			if completing < 0 {
+				complete = false
+			} else if refs[completing].seq > completeSeq {
+				completeSeq = refs[completing].seq
 			}
 			for _, ref := range refs {
 				seeds[ref.messageID] = true
@@ -975,7 +1002,7 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 		}
 		key := strings.ToLower(id)
 		if seen[key] {
-			return fmt.Sprintf("message %d: expects_replies repeats recipient %s", index, id), nil
+			return fmt.Sprintf("message %d: expects_replies repeats recipient %s", index, answer.SafeToken(id)), nil
 		}
 		seen[key] = true
 		if id == turn.agentID {
@@ -987,13 +1014,13 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 			(SELECT COUNT(*) FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
 			FROM agent a WHERE a.id=?`, item.Room, id).Scan(&recipientProject, &revokedAt, &desired, &member)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current agent of this room", index, id), nil
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current agent of this room", index, answer.SafeToken(id)), nil
 		}
 		if err != nil {
 			return "", err
 		}
 		if recipientProject != projectID || revokedAt != "" || desired != "active" || member != 1 {
-			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current active member of this room", index, id), nil
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current active member of this room", index, answer.SafeToken(id)), nil
 		}
 	}
 	targetMessage := Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID, Body: item.Body, ReplyTo: item.ReplyTo, Handoff: item.Handoff}
@@ -1012,7 +1039,7 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 	for _, id := range item.ExpectsReplies {
 		reason, ok := targets[id]
 		if !ok || reason == "" || reason == "broadcast" {
-			return fmt.Sprintf("message %d: expects_replies recipient %s is not addressed in this message; mention them in the body", index, id), nil
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not addressed in this message; mention them in the body", index, answer.SafeToken(id)), nil
 		}
 	}
 	return "", nil

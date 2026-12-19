@@ -21,6 +21,7 @@ type AnswerInput struct {
 	Candidate               []byte
 	Parsed                  *answer.Candidate
 	ParseError              string
+	ParseErrorClass         string
 	// AnswerTool, when set, is the supervisor's report on the answer frame of whether this turn was offered the submit_answer tool
 	// (the same test its adapter applied). nil is an answer an older supervisor sent: the turn's column stays NULL and the held-reply
 	// repair note falls back to the machine's last probed harness version.
@@ -32,6 +33,8 @@ type AnswerReceipt struct {
 	Digest     string   `json:"digest"`
 	Result     string   `json:"result"`
 	HeldReason string   `json:"held_reason,omitempty"`
+	HeldKind   string   `json:"held_kind,omitempty"`
+	ErrorClass string   `json:"error_class,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	AnswerRev  int      `json:"answer_rev"`
 	MessageIDs []string `json:"message_ids,omitempty"`
@@ -44,11 +47,12 @@ type AnswerReceipt struct {
 
 // HeldMessage is one message of a reply that was held alone: its position in the reply, why, and the room it named.
 type HeldMessage struct {
-	Index  int    `json:"index"`
-	Reason string `json:"reason"`
-	Error  string `json:"error"`
-	Room   string `json:"room,omitempty"`
-	Body   string `json:"body,omitempty"`
+	Index      int    `json:"index"`
+	Reason     string `json:"reason"`
+	ErrorClass string `json:"error_class,omitempty"`
+	Error      string `json:"error"`
+	Room       string `json:"room,omitempty"`
+	Body       string `json:"body,omitempty"`
 }
 
 // droppedMessage is a message refused for its target (outside the project, closed room, not a member, a foreign private chat) rather than for
@@ -153,7 +157,11 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 				if detail == "" {
 					detail = "missing parsed diagnostic answer"
 				}
-				receipt.Result, receipt.HeldReason, receipt.Error = "held", "correction_unavailable", detail
+				receipt.Result, receipt.HeldReason, receipt.HeldKind, receipt.Error = "held", "correction_unavailable", "invalid_answer", detail
+				receipt.ErrorClass = input.ParseErrorClass
+				if receipt.ErrorClass == "" {
+					receipt.ErrorClass = answer.LegacyErrorClass(detail)
+				}
 			} else {
 				report, err := json.Marshal(input.Parsed)
 				if err != nil {
@@ -186,14 +194,28 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 					return err
 				}
 			} else if reason == "room_closed" || reason == "not_member" {
-				receipt.Result, receipt.HeldReason, receipt.Error = "held", reason, detail
+				receipt.Result, receipt.HeldReason, receipt.HeldKind, receipt.ErrorClass, receipt.Error = "held", reason, reason, "semantic", detail
 			} else if reason == "missed_mention" && turn.mode == "normal" && !tx.noActionMode(parent.policyJSON) {
-				receipt.Result, receipt.HeldReason, receipt.Error = "held", "correction_unavailable", detail
+				receipt.Result, receipt.HeldReason, receipt.HeldKind, receipt.ErrorClass, receipt.Error = "held", "correction_unavailable", "missed_mention", "semantic", detail
 				missedMentionHeld = true
 			} else if turn.mode == "normal" && tx.noActionMode(parent.policyJSON) {
-				receipt.Result, receipt.Error = "correction_requested", detail
+				class := "semantic"
+				if input.ParseError != "" || input.Parsed == nil {
+					class = input.ParseErrorClass
+					if class == "" {
+						class = answer.LegacyErrorClass(detail)
+					}
+				}
+				receipt.Result, receipt.HeldReason, receipt.HeldKind, receipt.ErrorClass, receipt.Error = "correction_requested", "", reason, class, detail
 			} else {
-				receipt.Result, receipt.Error = "held", detail
+				class := "semantic"
+				if input.ParseError != "" || input.Parsed == nil {
+					class = input.ParseErrorClass
+					if class == "" {
+						class = answer.LegacyErrorClass(detail)
+					}
+				}
+				receipt.Result, receipt.HeldKind, receipt.ErrorClass, receipt.Error = "held", reason, class, detail
 				if turn.mode == "correction" {
 					receipt.HeldReason = "invalid_after_correction"
 				} else {
@@ -221,6 +243,18 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 					return err
 				}
 			}
+		}
+		if receipt.Error != "" {
+			if receipt.ErrorClass == "" {
+				receipt.ErrorClass = answer.LegacyErrorClass(receipt.Error)
+			}
+			receipt.Error = answer.CanonicalHeldReason(receipt.Error, receipt.ErrorClass)
+		}
+		for i := range receipt.HeldMessages {
+			if receipt.HeldMessages[i].ErrorClass == "" {
+				receipt.HeldMessages[i].ErrorClass = answer.LegacyErrorClass(receipt.HeldMessages[i].Error)
+			}
+			receipt.HeldMessages[i].Error = answer.CanonicalHeldReason(receipt.HeldMessages[i].Error, receipt.HeldMessages[i].ErrorClass)
 		}
 		if err := tx.insertAnswerReceipt(receipt, input.Candidate); err != nil {
 			return err
@@ -255,7 +289,7 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 		if receipt.Result == "held" && turn.mode != "diagnostic" {
 			var err error
 			if missedMentionHeld {
-				err = tx.missedMentionNote(parent, input, receipt.Error)
+				err = tx.routeMissedMention(parent, input, receipt.Error)
 			} else if invalidHeld {
 				err = tx.routeInvalidReply(parent, input, receipt.Error)
 			} else {
@@ -568,7 +602,7 @@ func (tx *Tx) mentionCandidates(roomID string) (string, error) {
 	var out []string
 	for _, member := range members {
 		if member.kind == "agent" && !member.revoked {
-			out = append(out, fmt.Sprintf("@%s (%s)", member.id, safeMentionCandidate(member.slug)))
+			out = append(out, fmt.Sprintf("@%s (%s)", answer.SafeToken(member.id), answer.SafeToken(member.slug)))
 		}
 	}
 	users, err := roomUserRows(tx.tx.QueryContext, tx.ctx, roomID)
@@ -576,7 +610,7 @@ func (tx *Tx) mentionCandidates(roomID string) (string, error) {
 		return "", err
 	}
 	for _, user := range users {
-		out = append(out, fmt.Sprintf("@%s (%s)", user.id, safeMentionCandidate(user.login)))
+		out = append(out, fmt.Sprintf("@%s (%s)", answer.SafeToken(user.id), answer.SafeToken(user.login)))
 	}
 	if len(out) > candidateListLimit {
 		out = append(out[:candidateListLimit], fmt.Sprintf("and %d more", len(out)-candidateListLimit))
@@ -702,7 +736,7 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 				// A project agent already claimed this token by slug or ID.
 				// Its absent-room guidance runs after the person scan.
 				if !absentMatched[token] {
-					unresolved = append(unresolved, "@"+token)
+					unresolved = append(unresolved, "@"+answer.SafeToken(token))
 				}
 				return nil
 			}
@@ -819,9 +853,9 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 			return "", ""
 		}
 		if addressed || personAddressed {
-			return "", fmt.Sprintf("@%s is outside the target room and was not notified", outsidePeople[0])
+			return "", fmt.Sprintf("@%s is outside the target room and was not notified", answer.SafeToken(outsidePeople[0]))
 		}
-		return fmt.Sprintf("@%s names a person who cannot read this room; retry with force:true", outsidePeople[0]), ""
+		return fmt.Sprintf("@%s names a person who cannot read this room; retry with force:true", answer.SafeToken(outsidePeople[0])), ""
 	}
 	if len(absent) == 0 {
 		miss, warning := personMiss()
@@ -845,12 +879,12 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 	}
 	absent = unshared
 	if addressed || personAddressed {
-		return "", fmt.Sprintf("@%s is outside the target room and was not notified", absent[0].token), nil
+		return "", fmt.Sprintf("@%s is outside the target room and was not notified", answer.SafeToken(absent[0].token)), nil
 	}
 	missing := absent[0]
 	// A room both agents can use would already have carried a pointer above.
 	// Do not suggest rooms the author cannot post in.
-	return fmt.Sprintf("@%s refers to agent %s, who is not in the target room; use dm_agent or retry with force:true", missing.token, missing.id), "", nil
+	return fmt.Sprintf("@%s refers to agent %s, who is not in the target room; use dm_agent or retry with force:true", answer.SafeToken(missing.token), answer.SafeToken(missing.id)), "", nil
 }
 
 // committedRooms lists the rooms a committed reply actually posted into: a reply
@@ -893,7 +927,7 @@ func (tx *Tx) unknownRoomDetail(agentID, target string, index int) (string, erro
 		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "message %d targets an unknown room %s", index, safeReplyRef(target))
+	fmt.Fprintf(&b, "message %d targets an unknown room %s", index, answer.SafeToken(target))
 	if strings.HasPrefix(target, "room_") {
 		suffix := strings.TrimPrefix(target, "room_")
 		var projectID string
@@ -914,28 +948,32 @@ func (tx *Tx) unknownRoomDetail(agentID, target string, index int) (string, erro
 		}
 	}
 	b.WriteString("; valid rooms:")
-	for _, room := range rooms {
-		fmt.Fprintf(&b, " %s;", room["room_id"])
+	limit := len(rooms)
+	if limit > 16 {
+		limit = 16
+	}
+	for _, room := range rooms[:limit] {
+		fmt.Fprintf(&b, " %s;", answer.SafeToken(room["room_id"]))
+	}
+	if len(rooms) > limit {
+		fmt.Fprintf(&b, " and %d more", len(rooms)-limit)
 	}
 	return strings.TrimSuffix(b.String(), ";"), nil
 }
 
-// heldDetail makes a held-answer reason safe to put in a note the room can read: a parser error quotes what the agent wrote (a field name, a
-// character), so only fixed texts go in as they are and a quoting one is described instead.
+// heldDetail canonicalizes a stored held-answer reason: the internal prefix is stripped and a raw decoder error receives the shared generic sentence. Semantic validation details stay verbatim (bounded).
 func heldDetail(detail string) string {
-	if strings.HasPrefix(detail, "invalid_answer:") {
-		return answer.SafeError(errors.New(detail))
-	}
-	if strings.ContainsAny(detail, `"'`) || strings.Contains(detail, "json:") {
-		return "it was not one valid JSON answer object (malformed JSON, an unknown or misplaced field, or text around the object)"
-	}
-	return strings.TrimPrefix(detail, "invalid_answer: ")
+	return answer.CanonicalHeldReason(detail, "")
 }
 
-// recoveryEvidence reduces a held-answer reason to one safe line for the lead's recovery note: the same fixed texts as a held-reply note,
-// with control characters and runs of space collapsed and a length bound, so a crafted reason cannot reshape the note.
+// heldDetailWithClass canonicalizes a held-answer reason with its stored error class.
+func heldDetailWithClass(detail, class string) string {
+	return answer.CanonicalHeldReason(detail, class)
+}
+
+// recoveryEvidence reduces raw (non-held) evidence to one safe line for a recovery note: control characters and runs of space collapsed and a
+// length bound, so crafted evidence cannot reshape the note.
 func recoveryEvidence(detail string) string {
-	detail = heldDetail(detail)
 	detail = strings.Join(strings.Fields(detail), " ")
 	runes := []rune(detail)
 	if len(runes) > 240 {
@@ -944,22 +982,8 @@ func recoveryEvidence(detail string) string {
 	return detail
 }
 
-// safeReplyRef reduces a reply reference to a form a note may echo: only the characters a message number or id is made of survive, so a
-// crafted reference cannot carry text or control characters into the note.
 func safeReplyRef(ref string) string {
-	safe := make([]rune, 0, len(ref))
-	for _, r := range ref {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
-			safe = append(safe, r)
-		default:
-			safe = append(safe, '?')
-		}
-	}
-	if len(safe) > 64 {
-		safe = safe[:64]
-	}
-	return string(safe)
+	return answer.SafeToken(ref)
 }
 
 // routeInvalidReply decides where a held, malformed final answer goes. A person never sees a worker's malformed answer first:
@@ -1039,7 +1063,7 @@ func (tx *Tx) heldReplyNoteOnTurn(turnID string) (bool, error) {
 // reports false when the turn was itself woken by such a note (the repair failed too), so a repeating invalid shape ends with the lead
 // instead of a loop of notes and turns.
 func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string) (bool, error) {
-	woken, err := tx.heldReplyNoteOnTurn(turn.id)
+	woken, err := heldNoteWoken(tx, turn.id)
 	if err != nil || woken {
 		return false, err
 	}
@@ -1050,17 +1074,18 @@ func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string
 	if input.Parsed != nil && len(input.Parsed.Messages) > 0 {
 		body += fmt.Sprintf("None of the %d messages in this answer were sent. Not delivered:", len(input.Parsed.Messages))
 		for i, item := range input.Parsed.Messages {
-			body += fmt.Sprintf(" message %d (%s);", i+1, safeReplyRef(item.Room))
+			body += fmt.Sprintf(" message %d (%s);", i, safeHeldRoom(item.Room))
 		}
 		body = strings.TrimSuffix(body, ";") + "."
 	}
 	body += " " + detail + ". Your previous answer is in your session; send your final answer again as exactly one JSON object with a messages array."
 	summary := "Held: the reply could not be sent"
-	var tool, variant, launcherID, machineID, harnesses string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.tool,a.variant,COALESCE(a.launcher_id,''),COALESCE(a.machine_id,''),COALESCE(m.harnesses_json,'[]')
-		FROM agent a LEFT JOIN machine m ON m.id=a.machine_id WHERE a.id=?`, turn.agentID).Scan(&tool, &variant, &launcherID, &machineID, &harnesses); err != nil {
+	var tool, variant, launcherID, machineID, harnesses, roleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.tool,a.variant,COALESCE(a.launcher_id,''),COALESCE(a.machine_id,''),COALESCE(m.harnesses_json,'[]'),r.role_key
+		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine m ON m.id=a.machine_id WHERE a.id=?`, turn.agentID).Scan(&tool, &variant, &launcherID, &machineID, &harnesses, &roleKey); err != nil {
 		return false, err
 	}
+	schema := answer.SchemaFor(answer.IsDispatcherRole(roleKey))
 	if tool == "opencode" || tool == "pi" {
 		// What the turn actually had wins: the supervisor reports on the answer frame whether its adapter offered the tool for this
 		// turn (the same test that marked the turn's bus endpoint), a launcher turn included. An answer that carries no report — an
@@ -1071,10 +1096,10 @@ func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string
 			offered = tx.answerToolSupported(tool, variant, launcherID, harnesses)
 		}
 		if offered {
-			body += " End the turn by calling submit_answer. If the tool is unavailable, use this exact answer schema: <json-schema>" + string(answer.ResponseSchema) + "</json-schema>."
+			body += " End the turn by calling submit_answer. If the tool is unavailable, use this exact answer schema: <json-schema>" + string(schema) + "</json-schema>."
 		} else {
 			// The turn had no submit_answer tool (an older or unprobed CLI), so naming it would send the agent after a tool it cannot call.
-			body += " Use this exact answer schema: <json-schema>" + string(answer.ResponseSchema) + "</json-schema>."
+			body += " Use this exact answer schema: <json-schema>" + string(schema) + "</json-schema>."
 		}
 	}
 	_, err = tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{turn.agentID}})
@@ -1126,25 +1151,109 @@ func (tx *Tx) repairWakeable(agentID string) (bool, error) {
 	return time.Since(seen) < machineSeenWindow, nil
 }
 
-func (tx *Tx) missedMentionNote(turn answerTurn, input AnswerInput, detail string) error {
-	var index int
-	if _, err := fmt.Sscanf(detail, "message %d:", &index); err != nil {
+func (tx *Tx) routeMissedMention(parent answerTurn, input AnswerInput, detail string) error {
+	sent, err := tx.missedMentionNote(parent, input, detail)
+	if err != nil {
 		return err
 	}
-	var outboxID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM outbox WHERE turn_id=? AND answer_rev=? AND idx=?`, turn.id, input.AnswerRev, index).Scan(&outboxID); err != nil {
+	if !sent {
+		resendNote, err := tx.heldReplyNoteOnTurn(parent.id)
+		if err != nil {
+			return err
+		}
+		return tx.deliveryFailedInbox(parent, true, resendNote)
+	}
+	wakeable, err := tx.repairWakeable(parent.agentID)
+	if err != nil || wakeable {
 		return err
 	}
-	body := "Your final answer was held in message " + outboxID + "; use dm_agent to contact the absent agent or retry with force:true."
+	return tx.deliveryFailedInbox(parent, true, true)
+}
+
+func (tx *Tx) missedMentionNote(turn answerTurn, input AnswerInput, detail string) (bool, error) {
+	if woken, err := heldNoteWoken(tx, turn.id); err != nil || woken {
+		return false, err
+	}
+	type missedMessage struct {
+		index        int
+		room, detail string
+	}
+	var misses []missedMessage
+	if input.Parsed != nil {
+		for i, item := range input.Parsed.Messages {
+			if item.Force {
+				continue
+			}
+			var projectID string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, item.Room).Scan(&projectID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return false, err
+			}
+			miss, _, err := tx.missedAnswerMention(item.Room, projectID, turn.agentID, item.Body)
+			if err != nil {
+				return false, err
+			}
+			if miss != "" {
+				misses = append(misses, missedMessage{i, item.Room, miss})
+			}
+		}
+	}
+	if len(misses) == 0 {
+		var index int
+		if _, err := fmt.Sscanf(detail, "message %d:", &index); err != nil {
+			return false, err
+		}
+		room := ""
+		if input.Parsed != nil && index >= 0 && index < len(input.Parsed.Messages) {
+			room = input.Parsed.Messages[index].Room
+		}
+		missDetail := strings.TrimSpace(strings.TrimPrefix(detail, fmt.Sprintf("message %d:", index)))
+		misses = append(misses, missedMessage{index, room, missDetail})
+	}
+	unresolved := false
+	var b strings.Builder
+	b.WriteString(heldReplyNotePrefix)
+	byIndex := make(map[int]missedMessage, len(misses))
+	for _, miss := range misses {
+		byIndex[miss.index] = miss
+	}
+	total := len(misses)
+	if input.Parsed != nil && len(input.Parsed.Messages) > 0 {
+		total = len(input.Parsed.Messages)
+	}
+	b.WriteString(fmt.Sprintf("None of the %d messages in this answer were sent. Not delivered:", total))
+	if input.Parsed != nil && len(input.Parsed.Messages) > 0 {
+		for i, item := range input.Parsed.Messages {
+			if miss, ok := byIndex[i]; ok {
+				b.WriteString("\n- " + heldMessageLine(miss.index, miss.room, heldDetail(miss.detail)))
+			} else {
+				b.WriteString(fmt.Sprintf("\n- message %d (%s): it had no unreachable mention, but the answer was held as a whole", i, safeHeldRoom(item.Room)))
+			}
+		}
+	} else {
+		for _, miss := range misses {
+			b.WriteString("\n- " + heldMessageLine(miss.index, miss.room, heldDetail(miss.detail)))
+		}
+	}
+	for _, miss := range misses {
+		if strings.Contains(miss.detail, unresolvedMentionMarker) {
+			unresolved = true
+		}
+	}
+	if unresolved {
+		b.WriteString(" Send the answer again with mentions that resolve.")
+	} else {
+		b.WriteString(" Use dm_agent to contact the absent agent, resolve the mention, or retry with force:true.")
+	}
+	b.WriteString(" Your previous answer is in your session; send your final answer again as exactly one JSON object with a messages array.")
 	summary := "Held: mentioned an agent outside this room"
-	if strings.Contains(detail, unresolvedMentionMarker) {
-		// An unresolved mention is fixed by editing the answer, not by force or dm_agent: repeat the rejection, which names the tokens and the room's valid mentions.
-		detail = strings.TrimPrefix(detail, fmt.Sprintf("message %d: ", index))
-		body = "Your final answer was held in message " + outboxID + "; " + detail + ". Send the answer again with mentions that resolve."
+	if unresolved {
 		summary = "Held: mentioned an address that does not exist here"
 	}
-	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{turn.agentID}})
-	return err
+	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), Summary: summary, OnlyTargets: []string{turn.agentID}})
+	return err == nil, err
 }
 
 // sharedMentionRoom chooses a room that both agents can read. Flow routing
@@ -1173,9 +1282,7 @@ func (tx *Tx) partialHeldNote(turn answerTurn, receipt AnswerReceipt) (bool, err
 		WHERE r.id=? AND r.lifecycle='open' AND m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL)`, turn.roomID, turn.agentID).Scan(&reachable); err != nil || !reachable {
 		return false, err
 	}
-	var woken bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
-		WHERE tn.turn_id=? AND m.author_kind='system' AND (m.body LIKE ? OR m.body LIKE ?))`, turn.id, heldReplyNotePrefix+"%", partialHeldNotePrefix+"%").Scan(&woken); err != nil || woken {
+	if woken, err := heldNoteWoken(tx, turn.id); err != nil || woken {
 		return false, err
 	}
 	var b strings.Builder
@@ -1185,39 +1292,6 @@ func (tx *Tx) partialHeldNote(turn answerTurn, receipt AnswerReceipt) (bool, err
 	writeErrorHint(&b, receipt.HeldMessages)
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), Summary: "Held: part of the reply was not sent", OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
-}
-
-// writeErrorHint ends a held-answer note with the shared error hint when a message was refused for a reason the agent cannot repair by
-// correcting its answer (a room it may not post in, a closed room). The class is the held reason, never the text: an invalid_answer or a
-// missed_mention is the agent's to fix and gets no hint.
-func writeErrorHint(b *strings.Builder, held []HeldMessage) {
-	for _, h := range held {
-		if h.Reason != "invalid_answer" && h.Reason != "missed_mention" {
-			b.WriteString("\n" + answer.ErrorHint)
-			return
-		}
-	}
-}
-
-// writeHeldMessages lists refused messages without copying their text into
-// room history, which may be readable by people other than the author.
-func writeHeldMessages(b *strings.Builder, held []HeldMessage, agentOnly bool) {
-	for _, h := range held {
-		fmt.Fprintf(b, "\n- message %d: %s", h.Index+1, h.Error)
-		switch {
-		case agentOnly:
-			b.WriteString(" Send it to that agent with the `dm_agent` tool. If that tool refuses the target, ask your lead or dispatcher to relay it; keep private text out of this room.")
-		case IsAgentDMRefusal(h.Error):
-			b.WriteString(" dm_agent refused it; send it again when `dm_agent` would accept it, or ask your lead or dispatcher to relay it; keep private text out of the room that woke this turn.")
-		case h.Error == outsideProjectDetail:
-			b.WriteString(" This room is in another project; to reach an agent there use the `dm_agent` tool, and to reach a person use your own project's rooms.")
-		case h.Reason == "room_closed":
-			b.WriteString(" That room is closing or closed; use an open room of your project.")
-		default:
-			b.WriteString(" Send it to a room of your project that you are a member of.")
-		}
-		b.WriteString(" The original reply remains in your session.")
-	}
 }
 
 // routeUndeliverable decides where a held reply goes when its target was refused (room_closed, not_member). A reply whose messages all go to
@@ -1418,15 +1492,13 @@ func (tx *Tx) undeliverableAgentNote(turn answerTurn, input AnswerInput, dropped
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`, turn.roomID, turn.agentID).Scan(&member); err != nil || !member {
 		return false, err
 	}
-	var woken bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
-		WHERE tn.turn_id=? AND m.author_kind='system' AND (m.body LIKE ? OR m.body LIKE ?))`, turn.id, heldReplyNotePrefix+"%", partialHeldNotePrefix+"%").Scan(&woken); err != nil || woken {
+	if woken, err := heldNoteWoken(tx, turn.id); err != nil || woken {
 		return false, err
 	}
 	held := make([]HeldMessage, 0, len(dropped))
 	for _, d := range dropped {
 		item := input.Parsed.Messages[d.index]
-		held = append(held, HeldMessage{Index: d.index, Reason: d.reason, Error: d.detail, Room: item.Room, Body: item.Body})
+		held = append(held, HeldMessage{Index: d.index, Reason: d.reason, ErrorClass: "semantic", Error: d.detail, Room: item.Room, Body: item.Body})
 	}
 	var b strings.Builder
 	b.WriteString(heldReplyNotePrefix)

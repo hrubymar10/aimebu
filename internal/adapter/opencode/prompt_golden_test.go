@@ -17,7 +17,7 @@ var updateGolden = flag.Bool("update-golden", false, "rewrite the prompt golden 
 
 func TestPromptNamesReactionTool(t *testing.T) {
 	listed := false
-	for _, tool := range agenttools.Definitions(false) {
+	for _, tool := range agenttools.Definitions(false, false) {
 		listed = listed || tool.Name == "react"
 	}
 	if !listed {
@@ -103,5 +103,13 @@ func TestTurnInputUsesContextOverrides(t *testing.T) {
 	plain.ContextJSON = json.RawMessage(`{"role_body":"Be the worker."}`)
 	if got, err := turnInput(plain); err != nil || !strings.Contains(string(got), "A lead with a completed review") {
 		t.Fatalf("without overrides the shipped text stays: %v", err)
+	}
+}
+
+func TestDispatcherPromptNamesExpectsReplies(t *testing.T) {
+	worker := promptFor(adapter.TurnSpec{Agent: adapter.AgentSpec{RoleKey: "worker"}})
+	dispatcher := promptFor(adapter.TurnSpec{Agent: adapter.AgentSpec{RoleKey: "dispatcher"}})
+	if strings.Contains(worker, "expects_replies") || !strings.Contains(dispatcher, "expects_replies") {
+		t.Fatal("prompt is not role-specific")
 	}
 }

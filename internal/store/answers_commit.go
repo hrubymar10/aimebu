@@ -111,9 +111,9 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 				return err
 			}
 			if receipt.HeldReason == "" {
-				receipt.HeldReason, receipt.Error = d.reason, d.detail // what the delivery-failed card shows
+				receipt.HeldReason, receipt.HeldKind, receipt.ErrorClass, receipt.Error = d.reason, d.reason, "semantic", d.detail // what the delivery-failed card shows
 			}
-			receipt.HeldMessages = append(receipt.HeldMessages, HeldMessage{Index: index, Reason: d.reason, Error: d.detail, Room: item.Room, Body: item.Body})
+			receipt.HeldMessages = append(receipt.HeldMessages, HeldMessage{Index: index, Reason: d.reason, ErrorClass: "semantic", Error: d.detail, Room: item.Room, Body: item.Body})
 			continue
 		}
 		defaulted := defaultTo != "" && item.Room == turn.roomID && item.ReplyTo == "" && item.Ask == nil

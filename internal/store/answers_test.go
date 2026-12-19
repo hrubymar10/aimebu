@@ -80,7 +80,7 @@ func TestMissedAgentMentionHoldsWholeAnswerAndWakesAuthor(t *testing.T) {
 					t.Fatalf("correction receipt=%+v messages=%+v", receipt, messages)
 				}
 			} else {
-				if receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" || len(messages) != 2 || !strings.Contains(messages[1].Body, "message out_") || strings.Contains(messages[1].Body, "@peer") || strings.Contains(messages[1].Body, task.ID) || !strings.Contains(messages[1].Body, "dm_agent") {
+				if receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" || len(messages) != 2 || !strings.Contains(messages[1].Body, "None of the 2 messages in this answer were sent") || !strings.Contains(messages[1].Body, "message 0 ("+f.room.ID+")") || !strings.Contains(messages[1].Body, "message 1 (") || !strings.Contains(messages[1].Body, peer.ID) || strings.Contains(messages[1].Body, task.ID) || !strings.Contains(messages[1].Body, "dm_agent") {
 					t.Fatalf("held receipt=%+v messages=%+v", receipt, messages)
 				}
 				if _, err := s.NoteForAgentMessage(ctx, f.agent.ID, messages[1].ID); err != nil {
@@ -96,6 +96,38 @@ func TestMissedAgentMentionHoldsWholeAnswerAndWakesAuthor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMissedMentionNoteNamesTotalMessageCount(t *testing.T) {
+	t.Parallel()
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "peer", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "peer task", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, task.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"first"},{"room":%q,"body":"@peer one"},{"room":%q,"body":"@peer two"}]}`, f.room.ID, f.room.ID, f.room.ID)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "held" || receipt.HeldKind != "missed_mention" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0)
+	if err != nil || len(messages) != 2 {
+		t.Fatalf("messages=%+v err=%v", messages, err)
+	}
+	note := messages[1].Body
+	for _, want := range []string{"None of the 3 messages in this answer were sent", "message 0 (" + f.room.ID + ")", "message 1 (" + f.room.ID + ")", "message 2 (" + f.room.ID + ")", peer.ID} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q lacks %q", note, want)
+		}
 	}
 }
 
@@ -558,7 +590,7 @@ func TestUnknownRoomNoticeNamesValidRoomsAndEveryUnsentMessage(t *testing.T) {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}
 	note := heldNote(t, s, f.room.ID)
-	for _, want := range []string{"None of the 2 messages in this answer were sent", "message 1 (" + f.room.ID + ")", "message 2 (" + badRoom + ")", "valid rooms: " + f.room.ID} {
+	for _, want := range []string{"None of the 2 messages in this answer were sent", "message 0 (" + f.room.ID + ")", "message 1 (" + badRoom + ")", "valid rooms: " + f.room.ID} {
 		if !strings.Contains(note.Body, want) {
 			t.Errorf("note %q lacks %q", note.Body, want)
 		}

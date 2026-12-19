@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 )
 
 type AgentRuntime struct {
@@ -19,7 +21,11 @@ type AgentRuntime struct {
 	Tool          string
 	Variant       string
 	LauncherID    string
+	RoleKey       string
 }
+
+// IsDispatcher reports whether the agent's current role is the dispatcher role.
+func (a AgentRuntime) IsDispatcher() bool { return answer.IsDispatcherRole(a.RoleKey) }
 
 func (s *Store) AgentRuntimeByID(ctx context.Context, id string) (AgentRuntime, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
@@ -27,7 +33,7 @@ func (s *Store) AgentRuntimeByID(ctx context.Context, id string) (AgentRuntime, 
 	}
 	var agent AgentRuntime
 	var revoked sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,machine_id,generation,desired,desired_rev,observed,recovery_block,revoked_at,tool,variant,COALESCE(launcher_id,'') FROM agent WHERE id=?`, id).Scan(&agent.ID, &agent.ProjectID, &agent.MachineID, &agent.Generation, &agent.Desired, &agent.DesiredRev, &agent.Observed, &agent.RecoveryBlock, &revoked, &agent.Tool, &agent.Variant, &agent.LauncherID)
+	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.project_id,a.machine_id,a.generation,a.desired,a.desired_rev,a.observed,a.recovery_block,a.revoked_at,a.tool,a.variant,COALESCE(a.launcher_id,''),r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, id).Scan(&agent.ID, &agent.ProjectID, &agent.MachineID, &agent.Generation, &agent.Desired, &agent.DesiredRev, &agent.Observed, &agent.RecoveryBlock, &revoked, &agent.Tool, &agent.Variant, &agent.LauncherID, &agent.RoleKey)
 	agent.Revoked = revoked.Valid
 	return agent, err
 }

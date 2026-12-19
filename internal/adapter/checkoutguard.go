@@ -213,6 +213,11 @@ func RoleOf(spec TurnSpec) string {
 	return context.YouAre.Role
 }
 
+// IsDispatcherTurn reports whether the turn's agent has the dispatcher role, from the carried role key or the context fallback.
+func IsDispatcherTurn(spec TurnSpec) bool {
+	return IsDispatcherRole(spec.Agent.RoleKey) || IsDispatcherRole(RoleOf(spec))
+}
+
 // CheckoutGuardEnv adds the git guards to the environment of an agent's process: the checkout guard, a config-based reference-transaction
 // hook (see above) with the agent's own checkout as its process sees it, and the commit guard (commitguard.go), a commit-msg and a
 // pre-commit hook that ask the server (when the turn has agent access). A lead is exempt from the checkout guard only (it fast-forwards master

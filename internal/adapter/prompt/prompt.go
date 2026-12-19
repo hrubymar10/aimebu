@@ -48,14 +48,21 @@ const (
 	// the full text again. Only the Claude prompt carries it — the marker is Claude-only, and the other adapters never
 	// receive one.
 	UnchangedContext = `When a context.role_body or knowledge value is {"unchanged":true,...}, that block is unchanged from an earlier turn of this harness session: its full text from that turn still applies.`
-	// ReturnOneObject opens the output contract for adapters that take the
-	// reply as one JSON object in their final message.
-	ReturnOneObject = `Return only one JSON object with a messages array. Each message needs room and body. ` + ReplyLinks + ` Use attachments, ask, expects_replies, needs_attention, proposed_answers, open_questions, handoff, visual_plan and appendix_pages only when needed. A dispatcher assignment sets expects_replies to the distinct addressed agent IDs whose replies it expects; ordinary messages leave it null. Set force:true only to publish despite a live mention of an agent outside that room; force forwards no pointer, and an ordinary-prose mention of a live same-project agent that receives nothing draws one sender-only warning per answer naming each affected #no, missed agent and route (a shared room for a short pointer, else dm_agent or your lead or dispatcher), without quoting your body — reply with a pointer, not a repeat. A delivered message carries its number as no (written #no); reply_to accepts that number or the message_id. A #no in a given message is a message number: ones naming a project message are in your context as referenced_messages; message_get reads any other of your project by its number.`
 	// OutsideRoomContext closes the prompt for adapters that read it from
 	// standard input ahead of the turn JSON, so it ends with a newline.
 	OutsideRoomContext = "Do not send messages outside the given room context.\n"
 	humanResponse      = `A question you need a person to answer, or an approval you need from them, always goes in ask (kind question or approval, with its options), never only in the body or in proposed_answers. A blocking ask with known choices must include 2-8 concrete options; do not leave options empty. For a human response that does not block you, set needs_attention:true and proposed_answers to 2-4 %s the person can select; do not combine them with ask or open_questions. For other nonblocking responses, use open_questions (up to 10 questions with 2-8 choices each) or neither for free text. A person's ordinary reply to your question is a clarification and leaves it open; if that reply was in fact the decision, close the question with withdraw_ask.`
 )
+
+// ReturnOneObject opens the output contract for adapters that take the reply as one JSON object in their final message. The worker text
+// omits expects_replies entirely; only the dispatcher text names it and says when an assignment sets it.
+func ReturnOneObject(dispatcher bool) string {
+	fields := "Use attachments, ask, needs_attention, proposed_answers, open_questions, handoff, visual_plan and appendix_pages only when needed. "
+	if dispatcher {
+		fields = "Use attachments, ask, expects_replies, needs_attention, proposed_answers, open_questions, handoff, visual_plan and appendix_pages only when needed. A dispatcher assignment sets expects_replies to the distinct addressed agent IDs whose replies it expects; ordinary messages leave it null. "
+	}
+	return `Return only one JSON object with a messages array. Each message needs room and body. ` + ReplyLinks + ` ` + fields + `Set force:true only to publish despite a live mention of an agent outside that room; force forwards no pointer, and an ordinary-prose mention of a live same-project agent that receives nothing draws one sender-only warning per answer naming each affected #no, missed agent and route (a shared room for a short pointer, else dm_agent or your lead or dispatcher), without quoting your body — reply with a pointer, not a repeat. A delivered message carries its number as no (written #no); reply_to accepts that number or the message_id. A #no in a given message is a message number: ones naming a project message are in your context as referenced_messages; message_get reads any other of your project by its number.`
+}
 
 // HandoffOutcome is the rule for when a handoff is due and for a handoff's outcome, in every adapter's prompt right after its output contract. It belongs to that contract, so it
 // is not an overridable slot: a supervisor that reports supports_handoff_outcome makes the server reject a handoff without one.

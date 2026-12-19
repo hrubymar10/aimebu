@@ -14,7 +14,7 @@ var envelopeFields = map[string]bool{
 	"force": true, "visual_plan": true, "appendix_pages": true,
 	"needs_attention": true, "proposed_answers": true, "open_questions": true,
 	"question": true, "description": true, "title": true, "data": true,
-	"order": true, "id": true,
+	"order": true, "id": true, "expects_replies": true, "reconciliation": true,
 }
 
 // SafeError describes a parse error without repeating any answer content.

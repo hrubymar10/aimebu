@@ -37,7 +37,9 @@ type Server struct {
 	Workdir string
 	// AnswerTool offers submit_answer. Only the harnesses whose adapter reads the call (OpenCode and Pi at a supported version) opt in, through the
 	// endpoint's answer_tool=1 query; for any other harness the call would be accepted and its answer lost, so the tool is neither listed nor callable.
-	AnswerTool  bool
+	AnswerTool bool
+	// Dispatcher is true when the authenticated caller has the dispatcher role; submit_answer then carries the dispatcher schema.
+	Dispatcher  bool
 	retryWindow time.Duration // tests shorten the default minute
 }
 
@@ -56,16 +58,18 @@ type Definition struct {
 
 type tool = Definition
 
-// Definitions is the list tools/list answers with for a connection, the same value the server's own endpoint uses (Server.tools). The catalog does
-// not depend on the agent's role: what a role may do is decided when a tool is called. answerTool says whether the connection asked for
-// submit_answer (see Server.AnswerTool). The eval's stand-in toolbox serves this list, so what a model reads there cannot drift from production.
-func Definitions(answerTool bool) []Definition { return Server{AnswerTool: answerTool}.tools() }
+// Definitions is the list tools/list answers with for a connection, the same value the server's own endpoint uses (Server.tools). answerTool says whether
+// the connection asked for submit_answer (see Server.AnswerTool); dispatcher selects the dispatcher schema for submit_answer, while what a role may do
+// is still decided when a tool is called. The eval's stand-in toolbox serves this list, so what a model reads there cannot drift from production.
+func Definitions(answerTool, dispatcher bool) []Definition {
+	return Server{AnswerTool: answerTool, Dispatcher: dispatcher}.tools()
+}
 
 // CatalogRevision identifies the tool catalogue a connection is served: the first 16 hex digits of the SHA-256 of the JSON of Definitions. It
 // changes whenever a tool, a description or a schema changes, so a harness process that listed the tools under another revision holds a
 // list that is out of date (MCP clients read tools/list once, at launch).
-func CatalogRevision(answerTool bool) string {
-	data, err := json.Marshal(Definitions(answerTool))
+func CatalogRevision(answerTool, dispatcher bool) string {
+	data, err := json.Marshal(Definitions(answerTool, dispatcher))
 	if err != nil {
 		panic(err)
 	}
@@ -75,9 +79,9 @@ func CatalogRevision(answerTool bool) string {
 
 var empty = map[string]any{"type": "object", "properties": map[string]any{}}
 
-func answerSchema() map[string]any {
+func answerSchema(dispatcher bool) map[string]any {
 	var schema map[string]any
-	if err := json.Unmarshal(answer.ResponseSchema, &schema); err != nil {
+	if err := json.Unmarshal(answer.SchemaFor(dispatcher), &schema); err != nil {
 		panic(err)
 	}
 	return schema
@@ -85,7 +89,7 @@ func answerSchema() map[string]any {
 
 var agentIDPattern = regexp.MustCompile(`^agt_[A-Za-z0-9_-]+$`)
 var catalog = []tool{
-	{"submit_answer", "End this turn with the final answer envelope. A chart visual_plan block takes JSON data with kind bar, line or stacked_bar, labels, and series of names and numeric values. If the result reports an error, correct the named field and call again.", answerSchema()},
+	{"submit_answer", "End this turn with the final answer envelope. A chart visual_plan block takes JSON data with kind bar, line or stacked_bar, labels, and series of names and numeric values. If the result reports an error, correct the named field and call again.", answerSchema(false)},
 	{"list_recoveries", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only. List worker recoveries awaiting your decision.", empty},
 	{"resolve_recovery", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the recovery must be assigned to you, or be an open item the sweep has already handed to the people's Inbox, which you may still take back and decide until a person resolves it. Resolve a worker recovery with resume, retry, abandon, or abandon_stop (abandon plus stopping the agent, in one step; needs the permission stop_agent needs, or nothing is applied); retries are idempotent. restart starts a fresh session; on a held answer retry asks the agent to resend. " + recoverychoice.Describe(), map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "choice": map[string]any{"type": "string", "enum": recoverychoice.ToolChoices}, "note": map[string]string{"type": "string"}}, "required": []string{"item_id", "choice"}}},
 	{"answer_ask", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the ask must be the one routed to you as its manager (a worker's question or approval waits for its manager before it reaches the people's Inbox). answer_ask with a body answers it: the reply reaches the asking agent the way a person's answer does. escalate:true instead hands the open ask to the people's Inbox at once; the sweep does the same after the project's escalation interval, or at once when you are stopped or recovery-blocked, and an item the sweep already escalated is decided by a person there (409 handed_to_people says when). Retries are idempotent.", map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "body": map[string]string{"type": "string"}, "escalate": map[string]string{"type": "boolean", "description": "Hand the open ask to the people's Inbox instead of answering it"}}, "required": []string{"item_id"}}},
@@ -228,14 +232,15 @@ var catalog = []tool{
 const AnswerToolQuery = "answer_tool"
 
 func (s Server) tools() []tool {
-	if s.AnswerTool {
-		return catalog
-	}
 	out := make([]tool, 0, len(catalog))
 	for _, t := range catalog {
-		if t.Name != "submit_answer" {
-			out = append(out, t)
+		if t.Name == "submit_answer" {
+			if !s.AnswerTool {
+				continue
+			}
+			t.InputSchema = answerSchema(s.Dispatcher)
 		}
+		out = append(out, t)
 	}
 	return out
 }

@@ -16,7 +16,7 @@ import (
 // These tests pin the summary on every producer and the byte-identical body of
 // the stop notice.
 
-// finalAnswerHeldNote finds the missed-mention repair note, whose body opens with the missed-mention prefix rather than heldReplyNotePrefix.
+// finalAnswerHeldNote finds the missed-mention repair note among held-reply notes by its summary.
 func finalAnswerHeldNote(t *testing.T, s *Store, roomID string) Message {
 	t.Helper()
 	messages, err := s.ListMessagesAfter(context.Background(), roomID, 0)
@@ -24,7 +24,7 @@ func finalAnswerHeldNote(t *testing.T, s *Store, roomID string) Message {
 		t.Fatal(err)
 	}
 	for _, m := range messages {
-		if strings.HasPrefix(m.Body, "Your final answer was held in message ") {
+		if strings.HasPrefix(m.Body, heldReplyNotePrefix) && strings.HasPrefix(m.Summary, "Held: mentioned") {
 			return m
 		}
 	}

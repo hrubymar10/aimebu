@@ -308,28 +308,32 @@ func baseConfig() map[string]any {
 	}
 }
 
-// turnPrompt is the instruction text ahead of the turn JSON on standard input.
-var legacyOutput = prompt.ReturnOneObject + " For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object. " + prompt.HumanResponse("choices")
-
-var turnDeltas = prompt.Deltas{
-	Opening:     "Complete this aimebu turn from the JSON below.",
-	Role:        "Obey context.role_body.",
-	Attachments: prompt.AttachmentGetTool,
-	Output:      prompt.ReturnOneObject + " End the turn by calling the aimebu submit_answer tool with that answer object. Pass every field required by its schema; use null when a field does not apply. If the tool is unavailable, return the JSON object as text. Answer schema: <json-schema>" + string(answer.ResponseSchema) + "</json-schema>. " + "For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object." + " " + prompt.HumanResponse("choices"),
-	Ack:         prompt.AckByReaction + " Call aimebu_react with the message ID or number and one emoji.",
-	Closing:     prompt.OutsideRoomContext,
+// legacyOutputFor is the output contract without the submit_answer tool, for the role's schema.
+func legacyOutputFor(dispatcher bool) string {
+	return prompt.ReturnOneObject(dispatcher) + " For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object. " + prompt.HumanResponse("choices")
 }
 
-// turnPrompt is the shipped text; a turn whose context carries prompt overrides builds its own (see promptFor).
-var turnPrompt = prompt.Build(turnDeltas)
+// turnDeltasFor is the instruction text for the role's output contract and schema.
+func turnDeltasFor(dispatcher bool) prompt.Deltas {
+	return prompt.Deltas{
+		Opening:     "Complete this aimebu turn from the JSON below.",
+		Role:        "Obey context.role_body.",
+		Attachments: prompt.AttachmentGetTool,
+		Output:      prompt.ReturnOneObject(dispatcher) + " End the turn by calling the aimebu submit_answer tool with that answer object. Pass every field required by its schema; use null when a field does not apply. If the tool is unavailable, return the JSON object as text. Answer schema: <json-schema>" + string(answer.SchemaFor(dispatcher)) + "</json-schema>. " + "For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object." + " " + prompt.HumanResponse("choices"),
+		Ack:         prompt.AckByReaction + " Call aimebu_react with the message ID or number and one emoji.",
+		Closing:     prompt.OutsideRoomContext,
+	}
+}
+
+// turnPrompt is the shipped worker text; a turn whose context carries prompt overrides builds its own (see promptFor).
+var turnPrompt = prompt.Build(turnDeltasFor(false))
 
 func promptFor(spec adapter.TurnSpec) string {
+	deltas := turnDeltasFor(adapter.IsDispatcherTurn(spec))
 	if !adapter.OffersAnswerTool("opencode", spec) {
-		legacy := turnDeltas
-		legacy.Output = legacyOutput
-		return prompt.ForContext(legacy, prompt.Build(legacy), spec.ContextJSON)
+		deltas.Output = legacyOutputFor(adapter.IsDispatcherTurn(spec))
 	}
-	return prompt.ForContext(turnDeltas, turnPrompt, spec.ContextJSON)
+	return prompt.ForContext(deltas, prompt.Build(deltas), spec.ContextJSON)
 }
 
 func turnInput(spec adapter.TurnSpec) ([]byte, error) {

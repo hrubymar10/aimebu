@@ -418,35 +418,36 @@ func writePrivate(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// turnPrompt is the instruction text ahead of the turn JSON on standard input.
-var legacyOutput = prompt.ReturnOneObject + " Visual plan blocks have type, optional title, and JSON data; appendix pages have optional title and Markdown body. " + prompt.HumanResponse("choices")
-
-var turnDeltas = prompt.Deltas{
-	Opening:     "Complete this aimebu turn from the JSON below.",
-	Role:        "Obey context.role_body.",
-	Attachments: "use attachment_get when available. In Pi Docker, fetch an attachment ID from attachment_access.base_url plus the ID with an Authorization: Bearer header using attachment_access.bearer. Download only when needed to your own temporary directory; never echo the bearer.",
-	Output:      prompt.ReturnOneObject + " End the turn by calling the aimebu submit_answer tool with that answer object. Pass every field required by its schema; use null when a field does not apply. If the tool is unavailable, return the JSON object as text. Answer schema: <json-schema>" + string(answer.ResponseSchema) + "</json-schema>. " + "Visual plan blocks have type, optional title, and JSON data; appendix pages have optional title and Markdown body." + " " + prompt.HumanResponse("choices"),
-	Ack:         "Acknowledge only with a reaction when available; never send acknowledgement-only or status-only messages. Call mcp__aimebu__react with the message ID or number and one emoji.",
-	Closing:     prompt.OutsideRoomContext,
+// legacyOutputFor is the output contract without the submit_answer tool, for the role's schema.
+func legacyOutputFor(dispatcher bool) string {
+	return prompt.ReturnOneObject(dispatcher) + " Visual plan blocks have type, optional title, and JSON data; appendix pages have optional title and Markdown body. " + prompt.HumanResponse("choices")
 }
 
-// turnPrompt is the shipped text; a turn whose context carries prompt overrides builds its own (see promptFor).
-var turnPrompt = prompt.Build(turnDeltas)
+// turnDeltasFor is the instruction text for the role's output contract and schema.
+func turnDeltasFor(dispatcher bool) prompt.Deltas {
+	return prompt.Deltas{
+		Opening:     "Complete this aimebu turn from the JSON below.",
+		Role:        "Obey context.role_body.",
+		Attachments: "use attachment_get when available. In Pi Docker, fetch an attachment ID from attachment_access.base_url plus the ID with an Authorization: Bearer header using attachment_access.bearer. Download only when needed to your own temporary directory; never echo the bearer.",
+		Output:      prompt.ReturnOneObject(dispatcher) + " End the turn by calling the aimebu submit_answer tool with that answer object. Pass every field required by its schema; use null when a field does not apply. If the tool is unavailable, return the JSON object as text. Answer schema: <json-schema>" + string(answer.SchemaFor(dispatcher)) + "</json-schema>. " + "Visual plan blocks have type, optional title, and JSON data; appendix pages have optional title and Markdown body." + " " + prompt.HumanResponse("choices"),
+		Ack:         "Acknowledge only with a reaction when available; never send acknowledgement-only or status-only messages. Call mcp__aimebu__react with the message ID or number and one emoji.",
+		Closing:     prompt.OutsideRoomContext,
+	}
+}
+
+// turnPrompt is the shipped worker text; a turn whose context carries prompt overrides builds its own (see promptFor).
+var turnPrompt = prompt.Build(turnDeltasFor(false))
 
 func promptFor(spec adapter.TurnSpec) string {
-	deltas := turnDeltas
+	dispatcher := adapter.IsDispatcherTurn(spec)
+	deltas := turnDeltasFor(dispatcher)
 	if spec.Agent.Variant == "docker" {
 		deltas.Ack = "Acknowledge only with a reaction when available; never send acknowledgement-only or status-only messages. In Docker, call whichever reaction tool appears in your toolbox: mcp__aimebu__react or aimebu_react. Pass the message ID or number and one emoji."
 	}
 	if !adapter.OffersAnswerTool("pi", spec) {
-		legacy := deltas
-		legacy.Output = legacyOutput
-		return prompt.ForContext(legacy, prompt.Build(legacy), spec.ContextJSON)
+		deltas.Output = legacyOutputFor(dispatcher)
 	}
-	if spec.Agent.Variant == "docker" {
-		return prompt.ForContext(deltas, prompt.Build(deltas), spec.ContextJSON)
-	}
-	return prompt.ForContext(turnDeltas, turnPrompt, spec.ContextJSON)
+	return prompt.ForContext(deltas, prompt.Build(deltas), spec.ContextJSON)
 }
 
 func turnInput(spec adapter.TurnSpec) ([]byte, error) {

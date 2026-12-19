@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 )
 
 type Mode string
@@ -23,6 +24,8 @@ type AgentSpec struct {
 	LauncherID string `json:"launcher_id,omitempty"`
 	Model      string `json:"model"`
 	Provider   string `json:"provider"`
+	// RoleKey is the agent's current role key, carried so role-aware prompts and schemas follow a role change.
+	RoleKey string `json:"role_key,omitempty"`
 	// Effort is the agent's reasoning effort preference, carried so the launch
 	// passes it to the harness (and records the turn's selection from it). nil
 	// keeps the harness's own default behaviour. It is part of the warm
@@ -64,6 +67,9 @@ type CustomProviderModel struct {
 // TurnSpec is the complete, immutable input to one process-per-wake turn.
 // NotesJSON and ContextJSON are wire-shaped JSON; the adapter must not decide
 // room access or validate the final answer's target rooms.
+// IsDispatcherRole reports whether the role key is the dispatcher role.
+func IsDispatcherRole(roleKey string) bool { return answer.IsDispatcherRole(roleKey) }
+
 type TurnSpec struct {
 	TurnID               string
 	Agent                AgentSpec

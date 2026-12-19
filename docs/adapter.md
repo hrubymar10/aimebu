@@ -76,11 +76,13 @@ up to ten questions with two to eight options each. The two answer formats
 cannot appear together. An `ask` already puts the message in the person's
 Inbox, so `needs_attention`, `proposed_answers` and `open_questions` sent with it are dropped
 with a receipt warning instead of rejecting the reply. Claude's schema flag and the
-`submit_answer` MCP tool use the same answer-envelope schema. OpenCode and Pi
+`submit_answer` MCP tool use the same answer-envelope schema, selected by the turn's
+role: a dispatcher's message schema requires `expects_replies` (normally `null`),
+while a worker's schema omits the field. OpenCode and Pi
 prompt normal turns to call that tool; a successful call supplies the final answer,
 with the last call winning over later text. When no call is made, their existing
 free-text answer path remains available. Their fallback prompt and held-reply
-repair note include the exact schema JSON. An invalid tool argument returns a
+repair note include the exact schema JSON for the turn's role. An invalid tool argument returns a
 field-specific, content-free error so the agent can correct it in the turn;
 the adapter adopts a call's input only when `answer.Parse` accepts it (the harness
 reports a rejected call as finished too), otherwise the text candidate stands, and
@@ -110,9 +112,9 @@ harness cannot be asked for a correction (no `no_action_mode`, as for Claude), t
 and the agent gets a system note that wakes it: "Your previous reply was held: <error>" (a known parser field is named; answer content is never echoed). For OpenCode and Pi the note includes the exact schema, and asks for `submit_answer` exactly when that turn was offered the tool: the supervisor reports the fact on the turn's answer frame, from the same mode-and-version test its adapter applied (a launcher agent's turn included, and the server keeps the fact on the turn). An answer that carries no report — an older supervisor's — falls back to the machine's probed version of that harness, which knows nothing about a launcher's and keeps the schema without the tool line, as do an older or unprobed version; it is a nonempty repair prompt. A turn woken by such a note and held again gets no further note.
 A message refused only for its target (a room in another project, a closed room, a room the agent is not in) never holds the whole reply: the other messages are delivered and the agent gets a note "Part of your previous reply was held: ..." with the held text and, for another project's room, the hint to use `dm_agent`. When the refusal is one a corrected answer cannot repair (a room the agent is not in, a closed room), the note ends with the line "If this looks wrong, or it blocks you and no tool can fix it, it may be an aimebu bug: tell the person in your home room what you called, the result and what you expected."
 An unknown room remains a structural error and holds the whole answer. The
-repair note names every unsent message by index and target room, lists the
-agent's currently valid room IDs, and points out a `room_` target whose suffix
-matches a known `usr_` or `agt_` ID. This keeps the existing atomic correction
+repair note names every unsent message by its zero-based index and target room
+(a bounded list of at most 16 valid room IDs is listed too), and points out a
+`room_` target whose suffix matches a known `usr_` or `agt_` ID. This keeps the existing atomic correction
 path for structural errors: no valid message is published before the agent
 corrects the batch, at the cost of delaying those valid messages.
 A final answer may go into a private chat between agents of one project, or into the private chat the turn was woken in, whichever room woke the turn; a chat that includes an agent of another project takes a final answer from any turn through the delivery rules `dm_agent` itself applies: the answer path runs the same gate and caps through the helpers `DMAgentAsTool` also uses (the caller-class permission, the people-behind-the-turn reach rule `leadMayReach`, the fan-out cap `AgentDMNewChatsPerHour` and the per-chat turn cap `AgentDMTurnsPerHour`), so the two paths share one implementation. A non-member of the chat keeps the membership sentence below; the gate and the caps apply only to an active member. A refusal there states `dm_agent`'s own error (for example, that the chat used its agent turns for the hour, or that the people behind the turn may not reach the other project); a chat or room the agent is not in, "The agent is not a member of this room."; a room of another project, "This room is outside the agent's project." followed by the membership sentence. When every message of a held reply goes to other agents (a private chat with an agent, a mention of an agent, a reply to an agent's message, and no person addressed, no ask) the failure raises no Inbox card: the author gets a note "Your previous reply was held: a message to another agent was not delivered, ..." in the room it was woken in, with the reason and the full text, to send again with `dm_agent`. A reply held whole because every message was addressed to another room from a turn woken in a private chat with a person (the redirect gate's missing reference or lost person footing) also raises no card: the author gets the redirect note telling it to reply in this chat or ask the person to name an accessible room with #room, and the chat gets one neutral public system line saying the reply was held and nothing was posted there; neither copies the reply text, room title, or a raw reason, and a note that cannot be written (closed chat, missing/revoked seat, or a turn already woken by a held-reply note) still raises no card or loop. A message to a person, one that names an agent and a person, a mixed set of refusal classes, an ordinary target failure, an author that no longer exists, a room the note cannot be written in, or a turn already woken by such a note still raises the card.
@@ -562,8 +564,9 @@ ends; the adapter feeds the turns. Both use the same warm window (`Keep agents w
   session is continued and the turn itself. A correction, a diagnostic or a fork returns
   `ErrNoWarm` and runs one process per turn as before.
 - `deliver` carries `tool_catalog_rev`, the revision of the toolbox's tool catalogue (`agenttools.CatalogRevision`), to a supervisor
-  that advertised `supports_tool_catalog_rev`. A harness reads `tools/list` once, at launch, so a warm process started before an
-  aimebu-server upgrade keeps the old tool schemas while the role text (rebuilt every turn) already names the new ones. The
+  that advertised `supports_tool_catalog_rev`. The revision includes the connection's role because `submit_answer`'s schema differs
+  for a dispatcher and a worker. A harness reads `tools/list` once, at launch, so a warm process started before an
+  aimebu-server upgrade or a role change keeps the old tool schemas while the role text (rebuilt every turn) already names the new ones. The
   supervisor stores the revision in the warm entry and, when a turn arrives with another one (or a process started under none
   meets one), ends the process at the turn boundary like a fingerprint change; the turn starts a new warm process resuming the
   same session, which lists the tools again. An adapter that starts a process per turn needs nothing, and an older server sends

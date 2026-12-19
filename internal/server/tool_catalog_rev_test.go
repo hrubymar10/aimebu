@@ -57,7 +57,7 @@ func TestDeliveryCarriesTheToolCatalogRevisionOnlyToASupervisorThatAdvertisedIt(
 			}
 			want := ""
 			if supports {
-				want = agenttools.CatalogRevision(true)
+				want = agenttools.CatalogRevision(true, false)
 			}
 			if frame.ToolCatalogRev != want || strings.Contains(string(data), "tool_catalog_rev") != supports {
 				t.Fatalf("supports=%v: tool_catalog_rev=%q want %q in %s", supports, frame.ToolCatalogRev, want, data)

@@ -96,3 +96,58 @@ func TestSubmitAnswerIsOfferedOnlyWhenAdapterReadsIt(t *testing.T) {
 		t.Fatalf("a harness that does not read the tool must never be told it was accepted: %s", response)
 	}
 }
+
+// submit_answer carries the dispatcher schema only for a dispatcher connection; a worker never sees expects_replies.
+func TestMCPServerSubmitAnswerSchemaByRole(t *testing.T) {
+	schemaOf := func(defs []Definition) map[string]any {
+		for _, def := range defs {
+			if def.Name == "submit_answer" {
+				return def.InputSchema
+			}
+		}
+		t.Fatal("submit_answer missing")
+		return nil
+	}
+	for _, tc := range []struct {
+		dispatcher bool
+		want       []byte
+	}{{false, answer.ResponseSchema}, {true, answer.DispatcherResponseSchema}} {
+		schema := schemaOf(Definitions(true, tc.dispatcher))
+		got, _ := json.Marshal(schema)
+		var decoded any
+		if err := json.Unmarshal(tc.want, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !jsonEqual(decoded, schema) {
+			t.Fatalf("dispatcher=%t schema differs from answer.SchemaFor: %s", tc.dispatcher, got)
+		}
+		response, _ := (Server{AnswerTool: true, Dispatcher: tc.dispatcher}).Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		var decodedList struct {
+			Result struct {
+				Tools []Definition `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(response, &decodedList); err != nil {
+			t.Fatal(err)
+		}
+		listed, _ := json.Marshal(schemaOf(decodedList.Result.Tools))
+		if string(listed) != string(got) {
+			t.Fatalf("dispatcher=%t tools/list schema differs: %s", tc.dispatcher, listed)
+		}
+	}
+}
+
+// The catalogue revision names the role-specific submit_answer schema, so a role change invalidates a warm harness's cached tool list.
+func TestCatalogRevisionRoleAware(t *testing.T) {
+	worker := CatalogRevision(true, false)
+	dispatcher := CatalogRevision(true, true)
+	if len(worker) != 16 || len(dispatcher) != 16 || worker == dispatcher {
+		t.Fatalf("worker=%q dispatcher=%q", worker, dispatcher)
+	}
+	if worker != CatalogRevision(true, false) || dispatcher != CatalogRevision(true, true) {
+		t.Fatal("role-aware catalog revisions are not stable")
+	}
+	if CatalogRevision(false, false) != CatalogRevision(false, true) {
+		t.Fatal("without submit_answer the served catalogue does not depend on the role")
+	}
+}

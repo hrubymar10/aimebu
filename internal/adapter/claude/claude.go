@@ -85,15 +85,23 @@ func commandGuardRules(patterns []string) string {
 	return "," + rules
 }
 
-var systemDeltas = prompt.Deltas{
-	Opening:     "Complete this aimebu turn from the JSON supplied on standard input.",
-	Role:        "Obey the role instructions in context.role_body. " + prompt.UnchangedContext,
-	Attachments: prompt.AttachmentGetTool,
-	Output:      "Return only the JSON object described by the response schema: a messages array with room-targeted bodies, using attachments, ask, expects_replies, needs_attention, proposed_answers, open_questions, handoff, visual_plan, and appendix_pages only when appropriate. A dispatcher assigning work that expects replies sets expects_replies to the distinct agent IDs it addresses in that message and expects each to reply; ordinary messages leave it null. Set force:true on one message only when you intend to publish it despite a live mention of an agent outside that room. " + prompt.ReplyLinks + " A visual_plan block has id, type, title, data, and order; data is a JSON-encoded object string. Use appendix_pages for a collapsed Full plan. To ask a human through the inbox, include a room message with a nonempty body and \"ask\":{\"kind\":\"question\",\"text\":\"the question\",\"options\":[\"saved choice\"],\"free_text\":false}." + " " + prompt.HumanResponse("short choices"),
-	Ack:         prompt.AckByReaction + " In Claude Code, call mcp__" + toolboxServer + "__react with the message ID or number and one emoji. If that tool is listed as deferred, load it with ToolSearch first.",
-	Closing:     "Do not add a message-level \"type\" field. context.rooms is a snapshot at turn start. A room returned by create_room during this turn is a valid target after creation; use its returned ID. Target only rooms where you are a member. Continue after toolbox calls until you have returned the required messages; do not finish with an empty messages array when a question or handoff remains.",
+func systemDeltasFor(dispatcher bool) prompt.Deltas {
+	output := "Return only the JSON object described by the response schema: a messages array with room-targeted bodies, using attachments, ask, needs_attention, proposed_answers, open_questions, handoff, visual_plan, and appendix_pages only when appropriate. "
+	if dispatcher {
+		output = "Return only the JSON object described by the response schema: a messages array with room-targeted bodies, using attachments, ask, expects_replies, needs_attention, proposed_answers, open_questions, handoff, visual_plan, and appendix_pages only when appropriate. A dispatcher assigning work that expects replies sets expects_replies to the distinct agent IDs it addresses in that message and expects each to reply; ordinary messages leave it null. "
+	}
+	output += "Set force:true on one message only when you intend to publish it despite a live mention of an agent outside that room. " + prompt.ReplyLinks + " A visual_plan block has id, type, title, data, and order; data is a JSON-encoded object string. Use appendix_pages for a collapsed Full plan. To ask a human through the inbox, include a room message with a nonempty body and \"ask\":{\"kind\":\"question\",\"text\":\"the question\",\"options\":[\"saved choice\"],\"free_text\":false}." + " " + prompt.HumanResponse("short choices")
+	return prompt.Deltas{
+		Opening:     "Complete this aimebu turn from the JSON supplied on standard input.",
+		Role:        "Obey the role instructions in context.role_body. " + prompt.UnchangedContext,
+		Attachments: prompt.AttachmentGetTool,
+		Output:      output,
+		Ack:         prompt.AckByReaction + " In Claude Code, call mcp__" + toolboxServer + "__react with the message ID or number and one emoji. If that tool is listed as deferred, load it with ToolSearch first.",
+		Closing:     "Do not add a message-level \"type\" field. context.rooms is a snapshot at turn start. A room returned by create_room during this turn is a valid target after creation; use its returned ID. Target only rooms where you are a member. Continue after toolbox calls until you have returned the required messages; do not finish with an empty messages array when a question or handoff remains.",
+	}
 }
 
+var systemDeltas = systemDeltasFor(false)
 var systemPrompt = prompt.Build(systemDeltas)
 
 // turnInput is the JSON on standard input. The prompt overrides are in the system prompt already, so they are not repeated in it, and
@@ -149,7 +157,8 @@ func systemPromptFor(spec adapter.TurnSpec) string {
 		RoleBodySystem json.RawMessage `json:"role_body_system"`
 		RoleBody       json.RawMessage `json:"role_body"`
 	}
-	base := prompt.ForContext(systemDeltas, systemPrompt, spec.ContextJSON)
+	deltas := systemDeltasFor(adapter.IsDispatcherTurn(spec))
+	base := prompt.ForContext(deltas, prompt.Build(deltas), spec.ContextJSON)
 	if json.Unmarshal(spec.ContextJSON, &context) != nil {
 		return base
 	}
@@ -164,6 +173,10 @@ func systemPromptFor(spec adapter.TurnSpec) string {
 }
 
 var responseSchema = answer.ResponseSchema
+
+func responseSchemaFor(spec adapter.TurnSpec) []byte {
+	return answer.SchemaFor(adapter.IsDispatcherTurn(spec))
+}
 
 func (a *Adapter) Catalog() []adapter.CatalogEntry {
 	version := a.version
@@ -276,7 +289,7 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", systemPromptFor(spec), "--json-schema", string(responseSchema)}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", systemPromptFor(spec), "--json-schema", string(responseSchemaFor(spec))}
 	if spec.Mode == adapter.ModeNormal {
 		// A SessionStart hook after native compaction reads current bus state through
 		// the agent's own MCP connection. It neither writes a harness home nor

@@ -705,11 +705,11 @@ func TestHandbookUpdateForwardsPatchPosition(t *testing.T) {
 // The catalogue revision is a function of what tools/list serves: it is stable, differs with the submit_answer offer, and changes when a tool's
 // schema does (a parameter added to a tool such as handbook_update), which is what tells a running harness that its tool list is stale.
 func TestCatalogRevisionTracksTheServedCatalogue(t *testing.T) {
-	first := CatalogRevision(true)
-	if len(first) != 16 || first != CatalogRevision(true) {
+	first := CatalogRevision(true, false)
+	if len(first) != 16 || first != CatalogRevision(true, false) {
 		t.Fatalf("revision %q is not a stable 16-digit value", first)
 	}
-	if first == CatalogRevision(false) {
+	if first == CatalogRevision(false, false) {
 		t.Fatal("the revision ignores whether submit_answer is offered")
 	}
 	original := catalog
@@ -722,7 +722,7 @@ func TestCatalogRevisionTracksTheServedCatalogue(t *testing.T) {
 		}
 	}
 	catalog = changed
-	if CatalogRevision(true) == first {
+	if CatalogRevision(true, false) == first {
 		t.Fatal("a changed tool schema left the revision as it was")
 	}
 }
@@ -771,7 +771,7 @@ func TestCompactAgentBridgeOmittedAgentIDTargetsSelf(t *testing.T) {
 
 func TestCompactAgentToolDescriptionAndSchema(t *testing.T) {
 	var entry *tool
-	for _, candidate := range Definitions(false) {
+	for _, candidate := range Definitions(false, false) {
 		if candidate.Name == "compact_agent" {
 			entry = &candidate
 			break

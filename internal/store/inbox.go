@@ -219,7 +219,9 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 		item.ProposedAnswers = ask.ProposedAnswers
 		item.OpenQuestions = ask.OpenQuestions
 		item.CandidatePreview = ask.Preview
-		item.DeliveryError = candidatePreview(item.DeliveryError)
+		if item.DeliveryError != "" {
+			item.DeliveryError = answer.CanonicalHeldReason(item.DeliveryError, "")
+		}
 		item.RecoveryPhase = ask.Phase
 		if item.Options == nil {
 			item.Options = []string{}

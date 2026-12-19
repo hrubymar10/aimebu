@@ -631,3 +631,30 @@ func TestResponseSchemaExplainsVerifiedReplyTarget(t *testing.T) {
 		t.Fatalf("response schema grew to %d bytes", len(responseSchema))
 	}
 }
+
+// Codex selects the per-turn output schema and prompt by role; a correction turn stays in its role's schema.
+func TestCodexPerTurnOutputSchemaByRole(t *testing.T) {
+	worker := adapter.TurnSpec{TurnID: "t1", Agent: adapter.AgentSpec{ID: "agt_worker", Tool: "codex", RoleKey: "worker"}}
+	dispatcher := adapter.TurnSpec{TurnID: "t2", Agent: adapter.AgentSpec{ID: "agt_dispatcher", Tool: "codex", RoleKey: "dispatcher"}}
+	if string(codexSchemaFor(worker)) != string(responseSchema) || codexSchemaFor(worker) == nil {
+		t.Fatal("worker turn did not use the worker schema")
+	}
+	if string(codexSchemaFor(dispatcher)) != string(dispatcherResponseSchema) {
+		t.Fatal("dispatcher turn did not use the dispatcher schema")
+	}
+	if strings.Contains(string(codexSchemaFor(worker)), `"expects_replies"`) || !strings.Contains(string(codexSchemaFor(dispatcher)), `"expects_replies"`) {
+		t.Fatal("schemas are not role-specific")
+	}
+	if strings.Contains(promptFor(worker), "expects_replies") || !strings.Contains(promptFor(dispatcher), "expects_replies") {
+		t.Fatal("prompts are not role-specific")
+	}
+	correction := dispatcher
+	correction.Mode = adapter.ModeCorrection
+	if string(codexSchemaFor(correction)) != string(dispatcherResponseSchema) {
+		t.Fatal("dispatcher correction turn lost its dispatcher schema")
+	}
+	byContext := adapter.TurnSpec{TurnID: "t3", Agent: adapter.AgentSpec{ID: "agt_context", Tool: "codex"}, ContextJSON: json.RawMessage(`{"you_are":{"role":"dispatcher"}}`)}
+	if string(codexSchemaFor(byContext)) != string(dispatcherResponseSchema) {
+		t.Fatal("dispatcher context fallback did not select the dispatcher schema")
+	}
+}

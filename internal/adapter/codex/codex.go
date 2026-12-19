@@ -248,11 +248,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	// A shared checkout can be cleaned between preparation and process launch.
 	// Restore a missing schema at the last point before the CLI reads it.
-	schema := responseSchema
-	if spec.Mode == adapter.ModeDiagnostic {
-		schema = diagnosticSchema
-	}
-	if err := ensureSchema(schemaFile, schema); err != nil {
+	if err := ensureSchema(schemaFile, codexSchemaFor(spec)); err != nil {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
@@ -278,26 +274,27 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	return t, nil
 }
 
-// turnPrompt is the instruction text ahead of the turn JSON on standard input.
-var turnDeltas = prompt.Deltas{
-	Opening:     "Complete this aimebu turn from the JSON below.",
-	Role:        "Obey context.role_body.",
-	Attachments: prompt.AttachmentGetTool,
-	Output:      prompt.ReturnOneObject + " " + "For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object." + " " + prompt.HumanResponse("choices"),
-	Ack:         prompt.AckByReaction + " Call mcp__aimebu__react with the message ID or number and one emoji.",
-	Closing:     prompt.OutsideRoomContext,
+// turnDeltasFor is the instruction text ahead of the turn JSON on standard input, with the role's output contract.
+func turnDeltasFor(dispatcher bool) prompt.Deltas {
+	return prompt.Deltas{
+		Opening:     "Complete this aimebu turn from the JSON below.",
+		Role:        "Obey context.role_body.",
+		Attachments: prompt.AttachmentGetTool,
+		Output:      prompt.ReturnOneObject(dispatcher) + " " + "For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object." + " " + prompt.HumanResponse("choices"),
+		Ack:         prompt.AckByReaction + " Call mcp__aimebu__react with the message ID or number and one emoji.",
+		Closing:     prompt.OutsideRoomContext,
+	}
 }
 
-// turnPrompt is the shipped text; a turn whose context carries prompt overrides builds its own (see promptFor).
-var turnPrompt = prompt.Build(turnDeltas)
+// turnPrompt is the shipped worker text; a turn whose context carries prompt overrides builds its own (see promptFor).
+var turnPrompt = prompt.Build(turnDeltasFor(false))
 
 func promptFor(spec adapter.TurnSpec) string {
+	deltas := turnDeltasFor(adapter.IsDispatcherTurn(spec))
 	if spec.Agent.Variant == "docker" {
-		docker := turnDeltas
-		docker.Ack = prompt.AckByReaction + " Call mcp__aimebu_docker__react with the message ID or number and one emoji."
-		return prompt.ForContext(docker, prompt.Build(docker), spec.ContextJSON)
+		deltas.Ack = prompt.AckByReaction + " Call mcp__aimebu_docker__react with the message ID or number and one emoji."
 	}
-	return prompt.ForContext(turnDeltas, turnPrompt, spec.ContextJSON)
+	return prompt.ForContext(deltas, prompt.Build(deltas), spec.ContextJSON)
 }
 
 // keepAliveText is the instruction of a keep-alive turn: in the turn's JSON, after the unchanged instruction text, so everything a real turn sends
@@ -351,7 +348,44 @@ func childEnv(runtimeDir string, extra ...string) []string {
 	return out
 }
 
-var responseSchema = []byte(`{"type":"object","additionalProperties":false,"required":["messages"],"properties":{"messages":{"type":"array","maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["room","body","reply_to","attachments","ask","handoff","outcome","force","visual_plan","appendix_pages","needs_attention","proposed_answers","open_questions","expects_replies"],"properties":{"room":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":["string","null"],"description":"Use a delivered note's no or message_id, or one verified with message_get; otherwise null. Never invent a number."},"attachments":{"type":["array","null"],"items":{"type":"string"}},"ask":{"type":["object","null"],"additionalProperties":false,"required":["kind","text","options","free_text"],"properties":{"kind":{"type":"string","enum":["question","approval"]},"text":{"type":"string"},"options":{"type":["array","null"],"description":"For a blocking ask with known choices, include 2-8 concrete options; do not leave this empty.","items":{"type":"string"}},"free_text":{"type":["boolean","null"]}}},"handoff":{"type":["boolean","null"]},"outcome":{"type":["string","null"],"enum":["done","partial","failed",null],"description":"If a required command fails and prevents completion, hand off with outcome failed and explain the cause in the body."},"force":{"type":["boolean","null"]},"visual_plan":{"type":["array","null"],"maxItems":80,"items":{"type":"object","additionalProperties":false,"required":["id","type","title","data","order"],"properties":{"id":{"type":["string","null"]},"type":{"type":"string"},"title":{"type":["string","null"]},"data":{"type":"string"},"order":{"type":["integer","null"]}}}},"appendix_pages":{"type":["array","null"],"maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":["string","null"]},"body":{"type":"string"}}}},"needs_attention":{"type":["boolean","null"]},"proposed_answers":{"type":["array","null"],"maxItems":4,"description":"For a nonblocking human response, set needs_attention true and offer 2-4 concrete choices; do not combine with ask or open_questions.","items":{"type":"string"}},"open_questions":{"type":["array","null"],"maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["question","description","options"],"properties":{"question":{"type":"string"},"description":{"type":["string","null"]},"options":{"type":"array","minItems":2,"maxItems":8,"items":{"type":"string"}}}}},"expects_replies":{"type":["array","null"],"description":"Dispatchers only: on an assignment message, the distinct agent IDs expected to reply; each must be a current non-self member addressed in this room. Otherwise null.","items":{"type":"string"}}}}}}}`)
+var dispatcherResponseSchema = []byte(`{"type":"object","additionalProperties":false,"required":["messages"],"properties":{"messages":{"type":"array","maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["room","body","reply_to","attachments","ask","handoff","outcome","force","visual_plan","appendix_pages","needs_attention","proposed_answers","open_questions","expects_replies"],"properties":{"room":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":["string","null"],"description":"Use a delivered note's no or message_id, or one verified with message_get; otherwise null. Never invent a number."},"attachments":{"type":["array","null"],"items":{"type":"string"}},"ask":{"type":["object","null"],"additionalProperties":false,"required":["kind","text","options","free_text"],"properties":{"kind":{"type":"string","enum":["question","approval"]},"text":{"type":"string"},"options":{"type":["array","null"],"description":"For a blocking ask with known choices, include 2-8 concrete options; do not leave this empty.","items":{"type":"string"}},"free_text":{"type":["boolean","null"]}}},"handoff":{"type":["boolean","null"]},"outcome":{"type":["string","null"],"enum":["done","partial","failed",null],"description":"If a required command fails and prevents completion, hand off with outcome failed and explain the cause in the body."},"force":{"type":["boolean","null"]},"visual_plan":{"type":["array","null"],"maxItems":80,"items":{"type":"object","additionalProperties":false,"required":["id","type","title","data","order"],"properties":{"id":{"type":["string","null"]},"type":{"type":"string"},"title":{"type":["string","null"]},"data":{"type":"string"},"order":{"type":["integer","null"]}}}},"appendix_pages":{"type":["array","null"],"maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["title","body"],"properties":{"title":{"type":["string","null"]},"body":{"type":"string"}}}},"needs_attention":{"type":["boolean","null"]},"proposed_answers":{"type":["array","null"],"maxItems":4,"description":"For a nonblocking human response, set needs_attention true and offer 2-4 concrete choices; do not combine with ask or open_questions.","items":{"type":"string"}},"open_questions":{"type":["array","null"],"maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["question","description","options"],"properties":{"question":{"type":"string"},"description":{"type":["string","null"]},"options":{"type":"array","minItems":2,"maxItems":8,"items":{"type":"string"}}}}},"expects_replies":{"type":["array","null"],"description":"Dispatchers only: on an assignment message, the distinct agent IDs expected to reply; each must be a current non-self member addressed in this room. Otherwise null.","items":{"type":"string"}}}}}}}`)
+
+var responseSchema = schemaWithoutExpectsReplies(dispatcherResponseSchema)
+
+// schemaWithoutExpectsReplies derives the worker schema from the dispatcher schema: expects_replies is absent from its required list and properties.
+func schemaWithoutExpectsReplies(full []byte) []byte {
+	var doc map[string]any
+	if err := json.Unmarshal(full, &doc); err != nil {
+		panic(err)
+	}
+	messages := doc["properties"].(map[string]any)["messages"].(map[string]any)
+	items := messages["items"].(map[string]any)
+	required := items["required"].([]any)
+	filtered := make([]any, 0, len(required))
+	for _, field := range required {
+		if field != "expects_replies" {
+			filtered = append(filtered, field)
+		}
+	}
+	items["required"] = filtered
+	delete(items["properties"].(map[string]any), "expects_replies")
+	data, err := json.Marshal(doc)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+// codexSchemaFor returns the per-turn output schema: diagnostic, dispatcher, or worker.
+func codexSchemaFor(spec adapter.TurnSpec) []byte {
+	if spec.Mode == adapter.ModeDiagnostic {
+		return diagnosticSchema
+	}
+	if adapter.IsDispatcherTurn(spec) {
+		return dispatcherResponseSchema
+	}
+	return responseSchema
+}
 
 var diagnosticSchema = []byte(`{"type":"object","additionalProperties":false,"required":["messages","reconciliation"],"properties":{"messages":{"type":"array","maxItems":0,"items":{"type":"object","additionalProperties":false,"required":["room","body"],"properties":{"room":{"type":"string"},"body":{"type":"string"}}}},"reconciliation":{"type":"object","additionalProperties":false,"required":["status","findings"],"properties":{"status":{"type":"string","enum":["clean","uncertain"]},"findings":{"type":"array","items":{"type":"string"}}}}}}`)
 
@@ -405,11 +439,7 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 			return "", err
 		}
 	}
-	schema := responseSchema
-	if spec.Mode == adapter.ModeDiagnostic {
-		schema = diagnosticSchema
-	}
-	if err := writePrivate(filepath.Join(dir, "schema.json"), schema); err != nil {
+	if err := writePrivate(filepath.Join(dir, "schema.json"), codexSchemaFor(spec)); err != nil {
 		return "", err
 	}
 	if a.variant() == "docker" {

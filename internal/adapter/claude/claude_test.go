@@ -23,7 +23,7 @@ import (
 
 func TestPromptNamesReactionTool(t *testing.T) {
 	listed := false
-	for _, tool := range agenttools.Definitions(false) {
+	for _, tool := range agenttools.Definitions(false, false) {
 		listed = listed || tool.Name == "react"
 	}
 	if !listed {

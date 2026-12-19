@@ -13,6 +13,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/eval"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -88,7 +89,7 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 		}
 		// The next turn resumes this session with the held-reply note.
 		started = true
-		notes = heldNote(9000+attempt, heldDetail(a.Err))
+		notes = heldNote(9000+attempt, answer.CanonicalHeldReason(a.Err, answer.LegacyErrorClass(a.Err)))
 	}
 	return c
 }
@@ -226,7 +227,8 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 	fail := func(format string, args ...any) (eval.Attempt, string, turnUsage) {
 		return eval.Attempt{Class: eval.ClassHarness, Err: fmt.Sprintf(format, args...)}, "", used
 	}
-	spec := adapter.TurnSpec{TurnID: turnID, Agent: adapter.AgentSpec{ID: eval.WorkerID, Tool: target.Tool, Variant: "docker", LauncherID: row.ID, Model: target.Model, Provider: target.Provider},
+	role := roleOfContext(turnContext)
+	spec := adapter.TurnSpec{TurnID: turnID, Agent: adapter.AgentSpec{ID: eval.WorkerID, Tool: target.Tool, Variant: "docker", LauncherID: row.ID, Model: target.Model, Provider: target.Provider, RoleKey: role},
 		NativeSessionHandle: session, NativeSessionStarted: started, CheckoutPath: checkout, Mode: adapter.ModeNormal, NotesJSON: notes, ContextJSON: turnContext,
 		// Only the aimebu toolbox and the stand-in's tools: the machine the eval runs on has MCP servers of its own, which would show in the answers.
 		IsolateUserMCP: true}
@@ -242,6 +244,7 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 	// none. The key is random: the stand-in listens on every interface, and a key derived from the turn id could be guessed by a neighbour.
 	key := toolboxKey()
 	o.MCP.Register(key, scenario.Input.AllowedTools)
+	o.MCP.SetDispatcher(key, adapter.IsDispatcherRole(role))
 	messages, err := scenario.Input.Messages()
 	if err != nil {
 		return fail("history: %v", err)
@@ -375,13 +378,17 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
-// heldDetail is the reason a held reply's note gives: the parser's error, except that one which quotes what the agent wrote is described instead,
-// as internal/store/answers.go (heldDetail) does for a note a room can read.
-func heldDetail(detail string) string {
-	if strings.ContainsAny(detail, `"'`) || strings.Contains(detail, "json:") {
-		return "it was not one valid JSON answer object (malformed JSON, an unknown or misplaced field, or text around the object)"
+// roleOfContext reads the role the turn context names for its agent, as the adapter does for a role-aware prompt and schema.
+func roleOfContext(turnContext json.RawMessage) string {
+	var context struct {
+		YouAre struct {
+			Role string `json:"role"`
+		} `json:"you_are"`
 	}
-	return strings.TrimPrefix(detail, "invalid_answer: ")
+	if json.Unmarshal(turnContext, &context) != nil {
+		return ""
+	}
+	return context.YouAre.Role
 }
 
 func usageIn(u adapter.Usage) int64 {

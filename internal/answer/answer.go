@@ -18,6 +18,35 @@ import (
 
 var ErrInvalid = errors.New("invalid_answer")
 
+// ValidationError is a semantic validation failure of an answer (shape, field value or cross-field rule).
+type ValidationError struct{ Detail string }
+
+func (e *ValidationError) Error() string { return ErrInvalid.Error() + ": " + e.Detail }
+func (e *ValidationError) Unwrap() error { return ErrInvalid }
+
+// JSONDecodeError is the raw JSON decoder's rejection of an answer candidate.
+type JSONDecodeError struct{ Detail string }
+
+func (e *JSONDecodeError) Error() string { return ErrInvalid.Error() + ": " + e.Detail }
+func (e *JSONDecodeError) Unwrap() error { return ErrInvalid }
+
+func invalidf(format string, args ...any) error {
+	return &ValidationError{Detail: fmt.Sprintf(format, args...)}
+}
+
+// ErrorClass names the class of an answer parse error: "json_decode" for the raw JSON decoder's
+// own errors and "semantic" for everything else.
+func ErrorClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	var decode *JSONDecodeError
+	if errors.As(err, &decode) {
+		return "json_decode"
+	}
+	return "semantic"
+}
+
 const MaxAnswerBytes = 2 << 20
 
 type Candidate struct {
@@ -82,10 +111,10 @@ type Reconciliation struct {
 func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 	var candidate Candidate
 	if len(raw) > MaxAnswerBytes {
-		return candidate, fmt.Errorf("%w: answer too large (max 2 MiB)", ErrInvalid)
+		return candidate, invalidf("answer too large (max 2 MiB)")
 	}
 	if !utf8.Valid(raw) {
-		return candidate, fmt.Errorf("%w: invalid UTF-8", ErrInvalid)
+		return candidate, invalidf("invalid UTF-8")
 	}
 	raw, reasoning := stripLeadingReasoning(raw)
 	raw, unwrapped := unwrapJSONFence(raw)
@@ -100,47 +129,47 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 		warnings = append(warnings, fmt.Sprintf("%d leading reasoning block(s) removed", reasoning))
 	}
 	if problem, misshaped := answerShapeProblem(normalized, diagnostic); misshaped {
-		return candidate, fmt.Errorf("%w: %s", ErrInvalid, problem)
+		return candidate, invalidf("%s", problem)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(normalized))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&candidate); err != nil {
-		return candidate, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return candidate, &JSONDecodeError{Detail: err.Error()}
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return candidate, fmt.Errorf("%w: the reply has text after the JSON object; send exactly one JSON object with a messages array", ErrInvalid)
+		return candidate, invalidf("the reply has text after the JSON object; send exactly one JSON object with a messages array")
 	}
 	candidate.Warnings = warnings
 	if candidate.Messages == nil || len(candidate.Messages) > 10 {
-		return candidate, fmt.Errorf("%w: messages must be an array of at most 10", ErrInvalid)
+		return candidate, invalidf("messages must be an array of at most 10")
 	}
 	if diagnostic {
 		if len(candidate.Messages) != 0 || candidate.Reconciliation == nil {
-			return candidate, fmt.Errorf("%w: diagnostic output requires only reconciliation", ErrInvalid)
+			return candidate, invalidf("diagnostic output requires only reconciliation")
 		}
 		if candidate.Reconciliation.Status != "clean" && candidate.Reconciliation.Status != "uncertain" {
-			return candidate, fmt.Errorf("%w: invalid reconciliation status", ErrInvalid)
+			return candidate, invalidf("invalid reconciliation status")
 		}
 	} else if candidate.Reconciliation != nil {
-		return candidate, fmt.Errorf("%w: reconciliation requires diagnostic mode", ErrInvalid)
+		return candidate, invalidf("reconciliation requires diagnostic mode")
 	}
 	for i, message := range candidate.Messages {
 		room, body := strings.TrimSpace(message.Room), strings.TrimSpace(message.Body)
 		switch {
 		case room == "" && body == "":
-			return candidate, fmt.Errorf("%w: message %d needs a room and a body", ErrInvalid, i)
+			return candidate, invalidf("message %d needs a room and a body", i)
 		case room == "":
-			return candidate, fmt.Errorf("%w: message %d needs a room", ErrInvalid, i)
+			return candidate, invalidf("message %d needs a room", i)
 		case body == "":
-			return candidate, fmt.Errorf("%w: message %d needs a body", ErrInvalid, i)
+			return candidate, invalidf("message %d needs a body", i)
 		case placeholderBody(message.Body):
-			return candidate, fmt.Errorf("%w: message %d: the body is a placeholder with no content; write what the message should say", ErrInvalid, i)
+			return candidate, invalidf("message %d: the body is a placeholder with no content; write what the message should say", i)
 		case len(message.Body) > 32<<10:
-			return candidate, fmt.Errorf("%w: message %d: the body is longer than 32 KiB", ErrInvalid, i)
+			return candidate, invalidf("message %d: the body is longer than 32 KiB", i)
 		}
 		if message.Outcome != "" && !ValidOutcome(message.Outcome) {
-			return candidate, fmt.Errorf("%w: message %d has an invalid outcome; use %s", ErrInvalid, i, OutcomeChoices)
+			return candidate, invalidf("message %d has an invalid outcome; use %s", i, OutcomeChoices)
 		}
 		if message.Outcome != "" && !message.Handoff {
 			// Only a handoff reports an outcome: on any other message it means nothing, so it is dropped rather than costing the reply.
@@ -149,18 +178,18 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 		}
 		for _, attachment := range message.Attachments {
 			if attachment == "" {
-				return candidate, fmt.Errorf("%w: empty attachment ID", ErrInvalid)
+				return candidate, invalidf("empty attachment ID")
 			}
 		}
 		if len(message.ExpectsReplies) > 0 {
 			seen := make(map[string]bool, len(message.ExpectsReplies))
 			for _, id := range message.ExpectsReplies {
 				if id == "" || strings.TrimSpace(id) != id {
-					return candidate, fmt.Errorf("%w: message %d expects_replies has an empty or malformed agent id", ErrInvalid, i)
+					return candidate, invalidf("message %d expects_replies has an empty or malformed agent id", i)
 				}
 				key := strings.ToLower(id)
 				if seen[key] {
-					return candidate, fmt.Errorf("%w: message %d repeats expects_replies recipient %s", ErrInvalid, i, id)
+					return candidate, invalidf("message %d repeats expects_replies recipient %s", i, SafeToken(id))
 				}
 				seen[key] = true
 			}
@@ -176,13 +205,13 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 				message = candidate.Messages[i]
 			}
 			if message.Ask.Kind != "question" && message.Ask.Kind != "approval" {
-				return candidate, fmt.Errorf("%w: invalid ask kind", ErrInvalid)
+				return candidate, invalidf("invalid ask kind")
 			}
 			if strings.TrimSpace(message.Ask.Text) == "" {
-				return candidate, fmt.Errorf("%w: ask text required", ErrInvalid)
+				return candidate, invalidf("ask text required")
 			}
 			if problem := approvalOptionProblem(message.Ask.Options); problem != "" {
-				return candidate, fmt.Errorf("%w: message %d %s", ErrInvalid, i, problem)
+				return candidate, invalidf("message %d %s", i, problem)
 			}
 		}
 		// The answer controls, visual blocks and appendix pages are optional decorations: one that breaks its rule is dropped with a

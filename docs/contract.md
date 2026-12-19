@@ -1816,7 +1816,11 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   advisor, which never hand off, so their window would reach back to their
   spawn): it has been addressed by
   an agent or a person since its last handoff (or since it was spawned, when
-  it has never handed off) and has not handed off since, it has no command job
+  it has never handed off) and has not handed off since — its last handoff is
+  a committed message it authored with a non-empty `outcome` or a `handoff`
+  wake note (the same committed-handoff predicate as the idle-worker notice),
+  so an outcome handoff in an agent chat or a room with no lead/coordinator
+  counts even when no `handoff` wake note exists — it has no command job
   of its own queued or running (the command's end will wake it), and no note
   is queued for it; an address the agent already answered or acknowledged
   (after the address it posted a message in that room that mentions the
@@ -1898,9 +1902,14 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   home/oldest open project seat — with safe assignment and reply references (`#N` and message IDs in
   the same room; message and room IDs across rooms), plus one `dispatcher_stall_notice` event naming
   the assignment, dispatcher, room, lead and notice message as the durable dedupe record. If no lead
-  seat is available nothing is written and no delivery is recorded, so a later sweep retries. The
-  event dedupes each assignment across retries, concurrent sweeps and restarts; existing silent-turn
-  and idle-worker behavior is unchanged. Overlapping assignments in a room stay independent unless a
+  seat is available nothing is written and no delivery is recorded, so a later sweep retries. A reply "completes" the round only
+  when it is a handoff (`handoff` or a handoff note), carries a non-empty `outcome`, or the responder's current role is not
+  `worker`; a worker's plain or interim reply never completes it, even while its command job is open or its prose describes next
+  steps. Every expected responder needs one completing reply, and the earliest completing reply per responder fixes the completion
+  sequence; all qualifying replies stay causal seeds for links and successor assignments. The
+  event dedupes each assignment across retries, concurrent sweeps and restarts; idle-worker behavior
+  is unchanged, and the silent-turn owed-work window uses the same committed-handoff predicate (a
+  committed message authored by the agent with a non-empty `outcome` or a `handoff` wake note). Overlapping assignments in a room stay independent unless a
   later one is explicitly linked or supersedes the older one by this same-room rule; a reply counts only
   for its own assignment.
   **Idle-worker notice:** an agent spawned by another agent that is neither a
@@ -1963,7 +1972,14 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   was held because no correction could be requested (`no_action_mode` false),
   the author also gets a system note "Your previous reply was held: <reason>"
   (`OnlyTargets` the author; a known parser field is named and answer content
-  is never echoed). For OpenCode and Pi the note includes the exact
+  is never echoed). The reason uses the canonical form (`answer.CanonicalHeldReason`):
+  semantic validator detail names the zero-based message index and field, while
+  a raw JSON decoder failure is replaced by one fixed sentence that echoes no
+  decoder text; control characters and spacing are normalised, a 480-rune cap
+  applies, and legacy receipts are classified from their stored detail. Every
+  message line names its zero-based index, safe room and canonical reason, and
+  the held, partial-held and dropped note prefixes all count as a prior repair
+  wake. For OpenCode and Pi the note includes the exact role-specific
   `submit_answer` schema as a fallback repair guide, and asks for
   `submit_answer` exactly when that turn was offered the tool — the fact the
   turn's `answer` frame reported, kept on the turn (`turn.answer_tool`,
@@ -1973,7 +1989,18 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   per held receipt (a replay of the same digest returns the stored receipt).
   It wakes the author, so a turn
   that was itself woken by such a note and is held again gets no second note:
-  a repeating invalid reply ends in the delivery-failed card, not a loop. A
+  a repeating invalid reply ends in the delivery-failed card, not a loop. When
+  that card is raised the author also gets one agent-only drop note
+  ("Your previous reply was dropped: ...") in an eligible open room — the
+  parent assignment room if open and still a member, else its home room, else
+  the earliest open member room — naming each held or intended message's
+  zero-based index, safe room and canonical reason with no candidate text; a
+  replay cannot duplicate it (the existing card and drop note coexist), and if
+  no open member room exists the server records event
+  `answer_drop_note_skipped` with reason `no_open_member_room` and writes no
+  note. The drop note derives its action from the latest receipt's `held_kind`
+  so a missed mention can offer the correct action, and legacy receipts
+  without it take the ordinary held path. A
   committed reply clears the author's earlier open delivery failures for its
   own parent turn, for the rooms it actually posted a message to, and for the
   cards whose recorded intended target rooms it reached: a delivery-failure
@@ -2006,10 +2033,11 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   an unknown room, a bad reply reference or attachment, a missed mention, an
   `ask` with no recipient) still holds the whole reply, whatever else it
   holds. An unknown target room is a structural error and holds the entire
-  answer. Its repair notice lists currently open rooms the author belongs to,
-  identifies a room-prefixed ID whose suffix matches a known person or agent
-  ID, and opens with "None of the N messages in this answer were sent" before
-  enumerating every message that was not sent by index and target.
+  answer. Its repair notice lists currently open rooms the author belongs to
+  (at most 16, followed by `; and N more`), identifies a room-prefixed ID whose
+  suffix matches a known person or agent ID, and opens with "None of the N
+  messages in this answer were sent" before enumerating every message that was
+  not sent by its zero-based index and target.
   A final answer may go into a private chat when the author is an active
   member and every agent member of that chat belongs to the author's project,
   from a turn woken in any room.
@@ -2057,9 +2085,10 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   instead). A partial hold raises **no** inbox item while its author can
   receive the held-reply note; if the author has left that room, the failure
   reaches people instead. An open originating room gets a
-  system row "<agent> reply was only partly delivered: message 2 of 2
-  (not_member: …) held; the other 1 delivered. The author was asked to resend
-  it." The author gets one system note (`OnlyTargets` the author, once
+  system row "<agent> reply was only partly delivered: message 1 of 2
+  (<room>): This room is outside the agent's project. held; the other 1
+  delivered. The author was asked to resend it." The author gets one system
+  note (`OnlyTargets` the author, once
   per turn, like the invalid-reply note above) starting "Part of your previous
   reply was held: the other messages were delivered and must not be sent
   again." It lists each held message without its text and with a hint; the
@@ -2781,8 +2810,13 @@ CLI takes that same lock before opening the database to snapshot it.
   put the handoff `outcome` (§4.4) in their prompts and response schemas. The
   server rejects a handoff without an outcome only in the answer to a turn
   dispatched to a supervisor that says so (§4.4, `turn.handoff_outcome_required`).
+  A dispatcher's schema also includes and requires `expects_replies` on every
+  message, while a worker's schema omits it; a role change alters the tool
+  catalog revision and Claude's warm fingerprint, so a warm process is replaced
+  before the next turn.
 - `supports_tool_catalog_rev=true` in `hello` says the supervisor reads `tool_catalog_rev` on a `deliver` frame: the revision
-  of the agent toolbox's tool catalogue the server serves (the first 16 hex digits of the SHA-256 of the `tools/list` tools). A
+  of the agent toolbox's tool catalogue the server serves for that delivery's role (the first 16 hex digits of the SHA-256 of
+  the `tools/list` tools, including the role-specific `submit_answer` schema). A
   supervisor that keeps a harness process warm ends a process started under another revision, or under none, before the turn and
   runs the turn in a new process that resumes the same session, because a harness lists the tools once, at launch. The server
   sends the field only to a supervisor that advertised the flag; for any other it sends none.
@@ -3479,14 +3513,17 @@ CC/Codex, prompt-only on pi):
   `reply_to`) on the turn. Any other shape (several notes, several messages,
   another room, a plain message after an agent's note) keeps exactly the link
   the agent wrote, or none; the server never guesses there.
-- `expects_replies` is optional and dispatcher-only: on an assignment message it lists the distinct,
+- `expects_replies` is dispatcher-only: on an assignment message it lists the distinct,
   current, non-self agent IDs expected to reply, and each must actually be addressed by that message
   in its room (a live mention, role/group target, reply or handoff; an unaddressed broadcast or an
-  absent/revoked/stopped/self recipient rejects the answer as invalid). The committed message ID is
-  the round key, stored atomically in `dispatcher_round`; an ordinary message, mention-only or not,
-  creates no round. The dispatcher's shipped role text and prompt tell it to set the field and to act
-  after all expected replies arrive (§3.3 Dispatcher stall notice); migration 206 updates only an
-  unedited stored dispatcher body and leaves owner-edited text unchanged.
+  absent/revoked/stopped/self recipient rejects the answer as invalid). A dispatcher turn's schema
+  (Claude's native schema, the `submit_answer` MCP tool, and prompted schemas) requires the key on
+  every message and sets it to `null` on messages that assign no work; a worker turn's schema omits
+  the field altogether, and the tool catalog revision changes when the connection's role changes.
+  The committed message ID is the round key, stored atomically in `dispatcher_round`; an ordinary
+  message, mention-only or not, creates no round. The dispatcher's shipped role text and prompt tell
+  it to set the field and to act after all expected replies arrive (§3.3 Dispatcher stall notice);
+  migration 206 updates only an unedited stored dispatcher body and leaves owner-edited text unchanged.
 - `handoff:true` = task-result handoff: it wakes the room's lead (reason
   `handoff`). A room with no lead member (a task room in the
   leader-dispatcher flow) hands off to the flow's coordinator instead, the
@@ -3618,8 +3655,9 @@ CC/Codex, prompt-only on pi):
   10 days and marks them `candidate_raw_trimmed:true`; committed outbox bodies
   are likewise cleared, while message bodies and receipt results remain. The
   authorized delivery-failure Inbox shows the redacted parse
-  error and bounded candidate excerpt; the room notice shows only the fixed
-  held reason.
+  error and bounded candidate excerpt; the room notice shows only the canonical
+  held reason, and the separate drop note shows the canonical reason plus message
+  indexes and safe rooms without candidate text.
 
 ## 5. Recovery
 

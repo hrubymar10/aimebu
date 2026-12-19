@@ -152,7 +152,7 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	}
 	err = w.call(ctx, "turn/start", map[string]any{"threadId": threadID,
 		"input":        []map[string]any{{"type": "text", "text": string(input), "text_elements": []any{}}},
-		"outputSchema": json.RawMessage(responseSchema), "model": spec.Agent.Model, "cwd": w.cwd,
+		"outputSchema": json.RawMessage(codexSchemaFor(spec)), "model": spec.Agent.Model, "cwd": w.cwd,
 		"approvalPolicy": "never", "effort": effort}, &answer)
 	if err != nil {
 		return nil, err

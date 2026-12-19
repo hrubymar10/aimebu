@@ -63,6 +63,8 @@ func (tx *Tx) abandonSpecialTurn(id, reason string) error {
 			if saved.Result == "correction_requested" {
 				saved.Result = "held"
 				saved.HeldReason = "correction_unavailable"
+				saved.HeldKind = reason
+				saved.ErrorClass = "semantic"
 				saved.Error = reason
 				updated, err := json.Marshal(saved)
 				if err != nil {

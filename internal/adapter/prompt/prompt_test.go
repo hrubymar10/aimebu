@@ -46,7 +46,7 @@ func TestEveryPromptTellsAnAgentToAnswerHumans(t *testing.T) {
 // An agent answering a message links its answer to it, is told what the note it got answers, and never drops a direct address.
 func TestPromptsAskForReplyLinksAndNoSilentDrop(t *testing.T) {
 	t.Parallel()
-	got := Build(Deltas{Opening: "O", Attachments: "A", Output: ReturnOneObject, Ack: "K", Closing: "C"})
+	got := Build(Deltas{Opening: "O", Attachments: "A", Output: ReturnOneObject(false), Ack: "K", Closing: "C"})
 	for _, want := range []string{
 		"When your message answers a delivered message, set reply_to to its no; a reply joins that message's conversation.",
 		"in_reply_to shows the message it replies to and conversation the message its conversation started with",
@@ -63,7 +63,7 @@ func TestPromptsAskForReplyLinksAndNoSilentDrop(t *testing.T) {
 	if len(got) > 8192 {
 		t.Fatalf("shared prompt grew to %d bytes", len(got))
 	}
-	if strings.Contains(ReturnOneObject, "Use reply_to") || strings.Contains(got, "thread_root") {
+	if strings.Contains(ReturnOneObject(false), "Use reply_to") || strings.Contains(got, "thread_root") {
 		t.Fatalf("reply_to is listed among the optional fields again, or the prompt asks for thread_root: %s", got)
 	}
 }
@@ -186,5 +186,17 @@ func TestWithoutOverridesDropsOnlyThatKey(t *testing.T) {
 		if got := WithoutOverrides([]byte(same)); string(got) != same {
 			t.Fatalf("%q must come back untouched: %q", same, got)
 		}
+	}
+}
+
+// Only a dispatcher's output contract names expects_replies; a worker's contract omits it entirely.
+func TestReturnOneObjectRoleSchemas(t *testing.T) {
+	worker := ReturnOneObject(false)
+	dispatcher := ReturnOneObject(true)
+	if strings.Contains(worker, "expects_replies") {
+		t.Fatalf("worker prompt mentions expects_replies: %q", worker)
+	}
+	if !strings.Contains(dispatcher, "expects_replies") || !strings.Contains(dispatcher, "distinct addressed agent IDs") {
+		t.Fatalf("dispatcher prompt lacks expects_replies guidance: %q", dispatcher)
 	}
 }

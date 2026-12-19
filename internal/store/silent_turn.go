@@ -278,11 +278,13 @@ func (tx *Tx) reactedAfter(agentID, roomID, authorKind string, authorID string, 
 // the addresses it has not answered, in the room that note came from: the same line, wake reason and per-requester debounce as the notice for an
 // addressed turn; a person author reads the line, an agent author is woken only while still a live member there.
 func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, woken map[string]bool, announced map[string]bool, authors *[]string) error {
-	// The worker's last handoff: a handoff wake note (reason handoff, written for the lead or the coordinator the handoff reached) on a
-	// message the worker authored; before that, its spawn.
+	// The worker's last handoff: a committed handoff with an outcome, or a legacy handoff delivered as a handoff wake note (the lead or
+	// coordinator it reached), on a message the worker authored; before that, its spawn. This is the same committed-handoff predicate
+	// idle_worker.go uses: an outcome handoff in an agent chat or a room with no lead/coordinator creates no handoff wake note.
 	var since string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT MAX(n.created_at) FROM note n JOIN message m ON m.id=n.message_id
-		WHERE n.wake_reason='handoff' AND m.author_kind='agent' AND m.author_id=?),(SELECT created_at FROM agent WHERE id=?))`,
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT MAX(m.created_at) FROM message m
+		WHERE m.author_kind='agent' AND m.author_id=? AND (m.outcome<>''
+		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff'))),(SELECT created_at FROM agent WHERE id=?))`,
 		turn.agentID, turn.agentID).Scan(&since); err != nil {
 		return err
 	}

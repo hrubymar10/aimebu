@@ -42,7 +42,7 @@ func TestAttachmentPutStdioUploadsFromItsWorkspace(t *testing.T) {
 func TestAttachmentPutInBothToolCatalogs(t *testing.T) {
 	for _, answerTool := range []bool{false, true} {
 		found := false
-		for _, definition := range Definitions(answerTool) {
+		for _, definition := range Definitions(answerTool, false) {
 			if definition.Name == "attachment_put" {
 				found = true
 			}

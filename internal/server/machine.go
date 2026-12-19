@@ -1287,6 +1287,7 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 			AnswerRev: frame.AnswerRev, Digest: frame.Digest, Candidate: []byte(frame.Candidate), AnswerTool: frame.AnswerTool}
 		if parseErr != nil {
 			input.ParseError = parseErr.Error()
+			input.ParseErrorClass = answer.ErrorClass(parseErr)
 		} else {
 			input.Parsed = &parsed
 		}
@@ -1435,6 +1436,7 @@ func (s *Server) Dispatch(ctx context.Context, delivery protocol.Delivery) error
 	if refused {
 		return errDockerOnly
 	}
+	delivery.Agent.RoleKey = agent.RoleKey
 	delivery.DockerOnly, err = s.dockerOnly(ctx)
 	if err != nil {
 		return err
@@ -1452,8 +1454,8 @@ func (s *Server) Dispatch(ctx context.Context, delivery protocol.Delivery) error
 	}
 	delivery.KeepAliveSettings = keep.settingsFor(delivery.Agent.Tool)
 	if c.supportsToolCatalogRev {
-		// The full catalogue (submit_answer included): the server does not know which harness offers it, and a restart on a change to it is cheap.
-		delivery.ToolCatalogRev = agenttools.CatalogRevision(true)
+		// The full catalogue for the agent's role (submit_answer included): the server does not know which harness offers it, and a restart on a change to it is cheap.
+		delivery.ToolCatalogRev = agenttools.CatalogRevision(true, agent.IsDispatcher())
 	}
 	c.boundMu.RLock()
 	generation, ok := c.bound[delivery.AgentID]

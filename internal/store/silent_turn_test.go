@@ -328,6 +328,22 @@ func TestSilentTurnNoticeForASystemTurnOfAWorkerThatOwesWork(t *testing.T) {
 			t.Fatalf("a worker that handed off after it was addressed was announced: lines=%d wakes=%d", lines, wakes)
 		}
 	})
+	t.Run("after an outcome handoff with no handoff wake note", func(t *testing.T) {
+		sf := newSilentFixture(t)
+		assignment(t, sf)
+		other := sf.secondRoom(t)
+		handoffTurn := sf.turnIn(t, other.ID, "system", "system", "command_finished")
+		sf.answer(t, handoffTurn, fmt.Sprintf(`{"messages":[{"room":%q,"body":"done","handoff":true,"outcome":"done"}]}`, other.ID))
+		var handoffNotes int
+		if err := sf.s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE wake_reason='handoff'`).Scan(&handoffNotes); err != nil || handoffNotes != 0 {
+			t.Fatalf("fixture is not the no-handoff-note case: notes=%d err=%v", handoffNotes, err)
+		}
+		deliver(t, sf)
+		sf.answer(t, systemTurn(t, sf), emptyAnswer)
+		if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+			t.Fatalf("a worker that committed an outcome handoff without a handoff wake note was announced: lines=%d wakes=%d", lines, wakes)
+		}
+	})
 	t.Run("debounced until it posts", func(t *testing.T) {
 		sf := newSilentFixture(t)
 		assignment(t, sf)

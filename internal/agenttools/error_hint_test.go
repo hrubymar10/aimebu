@@ -72,7 +72,7 @@ func TestErrorHintAbsentFromLocalValidation(t *testing.T) {
 	if !failed || strings.Contains(text, answer.ErrorHint) {
 		t.Fatalf("failed=%v %q", failed, text)
 	}
-	for _, d := range Definitions(false) {
+	for _, d := range Definitions(false, false) {
 		if d.Name == "report"+"_bug" {
 			t.Fatal("removed tool remains in catalog")
 		}

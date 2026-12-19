@@ -425,21 +425,24 @@ func writeFileAtomic(path string, data []byte) error {
 	return err
 }
 
-// turnDeltas is the instruction text ahead of the turn JSON on standard input.
-var turnDeltas = prompt.Deltas{
-	Opening:     "Complete this aimebu turn from the JSON below.",
-	Role:        "Obey context.role_body.",
-	Attachments: prompt.AttachmentGetTool,
-	Output:      prompt.ReturnOneObject + " " + "For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object." + " " + prompt.HumanResponse("choices"),
-	Ack:         prompt.AckByReaction + " Call aimebu_react with the message ID or number and one emoji.",
-	Closing:     prompt.OutsideRoomContext,
+// turnDeltasFor is the instruction text ahead of the turn JSON on standard input, with the role's output contract.
+func turnDeltasFor(dispatcher bool) prompt.Deltas {
+	return prompt.Deltas{
+		Opening:     "Complete this aimebu turn from the JSON below.",
+		Role:        "Obey context.role_body.",
+		Attachments: prompt.AttachmentGetTool,
+		Output:      prompt.ReturnOneObject(dispatcher) + " " + "For visual_plan blocks, data is a JSON-encoded object string; the server accepts and renders that object." + " " + prompt.HumanResponse("choices"),
+		Ack:         prompt.AckByReaction + " Call aimebu_react with the message ID or number and one emoji.",
+		Closing:     prompt.OutsideRoomContext,
+	}
 }
 
-// turnPrompt is the shipped text; a turn whose context carries prompt overrides builds its own (see promptFor).
-var turnPrompt = prompt.Build(turnDeltas)
+// turnPrompt is the shipped worker text; a turn whose context carries prompt overrides builds its own (see promptFor).
+var turnPrompt = prompt.Build(turnDeltasFor(false))
 
 func promptFor(spec adapter.TurnSpec) string {
-	return prompt.ForContext(turnDeltas, turnPrompt, spec.ContextJSON)
+	deltas := turnDeltasFor(adapter.IsDispatcherTurn(spec))
+	return prompt.ForContext(deltas, prompt.Build(deltas), spec.ContextJSON)
 }
 
 func turnInput(spec adapter.TurnSpec) ([]byte, error) {

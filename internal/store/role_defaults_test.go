@@ -14,7 +14,7 @@ import (
 )
 
 func TestReactionInstructionHasToolForEveryBuiltInRole(t *testing.T) {
-	definitions := agenttools.Definitions(false)
+	definitions := agenttools.Definitions(false, false)
 	for _, role := range builtinRoles() {
 		instructions := prompt.Build(prompt.Deltas{Opening: "turn", Attachments: "attachment_get", Output: "answer", Ack: prompt.AckByReaction, Closing: "end"}) + role.Body
 		if !strings.Contains(instructions, "reaction") && !strings.Contains(instructions, "react") {

@@ -40,13 +40,13 @@ func TestUnavailableCorrectionCreatesVisibleDeliveryFailureOnce(t *testing.T) {
 	holdAgain(t, s, f, raw)
 	items, err := s.InboxForUser(ctx, "usr_answers")
 	if err != nil || len(items) != 1 || items[0].HeldReason != "correction_unavailable" ||
-		!strings.Contains(items[0].DeliveryError, "invalid") || !strings.Contains(items[0].CandidatePreview, "cedar lake") {
+		!strings.Contains(items[0].DeliveryError, "it was not one valid JSON answer object") || !strings.Contains(items[0].CandidatePreview, "cedar lake") {
 		t.Fatalf("delivery failure=%+v err=%v", items, err)
 	}
 	messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0)
-	if err != nil || len(messages) != 3 || !strings.Contains(messages[2].Body, "correction_unavailable") ||
-		strings.Contains(messages[2].Body, "cedar lake") || strings.Contains(messages[2].Body, "invalid") || strings.Contains(messages[1].Body, "cedar lake") {
-		t.Fatalf("system notice=%+v err=%v", messages, err)
+	if err != nil || len(messages) != 4 || !strings.HasPrefix(messages[2].Body, droppedReplyNotePrefix) || !strings.Contains(messages[3].Body, "correction_unavailable") ||
+		strings.Contains(messages[2].Body, "cedar lake") || strings.Contains(messages[3].Body, "cedar lake") || strings.Contains(messages[3].Body, "invalid") || strings.Contains(messages[1].Body, "cedar lake") {
+		t.Fatalf("drop note and system notice=%+v err=%v", messages, err)
 	}
 	if _, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestUnavailableCorrectionCreatesVisibleDeliveryFailureOnce(t *testing.T) {
 		t.Fatalf("replayed inbox=%+v err=%v", items, err)
 	}
 	messages, err = s.ListMessagesAfter(ctx, f.room.ID, 0)
-	if err != nil || len(messages) != 3 {
+	if err != nil || len(messages) != 4 {
 		t.Fatalf("replayed notices=%+v err=%v", messages, err)
 	}
 }
@@ -109,9 +109,9 @@ func TestDeliveryFailureNoticeOmitsPrivateParserField(t *testing.T) {
 		t.Fatalf("private parser detail reached the Inbox: %+v err=%v", items, err)
 	}
 	messages, err := s.ListMessagesAfter(context.Background(), f.room.ID, 0)
-	if err != nil || len(messages) != 3 || strings.Contains(messages[2].Body, "private cedar lake") ||
-		!strings.Contains(messages[2].Body, "correction_unavailable") || !strings.Contains(messages[1].Body, "Your previous reply was held") || strings.Contains(messages[1].Body, "private cedar lake") {
-		t.Fatalf("room notice disclosed parser field: %+v err=%v", messages, err)
+	if err != nil || len(messages) != 4 || strings.Contains(messages[2].Body, "private cedar lake") || strings.Contains(messages[3].Body, "private cedar lake") ||
+		!strings.HasPrefix(messages[2].Body, droppedReplyNotePrefix) || !strings.Contains(messages[3].Body, "correction_unavailable") || !strings.Contains(messages[1].Body, "Your previous reply was held") || strings.Contains(messages[1].Body, "private cedar lake") {
+		t.Fatalf("drop note and room notice disclosed parser field: %+v err=%v", messages, err)
 	}
 }
 

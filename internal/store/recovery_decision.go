@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/recoverychoice"
 )
 
@@ -503,7 +504,11 @@ func (tx *Tx) decideAnswerRecovery(phase, turnID, projectID, roomID, agentID, ch
 				CandidateRaw string `json:"candidate_raw"`
 			}
 			if json.Unmarshal([]byte(raw), &saved) == nil && saved.Error != "" {
-				body = heldReplyNotePrefix + "your last final answer could not be delivered: " + heldDetail(saved.Error) + ". Send your final answer again as exactly one JSON object with a messages array."
+				class := saved.ErrorClass
+				if class == "" {
+					class = answer.LegacyErrorClass(saved.Error)
+				}
+				body = heldReplyNotePrefix + "your last final answer could not be delivered: " + answer.CanonicalHeldReason(saved.Error, class) + ". Send your final answer again as exactly one JSON object with a messages array."
 			}
 		} else if err != sql.ErrNoRows {
 			return err

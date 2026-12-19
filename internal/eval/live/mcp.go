@@ -22,17 +22,18 @@ import (
 // tool call with a canned text, and records which tools each turn called (the scenarios' tool_called checks read that). Each turn has a bearer key
 // of its own and sees the tools registered for that key, so the model's toolbox is the scenario's.
 type MCPServer struct {
-	listener net.Listener
-	server   *http.Server
-	mu       sync.Mutex
-	tools    map[string][]string              // bearer key -> tool names offered
-	calls    map[string][]string              // bearer key -> tool names called, in order
-	commands map[string][]string              // bearer key -> the cmd of each run_command call, in order
-	base     map[string]int                   // bearer key -> how many commands the case started before this turn, so receipts keep counting (c_N)
-	done     map[string]*eval.CommandDone     // bearer key -> how the scenario's commands end
-	finished map[string]bool                  // bearer key -> the turn looked at its command after starting it (command_log, list_commands) and was told it had ended
-	history  map[string][]eval.HistoryMessage // bearer key -> the messages room_history and message_get know
-	answers  map[string][]byte                // bearer key -> the last answer submit_answer accepted, compacted
+	listener    net.Listener
+	server      *http.Server
+	mu          sync.Mutex
+	tools       map[string][]string              // bearer key -> tool names offered
+	calls       map[string][]string              // bearer key -> tool names called, in order
+	commands    map[string][]string              // bearer key -> the cmd of each run_command call, in order
+	base        map[string]int                   // bearer key -> how many commands the case started before this turn, so receipts keep counting (c_N)
+	done        map[string]*eval.CommandDone     // bearer key -> how the scenario's commands end
+	finished    map[string]bool                  // bearer key -> the turn looked at its command after starting it (command_log, list_commands) and was told it had ended
+	history     map[string][]eval.HistoryMessage // bearer key -> the messages room_history and message_get know
+	answers     map[string][]byte                // bearer key -> the last answer submit_answer accepted, compacted
+	dispatchers map[string]bool                  // bearer key -> whether the turn is a dispatcher
 }
 
 // StartMCP listens on an ephemeral port on every interface, since a container reaches the host through its gateway address, not loopback.
@@ -41,7 +42,7 @@ func StartMCP() (*MCPServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &MCPServer{listener: listener, tools: map[string][]string{}, calls: map[string][]string{}, commands: map[string][]string{}, base: map[string]int{}, done: map[string]*eval.CommandDone{}, finished: map[string]bool{}, history: map[string][]eval.HistoryMessage{}, answers: map[string][]byte{}}
+	m := &MCPServer{listener: listener, tools: map[string][]string{}, calls: map[string][]string{}, commands: map[string][]string{}, base: map[string]int{}, done: map[string]*eval.CommandDone{}, finished: map[string]bool{}, history: map[string][]eval.HistoryMessage{}, answers: map[string][]byte{}, dispatchers: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/agent/mcp", m.handle)
 	m.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -59,6 +60,13 @@ func (m *MCPServer) Close() { _ = m.server.Close() }
 func (m *MCPServer) Register(key string, tools []string) {
 	m.mu.Lock()
 	m.tools[key] = append([]string(nil), tools...)
+	m.mu.Unlock()
+}
+
+// SetDispatcher tells the stand-in that the turn holding key has the dispatcher role.
+func (m *MCPServer) SetDispatcher(key string, dispatcher bool) {
+	m.mu.Lock()
+	m.dispatchers[key] = dispatcher
 	m.mu.Unlock()
 }
 
@@ -128,6 +136,7 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	m.mu.Lock()
 	offered, known := m.tools[key]
+	dispatcher := m.dispatchers[key]
 	m.mu.Unlock()
 	if !known || key == "" {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
@@ -164,7 +173,7 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request) {
 	case "tools/list":
 		// Production's own list, descriptions and input schemas, narrowed to the scenario's tools; submit_answer is in it when the connection asked.
 		list := []agenttools.Definition{} // an empty toolbox is `"tools":[]`, as the real toolbox answers, never null
-		for _, def := range agenttools.Definitions(answerTool) {
+		for _, def := range agenttools.Definitions(answerTool, dispatcher) {
 			if def.Name == "submit_answer" || contains(offered, def.Name) {
 				list = append(list, def)
 			}
@@ -185,7 +194,7 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request) {
 		m.mu.Unlock()
 		if name == "submit_answer" {
 			// Production's own handler answers: the same validator, "unknown tool" when the connection did not ask for the tool.
-			response, _ := agenttools.Server{AnswerTool: answerTool}.Process(r.Context(), raw)
+			response, _ := agenttools.Server{AnswerTool: answerTool, Dispatcher: dispatcher}.Process(r.Context(), raw)
 			var result struct {
 				Result struct {
 					IsError bool `json:"isError"`

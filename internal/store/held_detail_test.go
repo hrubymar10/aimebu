@@ -9,7 +9,7 @@ import (
 
 func TestHeldDetailNamesKnownParserFieldWithoutContent(t *testing.T) {
 	got := heldDetail(`invalid_answer: json: cannot unmarshal string into Go struct field Message.messages.body of type bool`)
-	if !strings.Contains(got, "body") || strings.Contains(got, "json:") {
+	if got != answer.RawDecoderHeldReason || strings.Contains(got, "json:") || strings.Contains(got, "body") {
 		t.Fatalf("held detail=%q", got)
 	}
 	got = heldDetail(`invalid_answer: json: unknown field "secret payload"`)
