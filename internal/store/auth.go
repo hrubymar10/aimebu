@@ -574,6 +574,9 @@ func (s *Store) RevokeMachine(ctx context.Context, id string) error {
 		if _, err := tx.Exec(`UPDATE agent SET key_hash='',key_machine_id=NULL,key_generation=NULL WHERE machine_id=? AND revoked_at IS NULL`, id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM machine_disk_threshold WHERE machine_id=?`, id); err != nil {
+			return err
+		}
 		// The machine's not-yet-stopped agents go through the same stop lifecycle a deliberate stop runs (internal/store/spawn.go), in this
 		// transaction: their undispatched pending turns and queued notes are settled, their checkout writer is released, stopped_at is set
 		// and their Inbox items are settled. No supervisor will ever confirm their stop, so they are marked observed 'stopped' right away.

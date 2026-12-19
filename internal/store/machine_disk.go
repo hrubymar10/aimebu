@@ -171,7 +171,11 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				return err
 			}
 			usage := freespace.Usage{Volume: volume.Volume, Device: device, Label: label, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes}
-			above := settings.Notice.AtOrAbove(usage)
+			effective, err := effectiveDiskSettingsQuery(tx.ctx, tx.tx, machineID, volume.Volume, settings)
+			if err != nil {
+				return err
+			}
+			above := effective.Notice.AtOrAbove(usage)
 			var notified int
 			err = tx.tx.QueryRowContext(tx.ctx, `SELECT notified FROM machine_disk_notice WHERE machine_id=? AND volume=?`, machineID, volume.Volume).Scan(&notified)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -192,7 +196,7 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				ON CONFLICT(machine_id,volume) DO UPDATE SET notified=1`, machineID, volume.Volume); err != nil {
 				return err
 			}
-			body := diskNoticeText(machineName, usage, label, settings, worktrees)
+			body := diskNoticeText(machineName, usage, label, effective, worktrees)
 			affected := []string{}
 			for _, folder := range folders {
 				if !rootsTouchFolder(roots, folder.Folder) {
@@ -225,7 +229,7 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				"free_bytes":   volume.FreeBytes,
 				"total_bytes":  volume.TotalBytes,
 				"used_percent": freespace.PercentUsed(usage),
-				"notice":       settings.Notice,
+				"notice":       effective.Notice,
 				"worktrees":    worktrees,
 				"projects":     affected,
 			})

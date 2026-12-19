@@ -92,6 +92,162 @@ func TestDiskSettingsAPIDefaultsAndOverride(t *testing.T) {
 	}
 }
 
+func TestDiskSettingsAPIOverrides(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	ctx := context.Background()
+	var remote store.Machine
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "Box", KeyHash: "remote-disk-overrides", Approved: true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type response struct {
+		store.DiskSettings
+		Overrides []store.DiskOverride `json:"overrides"`
+	}
+	get := func() response {
+		t.Helper()
+		resp := f.request("GET", "/api/disk/settings", nil, false)
+		defer resp.Body.Close()
+		var got response
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET /api/disk/settings = %d", resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := get(); got.DiskSettings != store.DefaultDiskSettings() || len(got.Overrides) != 0 {
+		t.Fatalf("default settings = %+v, want defaults and no overrides", got)
+	}
+	override := map[string]any{
+		"machine_id": remote.ID, "volume": "/Volumes/Ext",
+		"notice":  map[string]any{"unit": "percent_used", "value": 60},
+		"refusal": map[string]any{"unit": "percent_used", "value": 75},
+	}
+	resp := f.request("PUT", "/api/disk/settings", map[string]any{
+		"notice":    map[string]any{"unit": "percent_used", "value": 80},
+		"refusal":   map[string]any{"unit": "percent_used", "value": 95},
+		"overrides": []any{override},
+	}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT with override = %d", resp.StatusCode)
+	}
+	saved := get()
+	if saved.Notice.Value != 80 || saved.Refusal.Value != 95 || len(saved.Overrides) != 1 || saved.Overrides[0].MachineID != remote.ID ||
+		saved.Overrides[0].Volume != "/Volumes/Ext" || saved.Overrides[0].Notice.Value != 60 || saved.Overrides[0].Refusal.Value != 75 {
+		t.Fatalf("saved settings = %+v", saved)
+	}
+	// An invalid override pair rejects the whole request and changes nothing.
+	bad := map[string]any{
+		"machine_id": remote.ID, "volume": "/Volumes/Ext",
+		"notice":  map[string]any{"unit": "percent_used", "value": 90},
+		"refusal": map[string]any{"unit": "percent_used", "value": 80},
+	}
+	resp = f.request("PUT", "/api/disk/settings", map[string]any{
+		"notice":    map[string]any{"unit": "percent_used", "value": 70},
+		"refusal":   map[string]any{"unit": "percent_used", "value": 90},
+		"overrides": []any{bad},
+	}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid override pair status = %d, want 400", resp.StatusCode)
+	}
+	if got := get(); got.Notice.Value != 80 || len(got.Overrides) != 1 || got.Overrides[0].Notice.Value != 60 {
+		t.Fatalf("rejected PUT changed settings: %+v", got)
+	}
+	// The volume stops reporting: its override stays for the Machines page to show as not reporting.
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := f.db.RecordMachineDiskReport(ctx, remote.ID, store.DiskWatchReport{ObservedAt: now, Volumes: []store.DiskWatchVolume{
+		{Volume: "/Volumes/New", FreeBytes: 50 << 30, TotalBytes: 100 << 30},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); len(got.Overrides) != 1 || got.Overrides[0].Volume != "/Volumes/Ext" {
+		t.Fatalf("override lost after report without its volume: %+v", got.Overrides)
+	}
+	resp = f.request("GET", "/api/machines", nil, false)
+	var machines struct {
+		Machines []machineRow `json:"machines"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&machines); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	found := false
+	for _, machine := range machines.Machines {
+		if machine.ID != remote.ID {
+			continue
+		}
+		for _, volume := range machine.DiskVolumes {
+			if volume.Volume == "/Volumes/New" && volume.Label == "New" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("machine list lacks reported volume for the override editor: %+v", machines.Machines)
+	}
+	// Deleting the override (empty list) restores inheritance.
+	resp = f.request("PUT", "/api/disk/settings", map[string]any{"overrides": []any{}}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT deleting overrides = %d", resp.StatusCode)
+	}
+	if got := get(); len(got.Overrides) != 0 {
+		t.Fatalf("overrides after delete = %+v", got.Overrides)
+	}
+}
+
+func TestDiskReportUsesPerVolumeOverrideAndAdmission(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	ctx := context.Background()
+	var remote store.Machine
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "Box", KeyHash: "remote-disk-levels", Approved: true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	global := store.DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}
+	override := store.DiskOverride{MachineID: remote.ID, Volume: "/Volumes/A", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 40}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}}
+	if err := f.db.SetDiskSettingsWithOverrides(ctx, global, []store.DiskOverride{override}, true); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := f.db.RecordMachineDiskReport(ctx, remote.ID, store.DiskWatchReport{ObservedAt: now.Format(time.RFC3339), Volumes: []store.DiskWatchVolume{
+		{Volume: "/Volumes/A", Label: "A", FreeBytes: 40 << 30, TotalBytes: 100 << 30, Roots: []string{"/srv/a"}},
+		{Volume: "/Volumes/B", Label: "B", FreeBytes: 40 << 30, TotalBytes: 100 << 30, Roots: []string{"/srv/b"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	config := f.srv.diskWatchForMachine(ctx, &machineConn{id: remote.ID, supportsDiskWatch: true})
+	if config == nil || len(config.Volumes) != 1 || config.Volumes[0].Volume != "/Volumes/A" || config.Volumes[0].Notice.Value != 40 {
+		t.Fatalf("disk watch config overrides = %+v, want only reported /Volumes/A", config)
+	}
+	// Same 60% used reading: A is above its 40%/60% override, B is below the 80%/95% global defaults.
+	if refusal := f.srv.diskAdmissionRefusal(ctx, remote.ID, "/srv/a/turn"); !strings.Contains(refusal, "too full") || !strings.Contains(refusal, "A") {
+		t.Fatalf("admission refusal on overridden volume = %q", refusal)
+	}
+	if refusal := f.srv.diskAdmissionRefusal(ctx, remote.ID, "/srv/b/turn"); refusal != "" {
+		t.Fatalf("admission refused volume below its effective level: %q", refusal)
+	}
+	var noticeRows int
+	if err := f.db.DoctorReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id=? AND volume='/Volumes/A'`, remote.ID).Scan(&noticeRows); err != nil || noticeRows != 1 {
+		t.Fatalf("overridden volume notice rows=%d err=%v, want 1", noticeRows, err)
+	}
+	if err := f.db.DoctorReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id=? AND volume='/Volumes/B'`, remote.ID).Scan(&noticeRows); err != nil || noticeRows != 0 {
+		t.Fatalf("inherited volume notice rows=%d err=%v, want 0", noticeRows, err)
+	}
+}
+
 func TestDiskWatchHelloReportAndStaleFlag(t *testing.T) {
 	f := newFixture(t)
 	f.seed()

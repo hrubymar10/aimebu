@@ -154,11 +154,21 @@ type TelemetrySettings struct {
 
 type QuietHoursSettings = quiet.Settings
 
-// DiskWatchSettings is the server's list of project roots a machine's disk watchdog measures, along with the machine's data root,
-// and the notice threshold the supervisor compares its readings against. The refusal threshold stays on the server.
-type DiskWatchSettings struct {
-	Roots  []string            `json:"roots"`
+// DiskWatchNotice is one volume's notice threshold override sent to a
+// supervisor. The server remains authoritative for notices and refusals;
+// this only lets the supervisor measure worktrees on the same rising edge.
+type DiskWatchNotice struct {
+	Volume string              `json:"volume"`
 	Notice freespace.Threshold `json:"notice"`
+}
+
+// DiskWatchSettings is the server's list of project roots a machine's disk watchdog measures, along with the machine's data root,
+// and the default notice threshold the supervisor compares its readings against. Volume overrides let the supervisor use a
+// per-volume notice level; older supervisors ignore the optional field. The refusal thresholds stay on the server.
+type DiskWatchSettings struct {
+	Roots   []string            `json:"roots"`
+	Notice  freespace.Threshold `json:"notice"`
+	Volumes []DiskWatchNotice   `json:"volumes,omitempty"`
 }
 
 // DiskWatchVolume is one volume in a supervisor's disk-watch report. Worktrees is present only when the supervisor measured them (on

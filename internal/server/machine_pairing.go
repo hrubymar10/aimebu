@@ -12,6 +12,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/auth"
 	"github.com/hrubymar10/aimebu/v2/internal/buildversion"
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/tlsclient"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
@@ -54,6 +55,13 @@ type machineRow struct {
 	// are live and what they use. The memory is not per agent: RSSBytes covers the processes the supervisor runs itself, ContainerWideBytes every
 	// running container (Docker reports no finer, and the harness container is shared by all agents).
 	Warm *machineWarm `json:"warm,omitempty"`
+	// DiskVolumes are the volumes this machine has reported, for the per-volume threshold editor.
+	DiskVolumes []machineDiskVolumeRef `json:"disk_volumes,omitempty"`
+}
+
+type machineDiskVolumeRef struct {
+	Volume string `json:"volume"`
+	Label  string `json:"label,omitempty"`
 }
 
 type machineWarm struct {
@@ -254,6 +262,17 @@ func (s *Server) machineList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		row := s.machineRow(m)
+		if owner {
+			if volumes, err := s.Store.MachineDiskVolumes(r.Context(), m.ID, time.Now()); err == nil {
+				for _, volume := range volumes {
+					label := volume.Label
+					if label == "" {
+						label = freespace.VolumeLabel(volume.Volume)
+					}
+					row.DiskVolumes = append(row.DiskVolumes, machineDiskVolumeRef{Volume: volume.Volume, Label: label})
+				}
+			}
+		}
 		row.ResourceRetriesLastHour, err = s.Store.ResourceRetriesLastHour(r.Context(), m.ID, time.Now())
 		if err != nil {
 			fail(w, err)

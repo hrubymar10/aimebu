@@ -613,7 +613,7 @@ async function main() {
       assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), false, 'an edit turns Save on');
       await page.$eval('.machine-disk-save', el => el.click());
       const index = await waitRequest(page, 'PUT', '/api/disk/settings');
-      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), { notice: { unit: 'percent_used', value: 70 }, refusal: { unit: 'gib_free', value: 4 } });
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), { notice: { unit: 'percent_used', value: 70 }, refusal: { unit: 'gib_free', value: 4 }, overrides: [] });
       await answer(page, index, 200, { notice: { unit: 'percent_used', value: 70 }, refusal: saved.refusal });
       await page.waitForFunction(() => document.querySelector('#machines-note').textContent === 'Disk thresholds saved.');
       assert.equal(await page.$eval('.machine-disk-notice-value', el => el.value), '70');
@@ -649,8 +649,48 @@ async function main() {
       await switched.$eval('.machine-disk-refusal-value', el => { el.value = '95'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await switched.$eval('.machine-disk-save', el => el.click());
       const put = await waitRequest(switched, 'PUT', '/api/disk/settings');
-      assert.deepEqual(await switched.evaluate(index => window.__requests[index].body, put), { notice: saved.notice, refusal: { unit: 'percent_used', value: 95 } });
+      assert.deepEqual(await switched.evaluate(index => window.__requests[index].body, put), { notice: saved.notice, refusal: { unit: 'percent_used', value: 95 }, overrides: [] });
       await switched.close();
+    }
+    // Per-volume overrides: a machine's reported volumes inherit by default, a saved override whose volume
+    // stopped reporting is shown as not reporting with an icon delete control, and the editor saves the
+    // whole override list with the global levels.
+    {
+      const hostWithVolume = { ...host, disk_volumes: [{ volume: '/Volumes/Ext', label: 'Ext' }] };
+      const oldOverride = { machine_id: 'mch_host', volume: '/Volumes/Old', notice: { unit: 'percent_used', value: 55 }, refusal: { unit: 'percent_used', value: 70 } };
+      const saved = { notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 }, overrides: [oldOverride] };
+      const page = await mount({ auto: { [MACHINES]: { machines: [hostWithVolume] }, 'GET /api/disk/settings': saved } });
+      await cards(page);
+      await page.waitForSelector('.machine-disk-edit');
+      assert.match(await page.$eval('.machine-disk-edit', el => el.textContent), /Disk thresholds per volume/);
+      await page.$eval('.machine-disk-edit', el => el.click());
+      await page.waitForSelector('.machine-disk-overrides');
+      assert.deepEqual(await page.$$eval('.machine-disk-override', rows => rows.map(row => [row.dataset.volume, row.dataset.reporting, row.querySelector('.machine-disk-override-missing')?.textContent || null, row.querySelector('.machine-disk-override-mode')?.value || null])),
+        [['/Volumes/Ext', 'true', null, 'inherit'], ['/Volumes/Old', 'false', 'not reporting', null]], 'known volumes inherit; a vanished volume keeps its override marked not reporting');
+      assert.deepEqual(await page.$eval('.machine-disk-override-delete', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask'), el.textContent]), ['Delete override for /Volumes/Old', 'Delete override for /Volumes/Old', true, ''], 'the delete control is an SVG icon button with a tooltip');
+      await page.$eval('.machine-disk-override-delete', el => el.click());
+      assert.equal(await page.$$eval('.machine-disk-override[data-volume="/Volumes/Old"] .machine-disk-override-mode', rows => rows[0].value), 'inherit', 'deleting the stale override sets it back to inherit');
+      await page.$eval('.machine-disk-override[data-volume="/Volumes/Ext"] .machine-disk-override-mode', el => { el.value = 'custom'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.waitForSelector('.machine-disk-override[data-volume="/Volumes/Ext"] .machine-disk-override-notice-value');
+      await page.$eval('.machine-disk-override-notice-value', el => { el.value = '60'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-disk-override-refusal-unit', el => { el.value = 'percent_used'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      assert.equal(await page.$eval('.machine-disk-override-refusal-value', el => el.value), '', 'switching an override unit clears its value');
+      await page.$eval('.machine-disk-override-refusal-value', el => { el.value = '75'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-disk-save', el => el.click());
+      const index = await waitRequest(page, 'PUT', '/api/disk/settings');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), {
+        notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 },
+        overrides: [{ machine_id: 'mch_host', volume: '/Volumes/Ext', notice: { unit: 'percent_used', value: 60 }, refusal: { unit: 'percent_used', value: 75 } }],
+      }, 'the PUT carries the defaults and the full override list with the stale one removed');
+      await answer(page, index, 200, { notice: saved.notice, refusal: saved.refusal, overrides: [{ machine_id: 'mch_host', volume: '/Volumes/Ext', notice: { unit: 'percent_used', value: 60 }, refusal: { unit: 'percent_used', value: 75 } }] });
+      await page.waitForFunction(() => document.querySelector('#machines-note').textContent === 'Disk thresholds saved.');
+      assert.deepEqual(await page.$$eval('.machine-disk-override', rows => rows.map(row => row.dataset.volume)), ['/Volumes/Ext'], 'the deleted override disappears once saved');
+      assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), true, 'Save is off once the saved overrides are back');
+      await page.$eval('.machine-disk-override-mode', el => { el.value = 'inherit'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.$eval('.machine-disk-save', el => el.click());
+      const inheritIndex = await waitRequest(page, 'PUT', '/api/disk/settings');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body.overrides, inheritIndex), [], 'inheriting removes the override from the PUT');
+      await page.close();
     }
     // Quiet hours are editable from a labelled modal and active hours use an icon with a tooltip.
     {

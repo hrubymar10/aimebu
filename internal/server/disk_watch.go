@@ -28,7 +28,25 @@ func (s *Server) diskWatchForMachine(ctx context.Context, c *machineConn) *proto
 	if err != nil {
 		return nil
 	}
-	return &protocol.DiskWatchSettings{Roots: roots, Notice: settings.Notice}
+	overrides, err := s.Store.DiskOverrides(ctx)
+	if err != nil {
+		return nil
+	}
+	reported, err := s.Store.MachineDiskVolumes(ctx, c.id, time.Now())
+	if err != nil {
+		return nil
+	}
+	reportedVolumes := make(map[string]bool, len(reported))
+	for _, row := range reported {
+		reportedVolumes[freespace.CanonicalVolume(row.Volume)] = true
+	}
+	volumes := []protocol.DiskWatchNotice{}
+	for _, item := range overrides {
+		if item.MachineID == c.id && reportedVolumes[freespace.CanonicalVolume(item.Volume)] {
+			volumes = append(volumes, protocol.DiskWatchNotice{Volume: item.Volume, Notice: item.Notice})
+		}
+	}
+	return &protocol.DiskWatchSettings{Roots: roots, Notice: settings.Notice, Volumes: volumes}
 }
 
 func diskWatchDigest(config *protocol.DiskWatchSettings) string {
@@ -122,9 +140,12 @@ func (s *Server) applyDiskWatchFrame(ctx context.Context, c *machineConn, frame 
 	s.diskMu.Lock()
 	s.diskCache = nil
 	s.diskMu.Unlock()
+	s.sendDiskWatchIfChanged(ctx, c)
 }
 
-// diskSettings handles GET and PUT /api/disk/settings: the global notice and refusal levels.
+// diskSettings handles GET and PUT /api/disk/settings: the default notice and
+// refusal levels plus any per-machine, per-volume overrides. PUT replaces the
+// defaults and, when overrides is present, the whole override list atomically.
 func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.adminMachine(w, r) {
 		return
@@ -134,19 +155,29 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	overrides, err := s.Store.DiskOverrides(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	type response struct {
+		store.DiskSettings
+		Overrides []store.DiskOverride `json:"overrides"`
+	}
 	if r.Method == http.MethodGet {
-		writeJSON(w, 200, current)
+		writeJSON(w, 200, response{DiskSettings: current, Overrides: overrides})
 		return
 	}
 	var req struct {
-		Notice  *freespace.Threshold `json:"notice"`
-		Refusal *freespace.Threshold `json:"refusal"`
+		Notice    *freespace.Threshold  `json:"notice"`
+		Refusal   *freespace.Threshold  `json:"refusal"`
+		Overrides *[]store.DiskOverride `json:"overrides"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.Notice == nil && req.Refusal == nil {
-		apiError(w, 400, "invalid_request", "one of notice or refusal is required")
+	if req.Notice == nil && req.Refusal == nil && req.Overrides == nil {
+		apiError(w, 400, "invalid_request", "one of notice, refusal or overrides is required")
 		return
 	}
 	if req.Notice != nil {
@@ -159,7 +190,12 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "thresholds use unit percent_used (whole number 1-99) or gib_free (positive number up to 1048576 GiB), and a same-unit refusal threshold must be strictly stricter than the notice threshold")
 		return
 	}
-	if err := s.Store.SetDiskSettings(r.Context(), current); err != nil {
+	if req.Overrides != nil {
+		err = s.Store.SetDiskSettingsWithOverrides(r.Context(), current, *req.Overrides, true)
+	} else {
+		err = s.Store.SetDiskSettings(r.Context(), current)
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrInvalidDiskSettings) {
 			apiError(w, 400, "invalid_request", err.Error())
 			return
@@ -168,7 +204,12 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.pushDiskWatchConfigAll(r.Context())
-	writeJSON(w, 200, current)
+	overrides, err = s.Store.DiskOverrides(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, response{DiskSettings: current, Overrides: overrides})
 }
 
 // diskAdmissionRefusal returns the refusal message when a fresh reading of the machine's data-root volume or the volume holding
@@ -193,12 +234,16 @@ func (s *Server) diskAdmissionRefusal(ctx context.Context, machineID, path strin
 				continue
 			}
 			usage := row.Usage()
-			if !settings.Refusal.AtOrAbove(usage) {
+			effective := settings
+			if resolved, resolveErr := s.Store.EffectiveDiskSettings(ctx, row.MachineID, row.Volume); resolveErr == nil {
+				effective = resolved
+			}
+			if !effective.Refusal.AtOrAbove(usage) {
 				continue
 			}
 			return fmt.Sprintf("the volume %s on machine %s is too full to start new work: %s free (%d%% used), at or above the refusal level (%s). Free space first (the Health page shows the figures).",
 				row.Volume, row.MachineName, freespace.FormatBytes(row.FreeBytes), freespace.PercentUsed(usage),
-				settings.Refusal.Describe())
+				effective.Refusal.Describe())
 		}
 	}
 	return ""

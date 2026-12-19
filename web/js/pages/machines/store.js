@@ -36,6 +36,9 @@ export class MachinesStore {
     this.quietError = signal('');
     this.now = signal(new Date());
     this.diskSettings = signal(null);
+    this.diskOverrides = signal([]);
+    this.diskDrafts = signal({});
+    this.diskEditMachine = signal('');
     this.diskNoticeValue = signal('');
     this.diskNoticeUnit = signal('percent_used');
     this.diskRefusalValue = signal('');
@@ -91,10 +94,103 @@ export class MachinesStore {
 
   applyDiskSettings(settings) {
     this.diskSettings.value = settings;
+    this.diskOverrides.value = settings.overrides || [];
+    this.diskDrafts.value = {};
     this.diskNoticeUnit.value = settings.notice.unit;
     this.diskNoticeValue.value = String(settings.notice.value);
     this.diskRefusalUnit.value = settings.refusal.unit;
     this.diskRefusalValue.value = String(settings.refusal.value);
+  }
+
+  diskOverrideKey(machineID, volume) { return `${machineID}\u0000${volume}`; }
+
+  savedDiskOverride(machineID, volume) {
+    return this.diskOverrides.value.find(item => item.machine_id === machineID && item.volume === volume) || null;
+  }
+
+  diskOverrideDraft(machine, volume) {
+    const key = this.diskOverrideKey(machine.id, volume);
+    const draft = this.diskDrafts.value[key];
+    const saved = this.savedDiskOverride(machine.id, volume);
+    const settings = this.diskSettings.value;
+    if (draft) return draft;
+    if (saved) return { mode: 'custom', noticeUnit: saved.notice.unit, noticeValue: String(saved.notice.value), refusalUnit: saved.refusal.unit, refusalValue: String(saved.refusal.value), saved: true };
+    return { mode: 'inherit', noticeUnit: settings.notice.unit, noticeValue: String(settings.notice.value), refusalUnit: settings.refusal.unit, refusalValue: String(settings.refusal.value), saved: false };
+  }
+
+  setDiskDraft(machine, volume, patch) {
+    const key = this.diskOverrideKey(machine.id, volume);
+    const current = this.diskOverrideDraft(machine, volume);
+    this.diskDrafts.value = { ...this.diskDrafts.value, [key]: { ...current, ...patch, saved: current.saved } };
+  }
+
+  setDiskOverrideMode(machine, volume, mode) {
+    this.setDiskDraft(machine, volume, { mode });
+  }
+
+  setDiskOverrideUnit(machine, volume, which, unit) {
+    if (which === 'notice') this.setDiskDraft(machine, volume, { noticeUnit: unit, noticeValue: '' });
+    else this.setDiskDraft(machine, volume, { refusalUnit: unit, refusalValue: '' });
+  }
+
+  setDiskOverrideValue(machine, volume, which, value) {
+    if (which === 'notice') this.setDiskDraft(machine, volume, { noticeValue: value });
+    else this.setDiskDraft(machine, volume, { refusalValue: value });
+  }
+
+  deleteDiskOverride(machine, volume) {
+    const key = this.diskOverrideKey(machine.id, volume);
+    const saved = this.savedDiskOverride(machine.id, volume);
+    const next = { ...this.diskDrafts.value };
+    if (saved) {
+      const settings = this.diskSettings.value;
+      next[key] = { mode: 'inherit', noticeUnit: settings.notice.unit, noticeValue: String(settings.notice.value), refusalUnit: settings.refusal.unit, refusalValue: String(settings.refusal.value), saved: true };
+    } else {
+      delete next[key];
+    }
+    this.diskDrafts.value = next;
+  }
+
+  diskOverrideRows(machine) {
+    const rows = (machine.disk_volumes || []).map(volume => ({ volume: volume.volume, label: volume.label || volume.volume, reporting: true }));
+    for (const item of this.diskOverrides.value) {
+      if (item.machine_id !== machine.id || rows.some(row => row.volume === item.volume)) continue;
+      rows.push({ volume: item.volume, label: item.volume, reporting: false });
+    }
+    return rows;
+  }
+
+  diskOverridesPayload() {
+    const settings = this.diskSettings.value;
+    const rows = new Map();
+    for (const item of this.diskOverrides.value) rows.set(this.diskOverrideKey(item.machine_id, item.volume), { machine_id: item.machine_id, volume: item.volume, notice: item.notice, refusal: item.refusal, machine: null });
+    for (const machine of this.machines.value || []) {
+      for (const row of this.diskOverrideRows(machine)) {
+        const key = this.diskOverrideKey(machine.id, row.volume);
+        const draft = this.diskDrafts.value[key];
+        const saved = this.savedDiskOverride(machine.id, row.volume);
+        if (!draft) continue;
+        if (draft.mode === 'inherit') { rows.delete(key); continue; }
+        rows.set(key, {
+          machine_id: machine.id, volume: row.volume,
+          notice: { unit: draft.noticeUnit, value: Number(draft.noticeValue) },
+          refusal: { unit: draft.refusalUnit, value: Number(draft.refusalValue) },
+        });
+      }
+    }
+    return [...rows.values()].map(({ machine, ...item }) => item).sort((a, b) => a.machine_id.localeCompare(b.machine_id) || a.volume.localeCompare(b.volume));
+  }
+
+  diskOverrideDirty() {
+    const saved = this.diskOverrides.value;
+    const payload = this.diskOverridesPayload();
+    if (payload.length !== saved.length) return true;
+    return payload.some((item, index) => {
+      const old = saved[index];
+      return !old || old.machine_id !== item.machine_id || old.volume !== item.volume ||
+        old.notice.unit !== item.notice.unit || old.notice.value !== item.notice.value ||
+        old.refusal.unit !== item.refusal.unit || old.refusal.value !== item.refusal.value;
+    });
   }
 
   setDiskUnit(which, unit) {
@@ -108,7 +204,8 @@ export class MachinesStore {
     if (!settings) return false;
     const moved = (unit, value, saved) => unit !== saved.unit || Number(value) !== saved.value;
     return moved(this.diskNoticeUnit.value, this.diskNoticeValue.value, settings.notice) ||
-      moved(this.diskRefusalUnit.value, this.diskRefusalValue.value, settings.refusal);
+      moved(this.diskRefusalUnit.value, this.diskRefusalValue.value, settings.refusal) ||
+      this.diskOverrideDirty();
   }
 
   async saveDiskSettings() {
@@ -122,10 +219,15 @@ export class MachinesStore {
       this.diskError.value = 'Enter a used percentage from 1 to 99 or free space in GiB above zero.';
       return;
     }
+    const overrides = this.diskOverridesPayload();
+    if (overrides.some(item => !valid(item.notice) || !valid(item.refusal))) {
+      this.diskError.value = 'Enter a used percentage from 1 to 99 or free space in GiB above zero.';
+      return;
+    }
     this.diskBusy.value = true;
     this.diskError.value = '';
     try {
-      const result = await request('/api/disk/settings', { method: 'PUT', body: { notice, refusal } });
+      const result = await request('/api/disk/settings', { method: 'PUT', body: { notice, refusal, overrides } });
       if (!this.alive) return;
       this.applyDiskSettings(result);
       this.note.value = 'Disk thresholds saved.';

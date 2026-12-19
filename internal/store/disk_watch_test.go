@@ -73,6 +73,108 @@ func TestDiskSettingsDefaultAndOverride(t *testing.T) {
 	}
 }
 
+func TestDiskOverridesPerMachineVolume(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_ov','Box','hash',1,0,?),('mch_ov2','Other','hash',1,0,?)`, timestamp(), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	global := DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}
+	override := DiskOverride{MachineID: "mch_ov", Volume: "/Volumes/Ext/", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 75}}
+	if err := s.SetDiskSettingsWithOverrides(ctx, global, []DiskOverride{override}, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.DiskOverrides(ctx)
+	if err != nil || len(got) != 1 || got[0].MachineID != "mch_ov" || got[0].Volume != "/Volumes/Ext" || got[0].Notice.Value != 60 || got[0].Refusal.Value != 75 {
+		t.Fatalf("DiskOverrides = %+v %v", got, err)
+	}
+	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Ext"); err != nil || got != (DiskSettings{Notice: override.Notice, Refusal: override.Refusal}) {
+		t.Fatalf("overridden effective settings = %+v %v", got, err)
+	}
+	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Other"); err != nil || got != global {
+		t.Fatalf("inherited effective settings = %+v %v, want global %+v", got, err, global)
+	}
+	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov2", "/Volumes/Ext"); err != nil || got != global {
+		t.Fatalf("other machine effective settings = %+v %v, want global %+v", got, err, global)
+	}
+	for _, bad := range []struct {
+		name      string
+		overrides []DiskOverride
+	}{
+		{"invalid pair", []DiskOverride{{MachineID: "mch_ov", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}}}},
+		{"duplicate canonical volume", []DiskOverride{override, override}},
+		{"unknown machine", []DiskOverride{{MachineID: "mch_missing", Volume: "/Volumes/Ext", Notice: global.Notice, Refusal: global.Refusal}}},
+	} {
+		if err := s.SetDiskSettingsWithOverrides(ctx, global, bad.overrides, true); !errors.Is(err, ErrInvalidDiskSettings) {
+			t.Fatalf("%s: error=%v, want ErrInvalidDiskSettings", bad.name, err)
+		}
+		if got, _ := s.DiskOverrides(ctx); len(got) != 1 || got[0].Volume != "/Volumes/Ext" || got[0].Notice.Value != 60 {
+			t.Fatalf("%s changed stored overrides: %+v", bad.name, got)
+		}
+	}
+	// Saving global defaults leaves the override list alone.
+	next := DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 70}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}}
+	if err := s.SetDiskSettings(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.DiskOverrides(ctx); len(got) != 1 || got[0].Volume != "/Volumes/Ext" {
+		t.Fatalf("SetDiskSettings changed overrides: %+v", got)
+	}
+	// An override whose volume stops reporting is kept, not silently deleted.
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := s.RecordMachineDiskReport(ctx, "mch_ov", DiskWatchReport{ObservedAt: now, Volumes: []DiskWatchVolume{{Volume: "/Volumes/New", FreeBytes: 50 << 30, TotalBytes: 100 << 30}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.DiskOverrides(ctx); len(got) != 1 || got[0].Volume != "/Volumes/Ext" {
+		t.Fatalf("override disappeared after a report without its volume: %+v", got)
+	}
+	if err := s.RevokeMachine(ctx, "mch_ov"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.DiskOverrides(ctx); len(got) != 0 {
+		t.Fatalf("revoking the machine left overrides: %+v", got)
+	}
+	if got, _ := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Ext"); got != next {
+		t.Fatalf("after revoke effective settings = %+v, want global %+v", got, next)
+	}
+}
+
+func TestDiskReportUsesPerVolumeOverrideForNotices(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, home, _ := fixture(t, s)
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_ovn','Box','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_ovn',?)`, project.ID, project.Folder); err != nil {
+		t.Fatal(err)
+	}
+	global := DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}
+	override := DiskOverride{MachineID: "mch_ovn", Volume: "/Volumes/Strict", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 40}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}}
+	if err := s.SetDiskSettingsWithOverrides(ctx, global, []DiskOverride{override}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMachineDiskReport(ctx, "mch_ovn", DiskWatchReport{ObservedAt: time.Now().UTC().Format(time.RFC3339), Volumes: []DiskWatchVolume{
+		{Volume: "/Volumes/Strict", FreeBytes: 50 << 30, TotalBytes: 100 << 30, Roots: []string{project.Folder}},
+		{Volume: "/Volumes/Relaxed", FreeBytes: 50 << 30, TotalBytes: 100 << 30, Roots: []string{project.Folder}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var noticeRows int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id='mch_ovn' AND volume='/Volumes/Strict'`).Scan(&noticeRows); err != nil || noticeRows != 1 {
+		t.Fatalf("strict volume notice rows=%d err=%v, want 1", noticeRows, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id='mch_ovn' AND volume='/Volumes/Relaxed'`).Scan(&noticeRows); err != nil || noticeRows != 0 {
+		t.Fatalf("relaxed volume notice rows=%d err=%v, want 0", noticeRows, err)
+	}
+	var notices int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE 'Disk space is low%'`, home.ID).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("notice messages=%d err=%v, want 1", notices, err)
+	}
+}
+
 func TestMigration203MapsLegacyDiskThresholds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

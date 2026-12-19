@@ -92,6 +92,61 @@ func TestDiskWatchWorktreesOnlyMeasuredOnRisingEdgeAndHourly(t *testing.T) {
 	}
 }
 
+func TestDiskWatchPerVolumeNoticeRisingEdge(t *testing.T) {
+	rootA, rootB := t.TempDir(), t.TempDir()
+	for _, root := range []string{rootA, rootB} {
+		if err := os.MkdirAll(filepath.Join(root, ".aimebu", "worktrees", "room-a"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	probe := &diskWatchProbe{free: 50 << 30, total: 100 << 30}
+	c := probe.client(&now)
+	c.DiskFree = func(path string) (freespace.Usage, error) {
+		switch freespace.CanonicalPath(path) {
+		case freespace.CanonicalPath(rootA):
+			return freespace.Usage{Volume: "/Volumes/A", Device: "1", FreeBytes: probe.free, TotalBytes: probe.total}, nil
+		default:
+			return freespace.Usage{Volume: "/Volumes/B", Device: "2", FreeBytes: probe.free, TotalBytes: probe.total}, nil
+		}
+	}
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{
+		Roots: []string{rootA, rootB}, Notice: freespace.DefaultNoticeThreshold(),
+		Volumes: []protocol.DiskWatchNotice{{Volume: "/Volumes/A", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 40}}},
+	})
+	// 50% used: above volume A's 40% override, below global 85% for volume B.
+	frame := c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 2 {
+		t.Fatalf("per-volume frame volumes = %+v", frame.Volumes)
+	}
+	byVolume := map[string]protocol.DiskWatchVolume{}
+	for _, volume := range frame.Volumes {
+		byVolume[volume.Volume] = volume
+	}
+	if len(byVolume["/Volumes/A"].Worktrees) != 1 || len(byVolume["/Volumes/B"].Worktrees) != 0 {
+		t.Fatalf("per-volume rising edge = A %+v, B %+v", byVolume["/Volumes/A"].Worktrees, byVolume["/Volumes/B"].Worktrees)
+	}
+	if probe.reads != 1 {
+		t.Fatalf("per-volume rising edge reads=%d, want only volume A walked once", probe.reads)
+	}
+	frame = c.diskWatchFrame(context.Background())
+	if len(frame.Volumes[0].Worktrees)+len(frame.Volumes[1].Worktrees) != 0 || probe.reads != 1 {
+		t.Fatalf("steady per-volume frame re-walked: volumes=%+v reads=%d", frame.Volumes, probe.reads)
+	}
+	probe.free = 80 << 30
+	_ = c.diskWatchFrame(context.Background())
+	probe.free = 50 << 30
+	frame = c.diskWatchFrame(context.Background())
+	for _, volume := range frame.Volumes {
+		if volume.Volume == "/Volumes/A" && len(volume.Worktrees) != 1 {
+			t.Fatalf("re-armed per-volume edge = %+v", volume.Worktrees)
+		}
+	}
+	if probe.reads != 2 {
+		t.Fatalf("re-armed per-volume edge reads=%d, want 2", probe.reads)
+	}
+}
+
 func TestDiskWatchDefaultsToRoomyTestVolume(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)

@@ -20,6 +20,16 @@ type DiskSettings struct {
 	Refusal freespace.Threshold `json:"refusal"`
 }
 
+// DiskOverride is a per-volume pair of thresholds replacing the global
+// defaults for one machine's volume. Both thresholds are always stored
+// together; no row means the volume inherits the global defaults.
+type DiskOverride struct {
+	MachineID string              `json:"machine_id"`
+	Volume    string              `json:"volume"`
+	Notice    freespace.Threshold `json:"notice"`
+	Refusal   freespace.Threshold `json:"refusal"`
+}
+
 const (
 	DiskNoticeUnitKey   = "disk.notice_unit"
 	DiskNoticeValueKey  = "disk.notice_value"
@@ -137,11 +147,40 @@ func diskSettingsQuery(ctx context.Context, q interface {
 }
 
 // SetDiskSettings saves both thresholds in one transaction after validating
-// them.
+// them. Existing per-volume overrides are left untouched.
 func (s *Store) SetDiskSettings(ctx context.Context, d DiskSettings) error {
+	return s.SetDiskSettingsWithOverrides(ctx, d, nil, false)
+}
+
+// SetDiskSettingsWithOverrides saves the global default pair and, when
+// replaceOverrides is true, replaces every per-volume override in the same
+// transaction. Any invalid threshold pair, unknown machine or duplicate
+// override rejects the whole save.
+func (s *Store) SetDiskSettingsWithOverrides(ctx context.Context, d DiskSettings, overrides []DiskOverride, replaceOverrides bool) error {
 	if !ValidDiskSettings(d) {
 		return fmt.Errorf("%w: thresholds use percent_used (whole number 1-%d) or gib_free (positive number up to %d GiB), and a same-unit refusal threshold must be strictly stricter than the notice threshold",
 			ErrInvalidDiskSettings, freespace.MaxPercentUsed, freespace.MaxGiBFree)
+	}
+	canonicalized := make([]DiskOverride, 0, len(overrides))
+	seen := map[string]bool{}
+	for _, item := range overrides {
+		if item.MachineID == "" {
+			return fmt.Errorf("%w: an override needs a machine_id", ErrInvalidDiskSettings)
+		}
+		item.Volume = freespace.CanonicalVolume(item.Volume)
+		if item.Volume == "" {
+			return fmt.Errorf("%w: an override needs a volume", ErrInvalidDiskSettings)
+		}
+		if !validDiskThresholdPair(item.Notice, item.Refusal) {
+			return fmt.Errorf("%w: override for %s on %s must be a valid notice and refusal pair, and a same-unit refusal threshold must be strictly stricter than the notice threshold",
+				ErrInvalidDiskSettings, item.Volume, item.MachineID)
+		}
+		key := item.MachineID + "\x00" + item.Volume
+		if seen[key] {
+			return fmt.Errorf("%w: duplicate override for %s on %s", ErrInvalidDiskSettings, item.Volume, item.MachineID)
+		}
+		seen[key] = true
+		canonicalized = append(canonicalized, item)
 	}
 	if err := s.checkTxReentry(ctx); err != nil {
 		return err
@@ -162,8 +201,100 @@ func (s *Store) SetDiskSettings(ctx context.Context, d DiskSettings) error {
 				return err
 			}
 		}
+		if !replaceOverrides {
+			return nil
+		}
+		if _, err := tx.Exec(`DELETE FROM machine_disk_threshold`); err != nil {
+			return err
+		}
+		for _, item := range canonicalized {
+			var exists int
+			err := tx.tx.QueryRowContext(tx.ctx, `SELECT 1 FROM machine WHERE id=?`, item.MachineID).Scan(&exists)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: unknown machine %s", ErrInvalidDiskSettings, item.MachineID)
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO machine_disk_threshold(machine_id,volume,notice_unit,notice_value,refusal_unit,refusal_value,updated_at)
+				VALUES (?,?,?,?,?,?,?)`, item.MachineID, item.Volume, item.Notice.Unit, item.Notice.ValueString(), item.Refusal.Unit, item.Refusal.ValueString(), timestamp()); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
+}
+
+// DiskOverrides returns every stored per-volume override ordered by machine
+// and canonical volume.
+func (s *Store) DiskOverrides(ctx context.Context) ([]DiskOverride, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT machine_id,volume,notice_unit,notice_value,refusal_unit,refusal_value
+		FROM machine_disk_threshold ORDER BY machine_id,volume`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DiskOverride{}
+	for rows.Next() {
+		var item DiskOverride
+		var noticeUnit, noticeValue, refusalUnit, refusalValue string
+		if err := rows.Scan(&item.MachineID, &item.Volume, &noticeUnit, &noticeValue, &refusalUnit, &refusalValue); err != nil {
+			return nil, err
+		}
+		item.Notice = thresholdFromStrings(noticeUnit, noticeValue)
+		item.Refusal = thresholdFromStrings(refusalUnit, refusalValue)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func thresholdFromStrings(unit, value string) freespace.Threshold {
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return freespace.Threshold{}
+	}
+	return freespace.Threshold{Unit: unit, Value: parsed}
+}
+
+// effectiveDiskSettingsQuery resolves the thresholds for one machine volume:
+// its override when one is stored and valid, otherwise the global pair.
+func effectiveDiskSettingsQuery(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, machineID, volume string, global DiskSettings) (DiskSettings, error) {
+	if machineID == "" || volume == "" {
+		return global, nil
+	}
+	var noticeUnit, noticeValue, refusalUnit, refusalValue string
+	err := q.QueryRowContext(ctx, `SELECT notice_unit,notice_value,refusal_unit,refusal_value
+		FROM machine_disk_threshold WHERE machine_id=? AND volume=?`, machineID, freespace.CanonicalVolume(volume)).
+		Scan(&noticeUnit, &noticeValue, &refusalUnit, &refusalValue)
+	if errors.Is(err, sql.ErrNoRows) {
+		return global, nil
+	}
+	if err != nil {
+		return global, err
+	}
+	override := DiskSettings{Notice: thresholdFromStrings(noticeUnit, noticeValue), Refusal: thresholdFromStrings(refusalUnit, refusalValue)}
+	if !ValidDiskSettings(override) {
+		return global, nil
+	}
+	return override, nil
+}
+
+// EffectiveDiskSettings returns the pair that applies to one machine volume:
+// its stored override, or the global default pair.
+func (s *Store) EffectiveDiskSettings(ctx context.Context, machineID, volume string) (DiskSettings, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return DiskSettings{}, err
+	}
+	global, err := diskSettingsQuery(ctx, s.db)
+	if err != nil {
+		return DiskSettings{}, err
+	}
+	return effectiveDiskSettingsQuery(ctx, s.db, machineID, volume, global)
 }
 
 func legacyDiskInt(ctx context.Context, tx *sql.Tx, key string, min, max int) (int, bool) {

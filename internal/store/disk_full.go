@@ -179,13 +179,14 @@ func machineDiskVolumeBest(rows []MachineDiskVolume, path string) (MachineDiskVo
 // reading. A machine whose reading is stale counts as unknown (no refusal).
 func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, turnID, machineID, machineName, path string, now time.Time) (freespace.Usage, string, bool, error) {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, turnID, machineID, machineName, path string, now time.Time) (freespace.Usage, string, string, bool, error) {
 	if machineID != "" {
 		rows, err := q.QueryContext(ctx, `SELECT v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,v.data_root,v.observed_at,COALESCE(n.notified,0)
 			FROM machine_disk_volume v LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
 			WHERE v.machine_id=?`, machineID)
 		if err != nil {
-			return freespace.Usage{}, "", false, err
+			return freespace.Usage{}, "", machineID, false, err
 		}
 		var volumes []MachineDiskVolume
 		for rows.Next() {
@@ -194,7 +195,7 @@ func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 			var dataRoot, notified int
 			if err := rows.Scan(&item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes, &rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
 				rows.Close()
-				return freespace.Usage{}, "", false, err
+				return freespace.Usage{}, "", machineID, false, err
 			}
 			_ = json.Unmarshal([]byte(rootsJSON), &item.Roots)
 			if item.Label == "" {
@@ -208,24 +209,26 @@ func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 			volumes = append(volumes, item)
 		}
 		if err := rows.Close(); err != nil {
-			return freespace.Usage{}, "", false, err
+			return freespace.Usage{}, "", machineID, false, err
 		}
 		if err := rows.Err(); err != nil {
-			return freespace.Usage{}, "", false, err
+			return freespace.Usage{}, "", machineID, false, err
 		}
 		if len(volumes) > 0 {
 			if row, ok := machineDiskVolumeBest(volumes, path); ok {
-				return row.Usage(), row.MachineName, !row.Stale, nil
+				return row.Usage(), row.MachineName, row.MachineID, !row.Stale, nil
 			}
 			// The machine reported volumes, but none speaks for this path or its data root: unknown, never the host's figure.
-			return freespace.Usage{}, "", false, nil
+			return freespace.Usage{}, "", machineID, false, nil
 		}
 	}
 	usage, err := s.diskUsage()
 	if err != nil {
-		return freespace.Usage{}, "", false, nil
+		return freespace.Usage{}, "", "", false, nil
 	}
-	return usage, "", true, nil
+	hostID := ""
+	_ = q.QueryRowContext(ctx, `SELECT id FROM machine WHERE is_host=1 LIMIT 1`).Scan(&hostID)
+	return usage, "", hostID, true, nil
 }
 
 // diskFullRefusalTx reads the turn machine's volume (or the host data volume
@@ -238,15 +241,19 @@ func diskFullRefusalTx(tx *Tx, turnID string) error {
 		return nil
 	}
 	machineID, machineName, path := machineDiskFolderForTurn(tx.ctx, tx.tx, turnID)
-	usage, name, fresh, err := diskReadingForTurn(tx.ctx, tx.store, tx.tx, turnID, machineID, machineName, path, time.Now())
+	usage, name, readingMachineID, fresh, err := diskReadingForTurn(tx.ctx, tx.store, tx.tx, turnID, machineID, machineName, path, time.Now())
 	if err != nil || !fresh {
 		return nil
 	}
-	if !settings.Refusal.AtOrAbove(usage) {
+	effective, err := effectiveDiskSettingsQuery(tx.ctx, tx.tx, readingMachineID, usage.Volume, settings)
+	if err != nil {
+		effective = settings
+	}
+	if !effective.Refusal.AtOrAbove(usage) {
 		return nil
 	}
 	return &DiskFullRefusalError{Volume: usage.Volume, MachineName: name, FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes,
-		Refusal: settings.Refusal}
+		Refusal: effective.Refusal}
 }
 
 // diskFullQuestion is the recovery card's text for a disk-full death: the

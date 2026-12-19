@@ -632,9 +632,12 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 	if full {
 		fullSettings, _ = diskSettingsQuery(tx.ctx, tx.tx)
 		machineID, machineName, checkout := machineDiskFolderForTurn(tx.ctx, tx.tx, originID)
-		if usage, name, _, usageErr := diskReadingForTurn(tx.ctx, tx.store, tx.tx, originID, machineID, machineName, checkout, time.Now()); usageErr == nil && usage.Volume != "" {
+		if usage, name, readingMachineID, _, usageErr := diskReadingForTurn(tx.ctx, tx.store, tx.tx, originID, machineID, machineName, checkout, time.Now()); usageErr == nil && usage.Volume != "" {
 			fullUsage = usage
 			fullMachine = name
+			if effective, err := effectiveDiskSettingsQuery(tx.ctx, tx.tx, readingMachineID, usage.Volume, fullSettings); err == nil {
+				fullSettings = effective
+			}
 		}
 		var fullEvidence sql.NullString
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.start_failure'),'')='1',

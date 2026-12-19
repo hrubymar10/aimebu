@@ -124,15 +124,25 @@ largest ten) are measured only on the rising edge, when the volume is about
 to cross the notice level, and at most once an hour while it stays above the
 notice level; below the notice level no directory is walked.
 
-The notice and refusal thresholds are global settings shared by every
-machine: Settings → Agents → Machines shows them, and `GET`/`PUT`
-`/api/disk/settings` edits them. Each threshold is
+The notice and refusal thresholds are global defaults that a machine's
+volume can override with its own complete notice+refusal pair:
+Settings → Agents → Machines shows the defaults and each machine's volumes,
+and `GET`/`PUT` `/api/disk/settings` edits both defaults and overrides.
+Each threshold is
 `{"unit":"percent_used"|"gib_free","value":<number>}`: `percent_used` is a
 whole number from 1 to 99, and `gib_free` is a positive number of GiB
 (1024^3 bytes, decimals allowed) up to 1,048,576. Defaults are notice at
 85% used and refusal at 3 GiB free. When both thresholds use the same unit,
 the refusal threshold must be strictly stricter (a higher `percent_used` or a
-lower `gib_free`); mixed units have no ordering constraint. The server keeps one stored reading
+lower `gib_free`); mixed units have no ordering constraint, and an override
+must provide both thresholds. A volume with no override inherits the
+defaults; an override whose volume has stopped reporting is kept and shown
+as not reporting until removed, while revoking a machine removes its
+overrides. The effective pair applies to notices and admission refusal; the
+disk-watch config frame carries each matching volume's notice level so the
+supervisor measures worktrees on the same rising edge, while older
+supervisors use the global notice level and the server remains authoritative.
+The server keeps one stored reading
 per machine and canonical volume with its label, pruning snapshots for volumes
 a machine no longer reports and stale `machine_disk_notice` rows when a volume
 leaves a report; a reported `device` is never persisted or used for path
@@ -1805,10 +1815,11 @@ item stays with the people; it is never routed to a worker's manager, because
 resuming into a full volume would only repeat the death. A launch that never
 started is offered Retry alone; a turn that died mid-flight keeps Resume, but
 Resume is refused — naming the machine's volume, the free space, the used
-percent and the refusal level — while that volume stays at or above the
-global refusal setting (default 3 GiB free, or one saved `percent_used` or
-`gib_free` threshold; the same setting as the spawn and `run_command`
-admission, edited on the Machines page and through `/api/disk/settings`). A volume whose free space cannot be read, or
+percent and the refusal level — while that volume stays at or above its
+effective refusal setting (the volume's override or the global default,
+3 GiB free unless saved as a `percent_used` or `gib_free` threshold; the
+same setting as the spawn and `run_command` admission, edited on the
+Machines page and through `/api/disk/settings`). A volume whose free space cannot be read, or
 whose machine snapshot is stale or missing, does not block the decision.
 
 **Handoff outcome.** A supervisor announces `supports_handoff_outcome` in `hello` because its

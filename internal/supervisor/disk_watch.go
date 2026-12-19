@@ -50,6 +50,7 @@ func (c *Client) applyDiskWatchConfig(config protocol.DiskWatchSettings) {
 	c.diskMu.Lock()
 	c.diskConfig = config
 	c.diskConfig.Roots = append([]string(nil), config.Roots...)
+	c.diskConfig.Volumes = append([]protocol.DiskWatchNotice(nil), config.Volumes...)
 	c.diskConfigured = true
 	c.diskMu.Unlock()
 	c.wakeDiskWatch()
@@ -73,6 +74,7 @@ func (c *Client) diskWatchConfig() protocol.DiskWatchSettings {
 	defer c.diskMu.Unlock()
 	config := c.diskConfig
 	config.Roots = append([]string(nil), config.Roots...)
+	config.Volumes = append([]protocol.DiskWatchNotice(nil), config.Volumes...)
 	return config
 }
 
@@ -141,6 +143,18 @@ func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 	notice := config.Notice
 	if !notice.Valid() {
 		notice = freespace.DefaultNoticeThreshold()
+	}
+	notices := map[string]freespace.Threshold{}
+	for _, item := range config.Volumes {
+		if item.Notice.Valid() && item.Volume != "" {
+			notices[freespace.CanonicalVolume(item.Volume)] = item.Notice
+		}
+	}
+	noticeFor := func(volume string) freespace.Threshold {
+		if override, ok := notices[freespace.CanonicalVolume(volume)]; ok {
+			return override
+		}
+		return notice
 	}
 	// statfs every root, grouping roots that share a volume so the report
 	// carries one entry per volume with all of its roots.
@@ -218,7 +232,7 @@ func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 		seen[key] = true
 		group := groups[key]
 		usage := freespace.Usage{Volume: group.volume, Device: group.usage.Device, FreeBytes: group.usage.FreeBytes, TotalBytes: group.usage.TotalBytes}
-		above := notice.AtOrAbove(usage)
+		above := noticeFor(group.volume).AtOrAbove(usage)
 		c.diskMu.Lock()
 		vs := state[key]
 		if vs == nil {
