@@ -503,7 +503,9 @@ full to the log.
 
 Machine frames use `v:2`; the supervisor sends `hello`
 with its open journaled turns, receives `hello_ack`, and exchanges
-`ping`/`pong` every 15 seconds. Agent frames are checked against the
+`ping`/`pong` every 15 seconds. The server records each frame's reception in
+memory and flushes `machine.last_seen` on that cadence, so a busy database
+writer never delays a heartbeat reply or the frames queued behind it. Agent frames are checked against the
 machine binding, revocation, and current generation before server state is
 changed. The server rechecks machine revocation on every dispatch and ping;
 revoking a machine closes its socket and prevents new deliveries. The server

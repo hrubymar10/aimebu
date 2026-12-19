@@ -118,6 +118,7 @@ type machineConn struct {
 	pathPending                  map[string]chan protocol.Frame
 	journaled                    map[string]turnBinding
 	lastSeen                     atomic.Int64
+	lastSeenPersisted            atomic.Int64
 	inboundQueuedBytes           atomic.Int64
 	inboundPressureLogged        atomic.Bool
 }
@@ -576,7 +577,9 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	for _, id := range hello.HeldKeys {
 		c.keys[id] = true
 	}
-	c.lastSeen.Store(time.Now().UnixNano())
+	seen := time.Now().UnixNano()
+	c.lastSeen.Store(seen)
+	c.lastSeenPersisted.Store(seen)
 	s.machineMu.Lock()
 	var replaced, retiring *machineConn
 	if existing := s.machines[machineID]; existing != nil && existing.journalID == c.journalID {
@@ -755,8 +758,9 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	s.maintenanceMu.RUnlock()
 	handshakeLocked = false
-	c.workers.Add(3)
+	c.workers.Add(4)
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.machinePinger(ctx, c) })
+	telemetry.Go(ctx, func() { defer c.workers.Done(); s.machineSeenFlusher(ctx, c) })
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.watchKeepAlivePause(ctx, c) })
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.replayPendingStops(ctx, c) })
 	type inboundFrame struct {
@@ -780,12 +784,6 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 				}()
 				if frame.V != protocol.Version {
 					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
-					return
-				}
-				if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
-					if err := s.Store.TouchMachine(ctx, machineID); err != nil {
-						telemetry.ReportWarning(ctx, "machine", fmt.Errorf("recording that the machine is alive: %w", err))
-					}
 					return
 				}
 				if frame.Type == protocol.CommandReport {
@@ -1012,16 +1010,16 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		if frame.Type == protocol.Ping {
 			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: machineID})
+			continue
 		}
-		// A heartbeat must be answered even when a database write is slow.
-		// Its timestamp is advisory, so an overloaded handler may drop it.
+		// Heartbeats update memory here and never wait for the writer; machineSeenFlusher persists that activity.
+		if frame.Type == protocol.Pong {
+			continue
+		}
 		item := inboundFrame{frame: frame, bytes: frameBytes}
 		queuedBytes := c.inboundQueuedBytes.Add(int64(frameBytes))
 		if queuedBytes > limits.maxBytes {
 			c.inboundQueuedBytes.Add(-int64(frameBytes))
-			if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
-				continue
-			}
 			c.stopWithCause(fmt.Sprintf("handler queue byte budget exceeded: queued_bytes=%d capacity_bytes=%d frame=%s size=%d", queuedBytes, limits.maxBytes, frame.Type, frameBytes))
 			return
 		}
@@ -1035,9 +1033,6 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			c.inboundQueuedBytes.Add(-int64(frameBytes))
-			if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
-				continue
-			}
 			c.stopWithCause(fmt.Sprintf("handler queue full: depth=%d capacity=%d frame=%s", len(inbound), cap(inbound), frame.Type))
 			return
 		}
@@ -1092,6 +1087,39 @@ func (s *Server) replayPendingStops(ctx context.Context, c *machineConn) {
 		}
 	}
 }
+
+// machineSeenFlusher persists activity the read loop recorded in memory on the ping cadence, so a slow writer never stalls frames.
+func (s *Server) machineSeenFlusher(ctx context.Context, c *machineConn) {
+	interval := s.MachinePingInterval
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			seen := c.lastSeen.Load()
+			if seen <= c.lastSeenPersisted.Load() {
+				continue
+			}
+			flushCtx, cancel := context.WithTimeout(ctx, machineSeenFlushTimeout)
+			err := s.Store.TouchMachine(flushCtx, c.id)
+			cancel()
+			if err != nil {
+				telemetry.ReportWarning(ctx, "machine", fmt.Errorf("recording that the machine is alive: %w", err))
+				continue
+			}
+			c.lastSeenPersisted.Store(seen)
+		}
+	}
+}
+
+const machineSeenFlushTimeout = 5 * time.Second
 
 func (s *Server) machinePinger(ctx context.Context, c *machineConn) {
 	interval := s.MachinePingInterval

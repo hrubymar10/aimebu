@@ -96,10 +96,12 @@ func (s *Store) PendingStopControlsForMachine(ctx context.Context, machineID str
 // once a minute keeps both uses honest while an idle server stops committing.
 const machineTouchInterval = time.Minute
 
-// TouchMachine records that the machine answered a ping. The stored timestamp
-// is only refreshed when it is machineTouchInterval old, so a mostly idle
-// server writes it about once a minute per machine instead of on every ping;
-// a value fresher than that already says the machine is alive.
+// TouchMachine records that the machine answered a ping. The server calls it
+// from the connection's periodic liveness flush, never from frame handling, so
+// a busy writer cannot delay heartbeat replies or the frames behind them. The
+// stored timestamp is only refreshed when it is machineTouchInterval old, so a
+// mostly idle server writes it about once a minute per machine; a value fresher
+// than that already says the machine is alive.
 func (s *Store) TouchMachine(ctx context.Context, id string) error {
 	cutoff := time.Now().UTC().Add(-machineTouchInterval).Format(timestampLayout)
 	var fresh int
