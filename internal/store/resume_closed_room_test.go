@@ -251,6 +251,106 @@ func TestResumeAgentRefusesARemovedWorktree(t *testing.T) {
 	}
 }
 
+// The resume decides from the worker machine's own instance row: an instance
+// removed with its path kept on that machine refuses even while the room's
+// global row still reads ready, and a live instance on that machine lets the
+// resume through even while the global row reads removed.
+func TestResumeAgentDecidesFromTheWorkerMachineInstance(t *testing.T) {
+	t.Parallel()
+	seed := func(t *testing.T) resumeClosedFixture {
+		t.Helper()
+		f := newResumeClosedFixture(t)
+		treePath := f.project.Folder + "/room-tree"
+		if _, err := f.s.db.Exec(`UPDATE checkout SET canonical_path=? WHERE id='chk_test'`, treePath); err != nil {
+			t.Fatal(err)
+		}
+		f.closeFully(t, f.lead.ID)
+		if _, err := f.s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+			VALUES (?,?,'tree-branch','tree','removed',?,?)`, f.task.ID, "abc123def456abc123def456abc123def456abc1", timestamp(), timestamp()); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	seedInstance := func(f resumeClosedFixture, state string) {
+		t.Helper()
+		if _, err := f.s.db.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+			VALUES (?, 'mch_test', ?, ?, ?)`, f.task.ID, f.project.Folder+"/room-tree", state, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("instance removed while the global row reads ready", func(t *testing.T) {
+		t.Parallel()
+		f := seed(t)
+		if _, err := f.s.db.Exec(`UPDATE room_worktree SET state='ready' WHERE room_id=?`, f.task.ID); err != nil {
+			t.Fatal(err)
+		}
+		seedInstance(f, "removed")
+		err := f.s.Tx(context.Background(), func(tx *Tx) error {
+			_, _, err := tx.ResumeAgentAsTool(f.worker.ID, f.lead.ID, "continue")
+			return err
+		})
+		if !errors.Is(err, ErrResumeWorktreeGone) {
+			t.Fatalf("resume over the worker machine's removed instance: %v", err)
+		}
+		room, err := f.s.RoomByID(context.Background(), f.task.ID)
+		if err != nil || room.Lifecycle != "closed" {
+			t.Fatalf("refused resume changed the room: %+v err=%v", room, err)
+		}
+	})
+	t.Run("instance live while the global row reads removed", func(t *testing.T) {
+		t.Parallel()
+		for _, state := range []string{"ready", "preserved"} {
+			f := seed(t)
+			if _, err := f.s.db.Exec(`UPDATE room_worktree SET state='removed' WHERE room_id=?`, f.task.ID); err != nil {
+				t.Fatal(err)
+			}
+			seedInstance(f, state)
+			var resumed AgentCard
+			if err := f.s.Tx(context.Background(), func(tx *Tx) error {
+				var err error
+				resumed, _, err = tx.ResumeAgentAsTool(f.worker.ID, f.lead.ID, "continue")
+				return err
+			}); err != nil {
+				t.Fatalf("%s: resume over a live instance: %v", state, err)
+			}
+			if resumed.Desired != "active" {
+				t.Fatalf("%s: resumed=%+v", state, resumed)
+			}
+			room, err := f.s.RoomByID(context.Background(), f.task.ID)
+			if err != nil || room.Lifecycle != "open" {
+				t.Fatalf("%s: room after resume=%+v err=%v", state, room, err)
+			}
+		}
+	})
+	t.Run("instance failed does not refuse", func(t *testing.T) {
+		t.Parallel()
+		f := seed(t)
+		if _, err := f.s.db.Exec(`UPDATE room_worktree SET state='removed' WHERE room_id=?`, f.task.ID); err != nil {
+			t.Fatal(err)
+		}
+		seedInstance(f, "failed")
+		if err := f.s.Tx(context.Background(), func(tx *Tx) error {
+			_, _, err := tx.ResumeAgentAsTool(f.worker.ID, f.lead.ID, "continue")
+			return err
+		}); err != nil {
+			t.Fatalf("resume over a failed instance: %v", err)
+		}
+	})
+	t.Run("missing instance row does not refuse", func(t *testing.T) {
+		t.Parallel()
+		f := seed(t)
+		if _, err := f.s.db.Exec(`UPDATE room_worktree SET state='removed' WHERE room_id=?`, f.task.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.Tx(context.Background(), func(tx *Tx) error {
+			_, _, err := tx.ResumeAgentAsTool(f.worker.ID, f.lead.ID, "continue")
+			return err
+		}); err != nil {
+			t.Fatalf("resume without an instance row: %v", err)
+		}
+	})
+}
+
 func TestCloseRoomToolRefusesAnActiveLeadHomeRoom(t *testing.T) {
 	t.Parallel()
 	f := newResumeClosedFixture(t)

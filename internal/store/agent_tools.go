@@ -21,14 +21,17 @@ var ErrResumeWorktreeGone = errors.New("resume_worktree_gone")
 var ErrRoomClosingByPerson = errors.New("room_closing_by_person")
 var ErrRoomClosingActorUnknown = errors.New("room_closing_actor_unknown")
 
-// resumeWorktreeGone reports whether the agent's home room has a removed
-// worktree and the agent's checkout is that removed worktree on its machine.
-// A detached agent worktree is not this case: detaching re-points the
-// worker's checkout to its room's checkout.
+// resumeWorktreeGone reports whether the agent's checkout is its home room's
+// worktree and the worker machine's own instance of that worktree was
+// removed. The machine's instance row decides, not the room's global row: the
+// room's fleet can be removed on other machines while this machine's folder
+// is live. A missing instance row is not gone. A detached agent worktree is
+// not this case: detaching re-points the worker's checkout to its room's
+// checkout.
 func (tx *Tx) resumeWorktreeGone(agentID string) (bool, error) {
 	var treeState, treePath, checkoutPath sql.NullString
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT c.canonical_path,
-		(SELECT state FROM room_worktree WHERE room_id=a.home_room_id),
+		(SELECT i.state FROM room_worktree_instance i WHERE i.room_id=a.home_room_id AND i.machine_id=a.machine_id),
 		(SELECT i.canonical_path FROM room_worktree_instance i WHERE i.room_id=a.home_room_id AND i.machine_id=a.machine_id)
 		FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.id=?`, agentID).
 		Scan(&checkoutPath, &treeState, &treePath)
