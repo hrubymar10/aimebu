@@ -254,7 +254,7 @@ func TestPruneBranchesDryRunListsTheEligibleSetAndDeletesNothing(t *testing.T) {
 		"Prune worktree: "+f.worktree(roomUnmerged),
 		"Prune branch: aimebu/"+roomMerged,
 		"Prune branch: aimebu/"+roomPicked, // cherry-picked: only the patch-id is on master
-		"Skip dirty worktree: "+f.worktree(roomDirty),
+		"Skip preserved worktree: "+f.worktree(roomDirty)+" (1 uncommitted or generated files)",
 		"Skip non-worktree directory: "+f.worktree(roomPlainDir),
 		"Skip branch (checked out, or commits not all on master): aimebu/"+roomUnmerged,
 		"Skip branch (checked out, or commits not all on master): aimebu/"+roomDirty,
@@ -299,6 +299,111 @@ func TestPruneBranchesApplyDeletesOnlyTheEligibleSet(t *testing.T) {
 	if !f.exists(filepath.Join(f.worktree(roomDirty), "dirty.txt")) {
 		t.Error("the dirty worktree lost its file")
 	}
+}
+
+func TestPruneBranchesIgnoredFilesAreRemovedWithTheWorktree(t *testing.T) {
+	f := newPruneFixture(t, map[string]string{roomMerged: "closed"})
+	f.write(".gitignore", "ignored.txt\n")
+	git(t, f.repo, "add", ".gitignore")
+	git(t, f.repo, "commit", "-m", "ignore")
+	f.roomBranch(roomMerged, "merge")
+	path := f.worktree(roomMerged)
+	git(t, f.repo, "worktree", "add", path, "aimebu/"+roomMerged)
+	if err := os.WriteFile(filepath.Join(path, "ignored.txt"), []byte("build output"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dry := f.run(false, false)
+	want(t, dry, "Prune worktree: "+path, "Prune branch: aimebu/"+roomMerged)
+	wantNot(t, dry, "Skip preserved worktree: "+path)
+
+	applied := f.run(true, false)
+	want(t, applied, "Removed worktree: "+path, "Deleted branch: aimebu/"+roomMerged)
+	wantNot(t, applied, "Preserved worktree: "+path, "failed to delete branch")
+	if f.exists(path) {
+		t.Error("a worktree with only ignored files should be removed with them")
+	}
+	want(t, f.branches(), "master")
+	wantNot(t, f.branches(), "aimebu/"+roomMerged)
+}
+
+func TestPruneBranchesPreservesUntrackedFilesAndSkipsTheirBranch(t *testing.T) {
+	f := newPruneFixture(t, map[string]string{roomMerged: "closed"})
+	f.roomBranch(roomMerged, "merge")
+	path := f.worktree(roomMerged)
+	git(t, f.repo, "worktree", "add", path, "aimebu/"+roomMerged)
+	if err := os.WriteFile(filepath.Join(path, "scratch.txt"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dry := f.run(false, false)
+	want(t, dry, "Skip preserved worktree: "+path+" (1 uncommitted or generated files)")
+	wantNot(t, dry, "Prune worktree: "+path, "Prune branch: aimebu/"+roomMerged)
+
+	applied := f.run(true, false)
+	wantNot(t, applied, "Prune worktree: "+path, "Removed worktree: "+path, "Deleted branch: aimebu/"+roomMerged)
+	if !f.exists(path) {
+		t.Error("the worktree with an untracked file was removed")
+	}
+	if data, err := os.ReadFile(filepath.Join(path, "scratch.txt")); err != nil || string(data) != "work" {
+		t.Fatalf("the untracked file was lost: %q err=%v", data, err)
+	}
+	want(t, f.branches(), "aimebu/"+roomMerged)
+}
+
+func TestPruneBranchesPreservesNestedRepositories(t *testing.T) {
+	f := newPruneFixture(t, map[string]string{roomMerged: "closed"})
+	f.write(".gitignore", "nested/\n")
+	git(t, f.repo, "add", ".gitignore")
+	git(t, f.repo, "commit", "-m", "ignore")
+	f.roomBranch(roomMerged, "merge")
+	path := f.worktree(roomMerged)
+	git(t, f.repo, "worktree", "add", path, "aimebu/"+roomMerged)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(filepath.Join(nested, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "payload.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dry := f.run(false, false)
+	want(t, dry, "Skip preserved worktree: "+path+" (contains an embedded repository)")
+	wantNot(t, dry, "Prune worktree: "+path, "Prune branch: aimebu/"+roomMerged)
+
+	applied := f.run(true, false)
+	wantNot(t, applied, "Removed worktree: "+path, "Deleted branch: aimebu/"+roomMerged)
+	if !f.exists(filepath.Join(nested, "payload.txt")) {
+		t.Error("the nested repository was removed with the worktree")
+	}
+	want(t, f.branches(), "aimebu/"+roomMerged)
+}
+
+func TestPruneBranchesCanonicalizesSymlinkedRepoPath(t *testing.T) {
+	f := newPruneFixture(t, map[string]string{roomMerged: "closed"})
+	f.roomBranch(roomMerged, "merge")
+	path := f.worktree(roomMerged)
+	git(t, f.repo, "worktree", "add", path, "aimebu/"+roomMerged)
+	repo, err := filepath.EvalSymlinks(f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "repo-link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := pruneBranchesCommand(context.Background(), []string{"--repo", link, "--apply"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("pruneBranchesCommand exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	want(t, out, "Removed worktree: "+filepath.Join(repo, ".aimebu", "worktrees", roomMerged), "Deleted branch: aimebu/"+roomMerged)
+	wantNot(t, out, "failed to remove worktree", "failed to delete branch")
+	if f.exists(path) {
+		t.Error("the worktree was not removed through the symlinked --repo path")
+	}
+	want(t, f.branches(), "master")
+	wantNot(t, f.branches(), "aimebu/"+roomMerged)
 }
 
 // A branch checked out in a worktree outside the prune set must be skipped by our own guard. `git worktree list --porcelain`

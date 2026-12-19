@@ -914,7 +914,7 @@ func TestRemoveMergesCherryPickedIntoLocalNonDefaultBase(t *testing.T) {
 	}
 }
 
-// A built closed room's worktree is removed although its build output is ignored: `git worktree remove` without --force deletes ignored
+// A built closed room's worktree is removed although its build output is ignored: a non-force removal deletes ignored
 // files, and a target/ or a nested node_modules/ is regenerable. The branch itself is kept.
 func TestRemoveClosedRoomReclaimsBuildDirs(t *testing.T) {
 	root := repoFixture(t)

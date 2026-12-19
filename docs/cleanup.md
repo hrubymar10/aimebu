@@ -54,10 +54,29 @@ of more than 200,000 entries, which it does not walk to the end (`too many
 files to check`). A running agent's worktree cannot be
 removed (`worktree_in_use`). After removal, that agent uses its room's checkout.
 
+Once a removal has passed its safety checks, it moves the worktree folder to a
+hidden `.aimebu/worktrees/.trash-<id>` entry and requires the original path to
+be absent before continuing. It unregisters only the exact matching Git
+worktree admin entry whose recorded `gitdir` (resolved against the admin entry
+folder when relative) resolves under this project's own
+`.aimebu/worktrees/` folder, checking `<common>/worktrees/*/gitdir` through
+real directories and symlink-free paths and failing closed when a registration
+points elsewhere or the admin folder is not a real directory; a locked
+worktree is refused for both force modes and left untouched, and a target
+`.git` pointer resolving outside `<common>/worktrees/` is refused. When no exact
+entry matches, stale registrations are cleaned with `git worktree prune
+--expire=now` only after proving every prunable entry lies inside that folder;
+a person's outside worktree registration is never pruned. The hidden trash is
+then deleted and both the original path and the trash are checked absent. If
+deleting the trash fails, the original path stays absent, the hidden trash
+remains on disk (reserved, never listed or removed as an orphan, and not
+cleaned automatically), and the removal reports an error instead of success.
+`.trash-` names are reserved and are never listed as orphan worktrees.
+
 **The daily cleanup never removes a worktree.** The server removes one on its
 own once, outside this routine: when a task room's closure finishes, a sweep
-runs a non-force removal close to the manual one (plain `git worktree remove`
-without `force`, with the keep rules of [the supervisor](supervisor.md)) on a
+runs a removal close to the manual one (without `force`, with the keep rules
+of [the supervisor](supervisor.md)) on a
 closed room's worktree when no agent checkout uses it and the room branch is
 merged into its base. A queued or running command whose working directory sits
 inside the worktree holds it the same way an active agent checkout does, and a

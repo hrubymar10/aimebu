@@ -20,6 +20,8 @@ const (
 	operationTempPrefix   = ".tmp-"
 )
 
+var afterDirectoryMkdir = func(string) {}
+
 // operationMarker is one mutating worktree operation's ownership record under .aimebu/worktrees/.ops. The pid and its start
 // string let another operation tell a live owner from a dead one and from a later process that reused the pid.
 type operationMarker struct {
@@ -53,6 +55,11 @@ func beginOperation(root, op, target string) (*operationMarker, error) {
 	for {
 		opsRoot, err := ensureOperationDirectory(root)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if info, rootErr := os.Lstat(root); rootErr == nil && info.IsDir() {
+					continue
+				}
+			}
 			return nil, err
 		}
 		temp, err := os.CreateTemp(opsRoot, operationTempPrefix+nonce+"-*")
@@ -124,6 +131,8 @@ func ensureRealDirectory(path string) error {
 			if !errors.Is(err, os.ErrExist) {
 				return err
 			}
+		} else {
+			afterDirectoryMkdir(path)
 		}
 		info, err = os.Lstat(path)
 	}

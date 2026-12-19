@@ -712,9 +712,9 @@ in the index differs from the one in `HEAD` (`ls-files --stage` against
 `ls-tree`, neither of which runs a filter); when a gitlink's folder is not
 empty, whether a submodule is checked out there or it holds loose files (the
 status does not look for untracked files inside a gitlink's folder, so
-`git worktree remove` would delete them); when the worktree's git dir has a
-`modules/` entry (a submodule was checked out, and git refuses to remove the
-worktree even after `git submodule deinit` empties its folder); and when a
+the removal would delete them); when the worktree's git dir has a
+`modules/` entry (a submodule was checked out, and the keep rule still applies
+after `git submodule deinit` empties its folder); and when a
 `.git` is anywhere below the top level, since a repository made inside a
 folder the parent tracks is invisible to the status and its own branches
 would be deleted. That walk does not use git or follow symlinks; a path it
@@ -747,11 +747,31 @@ now belongs to a process with a different start are ignored and cleaned, and
 the operation's own marker is excluded. The marker folder is reserved and is
 never listed or removed as an orphan worktree.
 
+Once a manual, closed-room or orphan removal passes its safety checks, it
+moves the worktree folder to a hidden `.aimebu/worktrees/.trash-<id>` entry and
+requires the original path to be absent. It unregisters only the exact matching
+Git worktree admin entry whose recorded `gitdir` (resolved against the admin
+entry folder when relative) resolves under this project's own
+`.aimebu/worktrees/` folder; it inspects `<common>/worktrees/*/gitdir`
+through real directories and symlink-free paths and fails closed when the
+registration resolves elsewhere or the admin folder is not a real directory; a
+locked worktree is refused for both force modes and left untouched, and a
+target `.git` pointer resolving outside `<common>/worktrees/` is refused.
+When no exact entry matches, it cleans stale registrations with `git worktree
+prune --expire=now` only after proving every prunable entry is inside that
+folder, so a person's outside worktree registration is never pruned. The
+removal then deletes the hidden trash with `os.RemoveAll` and verifies both the
+original path and the trash are absent. If deleting the trash fails, the
+original path stays absent, the hidden trash remains on disk (reserved, never
+listed or removed as an orphan, and not cleaned automatically), and the
+removal reports an error instead of success. `.trash-` names are reserved
+and are never listed or removed as orphan worktrees.
+
 The close sweep's removal of a closed room's worktree treats ignored files
 differently from a manual removal: an ignored file keeps the worktree unless one of the path's directory components is one of the
 project's "reclaimable build dirs" (a project setting, default `target, node_modules, dist, build, .venv,
 __pycache__, .gradle`), because those directories hold regenerable build
-output that a plain `git worktree remove` without `--force` deletes. A nested
+output that a non-force removal deletes. A nested
 `node_modules` counts; the file's own name never does, so an ignored regular
 file named `build` is still a person's file and keeps the worktree. Any other
 ignored file keeps the worktree, as a manual

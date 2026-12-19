@@ -425,3 +425,52 @@ func TestOperationDirectoryHandlesConcurrentMarkers(t *testing.T) {
 		t.Fatalf("operation directory remained after concurrent markers: %v", err)
 	}
 }
+
+func TestBeginOperationRetriesWhenOperationDirectoryDisappearsAfterCreate(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_race")
+	opsRoot := markerFolder(t, root)
+	orig := afterDirectoryMkdir
+	removed := false
+	afterDirectoryMkdir = func(path string) {
+		if path == opsRoot && !removed {
+			removed = true
+			if err := os.Remove(opsRoot); err != nil {
+				t.Errorf("remove ops directory in hook: %v", err)
+			}
+		}
+	}
+	t.Cleanup(func() { afterDirectoryMkdir = orig })
+	marker, err := beginOperation(root, "test", target)
+	if err != nil {
+		t.Fatalf("beginOperation failed after concurrent ops directory cleanup: %v", err)
+	}
+	defer marker.remove()
+	if !removed {
+		t.Fatal("test hook did not remove the ops directory after mkdir")
+	}
+	if _, err := os.Stat(marker.path); err != nil {
+		t.Fatalf("operation marker was not written: %v", err)
+	}
+}
+
+func TestBeginOperationRefusesNonDirectoryRoot(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.Symlink(filepath.Join(base, "missing"), root); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := beginOperation(root, "test", filepath.Join(root, ".aimebu", "worktrees", "room_marker_non_dir"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("beginOperation accepted a non-directory root")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("beginOperation retried forever on a non-directory root")
+	}
+}

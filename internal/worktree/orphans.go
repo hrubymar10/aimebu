@@ -115,6 +115,9 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		if filepath.Clean(path) == opsRoot || underFolder(opsRoot, path) {
 			continue
 		}
+		if reservedTrashPath(worktreeRoot, path) {
+			continue
+		}
 		if ownedCanonical[filepath.Clean(path)] || ownedCanonical[canonicalOrphanPath(path)] {
 			continue
 		}
@@ -132,7 +135,7 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		}
 	}
 	for _, entry := range entries {
-		if entry.Name() == operationMarkerDir {
+		if entry.Name() == operationMarkerDir || strings.HasPrefix(entry.Name(), trashPrefix) {
 			continue
 		}
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
@@ -268,11 +271,97 @@ func inspectOrphan(ctx context.Context, rootCommon, worktreeRoot, path string, r
 	return orphan
 }
 
+// OrphanRemovalOptions controls how an orphan worktree is removed. The zero value preserves ignored files on a non-force
+// removal, matching the close sweep; aimebu prune-branches sets RemoveIgnored to keep its documented old semantics.
+type OrphanRemovalOptions struct {
+	Force bool
+	// RemoveIgnored removes ignored files with the worktree instead of preserving the worktree for them. Tracked changes,
+	// untracked files, and nested repositories still preserve a non-force removal.
+	RemoveIgnored bool
+}
+
+// OrphanRemovalDecision is what a non-force removal decides for a path. Registered is false when path is not a worktree of
+// the project; Preserved is true when the worktree would be kept, with Reason saying why.
+type OrphanRemovalDecision struct {
+	Registered bool
+	Branch     string
+	Preserved  bool
+	Reason     string
+}
+
+// InspectOrphanRemoval reports the decision a non-force removal with the same removeIgnored setting would make, without
+// changing anything. It is the single predicate the removal and dry-run callers such as prune-branches share.
+func InspectOrphanRemoval(ctx context.Context, root, path string, removeIgnored bool) (OrphanRemovalDecision, error) {
+	root, _, err := repo(ctx, root)
+	if err != nil {
+		return OrphanRemovalDecision{}, err
+	}
+	target, err := filepath.Abs(path)
+	if err != nil {
+		return OrphanRemovalDecision{}, err
+	}
+	target = filepath.Clean(target)
+	rootCommon, err := commonDir(ctx, root)
+	if err != nil {
+		return OrphanRemovalDecision{}, err
+	}
+	return inspectOrphanRemoval(ctx, rootCommon, target, true, removeIgnored)
+}
+
+func inspectOrphanRemoval(ctx context.Context, rootCommon, target string, checkPreservation, removeIgnored bool) (OrphanRemovalDecision, error) {
+	decision := OrphanRemovalDecision{}
+	top, topErr := git(ctx, target, "rev-parse", "--show-toplevel")
+	if topErr == nil && canonicalOrphanPath(top) == canonicalOrphanPath(target) {
+		if common, err := commonDir(ctx, target); err == nil && common == rootCommon {
+			decision.Registered = true
+		}
+	}
+	if !decision.Registered {
+		if checkPreservation {
+			decision.Preserved, decision.Reason = true, "not a git worktree"
+			return decision, nil
+		}
+		if current, err := git(ctx, target, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+			decision.Branch = current
+		}
+		return decision, nil
+	}
+	if current, err := git(ctx, target, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		decision.Branch = current
+	}
+	if !checkPreservation {
+		return decision, nil
+	}
+	reason, err := preservationReason(ctx, target, removeIgnored)
+	if err != nil {
+		return OrphanRemovalDecision{}, err
+	}
+	if reason != "" {
+		decision.Preserved, decision.Reason = true, reason
+	}
+	return decision, nil
+}
+
+func preservationReason(ctx context.Context, target string, removeIgnored bool) (string, error) {
+	dirty, err := dirtyCount(ctx, target, !removeIgnored)
+	if err != nil {
+		return "", err
+	}
+	if dirty > 0 {
+		return fmt.Sprintf("%d uncommitted or generated files", dirty), nil
+	}
+	return nestedRepos(ctx, target)
+}
+
 func RemoveOrphan(ctx context.Context, root, path string, force bool) (Result, error) {
-	return RemoveOrphanGuarded(ctx, root, path, force, nil)
+	return RemoveOrphanGuardedWithOptions(ctx, root, path, OrphanRemovalOptions{Force: force}, nil)
 }
 
 func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, guard Guard) (Result, error) {
+	return RemoveOrphanGuardedWithOptions(ctx, root, path, OrphanRemovalOptions{Force: force}, guard)
+}
+
+func RemoveOrphanGuardedWithOptions(ctx context.Context, root, path string, opts OrphanRemovalOptions, guard Guard) (Result, error) {
 	root, exclude, err := repo(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -320,59 +409,24 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 		if target == opsRoot || underFolder(opsRoot, target) {
 			return Result{}, problem("unsafe_path", "the worktree operation markers folder is not an orphan worktree")
 		}
+		if reservedTrashPath(worktreeRoot, target) {
+			return Result{}, problem("unsafe_path", "the hidden worktree trash is not an orphan worktree")
+		}
 		rootCommon, err := commonDir(ctx, root)
 		if err != nil {
 			return Result{}, err
 		}
-		top, topErr := git(ctx, target, "rev-parse", "--show-toplevel")
-		registered := false
-		if topErr == nil && canonicalOrphanPath(top) == canonicalOrphanPath(target) {
-			if common, err := commonDir(ctx, target); err == nil && common == rootCommon {
-				registered = true
-			}
+		decision, err := inspectOrphanRemoval(ctx, rootCommon, target, !opts.Force, opts.RemoveIgnored)
+		if err != nil {
+			return Result{}, err
 		}
-		if !registered {
-			if !force {
-				result.State, result.Reason = "preserved", "not a git worktree"
-				return result, nil
-			}
-			if current, err := git(ctx, target, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
-				result.Branch = current
-			}
-			if err := os.RemoveAll(target); err != nil {
-				return Result{}, problem("worktree_remove_failed", err.Error())
-			}
-			result.State = "removed"
+		result.Branch = decision.Branch
+		if !opts.Force && decision.Preserved {
+			result.State, result.Reason = "preserved", decision.Reason
 			return result, nil
 		}
-		if current, err := git(ctx, target, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
-			result.Branch = current
-		}
-		if !force {
-			dirty, err := dirtyCount(ctx, target, true)
-			if err != nil {
-				return Result{}, err
-			}
-			if dirty > 0 {
-				result.State, result.Reason = "preserved", fmt.Sprintf("%d uncommitted or generated files", dirty)
-				return result, nil
-			}
-			nested, err := nestedRepos(ctx, target)
-			if err != nil {
-				return Result{}, err
-			}
-			if nested != "" {
-				result.State, result.Reason = "preserved", nested
-				return result, nil
-			}
-		}
-		args := []string{"worktree", "remove"}
-		if force {
-			args = append(args, "--force")
-		}
-		args = append(args, "--", target)
-		if _, err := git(ctx, root, args...); err != nil {
-			return Result{}, problem("worktree_remove_failed", err.Error())
+		if err := removeWorktreeAtomically(ctx, root, rootCommon, target); err != nil {
+			return Result{}, err
 		}
 		result.State = "removed"
 		return result, nil

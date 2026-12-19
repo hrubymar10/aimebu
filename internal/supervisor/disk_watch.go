@@ -251,7 +251,7 @@ func (c *Client) measureDiskWorktrees(ctx context.Context, projects map[string]b
 			if ctx.Err() != nil {
 				break
 			}
-			if !entry.IsDir() {
+			if !entry.IsDir() || entry.Name() == ".ops" {
 				continue
 			}
 			bytes, err := c.diskWorktreeSize(ctx, root, entry.Name())

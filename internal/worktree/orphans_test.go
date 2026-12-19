@@ -127,6 +127,102 @@ func TestRemoveOrphanAppliesKeepRulesAndForce(t *testing.T) {
 	}
 }
 
+func TestInspectOrphanRemovalAndRemoveIgnoredOption(t *testing.T) {
+	ctx := context.Background()
+	t.Run("ignored only", func(t *testing.T) {
+		root := repoFixture(t)
+		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored.txt\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", ".gitignore")
+		gitIn(t, root, "commit", "-qm", "ignore")
+		item, err := Ensure(ctx, root, "room_ignored_prune", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(item.Path, "ignored.txt"), []byte("build output"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		strict, err := InspectOrphanRemoval(ctx, root, item.Path, false)
+		if err != nil || !strict.Registered || !strict.Preserved || strict.Branch != item.Branch || !strings.Contains(strict.Reason, "uncommitted or generated") {
+			t.Fatalf("strict inspect=%+v err=%v", strict, err)
+		}
+		loose, err := InspectOrphanRemoval(ctx, root, item.Path, true)
+		if err != nil || !loose.Registered || loose.Preserved || loose.Branch != item.Branch {
+			t.Fatalf("remove-ignored inspect=%+v err=%v", loose, err)
+		}
+		kept, err := RemoveOrphanGuarded(ctx, root, item.Path, false, nil)
+		if err != nil || kept.State != "preserved" || !strings.Contains(kept.Reason, "uncommitted or generated") {
+			t.Fatalf("strict removal=%+v err=%v, want the ignored file preserved", kept, err)
+		}
+		if _, err := os.Stat(filepath.Join(item.Path, "ignored.txt")); err != nil {
+			t.Fatalf("strict removal lost the ignored file: %v", err)
+		}
+		removed, err := RemoveOrphanGuardedWithOptions(ctx, root, item.Path, OrphanRemovalOptions{RemoveIgnored: true}, nil)
+		if err != nil || removed.State != "removed" || removed.Branch != item.Branch {
+			t.Fatalf("remove-ignored removal=%+v err=%v", removed, err)
+		}
+		if _, err := os.Lstat(item.Path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("worktree survived remove-ignored removal: %v", err)
+		}
+		if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch); got == "" {
+			t.Fatal("orphan removal deleted the branch")
+		}
+	})
+	t.Run("untracked still kept", func(t *testing.T) {
+		root := repoFixture(t)
+		item, err := Ensure(ctx, root, "room_untracked_prune", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(item.Path, "scratch.txt"), []byte("work"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		decision, err := InspectOrphanRemoval(ctx, root, item.Path, true)
+		if err != nil || !decision.Registered || !decision.Preserved || !strings.Contains(decision.Reason, "uncommitted or generated") {
+			t.Fatalf("inspect=%+v err=%v", decision, err)
+		}
+		kept, err := RemoveOrphanGuardedWithOptions(ctx, root, item.Path, OrphanRemovalOptions{RemoveIgnored: true}, nil)
+		if err != nil || kept.State != "preserved" || !strings.Contains(kept.Reason, "uncommitted or generated") {
+			t.Fatalf("removal=%+v err=%v, want the untracked file preserved", kept, err)
+		}
+		if _, err := os.Stat(filepath.Join(item.Path, "scratch.txt")); err != nil {
+			t.Fatalf("untracked file was lost: %v", err)
+		}
+	})
+	t.Run("nested repository still kept", func(t *testing.T) {
+		root := repoFixture(t)
+		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("nested/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", ".gitignore")
+		gitIn(t, root, "commit", "-qm", "ignore")
+		item, err := Ensure(ctx, root, "room_nested_prune", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nested := filepath.Join(item.Path, "nested")
+		if err := os.MkdirAll(filepath.Join(nested, ".git"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nested, "payload.txt"), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		decision, err := InspectOrphanRemoval(ctx, root, item.Path, true)
+		if err != nil || !decision.Registered || !decision.Preserved || decision.Reason != "contains an embedded repository" {
+			t.Fatalf("inspect=%+v err=%v", decision, err)
+		}
+		kept, err := RemoveOrphanGuardedWithOptions(ctx, root, item.Path, OrphanRemovalOptions{RemoveIgnored: true}, nil)
+		if err != nil || kept.State != "preserved" || kept.Reason != "contains an embedded repository" {
+			t.Fatalf("removal=%+v err=%v, want the nested repository preserved", kept, err)
+		}
+		if _, err := os.Stat(filepath.Join(nested, "payload.txt")); err != nil {
+			t.Fatalf("nested repository was lost: %v", err)
+		}
+	})
+}
+
 func TestRemoveOrphanGuardedRefusesOwnedOrActiveBeforeTouching(t *testing.T) {
 	root := repoFixture(t)
 	ctx := context.Background()

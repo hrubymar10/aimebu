@@ -19,6 +19,7 @@ import (
 	"github.com/goccy/go-json"
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
 // pruneBranchesCommand prunes the worktrees and branches of closed rooms. It is a dry run unless --apply is given.
@@ -50,22 +51,34 @@ func pruneBranchesCommand(ctx context.Context, args []string, stdin io.Reader, s
 // pruneBranchesRepo resolves --repo, or the main checkout of the repository the command runs in: the room worktrees live under
 // the main checkout, so running from inside one of them must not look in that worktree's own (empty) .aimebu.
 func pruneBranchesRepo(flagValue string) (string, error) {
+	var path string
 	if flagValue != "" {
-		return filepath.Abs(flagValue)
+		abs, err := filepath.Abs(flagValue)
+		if err != nil {
+			return "", err
+		}
+		path = abs
+	} else {
+		out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+		if err != nil {
+			return "", fmt.Errorf("not inside a git repository (use --repo): %v", err)
+		}
+		common := strings.TrimSpace(string(out))
+		if filepath.Base(common) == ".git" {
+			path = filepath.Dir(common)
+		} else {
+			out, err = exec.Command("git", "rev-parse", "--show-toplevel").Output()
+			if err != nil {
+				return "", fmt.Errorf("could not resolve the git toplevel (use --repo): %v", err)
+			}
+			path = strings.TrimSpace(string(out))
+		}
 	}
-	out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", fmt.Errorf("not inside a git repository (use --repo): %v", err)
+		return "", fmt.Errorf("could not resolve repository path %s: %v", path, err)
 	}
-	common := strings.TrimSpace(string(out))
-	if filepath.Base(common) == ".git" {
-		return filepath.Dir(common), nil
-	}
-	out, err = exec.Command("git", "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return "", fmt.Errorf("could not resolve the git toplevel (use --repo): %v", err)
-	}
-	return strings.TrimSpace(string(out)), nil
+	return resolved, nil
 }
 
 // closedRoomIDs asks the running server for the ids of its closed rooms, with the doctor key `aimebu doctor` uses: the server
@@ -116,7 +129,16 @@ func closedRoomIDs(ctx context.Context, config serverConfig) (map[string]bool, [
 // branchPlan is a branch that passed every check, with the tip it was judged at: the delete only removes that tip.
 type branchPlan struct{ name, tip string }
 
+type worktreePlan struct{ path, branch string }
+
+type worktreeSkip struct{ path, reason string }
+
 func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, stderr io.Writer) error {
+	resolved, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		return fmt.Errorf("could not resolve repository path %s: %v", repo, err)
+	}
+	repo = resolved
 	config, err := resolveServerConfig()
 	if err != nil {
 		return fmt.Errorf("could not resolve server config: nothing pruned (%v)", err)
@@ -132,7 +154,9 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 
 	// Worktrees of closed rooms under <repo>/.aimebu/worktrees.
 	worktreeRoot := filepath.Join(repo, ".aimebu", "worktrees")
-	var wtPrune, wtSkipDirty, wtSkipOther []string
+	var wtPrune []worktreePlan
+	var wtSkip []worktreeSkip
+	var wtSkipOther []string
 	pruned := map[string]bool{}
 	entries, err := os.ReadDir(worktreeRoot)
 	if err != nil && !os.IsNotExist(err) {
@@ -145,13 +169,18 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 			continue
 		}
 		path := filepath.Join(worktreeRoot, name)
+		decision, err := worktree.InspectOrphanRemoval(ctx, repo, path, true)
+		if err != nil {
+			wtSkip = append(wtSkip, worktreeSkip{path: path, reason: "could not inspect: " + err.Error()})
+			continue
+		}
 		switch {
-		case !isRealWorktree(path):
+		case !decision.Registered:
 			wtSkipOther = append(wtSkipOther, path)
-		case isWorktreeDirty(path):
-			wtSkipDirty = append(wtSkipDirty, path)
+		case decision.Preserved:
+			wtSkip = append(wtSkip, worktreeSkip{path: path, reason: decision.Reason})
 		default:
-			wtPrune = append(wtPrune, path)
+			wtPrune = append(wtPrune, worktreePlan{path: path, branch: decision.Branch})
 			pruned[path] = true
 		}
 	}
@@ -198,10 +227,10 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 		fmt.Fprintln(stdout, "Nothing to prune.")
 	}
 	for _, wt := range wtPrune {
-		fmt.Fprintf(stdout, "Prune worktree: %s\n", wt)
+		fmt.Fprintf(stdout, "Prune worktree: %s\n", wt.path)
 	}
-	for _, wt := range wtSkipDirty {
-		fmt.Fprintf(stdout, "Skip dirty worktree: %s\n", wt)
+	for _, wt := range wtSkip {
+		fmt.Fprintf(stdout, "Skip preserved worktree: %s (%s)\n", wt.path, wt.reason)
 	}
 	for _, wt := range wtSkipOther {
 		fmt.Fprintf(stdout, "Skip non-worktree directory: %s\n", wt)
@@ -221,14 +250,40 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 	}
 
 	fmt.Fprintln(stdout, "\nApplying changes...")
+	skippedBranches := map[string]string{}
 	for _, wt := range wtPrune {
-		if err := gitWorktreeRemove(repo, wt); err != nil {
-			fmt.Fprintf(stderr, "failed to remove worktree %s: %v\n", wt, err)
-		} else {
-			fmt.Fprintf(stdout, "Removed worktree: %s\n", wt)
+		result, err := worktree.RemoveOrphanGuardedWithOptions(ctx, repo, wt.path, worktree.OrphanRemovalOptions{RemoveIgnored: true}, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "failed to remove worktree %s: %v\n", wt.path, err)
+			if wt.branch != "" {
+				skippedBranches[wt.branch] = "worktree not removed"
+			}
+			continue
+		}
+		switch result.State {
+		case "removed":
+			fmt.Fprintf(stdout, "Removed worktree: %s\n", wt.path)
+		case "preserved":
+			fmt.Fprintf(stdout, "Preserved worktree: %s (%s)\n", wt.path, result.Reason)
+			branch := result.Branch
+			if branch == "" {
+				branch = wt.branch
+			}
+			if branch != "" {
+				skippedBranches[branch] = "worktree preserved"
+			}
+		default:
+			fmt.Fprintf(stderr, "failed to remove worktree %s: unexpected state %q\n", wt.path, result.State)
+			if wt.branch != "" {
+				skippedBranches[wt.branch] = "worktree not removed"
+			}
 		}
 	}
 	for _, b := range brPrune {
+		if reason, skip := skippedBranches[b.name]; skip {
+			fmt.Fprintf(stdout, "Skip branch (%s): %s\n", reason, b.name)
+			continue
+		}
 		if err := gitDeleteBranch(repo, b); err != nil {
 			fmt.Fprintf(stderr, "failed to delete branch %s: %v\n", b.name, err)
 		} else {
@@ -237,22 +292,6 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 	}
 	fmt.Fprintln(stdout, "Prune complete.")
 	return nil
-}
-
-func isRealWorktree(path string) bool {
-	out, err := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return false
-	}
-	got, gotErr := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
-	want, wantErr := filepath.EvalSymlinks(path)
-	return gotErr == nil && wantErr == nil && got == want
-}
-
-// isWorktreeDirty treats a failed status as dirty.
-func isWorktreeDirty(path string) bool {
-	out, err := exec.Command("git", "-C", path, "status", "--porcelain").Output()
-	return err != nil || len(strings.TrimSpace(string(out))) > 0
 }
 
 func gitListBranches(repo string) ([]string, error) {
@@ -390,14 +429,6 @@ func commitPatchID(repo, sha string) (string, error) {
 		return "", fmt.Errorf("no patch-id for %s", sha)
 	}
 	return fields[0], nil
-}
-
-// gitWorktreeRemove has no --force: git itself refuses a dirty or locked worktree.
-func gitWorktreeRemove(repo, path string) error {
-	if out, err := exec.Command("git", "-C", repo, "worktree", "remove", path).CombinedOutput(); err != nil {
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 // gitDeleteBranch uses `git branch -d`. That refuses a branch not merged into HEAD, which is every cherry-picked pin, so the

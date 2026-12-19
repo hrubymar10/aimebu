@@ -26,10 +26,14 @@ on stderr and exits non-zero.
 
 ## What it removes
 
-- **Worktrees** under `<repo>/.aimebu/worktrees/<room id>` of closed rooms, with `git worktree remove` and no `--force`. A
-  worktree with uncommitted changes is listed as `Skip dirty worktree`; a directory that is not a git worktree of its own is
-  listed as `Skip non-worktree directory`. Neither is touched. This command judges only cleanliness here; the merged rule below
-  is the close-time sweep's, and the branch step keeps every branch with a commit that is not on master.
+- **Worktrees** under `<repo>/.aimebu/worktrees/<room id>` of closed rooms, with non-force worktree removal through the confined
+  atomic path: the folder is moved to hidden `.aimebu/worktrees/.trash-<id>`, its exact confined Git worktree admin entry is
+  unregistered (or a confined `git worktree prune` fallback runs), and the hidden trash is deleted; a locked worktree is refused
+  and left untouched. A worktree with tracked changes, untracked files, or a nested repository is listed as
+  `Skip preserved worktree` with the reason; a directory that is not a git worktree of its own is listed as
+  `Skip non-worktree directory`. Neither is touched, and ignored files are removed with the worktree. The merged rule below is
+  the close-time sweep's (the sweep also keeps ignored files outside reclaimable build dirs), and the branch step keeps every
+  branch with a commit that is not on master.
 - **Room branches** `aimebu/<room id>` of closed rooms, when every commit that is not on master by SHA has the same
   `git patch-id` as a commit on master (pins are cherry-picked, so the SHAs differ). The patch-ids of master are computed once per
   run, and only when a branch needs them.
@@ -55,7 +59,7 @@ a branch that moved since the report is left alone.
 ```text
 Dry-run report:
 Prune worktree: /repo/.aimebu/worktrees/room_01M9...
-Skip dirty worktree: /repo/.aimebu/worktrees/room_01M9...
+Skip preserved worktree: /repo/.aimebu/worktrees/room_01M9... (1 uncommitted or generated files)
 Skip non-worktree directory: /repo/.aimebu/worktrees/room_01M9...
 Orphan worktree: /repo/.aimebu/worktrees/leftover
 Prune branch: aimebu/room_01M9...
@@ -67,7 +71,8 @@ same list Health's Disk section shows) and are informational: this command
 does not remove orphan folders, even with `--apply`; remove one from Health or
 with `DELETE /api/projects/{project}/orphan-worktrees`.
 
-With `--apply` each action prints `Removed worktree:` or `Deleted branch:`, and a failure prints to stderr and the run goes on.
+With `--apply`, each removal prints `Removed worktree:` and each branch `Deleted branch:`; a worktree the predicate preserves
+prints `Preserved worktree:` with its reason and its branch is reported skipped, and a failure prints to stderr and the run goes on.
 
 ## Close-time removal
 
@@ -77,9 +82,9 @@ apply to worktrees: no agent checkout may still use the worktree, and the room b
 commit on the branch that the base lacks has a patch-equivalent commit in the base (`git cherry` prints no `+` line; a
 cherry-picked or re-created pin counts, a squash of several commits does not). The branch counts as merged when any of these
 bases carries every commit: the recorded base when it still names a local branch, the branch the project folder has checked
-out, and origin's default branch; a candidate that does not resolve is skipped. Unlike this command, which judges only
-tracked and untracked changes, the sweep keeps a closed room's worktree for an ignored file outside the project's reclaimable
-build dirs (and removes it for ignored build output in them), so a scratch file is not lost there.
+out, and origin's default branch; a candidate that does not resolve is skipped. Unlike this command, which removes ignored
+files with the worktree, the sweep keeps a closed room's worktree for an ignored file outside the project's reclaimable build
+dirs (and removes it for ignored build output in them), so a scratch file is not lost there.
 When the sweep keeps a preserved closed room's worktree, it still reclaims its ignored build dirs and logs each under
 `worktree_build`; the daily cleanup does the same for preserved closed rooms and unused orphans older than 24 hours. What the removal would keep, or cannot decide
 (a machine away or too old for

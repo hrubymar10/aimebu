@@ -128,3 +128,23 @@ func TestDiskWatchDeduplicatesSharedVolume(t *testing.T) {
 		t.Fatalf("shared volume steady report = %+v reads=%d (was %d)", frame.Volumes, probe.reads, reads)
 	}
 }
+
+func TestDiskWatchSkipsOperationMarkerFolder(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"room-a", ".ops"} {
+		if err := os.MkdirAll(filepath.Join(root, ".aimebu", "worktrees", name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	probe := &diskWatchProbe{free: 5 << 30, total: 100 << 30}
+	c := probe.client(&now)
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, Notice: freespace.DefaultNoticeThreshold()})
+	frame := c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 1 || len(frame.Volumes[0].Worktrees) != 1 || frame.Volumes[0].Worktrees[0].Name != "room-a" {
+		t.Fatalf("worktrees=%+v", frame.Volumes[0].Worktrees)
+	}
+	if probe.measures != 1 {
+		t.Fatalf("measured %d worktrees, want only room-a", probe.measures)
+	}
+}

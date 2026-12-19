@@ -253,7 +253,7 @@ var maxNestedScan = 200000
 
 // nestedRepos answers why a worktree may hold work that dirtyCount cannot see ("" when it can prove there is none). The rule is: when unsure,
 // keep. A status never goes into a submodule or an embedded repository (see gitGuards), and it does not look for untracked files inside a
-// gitlink's folder either, so `git worktree remove` would delete such work. A worktree is kept when a gitlink in the index differs from the one
+// gitlink's folder either, so the removal would delete such work. A worktree is kept when a gitlink in the index differs from the one
 // in HEAD (`ls-files --stage` and `ls-tree`, which run no filter); when a gitlink's folder is not empty (populated, or holding loose files:
 // `git worktree add` leaves it empty, so a fresh worktree of a repository that commits a submodule is still removed); when the worktree's git
 // dir has a modules/ entry (a submodule was checked out there, and git refuses to remove the worktree even after a deinit); and when a .git is
@@ -629,7 +629,7 @@ func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Resu
 
 // RemoveClosedRoom removes a closed task room's worktree the way the close sweep does. It applies the same safety checks as Remove, with
 // one difference: an ignored file is not work when it is aimebu's own .aimebu/ runtime file or when one of its path components is one of
-// the project's reclaimable build directories (internal/worktree/reclaimable.go), because `git worktree remove` without --force already
+// the project's reclaimable build directories (internal/worktree/reclaimable.go), because a non-force removal already
 // deletes ignored files. Any other ignored file, and every uncommitted or untracked non-ignored file, keeps the worktree; a keep for
 // ignored files names their size and first paths, so a person can clean them up by hand. A live room's manual removal keeps Remove's
 // stricter rule and preserves every ignored file.
@@ -640,7 +640,7 @@ func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaim
 // RemoveClosedRoomGuarded is RemoveClosedRoom with the supervisor's last look: when the guard reports an active agent or command in
 // the folder, another owner, or fails, nothing is reclaimed and the keep stands as it was (the next sweep asks again). On a clean,
 // merged worktree the guard runs once more before the removal itself, so a queued or running command that has its working directory in
-// the folder blocks the removal even though Git would accept it: Git can only prove what it sees on disk, and a live process the
+// the folder blocks the removal even though the keep rules would accept it: they can only prove what is on disk, and a live process the
 // records name is not on disk.
 func RemoveClosedRoomGuarded(ctx context.Context, root, roomID, baseRef string, reclaimable []string, guard Guard) (Result, error) {
 	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, guard)
@@ -743,19 +743,14 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 			}
 		}
 		// The clean, merged closed-room worktree's last look: a queued or running command with its working
-		// directory inside is still work the folder holds, and Git would remove it without asking.
+		// directory inside is still work the folder holds, and the removal itself cannot see it on disk.
 		if closedRoom && !force {
 			if err := checkGuard(ctx, guard, path); err != nil {
 				return Result{}, err
 			}
 		}
-		args := []string{"worktree", "remove"}
-		if force {
-			args = append(args, "--force")
-		}
-		args = append(args, "--", path)
-		if _, err := git(ctx, root, args...); err != nil {
-			return Result{}, problem("worktree_remove_failed", err.Error())
+		if err := removeWorktreeAtomically(ctx, root, rootCommon, path); err != nil {
+			return Result{}, err
 		}
 		return result, nil
 	})

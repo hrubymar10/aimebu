@@ -2270,8 +2270,8 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   The room and its history disappear for everyone; its attachments, Inbox items,
   notes, usage and room-scoped references follow the task-room removal path.
   A new chat between the same peers starts with an empty history.
-- When a task room's closure finishes, the server removes its worktree with
-  plain `git worktree remove` without `--force` and the keep rules of
+- When a task room's closure finishes, the server removes its worktree without
+  `--force` and with the keep rules of
   [supervisor](supervisor.md) ("Worktree removal": uncommitted or untracked
   non-ignored files, changed or populated submodules, embedded repositories,
   unreadable paths, too many files). An ignored file keeps the worktree unless
@@ -2337,7 +2337,22 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   and omits the absolute path in its answer to anyone who is not
   an admin. Only the worktree is removed: the branch stays (so
   reopening restores the worktree), branch pruning stays with `aimebu
-  prune-branches`, and `held/*` is never touched. The owner may request
+  prune-branches`, and `held/*` is never touched. Once the keep rules pass, a
+  manual, closed-room, or orphan worktree removal moves the folder to a hidden
+  `.aimebu/worktrees/.trash-<id>` path, requires the original path to be
+  absent, unregisters only the exact matching Git worktree admin entry whose
+  recorded `gitdir` (resolved against the admin entry folder when relative)
+  resolves under the project's own `.aimebu/worktrees/` folder — failing closed
+  if it resolves elsewhere, a locked worktree is refused for both force modes
+  and left untouched, or the admin folder is not a real directory, and a
+  target `.git` pointer resolving outside `<common>/worktrees/` is refused —
+  and falls back to `git worktree prune --expire=now` only
+  when every prunable entry is provably in that folder, then deletes the hidden
+  trash and verifies both paths absent. If deleting the trash fails, the
+  original path stays absent, the hidden trash remains on disk (reserved, never
+  listed or removed as an orphan, and not cleaned automatically), and the
+  removal reports an error instead of success; `.trash-` names
+  are reserved and are never listed as orphan worktrees. The owner may request
   worktree removal from a live room; the request starts its normal archive and
   proceeds when closure finishes immediately. Dirty, ignored (except aimebu's
   own `.aimebu/` adapter files; reclaimable build output included), or unmerged
