@@ -1314,7 +1314,16 @@ func TestCloseSweepSkipsAWorktreeWithARunningCommand(t *testing.T) {
 	if _, err := f.exec(`UPDATE command_job SET state='done',ended_at='now' WHERE id='job_sweep_cmd'`); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	// The pair the running-command pass skipped sits behind the sweep's cursor: the next pass comes back empty and resets
+	// it, and the pass after that offers the pair again (TestCloseSweepRestartsAfterAFullRotation's own pattern), so the
+	// removal lands one pass later than the skip. Drive the sweep until the worktree is gone, so the test holds however
+	// the rotation sat when the command ended.
+	for i := 0; i < 3; i++ {
+		f.srv.removeMergedClosedRoomWorktrees(t.Context())
+		if _, err := os.Stat(item.Path); os.IsNotExist(err) {
+			break
+		}
+	}
 	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
 		t.Fatalf("the ended command's worktree survived the sweep: %v", err)
 	}
