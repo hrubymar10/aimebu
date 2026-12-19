@@ -31,14 +31,13 @@ type RoomAgentStates struct {
 // AgentRoomStates reads, in two statements however many agents the room has, what AgentCardsForRoom, AgentUsage and AgentHealth read one
 // agent at a time: the cards with their switch, usage, health evidence and machine (one statement) and the boundary grants of all of them
 // (the other). userID is the person asking, whose project role comes back with the cards.
-func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now time.Time, stuckAfter time.Duration) (RoomAgentStates, error) {
-	if err := s.checkTxReentry(ctx); err != nil {
-		return RoomAgentStates{}, err
-	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT a.id,a.slug,a.project_id,r.role_key,r.emoji,r.deleted_at IS NOT NULL,
+// agentRoomStatesQuery is the room agent-list statement: each agent's card, recovery and health evidence and machine in one
+// statement, so a room's list does not issue one query per agent.
+func agentRoomStatesQuery() string {
+	return `SELECT a.id,a.slug,a.project_id,r.role_key,r.emoji,r.deleted_at IS NOT NULL,
 		EXISTS(SELECT 1 FROM role current WHERE current.project_id IS NULL AND current.role_key=r.role_key AND current.id<>r.id AND current.deleted_at IS NULL AND (current.body<>r.body OR current.extends<>r.extends OR current.label<>r.label OR current.emoji<>r.emoji OR current.cardinality<>r.cardinality OR current.cap_is_lead<>r.cap_is_lead OR current.cap_can_spawn<>r.cap_can_spawn OR current.cap_singleton_writer<>r.cap_singleton_writer)),
 		a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,a.machine_id,a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,
-		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.agent_id=a.id AND `+agentOwnActivitySQL+`),''),COALESCE(machine.last_seen,''),
+		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.agent_id=a.id AND ` + agentOwnActivitySQL + `),''),COALESCE(machine.last_seen,''),
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),a.effort_preference,
 		sw.agent_id IS NOT NULL,COALESCE(sw.state,''),COALESCE(sw.tool,''),COALESCE(sw.variant,''),COALESCE(sw.model,''),COALESCE(sw.machine_id,''),COALESCE(sw.error,''),
@@ -49,7 +48,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			WHERE t.agent_id=a.id AND t.exec IN ('pending','running') ORDER BY t.rowid DESC, n.created_at ASC, n.rowid ASC LIMIT 1),'') ELSE '' END,
 		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,
 		teffort.effort_requested,teffort.effort_effective,teffort.effort_source,teffort.effort_provider_value,
-		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND `+learnedCompactionPredicate+`
+		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND ` + learnedCompactionPredicate + `
 			WHERE a2.project_id=a.project_id AND json_extract(e.payload_json,'$.tool')=a.tool AND json_extract(e.payload_json,'$.model')=a.model ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
 		(SELECT SUM(cost_est) FROM usage_record WHERE agent_id=a.id),
 		EXISTS(SELECT 1 FROM usage_record WHERE agent_id=a.id AND cost_est IS NOT NULL AND source='estimated'),
@@ -58,32 +57,39 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		pl.agent_id IS NOT NULL,pl.reset_at,COALESCE(pl.detected_at,''),
 		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),
 		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),
-		`+legitimateRecoveryHoldSQL("a.id")+`,
+		` + legitimateRecoveryHoldSQL("a.id") + `,
 		COALESCE(card_i.id,''),COALESCE(card_i.lead_due_at IS NULL,0),COALESCE(card_i.recovery_lead_id,''),COALESCE(card_m.slug,''),
 		COALESCE(machine.is_host,0),l.id IS NOT NULL,COALESCE(l.containerized,0),
-CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
+CASE WHEN ?=` + firstUserSQL + ` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
 		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running'))
 			AND NOT EXISTS(SELECT 1 FROM command_job cj WHERE cj.agent_id=a.id AND cj.room_id=m.room_id AND cj.state='running')
 			AND EXISTS(SELECT 1 FROM message fm WHERE fm.room_id=m.room_id
-			AND fm.author_kind='agent' AND fm.author_id=a.id AND `+messageForPersonSQL+`
+			AND fm.author_kind='agent' AND fm.author_id=a.id AND ` + messageForPersonSQL + `
 			AND fm.seq>COALESCE((SELECT rc.last_read_seq FROM room_read_cursor rc WHERE rc.user_id=? AND rc.room_id=m.room_id),0))
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL
 		LEFT JOIN machine ON machine.id=a.machine_id
 		LEFT JOIN machine_launcher l ON l.machine_id=a.machine_id AND l.id=a.launcher_id
 		LEFT JOIN agent_switch sw ON sw.agent_id=a.id
 		LEFT JOIN switch_handoff sh ON sh.agent_id=a.id
-		`+latestUsageJoin+`
+		` + latestUsageJoin + `
 		LEFT JOIN turn teffort ON teffort.id=(SELECT u3.turn_id FROM usage_record u3 JOIN turn ut3 ON ut3.id=u3.turn_id
 			WHERE u3.agent_id=a.id AND u3.partial=0 AND ut3.generation=a.generation ORDER BY u3.created_at DESC,u3.rowid DESC LIMIT 1)
 		LEFT JOIN turn rt ON rt.id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)
 		LEFT JOIN provider_limit pl ON pl.agent_id=a.id AND pl.tool=a.tool
-		LEFT JOIN inbox_item held_i ON held_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='delivery_failed' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
+		LEFT JOIN inbox_item held_i ON held_i.id=(SELECT held_winner.id FROM inbox_item held_winner WHERE held_winner.agent_id=a.id AND held_winner.state='open' AND held_winner.kind='delivery_failed' ORDER BY ` + recoveryItemOrderFor("held_winner") + ` LIMIT 1)
 		LEFT JOIN agent held_m ON held_m.id=held_i.recovery_lead_id
-		LEFT JOIN inbox_item rec_i ON rec_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='recovery' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
+		LEFT JOIN inbox_item rec_i ON rec_i.id=(SELECT rec_winner.id FROM inbox_item rec_winner WHERE rec_winner.agent_id=a.id AND rec_winner.state='open' AND rec_winner.kind='recovery' ORDER BY ` + recoveryItemOrderFor("rec_winner") + ` LIMIT 1)
 		LEFT JOIN agent rec_m ON rec_m.id=rec_i.recovery_lead_id
-		LEFT JOIN inbox_item card_i ON card_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind IN ('recovery','delivery_failed') ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
+		LEFT JOIN inbox_item card_i ON card_i.id=(SELECT card_winner.id FROM inbox_item card_winner WHERE card_winner.agent_id=a.id AND card_winner.state='open' AND card_winner.kind IN ('recovery','delivery_failed') ORDER BY ` + recoveryItemOrderFor("card_winner") + ` LIMIT 1)
 		LEFT JOIN agent card_m ON card_m.id=card_i.recovery_lead_id
-		WHERE m.room_id=? ORDER BY a.created_at,a.id`, userID, userID, userID, userID, roomID)
+		WHERE m.room_id=? ORDER BY a.created_at,a.id`
+}
+
+func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now time.Time, stuckAfter time.Duration) (RoomAgentStates, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return RoomAgentStates{}, err
+	}
+	rows, err := s.readDB.QueryContext(ctx, agentRoomStatesQuery(), userID, userID, userID, userID, roomID)
 	if err != nil {
 		return RoomAgentStates{}, err
 	}

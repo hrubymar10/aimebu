@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -491,5 +492,100 @@ func TestOpenLogsPreMigrationBackupPathAndSize(t *testing.T) {
 	}
 	if !strings.Contains(output, fmt.Sprintf("%d bytes", info.Size())) {
 		t.Fatalf("success log does not name the size %d: %q", info.Size(), output)
+	}
+}
+
+// The open-Inbox index migration upgrades a populated database only after the
+// pre-migration backup: the backup, including the rows still in the WAL, is
+// readable at the old version without the index, and the upgraded database
+// keeps its rows with the index. Reopening at the new version writes no backup.
+func TestOpenBacksUpAndUpgradesInboxOpenAgentKindIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server", "aimebu.sqlite")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	version := inboxOpenAgentKindIndexVersion()
+	old := databaseAtVersion(t, path, version-1)
+	seedInboxIndexRows(t, old)
+	before := inboxItemSnapshot(t, old)
+	if info, err := os.Stat(path + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("committed rows should be in the WAL before the upgrade: %v", err)
+	}
+	ctx := context.Background()
+	opened, err := Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	names := migrationBackupFiles(t, dir)
+	if len(names) != 1 || !strings.Contains(names[0], fmt.Sprintf("-%d-to-%d-", version-1, LatestSchemaVersion())) {
+		t.Fatalf("backups = %v", names)
+	}
+	backup, err := sql.Open("sqlite", filepath.Join(dir, names[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backupVersion int
+	if err := backup.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&backupVersion); err != nil || backupVersion != version-1 {
+		t.Fatalf("backup version = %d, %v; want %d", backupVersion, err, version-1)
+	}
+	var count int
+	if err := backup.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='inbox_open_agent_kind'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("backup carries the post-migration index: count=%d err=%v", count, err)
+	}
+	if after := inboxItemSnapshot(t, backup); !reflect.DeepEqual(before, after) {
+		t.Fatalf("backup rows differ from the pre-upgrade rows:\nbefore %v\nbackup %v", before, after)
+	}
+	if err := backup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkInboxOpenAgentKindIndex(t, opened.db)
+	if after := inboxItemSnapshot(t, opened.db); !reflect.DeepEqual(before, after) {
+		t.Fatalf("upgraded rows differ from the pre-upgrade rows:\nbefore %v\nafter  %v", before, after)
+	}
+	var versionAfter int
+	if err := opened.db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&versionAfter); err != nil || versionAfter != LatestSchemaVersion() {
+		t.Fatalf("upgraded version = %d, %v; want %d", versionAfter, err, LatestSchemaVersion())
+	}
+	if err := opened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if names := migrationBackupFiles(t, dir); len(names) != 1 {
+		t.Fatalf("reopening at the current version wrote another backup: %v", names)
+	}
+	checkInboxOpenAgentKindIndex(t, again.db)
+}
+
+// Under the normal backup policy an upgrade whose pre-migration backup cannot
+// be created aborts before the index migration: version, schema and rows stay
+// at the pre-index state.
+func TestOpenAbortOnBackupFailureLeavesInboxIndexUnapplied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aimebu.sqlite")
+	version := inboxOpenAgentKindIndexVersion()
+	old := databaseAtVersion(t, path, version-1)
+	seedInboxIndexRows(t, old)
+	before := inboxItemSnapshot(t, old)
+	t.Setenv(skipPreMigrationBackupEnv, "")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "backups"), []byte("occupied"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), path, Options{}); err == nil || !strings.Contains(err.Error(), "pre-migration backup") {
+		t.Fatalf("Open error = %v", err)
+	}
+	var now int
+	if err := old.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&now); err != nil || now != version-1 {
+		t.Fatalf("version after backup failure = %d, %v; want %d", now, err, version-1)
+	}
+	var count int
+	if err := old.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='inbox_open_agent_kind'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("index exists after backup failure: count=%d err=%v", count, err)
+	}
+	if after := inboxItemSnapshot(t, old); !reflect.DeepEqual(before, after) {
+		t.Fatalf("rows changed after backup failure:\nbefore %v\nafter  %v", before, after)
 	}
 }

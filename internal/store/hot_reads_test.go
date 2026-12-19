@@ -47,6 +47,113 @@ func TestHotLookupPlans(t *testing.T) {
 			t.Errorf("query did not use %s: %s", check.index, check.query)
 		}
 	}
+
+	for _, check := range []struct {
+		name  string
+		query string
+		args  []any
+		want  []string
+		scan  []string
+	}{
+		{
+			name:  "room agent states",
+			query: agentRoomStatesQuery(),
+			args:  []any{"usr_example", "usr_example", "usr_example", "usr_example", "room_example"},
+			want:  []string{"held_winner", "rec_winner", "card_winner", "hold_item"},
+			scan:  []string{"i", "hold_item", "held_winner", "rec_winner", "card_winner", "inbox_item"},
+		},
+		{
+			name:  "recovery card state",
+			query: recoveryCardStateQuery(),
+			args:  []any{"agt_example"},
+			want:  []string{"i", "hold_item"},
+			scan:  []string{"i", "hold_item", "inbox_item"},
+		},
+		{
+			name:  "legitimate recovery hold",
+			query: `SELECT ` + legitimateRecoveryHoldSQL("a.id") + ` FROM agent a WHERE a.id=?`,
+			args:  []any{"agt_example"},
+			want:  []string{"hold_item"},
+			scan:  []string{"hold_item", "inbox_item"},
+		},
+	} {
+		plan := explainQueryPlan(t, s, check.query, check.args...)
+		for _, alias := range check.scan {
+			for _, row := range plan {
+				if scansAlias(row.detail, alias) {
+					t.Errorf("%s: full scan of %s: %s", check.name, alias, row.detail)
+				}
+			}
+		}
+		for _, alias := range check.want {
+			requireIndexedCorrelatedSearch(t, check.name, plan, alias)
+		}
+	}
+}
+
+func scansAlias(detail, alias string) bool {
+	needle := "SCAN " + alias
+	i := strings.Index(detail, needle)
+	if i < 0 {
+		return false
+	}
+	rest := detail[i+len(needle):]
+	return rest == "" || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "(")
+}
+
+type queryPlanRow struct {
+	id, parent int
+	detail     string
+}
+
+func explainQueryPlan(t *testing.T, s *Store, query string, args ...any) []queryPlanRow {
+	t.Helper()
+	rows, err := s.readDB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []queryPlanRow
+	for rows.Next() {
+		var row queryPlanRow
+		var unused int
+		if err := rows.Scan(&row.id, &row.parent, &unused, &row.detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+// requireIndexedCorrelatedSearch asserts that a correlated scalar subquery searches the Inbox alias by agent and kind through
+// inbox_open_agent_kind, so open rows are not found by a full scan of the table.
+func requireIndexedCorrelatedSearch(t *testing.T, name string, plan []queryPlanRow, alias string) {
+	t.Helper()
+	byID := map[int]queryPlanRow{}
+	for _, row := range plan {
+		byID[row.id] = row
+	}
+	found := false
+	for _, row := range plan {
+		if !strings.Contains(row.detail, "SEARCH "+alias+" USING") || !strings.Contains(row.detail, "inbox_open_agent_kind") {
+			continue
+		}
+		parent, ok := byID[row.parent]
+		if !ok || !strings.HasPrefix(parent.detail, "CORRELATED SCALAR SUBQUERY") {
+			t.Errorf("%s: search of %s is not inside a correlated subquery: %q (parent %q)", name, alias, row.detail, parent.detail)
+			continue
+		}
+		found = true
+	}
+	if !found {
+		for _, row := range plan {
+			t.Logf("%s plan: id=%d parent=%d %s", name, row.id, row.parent, row.detail)
+		}
+		t.Errorf("%s: no correlated SEARCH of %s using inbox_open_agent_kind", name, alias)
+	}
 }
 
 func TestHotReadWorkload50k(t *testing.T) {

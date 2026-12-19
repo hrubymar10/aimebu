@@ -1086,7 +1086,7 @@ func TestDispatcherStallMigrationMatchesFreshSchemaAndPreservesEditedBody(t *tes
 			if _, err := s.db.Exec(`UPDATE role SET body=? WHERE id='role_dispatcher_default'`, tc.before); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version=206`); err != nil {
+			if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version>=206`); err != nil {
 				t.Fatal(err)
 			}
 			if err := migrateUpTo(ctx, s.db, 0); err != nil {

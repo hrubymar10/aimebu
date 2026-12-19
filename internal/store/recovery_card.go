@@ -17,6 +17,12 @@ type recoveryItemRef struct {
 
 const recoveryItemOrderSQL = `(i.lead_due_at IS NULL) DESC,i.created_at,i.id`
 
+// recoveryItemOrderFor is recoveryItemOrderSQL for a query whose Inbox item alias is not i: people-actionable items (lead_due_at
+// cleared) first, then the oldest item, then its ID, bytewise like SQLite's BINARY ordering.
+func recoveryItemOrderFor(alias string) string {
+	return `(` + alias + `.lead_due_at IS NULL) DESC,` + alias + `.created_at,` + alias + `.id`
+}
+
 // legitimateRecoveryHoldSQL is the single test for a block an active hold still needs: an open recovery or delivery_failed item,
 // a pending or running diagnostic or continuation turn, or a provider-limit hold. The initial pending normal turn of a new session
 // is not a continuation and does not hold a block by itself.
