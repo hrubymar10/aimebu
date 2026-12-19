@@ -564,8 +564,9 @@ func removalRefusal(err error) *worktree.Error {
 
 // guardSkip names the guard's expected skips on a clean, merged worktree: an active agent or command still works
 // in the folder, or another room or agent record owns it. The sweep leaves the row exactly as it was — ready,
-// with no new record and no room notice — and the next pass asks again, so a command that ends frees the
-// worktree for the ordinary removal without a person's hand.
+// with no new record and no room notice. The skip advances the sweep's cursor past the pair, so the worktree
+// is offered again after the rotation wraps (an empty page after the cursor resets it): within three passes a
+// command that has ended frees the worktree for the ordinary removal without a person's hand.
 func guardSkip(err error) bool {
 	var problem *worktree.Error
 	if !errors.As(err, &problem) {
@@ -648,7 +649,8 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 				continue
 			}
 			// A guard skip on a clean worktree (a queued or running command inside, another owner) is as expected
-			// as a refusal: the row stays as it was, with no record and no notice, and a later pass asks again.
+			// as a refusal: the row stays as it was, with no record and no notice, and the rotation offers the
+			// pair again after it wraps.
 			if guardSkip(err) {
 				log.Printf("closed-room worktree sweep %s: %v", item.RoomID, err)
 				continue

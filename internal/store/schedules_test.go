@@ -518,18 +518,23 @@ func TestAdvanceSchedulesIsolatesInvalidStoredSchedule(t *testing.T) {
 	}
 	first := create("first")
 	create("second")
-	// A stored row from before the validation existed: a sparse cron whose horizon holds no run.
+	// A stored row from before the validation existed: a sparse cron whose horizon holds no run, and one
+	// whose expression does not parse at all.
 	due := now.Add(16 * time.Minute).UTC().Format(timestampLayout)
 	if _, err := s.db.Exec(`INSERT INTO schedule(id,room_id,project_id,creator_kind,creator_id,target_agent_id,target_lead,body,kind,timezone,interval_seconds,local_time,weekday,enabled,next_run_at,created_at,updated_at,cron_expr)
 		VALUES ('sch_sparse',?,?, 'user','owner',?,0,'sparse','cron','UTC',0,'',-1,1,?,?,?,'0 0 30 2 *')`, room.ID, project.ID, worker.ID, due, due, due); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schedule(id,room_id,project_id,creator_kind,creator_id,target_agent_id,target_lead,body,kind,timezone,interval_seconds,local_time,weekday,enabled,next_run_at,created_at,updated_at,cron_expr)
+		VALUES ('sch_badexpr',?,?, 'user','owner',?,0,'badexpr','cron','UTC',0,'',-1,1,?,?,?,'0 70 * * *')`, room.ID, project.ID, worker.ID, due, due, due); err != nil {
 		t.Fatal(err)
 	}
 	count, err := s.AdvanceSchedules(ctx, now.Add(16*time.Minute))
 	if err != nil {
 		t.Fatalf("a bad stored schedule must not fail the pass: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("processed=%d, want 3", count)
+	if count != 4 {
+		t.Fatalf("processed=%d, want 4", count)
 	}
 	var sparse struct {
 		enabled     int
@@ -549,8 +554,23 @@ func TestAdvanceSchedulesIsolatesInvalidStoredSchedule(t *testing.T) {
 	if sparse.nextRunAt != due {
 		t.Fatalf("next_run_at moved: %q, want the due instant %q", sparse.nextRunAt, due)
 	}
-	if !strings.Contains(sparse.lastReason, "never runs") || !strings.Contains(sparse.lastReason, "0 0 30 2 *") || !strings.Contains(sparse.lastReason, "paused") {
-		t.Fatalf("last_reason does not name the horizon failure and the expression: %q", sparse.lastReason)
+	if !strings.Contains(sparse.lastReason, "never runs") || !strings.Contains(sparse.lastReason, "0 0 30 2 *") || !strings.Contains(sparse.lastReason, "next beyond horizon") || !strings.Contains(sparse.lastReason, "paused") {
+		t.Fatalf("last_reason does not name the horizon failure, the horizon wording and the expression: %q", sparse.lastReason)
+	}
+	var badExpr struct {
+		enabled     int
+		lastOutcome string
+		lastReason  string
+	}
+	if err := s.db.QueryRow(`SELECT enabled,last_outcome,last_reason FROM schedule WHERE id='sch_badexpr'`).
+		Scan(&badExpr.enabled, &badExpr.lastOutcome, &badExpr.lastReason); err != nil {
+		t.Fatal(err)
+	}
+	if badExpr.enabled != 0 || badExpr.lastOutcome != "skipped" {
+		t.Fatalf("malformed row: %+v", badExpr)
+	}
+	if !strings.Contains(badExpr.lastReason, "is out of range") || strings.Contains(badExpr.lastReason, "next beyond horizon") || !strings.Contains(badExpr.lastReason, "0 70 * * *") || !strings.Contains(badExpr.lastReason, "paused") {
+		t.Fatalf("a malformed row keeps its parse error with the expression: %q", badExpr.lastReason)
 	}
 	var runs int
 	if err := s.db.QueryRow(`SELECT count(*) FROM schedule_run WHERE schedule_id='sch_sparse' AND outcome='skipped'`).Scan(&runs); err != nil || runs != 1 {

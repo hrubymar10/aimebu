@@ -2317,7 +2317,15 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   reclaiming or removing an orphan, the server and supervisor re-check that no
   active agent checkout or queued/running `run_command` cwd is inside the
   target and that no room/agent record owns it; preserved closed-room reclaim
-  ignores only records of its own closed room. `GET /api/disk` lists unowned
+  ignores only records of its own closed room. A closed room's own clean, merged
+  worktree is held the same way: the sweep's candidate list marks a pair whose
+  machine has a queued or running `run_command` whose working directory resolves
+  inside the worktree (a relative `cwd` resolves against the job's checkout
+  path), and the removal itself asks the same guard once more before a clean
+  removal, so a command that starts between the list and the removal still
+  blocks it; the pair is offered again after the rotation wraps, and a command
+  that has ended frees the worktree for the ordinary removal with no person's
+  hand and no preserved notice. `GET /api/disk` lists unowned
   worktrees under `orphans` (only folders under the project's
   `.aimebu/worktrees/`, nested ones included; a worktree registered elsewhere
   is never an orphan); `aimebu prune-branches` lists them in its dry run
@@ -2356,7 +2364,17 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   schedule transactionally before dispatch, including once at startup. It
   catches up at most one missed occurrence and advances directly to the next
   future occurrence. A delivered run is a targeted system message and normal
-  wake note. Room/project pause, usage-limit gate, stopped/absent/revoked
+  wake note. A stored schedule whose next occurrence cannot be computed at its
+  due instant — a cron expression that does not parse, or one that parses but
+  has no occurrence within the scan horizon — is paused and skipped in a
+  transaction of its own: the row's `enabled` drops to 0 with
+  `last_outcome=skipped` and the real reason recorded (`last_reason` keeps the
+  parse error with the expression, or `next beyond horizon` for a sparse
+  expression), the due instant stays in `next_run_at`, one `skipped`
+  `schedule_run` row is written, and the pass advances to the next schedule
+  instead of failing; repeated failures with the same reason post one room
+  notice until the reason changes, and enabling again refuses while the
+  expression still has no run within the horizon. Room/project pause, usage-limit gate, stopped/absent/revoked
   target, or closed room skips the due run. Skips are stored individually;
   repeated skips with the same reason post one room notice until the result
   changes. Each delivered run posts a room message naming creator, due time,

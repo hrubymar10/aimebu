@@ -425,12 +425,16 @@ func (s *Store) advanceOneSchedule(ctx context.Context, id string, now time.Time
 
 // horizonSkipReason names why a stored schedule's next occurrence cannot be computed: the schedule
 // is paused (enabled=0) with last_outcome skipped, and the room notice names the expression and how
-// to re-enable it. A cron that never runs within the scan horizon carries its own wording; the
-// plain refusal stands in for the kinds without one.
-func horizonSkipReason(err error) string {
+// to re-enable it. A cron that parses but never runs within the scan horizon carries the horizon
+// wording after its own reason; a parse error keeps its real reason with the expression in front.
+func horizonSkipReason(err error, expr string) string {
 	text := err.Error()
-	if errors.Is(err, ErrScheduleInvalid) && !strings.Contains(text, "never runs") {
-		text = "next beyond horizon"
+	if errors.Is(err, ErrScheduleInvalid) {
+		if strings.Contains(text, "never runs") {
+			text = fmt.Sprintf("%s: next beyond horizon", text)
+		} else if !strings.Contains(text, expr) {
+			text = fmt.Sprintf("cron %q: %s", expr, text)
+		}
 	}
 	return fmt.Sprintf("%s: the schedule is paused; fix it and enable it again", text)
 }
@@ -488,7 +492,7 @@ func (tx *Tx) advanceSchedule(id string, now time.Time) error {
 			horizon = true
 			enabled = false
 			outcome = "skipped"
-			reason = horizonSkipReason(err)
+			reason = horizonSkipReason(err, s.CronExpr)
 		} else {
 			next = future.UTC().Format(timestampLayout)
 		}
