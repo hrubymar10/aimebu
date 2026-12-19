@@ -297,6 +297,14 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 		_, err := tx.Exec(`UPDATE dispatcher_round SET `+set+` WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, assignmentID)
 		return err
 	}
+	// A lead's hold order is a durable wait while it applies: the dispatcher is not stalled, it is waiting as ordered.
+	held, err := tx.dispatcherLeadHoldActive(projectID, dispatcherID, now)
+	if err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
 	leadID, noticeRoom, err := tx.dispatcherStallLead(projectID, round.roomID)
 	if err != nil || leadID == "" || noticeRoom == "" {
 		return err // no accessible lead seat now: retry later without recording delivery
@@ -493,6 +501,14 @@ func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bo
 	if err != nil {
 		return false, false, err
 	}
+	// A lead's plain reply closes the round too: a lead answered, so the dispatcher is not stalled waiting on it.
+	leadReply, err := tx.dispatcherLeadReplyAfter(round, seeds)
+	if err != nil {
+		return false, false, err
+	}
+	if leadReply {
+		return true, false, nil
+	}
 	after := round.assignmentSeq
 	for {
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.id,m.seq,m.room_id,COALESCE(m.reply_to,''),COALESCE(m.source_out_id,''),
@@ -547,6 +563,132 @@ func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bo
 		after = messages[len(messages)-1].seq
 	}
 	return false, false, nil
+}
+
+// dispatcherLeadReplyAfter reports a project lead's reply to the round after its assignment: an explicit reply to the
+// assignment or one of its qualifying replies, or a message whose originating turn was woken by one of them. Unlike a
+// handoff or report, any plain lead reply closes the round.
+func (tx *Tx) dispatcherLeadReplyAfter(round dispatcherRound, seeds map[string]bool) (bool, error) {
+	after := round.assignmentSeq
+	for {
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.seq,COALESCE(m.reply_to,''),COALESCE(m.source_out_id,'')
+			FROM message m JOIN agent a ON a.id=m.author_id JOIN role r ON r.id=a.role_id
+			WHERE m.author_kind='agent' AND a.project_id=? AND r.cap_is_lead=1 AND m.seq>?
+			ORDER BY m.seq LIMIT ?`, round.projectID, after, dispatcherStallHistoryPage)
+		if err != nil {
+			return false, err
+		}
+		type leadMessage struct {
+			seq                  int64
+			replyTo, sourceOutID string
+		}
+		var messages []leadMessage
+		for rows.Next() {
+			var m leadMessage
+			if err := rows.Scan(&m.seq, &m.replyTo, &m.sourceOutID); err != nil {
+				rows.Close()
+				return false, err
+			}
+			messages = append(messages, m)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return false, err
+		}
+		for _, m := range messages {
+			if seeds[m.replyTo] {
+				return true, nil
+			}
+			turnLinked, err := tx.turnConsumedRoundReplies(m.sourceOutID, m.replyTo, seeds)
+			if err != nil {
+				return false, err
+			}
+			if turnLinked {
+				return true, nil
+			}
+		}
+		if len(messages) < dispatcherStallHistoryPage {
+			return false, nil
+		}
+		after = messages[len(messages)-1].seq
+	}
+}
+
+// dispatcherLeadHoldActive reports an active lead hold order addressed to the dispatcher, such as "hold until 08:30Z,
+// no new jobs". The newest hold order decides: a parseable time stops counting once it has passed, and an order
+// without a parseable time counts as a hold.
+func (tx *Tx) dispatcherLeadHoldActive(projectID, dispatcherID string, now time.Time) (bool, error) {
+	needle := `"` + dispatcherID + `"`
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.body,m.created_at
+		FROM message m JOIN agent a ON a.id=m.author_id JOIN role r ON r.id=a.role_id
+		WHERE m.author_kind='agent' AND a.project_id=? AND r.cap_is_lead=1
+		AND (instr(COALESCE(m.targets_json,''), ?)>0
+			OR EXISTS(SELECT 1 FROM message pm WHERE pm.id=m.reply_to AND pm.author_kind='agent' AND pm.author_id=?))
+		ORDER BY m.seq DESC`, projectID, needle, dispatcherID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var body, created string
+		if err := rows.Scan(&body, &created); err != nil {
+			return false, err
+		}
+		expires, bounded, hold := leadHoldOrder(body, created, now)
+		if !hold {
+			continue
+		}
+		if bounded && !now.UTC().Before(expires.UTC()) {
+			return false, nil
+		}
+		return true, nil
+	}
+	return false, rows.Err()
+}
+
+// leadHoldOrder recognizes a lead's hold instruction and, when it names a time, when the hold ends.
+func leadHoldOrder(body, createdAt string, now time.Time) (time.Time, bool, bool) {
+	lower := strings.ToLower(body)
+	idx := strings.Index(lower, "hold until")
+	if idx < 0 {
+		if strings.Contains(lower, "hold") && strings.Contains(lower, "no new jobs") {
+			return time.Time{}, false, true
+		}
+		return time.Time{}, false, false
+	}
+	rest := strings.TrimSpace(body[idx+len("hold until"):])
+	if end := strings.IndexAny(rest, " \t\r\n,;"); end >= 0 {
+		rest = rest[:end]
+	}
+	token := strings.Trim(rest, ".,;:()[]")
+	if token == "" {
+		return time.Time{}, false, true
+	}
+	if until, err := time.Parse(time.RFC3339Nano, token); err == nil {
+		return until, true, true
+	}
+	clock := token
+	upper := strings.ToUpper(clock)
+	if strings.HasSuffix(upper, "Z") {
+		clock = clock[:len(clock)-1]
+	} else if strings.HasSuffix(upper, "UTC") {
+		clock = strings.TrimSpace(clock[:len(clock)-3])
+	}
+	base := now.UTC()
+	if created, err := time.Parse(time.RFC3339Nano, createdAt); err == nil {
+		base = created.UTC()
+	}
+	for _, layout := range []string{"15:04:05", "15:04"} {
+		if parsed, err := time.Parse(layout, clock); err == nil {
+			until := time.Date(base.Year(), base.Month(), base.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), 0, time.UTC)
+			if !until.After(base) {
+				until = until.Add(24 * time.Hour)
+			}
+			return until, true, true
+		}
+	}
+	return time.Time{}, false, true
 }
 
 // turnConsumedRoundReplies says a dispatcher message's originating turn was woken by a seed message of the round: the
@@ -1009,10 +1151,10 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 			return fmt.Sprintf("message %d: expects_replies cannot name the dispatcher itself", index), nil
 		}
 		var recipientProject, revokedAt, desired string
-		var member int
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,COALESCE(a.revoked_at,''),a.desired,
+		var member, isLead int
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,COALESCE(a.revoked_at,''),a.desired,r.cap_is_lead,
 			(SELECT COUNT(*) FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
-			FROM agent a WHERE a.id=?`, item.Room, id).Scan(&recipientProject, &revokedAt, &desired, &member)
+			FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, item.Room, id).Scan(&recipientProject, &revokedAt, &desired, &isLead, &member)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current agent of this room", index, answer.SafeToken(id)), nil
 		}
@@ -1021,6 +1163,9 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 		}
 		if recipientProject != projectID || revokedAt != "" || desired != "active" || member != 1 {
 			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current active member of this room", index, answer.SafeToken(id)), nil
+		}
+		if isLead == 1 {
+			return fmt.Sprintf("message %d: expects_replies cannot name the project lead %s; report to the lead instead", index, answer.SafeToken(id)), nil
 		}
 	}
 	targetMessage := Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID, Body: item.Body, ReplyTo: item.ReplyTo, Handoff: item.Handoff}

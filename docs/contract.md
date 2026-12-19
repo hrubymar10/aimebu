@@ -1882,13 +1882,16 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   of the room's history), and the dispatcher is active, healthy, observed
   idle, with no open/unsettled turn, no queued note in an open room, no queued or running command job,
   and no open blocking `question`/`approval` inbox item of its own; an open room/project gate or a paused room/project
-  control, an archive, a closed room, or a stopped/lost/revoked dispatcher stays quiet. Those durable waits are
+  control, an archive, a closed room, or a stopped/lost/revoked dispatcher stays quiet. A lead's hold order addressed to
+  the dispatcher (for example "hold until 08:30Z, no new jobs") is also a recorded wait: a parseable time stops
+  counting once it has passed, and an order without one counts as a hold. Those durable waits are
   reevaluated after their wake, and unrelated schedules or attention cards do not suppress the round.
   A reaction-only or empty dispatcher turn creates no message and does not advance a completed round;
   advancing needs assignment-specific causal linkage: a linked next assignment (a reply to the assignment or
   one of its qualifying replies, or a turn woken by either) supersedes the round, and a handoff (`outcome` or
   handoff note) or a report/escalation to the project lead (live prose, including another room) cancels it
-  only when it is linked the same way. The one exception to the linkage requirement: a later dispatcher
+  only when it is linked the same way. A project lead's linked reply also closes the round, including a plain
+  hold reply with no handoff or outcome. The one exception to the linkage requirement: a later dispatcher
   message in the same room that creates a new round (`expects_replies`), posted after every expected
   responder of the older round had at least one qualifying reply, supersedes the older round whatever its
   recipients — same dispatcher, same room, a new round; a new same-room assignment posted before that, a
@@ -3516,7 +3519,8 @@ CC/Codex, prompt-only on pi):
 - `expects_replies` is dispatcher-only: on an assignment message it lists the distinct,
   current, non-self agent IDs expected to reply, and each must actually be addressed by that message
   in its room (a live mention, role/group target, reply or handoff; an unaddressed broadcast or an
-  absent/revoked/stopped/self recipient rejects the answer as invalid). A dispatcher turn's schema
+  absent/revoked/stopped/self recipient rejects the answer as invalid). A project lead cannot be a recipient:
+  validation refuses `expects_replies` naming a lead, so a READY or report to the lead opens no round. A dispatcher turn's schema
   (Claude's native schema, the `submit_answer` MCP tool, and prompted schemas) requires the key on
   every message and sets it to `null` on messages that assign no work; a worker turn's schema omits
   the field altogether, and the tool catalog revision changes when the connection's role changes.

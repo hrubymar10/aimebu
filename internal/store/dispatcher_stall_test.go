@@ -1483,6 +1483,80 @@ func TestDispatcherStallStoppedWorkerPlainStatusDoesNotComplete(t *testing.T) {
 	}
 }
 
+// A dispatcher handing a READY to its lead must not open an expected-reply round: validation refuses
+// expects_replies naming a project lead, so no assignment message or round is committed.
+func TestDispatcherExpectsRepliesRefusesLeadRecipient(t *testing.T) {
+	f := newStallFixture(t)
+	beforeMessages, beforeRounds := 0, 0
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='agent'`).Scan(&beforeMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&beforeRounds); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-lead READY for review","handoff":true,"outcome":"done","expects_replies":[%q]}]}`, f.room.ID, f.lead.ID)
+	receipt, _ := f.commitAnswer(t, f.dispatcher, raw)
+	if receipt.Result == "committed" {
+		t.Fatalf("dispatcher expects_replies naming its lead committed: %+v", receipt)
+	}
+	if !strings.Contains(strings.ToLower(receipt.Error), "lead") {
+		t.Fatalf("refusal reason should name the lead: %+v", receipt)
+	}
+	var afterMessages, afterRounds int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='agent'`).Scan(&afterMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&afterRounds); err != nil {
+		t.Fatal(err)
+	}
+	if afterMessages != beforeMessages || afterRounds != beforeRounds {
+		t.Fatalf("refused lead assignment changed messages %d->%d or rounds %d->%d", beforeMessages, afterMessages, beforeRounds, afterRounds)
+	}
+}
+
+// If a legacy round is open with its lead as an expected responder, the lead's plain reply closes it even without
+// a handoff or outcome, so the sweep does not raise a false stall notice.
+func TestDispatcherStallLeadPlainReplyClosesOpenRound(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-lead READY for review", []string{f.lead.ID}, "")
+	f.plainReply(t, f.lead, a, "hold until 08:30Z, no new jobs")
+	f.sweep(t)
+	f.expectNoNotice(t)
+	var canceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&canceled); err != nil {
+		t.Fatal(err)
+	}
+	if canceled == "" {
+		t.Fatalf("lead plain reply did not close the open round")
+	}
+}
+
+// A lead's time-boxed hold order addressed to its dispatcher counts as a recorded wait while active, so the sweep
+// stays quiet; once the hold expires, the still-completed round alerts.
+func TestDispatcherStallLeadHoldOrderIsARecordedWait(t *testing.T) {
+	f := newStallFixture(t)
+	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "A done")
+	hold, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.lead.ID, Body: "@stall-dispatcher hold until 08:30Z, no new jobs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := time.Date(2026, 12, 19, 7, 55, 0, 0, time.UTC)
+	if _, err := f.s.db.Exec(`UPDATE message SET created_at=? WHERE id=?`, created.Format(timestampLayout), hold.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.settleDispatcher(t)
+	if err := f.s.SweepDispatcherStalls(context.Background(), time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	f.expectNoNotice(t)
+	f.settleDispatcher(t)
+	if err := f.s.SweepDispatcherStalls(context.Background(), time.Date(2026, 12, 19, 8, 31, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	f.expectNotice(t)
+}
+
 // A non-worker role's plain qualifying answer completes the round: the role filter is for workers, not every agent.
 func TestDispatcherStallReviewerPlainAnswerCompletes(t *testing.T) {
 	f := newStallFixture(t)
