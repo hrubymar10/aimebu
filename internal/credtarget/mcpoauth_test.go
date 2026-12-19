@@ -183,19 +183,50 @@ func TestLockStorageIsExclusiveAndReleasable(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &Writer{LockTimeout: 50 * time.Millisecond}
-	release, err := w.LockStorage(dir)
+	lock, err := w.LockStorage(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.LockStorage(dir); !errors.Is(err, ErrLockBusy) {
 		t.Fatalf("second lock err = %v", err)
 	}
-	if lost := release(); lost {
+	if lost := lock.Release(); lost {
 		t.Fatal("heartbeat reported lost")
 	}
-	release2, err := w.LockStorage(dir)
+	lock2, err := w.LockStorage(dir)
 	if err != nil {
 		t.Fatalf("lock after release: %v", err)
 	}
-	release2()
+	lock2.Release()
+}
+
+// A lock taken over between acquisition and the clear is not ours: ClearTarget
+// must abort with ErrLockLost and leave the credential file and the successor's
+// lock directory untouched.
+func TestClearTargetAbortsWhenItsLockWasTakenOver(t *testing.T) {
+	tgt := mcpClaudeTarget(t, `{"claudeAiOauth":{"accessToken":"acc","expiresAt":1},"mcpOAuth":{"s1":{"t":"x"}}}`)
+	lockDir := StorageWriteLockPath(filepath.Dir(tgt.Path))
+	swapped := false
+	w := &Writer{afterLock: func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		// Simulated takeover: another holder removed our lock and created its own.
+		if err := os.Remove(lockDir); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(lockDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := w.ClearTarget(tgt); !errors.Is(err, ErrLockLost) {
+		t.Fatalf("err = %v, want ErrLockLost", err)
+	}
+	if got, _ := os.ReadFile(tgt.Path); string(got) != `{"claudeAiOauth":{"accessToken":"acc","expiresAt":1},"mcpOAuth":{"s1":{"t":"x"}}}` {
+		t.Fatalf("the credential file was touched: %s", got)
+	}
+	if _, err := os.Stat(lockDir); err != nil {
+		t.Fatalf("the foreign lock directory was removed: %v", err)
+	}
 }

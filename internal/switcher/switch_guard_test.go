@@ -133,7 +133,7 @@ func TestAClaudeSwitchHoldsTheOAuthRefreshLockAcrossTheSwap(t *testing.T) {
 	storageLockTimeout = 200 * time.Millisecond
 	defer func() { storageLockTimeout = old }()
 	dir := filepath.Dir(livePath)
-	release, err := (&credtarget.Writer{LockTimeout: time.Second}).LockRefresh(dir)
+	lock, err := (&credtarget.Writer{LockTimeout: time.Second}).LockRefresh(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,11 +143,143 @@ func TestAClaudeSwitchHoldsTheOAuthRefreshLockAcrossTheSwap(t *testing.T) {
 	if got := readFile(t, livePath); got != credA {
 		t.Fatalf("the live credentials were touched: %q", got)
 	}
-	release()
+	lock.Release()
 	if _, switched, err := m.SwitchGuarded(ToolClaude, "b", SwitchGuard{ExpectedActive: "a"}); err != nil || !switched {
 		t.Fatalf("switched=%v err=%v", switched, err)
 	}
 	if _, err := os.Stat(credtarget.OAuthRefreshLockPath(dir)); !os.IsNotExist(err) {
 		t.Fatalf("the refresh lock must be released after the swap: %v", err)
+	}
+}
+
+// A storage-write lock taken over between acquisition and the swap is not ours:
+// the switch aborts with ErrLockLost and leaves the live credentials, the active
+// profile and the successor's lock directory untouched.
+func TestLinkSwitchAbortsWhenItsStorageLockWasTakenOver(t *testing.T) {
+	m, livePath, credA := guardedFixture(t)
+	lockDir := credtarget.StorageWriteLockPath(filepath.Dir(livePath))
+	swapped := false
+	m.afterStorageLock = func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		// Simulated takeover: another holder removed our lock and created its own.
+		if err := os.Remove(lockDir); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(lockDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, switched, err := m.SwitchGuarded(ToolClaude, "b", SwitchGuard{ExpectedActive: "a"}); !errors.Is(err, credtarget.ErrLockLost) || switched {
+		t.Fatalf("switched=%v err=%v, want ErrLockLost", switched, err)
+	}
+	if got := readFile(t, livePath); got != credA {
+		t.Fatalf("the live credentials were touched: %q", got)
+	}
+	state, err := m.loadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Active[ToolClaude] != "a" {
+		t.Fatalf("the active profile moved to %q", state.Active[ToolClaude])
+	}
+	if _, statErr := os.Stat(lockDir); statErr != nil {
+		t.Fatalf("the foreign lock directory was removed: %v", statErr)
+	}
+}
+
+// A token-copy switch holds Claude's OAuth refresh lock across its mutations.
+// A lock taken over after the switch entered the token-copy path must abort the
+// swap before the first mutation: the live file, the profile meta and the
+// active state stay as they were, and the successor's lock directory survives.
+// A token-copy switch whose clear fails while its refresh lock has been taken
+// over must still roll back: the failed clear is a mutation that already
+// happened, so state points back at the outgoing profile and the live file is
+// restored even though the lock check cannot succeed. Gating the rollback on
+// the lock would leave the disk half-switched on exactly the stall that makes
+// the clear fail.
+func TestTokenCopyClearFailureStillRollsBackWhenItsRefreshLockWasTakenOver(t *testing.T) {
+	m, livePath, fanned := tokenCopyManager(t)
+	must(t, m.Add(ToolClaude, "empty"))
+	liveBefore := readFile(t, livePath)
+	lockDir := credtarget.OAuthRefreshLockPath(filepath.Dir(livePath))
+	hooks := m.copyHooks
+	hooks.ClearActive = func(tool string) error {
+		// Simulated takeover mid-clear: another holder removed the refresh lock
+		// the switch holds and created its own directory in its place; the clear
+		// then fails with the lock lost.
+		if err := os.Remove(lockDir); err != nil {
+			return err
+		}
+		if err := os.Mkdir(lockDir, 0o700); err != nil {
+			return err
+		}
+		return credtarget.ErrLockLost
+	}
+	m.SetTokenCopyHooks(hooks)
+	if _, switched, err := m.SwitchGuarded(ToolClaude, "empty", SwitchGuard{ExpectedActive: "a"}); !errors.Is(err, credtarget.ErrLockLost) || switched {
+		t.Fatalf("switched=%v err=%v, want ErrLockLost", switched, err)
+	}
+	if len(*fanned) != 0 {
+		t.Fatalf("the swap ran fan-out %d time(s)", len(*fanned))
+	}
+	if a, _ := m.Active(ToolClaude); a != "a" {
+		t.Fatalf("active = %q after the failed clear, want a", a)
+	}
+	if got := readFile(t, livePath); got != liveBefore {
+		t.Fatalf("the live credentials were not restored: %q → %q", liveBefore, got)
+	}
+	if _, statErr := os.Stat(lockDir); statErr != nil {
+		t.Fatalf("the foreign lock directory was removed: %v", statErr)
+	}
+}
+
+func TestTokenCopySwitchAbortsWhenItsRefreshLockWasTakenOver(t *testing.T) {
+	m, livePath, fanned := tokenCopyManager(t)
+	liveBefore := readFile(t, livePath)
+	storeBefore := readFile(t, m.profileCredPath(ToolClaude, "b"))
+	metaBefore := m.readProfileMeta(ToolClaude, "a")
+	lockDir := credtarget.OAuthRefreshLockPath(filepath.Dir(livePath))
+	swapped := false
+	m.beforeTokenCopyMutation = func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		// Simulated takeover: another holder removed the refresh lock the switch
+		// holds and created its own directory in its place.
+		if err := os.Remove(lockDir); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(lockDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, switched, err := m.SwitchGuarded(ToolClaude, "b", SwitchGuard{ExpectedActive: "a"}); !errors.Is(err, credtarget.ErrLockLost) || switched {
+		t.Fatalf("switched=%v err=%v, want ErrLockLost", switched, err)
+	}
+	if len(*fanned) != 0 {
+		t.Fatalf("the swap ran fan-out %d time(s) after the lock was lost", len(*fanned))
+	}
+	if got := readFile(t, livePath); got != liveBefore {
+		t.Fatalf("the live credentials were touched: %q → %q", liveBefore, got)
+	}
+	if got := readFile(t, m.profileCredPath(ToolClaude, "b")); got != storeBefore {
+		t.Fatal("the incoming profile's stored credentials were touched")
+	}
+	if metaAfter := m.readProfileMeta(ToolClaude, "a"); metaAfter != metaBefore {
+		t.Fatalf("the outgoing profile's meta changed: %+v → %+v", metaBefore, metaAfter)
+	}
+	state, err := m.loadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Active[ToolClaude] != "a" {
+		t.Fatalf("the active profile moved to %q", state.Active[ToolClaude])
+	}
+	if _, statErr := os.Stat(lockDir); statErr != nil {
+		t.Fatalf("the foreign lock directory was removed: %v", statErr)
 	}
 }

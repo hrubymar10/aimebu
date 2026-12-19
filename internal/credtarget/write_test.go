@@ -605,3 +605,167 @@ func TestWriteImportedLoginIfChecksTheTargetUnderTheLock(t *testing.T) {
 		})
 	}
 }
+
+// A holder that stalls past the stale window loses its lock directory to the
+// contender that takes it over. The stalled holder must never touch or remove
+// the successor's lock: its heartbeat must not refresh the new directory and
+// its release must leave it in place.
+func TestStalledHolderNeverTouchesOrRemovesTheNewHoldersLock(t *testing.T) {
+	target := claudeTarget(t)
+	dir := filepath.Dir(target.Path)
+	lockDir := StorageWriteLockPath(dir)
+	if err := (&Writer{}).WriteTarget(target, []byte(fullClaudeA)); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, target.Path)
+
+	// The stalled holder: parked in its afterLock hook, its heartbeat parked in
+	// the beforeHeartbeat hook until the takeover has happened.
+	oldHolderParked := make(chan struct{})
+	heartbeatParked := make(chan struct{})
+	heartbeatGated := make(chan struct{})
+	oldDone := make(chan error, 1)
+	old := &Writer{
+		HeartbeatInterval: 20 * time.Millisecond,
+		afterLock:         func() { close(oldHolderParked); <-heartbeatGated },
+		beforeHeartbeat:   func() { close(heartbeatParked); <-heartbeatGated },
+	}
+	go func() { oldDone <- old.WriteTarget(target, []byte(fullClaudeBNo)) }()
+
+	select {
+	case <-oldHolderParked:
+	case err := <-oldDone:
+		t.Fatalf("the holder finished without ever being parked: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the holder never took the lock")
+	}
+	select {
+	case <-heartbeatParked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the heartbeat never reached its first tick")
+	}
+
+	// The lock now looks stale: a contender takes it over and parks inside its
+	// own write.
+	stale := time.Now().Add(-storageLockStale - 5*time.Second)
+	if err := os.Chtimes(lockDir, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	contenderParked := make(chan struct{})
+	contenderGated := make(chan struct{})
+	contenderDone := make(chan error, 1)
+	contender := &Writer{
+		HeartbeatInterval: time.Hour, // its own ticks must not move the mtime under observation
+		afterLock:         func() { close(contenderParked); <-contenderGated },
+	}
+	go func() { contenderDone <- contender.WriteTarget(target, []byte(fullClaudeA)) }()
+
+	select {
+	case <-contenderParked:
+	case err := <-contenderDone:
+		t.Fatalf("the contender finished without ever being parked: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the contender never took the lock over")
+	}
+	newHolder, err := os.Stat(lockDir)
+	if err != nil {
+		t.Fatalf("the contender's lock directory is missing: %v", err)
+	}
+
+	// Let the stalled heartbeat tick: it must find a foreign directory and never
+	// call Chtimes on it.
+	close(heartbeatGated)
+	time.Sleep(100 * time.Millisecond) // several heartbeat intervals, in case of a regression
+	if again, statErr := os.Stat(lockDir); statErr != nil || !again.ModTime().Equal(newHolder.ModTime()) {
+		t.Fatalf("the stalled holder refreshed the new holder's lock (mtime %v → %v)", newHolder.ModTime(), again.ModTime())
+	}
+
+	// Release the stalled holder: it must report the lost lock, not touch the
+	// target, and leave the new holder's directory in place.
+	if err := <-oldDone; !errors.Is(err, ErrLockLost) {
+		t.Fatalf("the stalled holder's write err = %v, want ErrLockLost", err)
+	}
+	again, statErr := os.Stat(lockDir)
+	if statErr != nil || !os.SameFile(newHolder, again) {
+		t.Fatalf("the new holder's lock directory did not survive the old holder's release: %v", statErr)
+	}
+	if got := readFile(t, target.Path); !bytes.Equal(got, before) {
+		t.Fatalf("the stalled holder overwrote the target: %s", got)
+	}
+
+	// The contender finishes normally and releases its own lock.
+	close(contenderGated)
+	if err := <-contenderDone; err != nil {
+		t.Fatalf("the contender's write failed: %v", err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if _, err := os.Stat(lockDir); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the contender's lock directory was never released")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A lock directory replaced between acquisition and the first use is not ours:
+// WriteTarget must abort with ErrLockLost and leave the target as it was.
+func TestLostLockAbortsWriteTargetBeforeWriting(t *testing.T) {
+	target := claudeTarget(t)
+	dir := filepath.Dir(target.Path)
+	lockDir := StorageWriteLockPath(dir)
+	if err := (&Writer{}).WriteTarget(target, []byte(fullClaudeA)); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, target.Path)
+	swapped := false
+	w := &Writer{afterLock: func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		// Simulated takeover: another holder removed our lock and created its own.
+		if err := os.Remove(lockDir); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(lockDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := w.WriteTarget(target, []byte(fullClaudeBNo)); !errors.Is(err, ErrLockLost) {
+		t.Fatalf("err = %v, want ErrLockLost", err)
+	}
+	if got := readFile(t, target.Path); !bytes.Equal(got, before) {
+		t.Fatalf("the target was touched: %s", got)
+	}
+	if _, err := os.Stat(lockDir); err != nil {
+		t.Fatalf("the foreign lock directory was removed by our release: %v", err)
+	}
+}
+
+// Releasing a lock whose directory has been replaced reports the loss and never
+// removes the successor's directory.
+func TestLockReleaseReportsLostAndLeavesAForeignDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".claude")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockDir := StorageWriteLockPath(dir)
+	lock, err := (&Writer{}).LockStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if lost := lock.Release(); !lost {
+		t.Fatal("release reported the replaced lock as intact")
+	}
+	if info, err := os.Stat(lockDir); err != nil || !info.IsDir() {
+		t.Fatalf("the foreign lock directory was removed: %v", err)
+	}
+}

@@ -196,7 +196,10 @@ func (m *Manager) unmarkTokenCopies(tool string) error {
 
 // UnmigrateTokenCopies returns one tool to the switcher's link model. The full
 // stored credential remains the recovery copy until the live write succeeds;
-// the marker is removed last so a failed operation can be retried.
+// the marker is removed last so a failed operation can be retried. A live write
+// that landed while the storage-write lock was lost (the writer reports the lock
+// lost) is unverified rather than failed: the store copy remains intact and the
+// reconciler heals the live file on its next pass.
 func (m *Manager) UnmigrateTokenCopies(tool string) error {
 	if tool != ToolClaude && tool != ToolCodex {
 		return fmt.Errorf("unknown tool %q", tool)
@@ -366,9 +369,21 @@ func (m *Manager) refreshIncomingIfDue(tool, name string) error {
 // switchTokenCopies is Switch for the token-copy model. The caller holds the
 // target account lock and the switcher flock, and has verified that the switcher
 // is enabled, that the target profile exists and differs from the active one.
-func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic bool) (active string, switched bool, err error) {
+// checkRefresh re-checks Claude's OAuth refresh lock (no-op for the other tools)
+// and is called immediately before every forward mutation the swap makes; a loss
+// aborts the swap with an error wrapping credtarget.ErrLockLost, leaving
+// everything after the last successful check untouched. Safety rollbacks (a
+// failed clear restoring state and the live bytes, a failed state save fanning
+// the outgoing account back) run without a further check: they undo a mutation
+// that already happened, and skipping them on a lost lock would leave the disk
+// half-switched. Post-commit metadata writes are likewise ungated, as in the
+// link model.
+func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic bool, checkRefresh func() error) (active string, switched bool, err error) {
 	if m.copyHooks.FanOutActive == nil {
 		return "", false, errors.New("switch refused: token-copy fan-out is not wired")
+	}
+	if m.beforeTokenCopyMutation != nil {
+		m.beforeTokenCopyMutation()
 	}
 	livePath, err := m.liveCredPath(tool)
 	if err != nil {
@@ -403,6 +418,9 @@ func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic 
 	if tool == ToolClaude {
 		liveEmail = m.claudeEmailFromDotJSON()
 		if out := m.readProfileMeta(tool, activeProfile); liveEmail != "" && liveEmail != out.StaleEmail {
+			if checkErr := checkRefresh(); checkErr != nil {
+				return "", false, checkErr
+			}
 			m.writeProfileMeta(tool, activeProfile, profileMeta{Email: liveEmail})
 		}
 	}
@@ -416,18 +434,42 @@ func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic 
 		// and a pointer at the new empty profile), then clear the live file so the
 		// CLI asks for a fresh login, which the reconciler imports into it.
 		state.Active[tool] = name
+		if checkErr := checkRefresh(); checkErr != nil {
+			return "", false, checkErr
+		}
 		if stateErr := m.saveStateWithChoice(state, tool, name, automatic); stateErr != nil {
 			return "", false, fmt.Errorf("update state: %w", stateErr)
 		}
+		// The bytes to roll the live file back to when the clear fails midway (an
+		// ErrRefreshTokenPresent refusal clears nothing and needs no rollback).
+		// Like the link model's rollback, only the live file is restored here: any
+		// other target the clear already reached stays cleared, and a clear that
+		// failed because a storage-write lock was lost leaves the touched targets
+		// unverified rather than restored — the reconciler heals them on its next
+		// pass while state points back at the old account.
+		var liveRollback []byte
+		if data, readErr := os.ReadFile(livePath); readErr == nil {
+			liveRollback = data
+		}
 		var rmErr error
+		if checkErr := checkRefresh(); checkErr != nil {
+			return "", false, checkErr
+		}
 		if m.copyHooks.ClearActive != nil {
 			rmErr = m.copyHooks.ClearActive(tool)
 		} else if err := os.Remove(livePath); err != nil && !os.IsNotExist(err) {
 			rmErr = err
 		}
 		if rmErr != nil {
+			// Rollback without a further check: undoing the state write must not
+			// depend on a lock that may itself be lost (see the function comment).
 			state.Active[tool] = activeProfile
 			_ = m.saveState(state)
+			if !errors.Is(rmErr, credtarget.ErrRefreshTokenPresent) && liveRollback != nil {
+				liveDir, _ := m.liveCredDir(tool)
+				_ = os.MkdirAll(liveDir, 0o700)
+				_ = atomicWrite(livePath, liveRollback, 0o600)
+			}
 			if errors.Is(rmErr, credtarget.ErrRefreshTokenPresent) {
 				// A login nobody imported is waiting in a target: the same retryable refusal as one in the live file.
 				return "", false, fmt.Errorf("%w: %v", ErrLoginPending, rmErr)
@@ -440,15 +482,26 @@ func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic 
 		return name, true, nil
 	}
 
-	// Rewrite the live targets first: a failure leaves the old account fully in
-	// place (each target is an atomic rename).
+	// Rewrite the live targets first: a failure before a target's rename leaves
+	// that target holding the old account (each write is an atomic rename). A
+	// failure reported after a rename landed (the writer reports the storage-write
+	// lock lost) means the affected target is unverified rather than restored —
+	// the reconciler heals it on its next pass while state still points at the
+	// old account, whose store copy is unchanged.
+	if checkErr := checkRefresh(); checkErr != nil {
+		return "", false, checkErr
+	}
 	if fanErr := m.copyHooks.FanOutActive(tool, targetData); fanErr != nil {
 		return "", false, fmt.Errorf("rewrite live credentials: %w", fanErr)
 	}
 	state.Active[tool] = name
+	if checkErr := checkRefresh(); checkErr != nil {
+		return "", false, checkErr
+	}
 	if stateErr := m.saveStateWithChoice(state, tool, name, automatic); stateErr != nil {
 		if len(outgoing) > 0 {
-			_ = m.copyHooks.FanOutActive(tool, outgoing) // best-effort rollback
+			// Best-effort rollback without a further check (see the function comment).
+			_ = m.copyHooks.FanOutActive(tool, outgoing)
 		}
 		return "", false, fmt.Errorf("update state: %w", stateErr)
 	}

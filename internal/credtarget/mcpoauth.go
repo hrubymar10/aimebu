@@ -135,28 +135,48 @@ func sameJSON(a, b []byte) bool {
 	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
+// HeldLock is a Claude lock directory a caller holds across several steps
+// (Writer.LockStorage, Writer.LockRefresh). Check reports ErrLockLost once the
+// lock can no longer be considered exclusively ours — its heartbeat failed, or
+// the lock directory on disk is gone or belongs to another holder — so the
+// caller can refuse to read or write the credentials it no longer excludes
+// others from. Release lets go of the lock and reports whether it was lost while
+// held; a lost lock's directory is never removed, it belongs to whoever holds it
+// now.
+type HeldLock struct {
+	lock *storageLock
+}
+
+// Check reports whether the lock is still exclusively ours (see HeldLock).
+func (h *HeldLock) Check() error { return h.lock.check() }
+
+// Release lets go of the lock and reports whether it was lost while held.
+func (h *HeldLock) Release() (lost bool) { return h.lock.release() }
+
 // LockStorage takes Claude's `<dir>/.storage-write.lock` for a caller that has to hold it
 // across several steps (the switcher reading and replacing the live file). dir must exist.
-// release lets go of the lock and reports whether its heartbeat failed while it was held,
-// in which case the exclusion was not guaranteed for the whole time.
-func (w *Writer) LockStorage(dir string) (release func() (lost bool), err error) {
+// Call Check before every step that reads the credentials to decide on and every step
+// that writes them, and refuse the step on ErrLockLost: the lock may have been taken over
+// while the caller stalled. Release lets go of the lock and reports whether it was lost
+// while held, in which case the exclusion was not guaranteed for the whole time.
+func (w *Writer) LockStorage(dir string) (*HeldLock, error) {
 	lock, err := w.lockStorage(dir)
 	if err != nil {
 		return nil, err
 	}
-	return lock.release, nil
+	return &HeldLock{lock: lock}, nil
 }
 
 // LockRefresh takes Claude's `<dir>/.oauth_refresh.lock`, the lock a Claude process holds while it refreshes its OAuth token, the same way LockStorage
 // takes the storage-write lock. The switcher holds it across the file swap so a refresh in flight finishes before the swap and a new one starts after
 // it: Claude re-reads the file before every refresh, so it then refreshes the incoming account's token, never the outgoing one's. When both are
 // taken, this one comes first (Claude's own order). dir must exist.
-func (w *Writer) LockRefresh(dir string) (release func() (lost bool), err error) {
+func (w *Writer) LockRefresh(dir string) (*HeldLock, error) {
 	lock, err := w.lockDir(dir, OAuthRefreshLockPath)
 	if err != nil {
 		return nil, err
 	}
-	return lock.release, nil
+	return &HeldLock{lock: lock}, nil
 }
 
 // ClearTarget removes the account login from t. A Claude target keeps its MCP OAuth
@@ -164,23 +184,37 @@ func (w *Writer) LockRefresh(dir string) (release func() (lost bool), err error)
 // target is removed. A target that is already gone is cleared. It never destroys an
 // unimported login: a refresh token on disk returns ErrRefreshTokenPresent and changes
 // nothing. The Claude check and rewrite run under the storage-write lock, so an MCP
-// login the CLI writes meanwhile is not lost.
+// login the CLI writes meanwhile is not lost; a lock that is no longer ours aborts the
+// clear with ErrLockLost before the file is touched.
 func (w *Writer) ClearTarget(t Target) (err error) {
 	if t.Tool != ToolClaude && t.Tool != ToolCodex {
 		return fmt.Errorf("credtarget: unknown tool %q", t.Tool)
 	}
+	var lock *storageLock
 	if t.Tool == ToolClaude {
 		dir := filepath.Dir(t.Path)
 		if _, statErr := os.Stat(dir); statErr == nil {
-			lock, lockErr := w.lockStorage(dir)
+			held, lockErr := w.lockStorage(dir)
 			if lockErr != nil {
 				return lockErr
 			}
+			lock = held
 			defer func() {
 				if lost := lock.release(); lost && err == nil {
 					err = ErrLockLost
 				}
 			}()
+		}
+	}
+	if w.afterLock != nil {
+		w.afterLock()
+	}
+	// The lock we hold may no longer be ours (a stalled hold lets a contender take
+	// the stale directory over): refuse to work from a lock we do not own, before
+	// anything is read or removed.
+	if lock != nil {
+		if checkErr := lock.check(); checkErr != nil {
+			return checkErr
 		}
 	}
 	existing, readErr := os.ReadFile(t.Path)
@@ -197,8 +231,18 @@ func (w *Writer) ClearTarget(t Target) (err error) {
 			if bytes.Equal(only, existing) {
 				return nil
 			}
+			if lock != nil {
+				if checkErr := lock.check(); checkErr != nil {
+					return checkErr
+				}
+			}
 			info, _ := os.Stat(t.Path)
 			return writeAtomic(t.Path, only, info)
+		}
+		if lock != nil {
+			if checkErr := lock.check(); checkErr != nil {
+				return checkErr
+			}
 		}
 	}
 	if rmErr := os.Remove(t.Path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {

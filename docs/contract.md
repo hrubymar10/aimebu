@@ -2567,7 +2567,15 @@ the journal, for debugging (retention 14 d): see "Agent output" in
   login (a host turn records the profile it started on, and its provider limit
   counts only against that profile). The swap keeps what protects the credentials (the account lock, the
   incoming-profile refresh and, for Claude, Claude's own `.oauth_refresh.lock`
-  and `.storage-write.lock` held across the file swap). After the swap the
+  and `.storage-write.lock` held across the file swap). Both Claude lock
+  directories are ownership-pinned for their heartbeat and release: a stale
+  holder that lost its lock directory to a takeover never touches or deletes
+  the successor's lock once the loss is detected, and the switch aborts before
+  writing when a lock it holds is found lost before the swap. The heartbeat
+  checks the pinned identity before every mtime refresh and again after it, so
+  a takeover landing inside that stat-to-refresh window can still refresh the
+  directory once before the holder stops and marks the lock compromised. After
+  the swap the
   host's warm processes and cache pings of the tool are retired in the
   background, best effort and without blocking; the next turn starts a fresh
   process on the new login. For Codex, whose running process may write the old

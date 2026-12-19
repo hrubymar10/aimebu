@@ -20,11 +20,15 @@ import (
 // within the timeout; the caller skips the tick and retries later.
 var ErrLockBusy = errors.New("credtarget: storage-write lock busy")
 
-// ErrLockLost is returned when the lock could not be kept alive while the file
-// was being written (its mtime could not be refreshed). The write completed, but
-// the other holders' exclusion was not guaranteed, so the caller treats the target
-// as unverified and writes it again on its next pass.
-var ErrLockLost = errors.New("credtarget: storage-write lock lost during the write")
+// ErrLockLost is returned when the lock could not be kept exclusively ours while
+// the caller worked under it: the heartbeat could not refresh the lock directory,
+// the directory turned out to be gone or to belong to another holder (a stalled
+// holder's lock is taken over once it looks stale), or the caller refused a
+// mutating step because of it. The caller either aborted before touching the
+// target, or the write completed without the guarantee that the other holders'
+// exclusion held, so it treats the target as unverified and writes it again on
+// its next pass.
+var ErrLockLost = errors.New("credtarget: storage-write lock lost")
 
 // ErrRefreshTokenPresent is returned when the file on disk still holds a refresh
 // token: a /login landed in the target and the server has not imported it yet.
@@ -56,6 +60,7 @@ type Writer struct {
 	HeartbeatInterval time.Duration
 	afterLock         func() // test hook: runs while the lock is held
 	beforeStaleRemove func() // test hook: runs between judging a lock stale and removing it
+	beforeHeartbeat   func() // test hook: runs at the top of each heartbeat tick, before the identity check
 }
 
 // WriteTarget builds and writes t's new content from the full credential. It
@@ -119,11 +124,13 @@ func (w *Writer) write(t Target, full []byte, loginImported, restoreFull bool, g
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	var lock *storageLock
 	if t.Tool == ToolClaude {
-		lock, lockErr := w.lockStorage(dir)
+		held, lockErr := w.lockStorage(dir)
 		if lockErr != nil {
 			return lockErr
 		}
+		lock = held
 		defer func() {
 			if lost := lock.release(); lost && err == nil {
 				err = ErrLockLost
@@ -132,6 +139,14 @@ func (w *Writer) write(t Target, full []byte, loginImported, restoreFull bool, g
 	}
 	if w.afterLock != nil {
 		w.afterLock()
+	}
+	// The lock we hold may no longer be ours (a stalled hold lets a contender take
+	// the stale directory over): refuse to work from a lock we do not own, before
+	// anything is read or written.
+	if lock != nil {
+		if checkErr := lock.check(); checkErr != nil {
+			return checkErr
+		}
 	}
 	existing, err := os.ReadFile(t.Path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -158,9 +173,21 @@ func (w *Writer) write(t Target, full []byte, loginImported, restoreFull bool, g
 	info, statErr := os.Stat(t.Path)
 	if bytes.Equal(existing, built) && statErr == nil {
 		if info.Mode().Perm() != 0o600 {
+			if lock != nil {
+				if checkErr := lock.check(); checkErr != nil {
+					return checkErr
+				}
+			}
 			return os.Chmod(t.Path, 0o600)
 		}
 		return nil
+	}
+	// Last look before the mutating action: the lock must still be ours, or the
+	// replacement is aborted leaving the target as it was.
+	if lock != nil {
+		if checkErr := lock.check(); checkErr != nil {
+			return checkErr
+		}
 	}
 	return writeAtomic(t.Path, built, info)
 }
@@ -258,12 +285,17 @@ func StorageWriteLockPath(configDir string) string { return configDir + "/.stora
 // OAuthRefreshLockPath is `<configdir>/.oauth_refresh.lock`, the lock Claude holds while it refreshes its OAuth token.
 func OAuthRefreshLockPath(configDir string) string { return configDir + "/.oauth_refresh.lock" }
 
-// storageLock is a held <configdir>/.storage-write.lock.
+// storageLock is a held <configdir>/.storage-write.lock. id pins the identity of
+// the directory the holder created (compared with os.SameFile): once a contender
+// has taken the stale lock over and created its own directory, the stalled holder
+// must never refresh or remove the successor's lock.
 type storageLock struct {
-	path        string
-	stop        chan struct{}
-	done        chan struct{}
-	compromised atomic.Bool
+	path            string
+	id              os.FileInfo
+	stop            chan struct{}
+	done            chan struct{}
+	compromised     atomic.Bool
+	beforeHeartbeat func() // test hook, carried over from the Writer that took the lock
 }
 
 // lockStorage takes Claude's write lock for configDir the way Node's
@@ -286,9 +318,21 @@ func (w *Writer) lockDir(configDir string, lockPath func(string) string) (*stora
 		timeout = defaultLockTimeout
 	}
 	deadline := time.Now().Add(timeout)
+	var lock *storageLock
 	for {
 		err := os.Mkdir(path, 0o700)
 		if err == nil {
+			// Pin the identity of the directory we just created, before anything can
+			// replace it. Lstat, not Stat, so a symlink put in its place is never
+			// taken for ours. A failure here means we could not pin what we would
+			// hold: refuse the lock instead of starting a heartbeat that could keep
+			// a successor's directory fresh (a directory left behind goes stale and
+			// is taken over by the usual rule).
+			id, statErr := os.Lstat(path)
+			if statErr != nil {
+				return nil, statErr
+			}
+			lock = &storageLock{path: path, id: id, stop: make(chan struct{}), done: make(chan struct{}), beforeHeartbeat: w.beforeHeartbeat}
 			break
 		}
 		if !errors.Is(err, fs.ErrExist) {
@@ -319,13 +363,37 @@ func (w *Writer) lockDir(configDir string, lockPath func(string) string) (*stora
 		}
 		time.Sleep(time.Duration(10+rand.IntN(40)) * time.Millisecond)
 	}
-	lock := &storageLock{path: path, stop: make(chan struct{}), done: make(chan struct{})}
+	// lock was pinned inside the loop together with the identity of the directory
+	// it created; start its heartbeat only now that the identity is known.
 	interval := w.HeartbeatInterval
 	if interval <= 0 {
 		interval = defaultHeartbeatInterval
 	}
 	go lock.heartbeat(interval)
 	return lock, nil
+}
+
+// owns reports whether the lock directory is still the one this holder created:
+// it must exist and be the same file. Any stat failure, ENOENT included, means
+// it is not; Lstat, not Stat, so a symlink in its place is never ours either.
+func (l *storageLock) owns() bool {
+	current, err := os.Lstat(l.path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(l.id, current)
+}
+
+// check reports ErrLockLost when the lock is no longer exclusively ours — it was
+// compromised earlier, or the directory on disk is gone or belongs to another
+// holder — and marks it compromised, so release never touches the successor's
+// directory.
+func (l *storageLock) check() error {
+	if l.compromised.Load() || !l.owns() {
+		l.compromised.Store(true)
+		return ErrLockLost
+	}
+	return nil
 }
 
 func (l *storageLock) heartbeat(interval time.Duration) {
@@ -337,7 +405,21 @@ func (l *storageLock) heartbeat(interval time.Duration) {
 		case <-l.stop:
 			return
 		case now := <-ticker.C:
+			// Refresh only a directory that is still ours: a stalled holder must
+			// never keep the successor's lock fresh. The identity is checked again
+			// after Chtimes too, for a takeover inside the stat→Chtimes window.
+			if l.beforeHeartbeat != nil {
+				l.beforeHeartbeat()
+			}
+			if !l.owns() {
+				l.compromised.Store(true)
+				return
+			}
 			if err := os.Chtimes(l.path, now, now); err != nil {
+				l.compromised.Store(true)
+				return
+			}
+			if !l.owns() {
 				l.compromised.Store(true)
 				return
 			}
@@ -345,11 +427,23 @@ func (l *storageLock) heartbeat(interval time.Duration) {
 	}
 }
 
-// release lets go of the lock and reports whether its heartbeat failed while it
-// was held.
+// release lets go of the lock and reports whether it was lost while it was held:
+// the heartbeat failed, or the directory on disk was no longer ours. A lost lock
+// is never removed — the directory belongs to whoever holds it now — and even a
+// lock compromised earlier is still removed when the directory is verifiably ours
+// (a transient heartbeat error does not make the directory someone else's).
 func (l *storageLock) release() (lost bool) {
 	close(l.stop)
 	<-l.done
-	_ = os.Remove(l.path)
+	current, err := os.Lstat(l.path)
+	if err != nil || !os.SameFile(l.id, current) {
+		l.compromised.Store(true)
+		return true
+	}
+	if rmErr := os.Remove(l.path); rmErr != nil && errors.Is(rmErr, fs.ErrNotExist) {
+		// Gone between our stat and our remove: not ours to judge, report it lost.
+		l.compromised.Store(true)
+		return true
+	}
 	return l.compromised.Load()
 }

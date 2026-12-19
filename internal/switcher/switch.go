@@ -241,17 +241,21 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 
 	// Claude: its OAuth refresh lock is held from here to the end of the swap, taken before the storage-write lock (Claude's own order). A refresh
 	// in flight finishes first and a new one starts after the swap; Claude re-reads the file before every refresh and saves compare-and-swap, so a
-	// running session never writes the outgoing account's token into the incoming login.
+	// running session never writes the outgoing account's token into the incoming login. The lock's identity is re-checked before every mutating
+	// step: a stalled hold lets a contender take the stale directory over, and a switch must then refuse rather than write credentials it no longer
+	// excludes others from.
+	var refreshHeld *credtarget.HeldLock
 	if tool == ToolClaude {
-		releaseRefresh, lockErr := m.lockClaudeRefresh(tool)
+		lock, lockErr := m.lockClaudeRefresh(tool)
 		if lockErr != nil {
 			return "", false, lockErr
 		}
-		if releaseRefresh != nil {
+		refreshHeld = lock
+		if refreshHeld != nil {
 			defer func() {
-				if releaseRefresh() {
-					log.Printf("switcher: %s: the OAuth refresh lock lost its heartbeat during the switch; the swap itself completed", tool)
-					telemetry.WarnCause(context.Background(), "switcher", "the OAuth refresh lock lost its heartbeat during a switch; the swap itself completed")
+				if refreshHeld.Release() && !errors.Is(err, credtarget.ErrLockLost) {
+					log.Printf("switcher: %s: the OAuth refresh lock was lost during the switch (its directory was taken over or removed); the swap itself completed but the exclusion around it is unverified", tool)
+					telemetry.WarnCause(context.Background(), "switcher", "the OAuth refresh lock was lost during a switch; the swap itself completed but the exclusion is unverified")
 				}
 			}()
 		}
@@ -266,7 +270,23 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 			// below would be wrong. Nothing has been changed; retry.
 			return "", false, ErrMigrationRaced
 		}
-		return m.switchTokenCopies(tool, name, activeProfile, guard.Automatic)
+		// The token-copy path mutates under the refresh lock (profile meta, state,
+		// the live targets), so it re-checks the lock itself before every forward
+		// mutation through this closure: a stalled hold lets a contender take the
+		// stale directory over, and a switch must refuse each step it can no longer
+		// keep others out of. Safety rollbacks and post-commit metadata writes are
+		// not gated: they undo or annotate what already happened, and skipping them
+		// on a lost lock would leave the disk half-switched.
+		checkRefresh := func() error {
+			if refreshHeld == nil {
+				return nil
+			}
+			if checkErr := refreshHeld.Check(); checkErr != nil {
+				return fmt.Errorf("switch aborted: Claude's OAuth refresh lock was lost before the swap: %w", checkErr)
+			}
+			return nil
+		}
+		return m.switchTokenCopies(tool, name, activeProfile, guard.Automatic, checkRefresh)
 	}
 
 	livePath, err := m.liveCredPath(tool)
@@ -277,20 +297,28 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 	// Claude: hold its storage-write lock from the first read of the live file to the end of
 	// the swap. The MCP logins carried to the incoming profile are read from the live file, and
 	// the CLI writes them into it under this same lock: without it a login or refresh landing
-	// between the read and the replacement would be lost.
+	// between the read and the replacement would be lost. The lock's identity is re-checked
+	// before every mutating step: a stalled hold lets a contender take the stale directory
+	// over, and a switch must then refuse rather than write credentials it no longer excludes
+	// others from.
+	var storageHeld *credtarget.HeldLock
 	if tool == ToolClaude {
 		if m.beforeStorageLock != nil {
 			m.beforeStorageLock()
 		}
-		release, lockErr := m.lockClaudeStorage(livePath)
+		lock, lockErr := m.lockClaudeStorage(livePath)
 		if lockErr != nil {
 			return "", false, lockErr
 		}
-		if release != nil {
+		storageHeld = lock
+		if m.afterStorageLock != nil {
+			m.afterStorageLock()
+		}
+		if storageHeld != nil {
 			defer func() {
-				if release() {
-					log.Printf("switcher: %s: the storage-write lock lost its heartbeat during the switch; the swap itself completed", tool)
-					telemetry.WarnCause(context.Background(), "switcher", "the storage-write lock lost its heartbeat during a switch; the swap itself completed")
+				if storageHeld.Release() && !errors.Is(err, credtarget.ErrLockLost) {
+					log.Printf("switcher: %s: the storage-write lock was lost during the switch (its directory was taken over or removed); the swap itself completed but the exclusion around it is unverified", tool)
+					telemetry.WarnCause(context.Background(), "switcher", "the storage-write lock was lost during a switch; the swap itself completed but the exclusion is unverified")
 				}
 			}()
 		}
@@ -307,6 +335,24 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 			return "", false, &NotEligibleError{Tool: tool, Reason: el.Reason}
 		}
 		liveAbsent = el.Absent
+	}
+	// checkLocks refuses the switch when either Claude lock can no longer be
+	// considered exclusively ours: a stalled holder's directory may have been
+	// taken over, and writing credentials the lock no longer excludes others
+	// from is exactly what the lock exists to prevent. where says how far the
+	// swap had got when the loss was found.
+	checkLocks := func(where string) error {
+		if refreshHeld != nil {
+			if checkErr := refreshHeld.Check(); checkErr != nil {
+				return fmt.Errorf("switch aborted: Claude's OAuth refresh lock was lost %s: %w", where, checkErr)
+			}
+		}
+		if storageHeld != nil {
+			if checkErr := storageHeld.Check(); checkErr != nil {
+				return fmt.Errorf("switch aborted: Claude's storage-write lock was lost %s: %w", where, checkErr)
+			}
+		}
+		return nil
 	}
 	// What the live file holds before the switch (nil when absent). A logged-out placeholder
 	// counts as absent for capture but may still carry MCP logins, so it is read regardless.
@@ -334,6 +380,11 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 
 	// Any failure from here on leaves the outgoing profile active; once capture
 	// has replaced its link with a snapshot, re-link it (step 8 rollback).
+	// Nothing has been mutated before capture, so a lock found lost here aborts
+	// with nothing changed at all.
+	if checkErr := checkLocks("before the swap"); checkErr != nil {
+		return "", false, checkErr
+	}
 	captured := false
 	defer func() {
 		if err != nil && captured {
@@ -410,9 +461,21 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 			return "", false, err
 		}
 		// Empty target: state first, then clear live (the account login goes, MCP logins stay).
+		// The lock is re-checked before the state moves and again before the live file is
+		// cleared: a loss found after the state moved is rolled back, a loss found later
+		// still never clears a live file we no longer exclude others from.
+		if checkErr := checkLocks("before the active profile moved"); checkErr != nil {
+			return "", false, checkErr
+		}
 		state.Active[tool] = name
 		if stateErr := m.saveStateWithChoice(state, tool, name, guard.Automatic); stateErr != nil {
 			return "", false, fmt.Errorf("update state: %w", stateErr)
+		}
+		if checkErr := checkLocks("before the live credentials were cleared"); checkErr != nil {
+			// State is updated but live is untouched. Roll the active pointer back.
+			state.Active[tool] = activeProfile
+			_ = m.saveState(state)
+			return "", false, checkErr
 		}
 		if removeErr := clearLiveLogin(tool, livePath, preLive); removeErr != nil {
 			// State is updated but live file persists. Rollback both.
@@ -444,6 +507,11 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 	}
 
 	// Non-empty target: restore credentials first (step 5), then update state (step 6).
+	// The lock is re-checked immediately before the restore: restoring another holder's
+	// exclusivity away would publish credentials we no longer keep others out of.
+	if checkErr := checkLocks("before the incoming credentials were restored"); checkErr != nil {
+		return "", false, checkErr
+	}
 	installedData, restoreErr := m.restoreProfile(tool, name, livePath, preLive)
 	if restoreErr != nil {
 		// For liveAbsent the live file was absent before the switch and restore
@@ -768,9 +836,9 @@ func clearLiveLogin(tool, livePath string, preLive []byte) error {
 // storageLockTimeout bounds the wait for Claude's storage-write lock; a var so tests need not wait it out.
 var storageLockTimeout = 3 * time.Second
 
-// lockClaudeRefresh takes Claude's <configdir>/.oauth_refresh.lock (see credtarget.Writer.LockRefresh). A nil release means the config directory does
+// lockClaudeRefresh takes Claude's <configdir>/.oauth_refresh.lock (see credtarget.Writer.LockRefresh). A nil lock means the config directory does
 // not exist, so no Claude can be refreshing there.
-func (m *Manager) lockClaudeRefresh(tool string) (release func() bool, err error) {
+func (m *Manager) lockClaudeRefresh(tool string) (*credtarget.HeldLock, error) {
 	livePath, err := m.liveCredPath(tool)
 	if err != nil {
 		return nil, err
@@ -779,24 +847,25 @@ func (m *Manager) lockClaudeRefresh(tool string) (release func() bool, err error
 	if _, statErr := os.Stat(dir); statErr != nil {
 		return nil, nil
 	}
-	rel, lockErr := (&credtarget.Writer{LockTimeout: storageLockTimeout}).LockRefresh(dir)
+	lock, lockErr := (&credtarget.Writer{LockTimeout: storageLockTimeout}).LockRefresh(dir)
 	if lockErr != nil {
 		return nil, fmt.Errorf("switch refused: Claude is refreshing its login, try again in a minute: %w", lockErr)
 	}
-	return rel, nil
+	return lock, nil
 }
 
 // lockClaudeStorage takes Claude's <configdir>/.storage-write.lock for the live credential file
-// and returns its release (reporting a lost heartbeat). It returns a nil release when the config
-// directory does not exist: no CLI can be writing there, and the lock is a directory inside it.
-func (m *Manager) lockClaudeStorage(livePath string) (release func() bool, err error) {
+// and returns the held lock (its Check reports a lock that is no longer exclusively ours; its
+// Release reports a lock lost while held). It returns a nil lock when the config directory does
+// not exist: no CLI can be writing there, and the lock is a directory inside it.
+func (m *Manager) lockClaudeStorage(livePath string) (*credtarget.HeldLock, error) {
 	dir := filepath.Dir(livePath)
 	if _, statErr := os.Stat(dir); statErr != nil {
 		return nil, nil
 	}
-	rel, lockErr := (&credtarget.Writer{LockTimeout: storageLockTimeout}).LockStorage(dir)
+	lock, lockErr := (&credtarget.Writer{LockTimeout: storageLockTimeout}).LockStorage(dir)
 	if lockErr != nil {
 		return nil, fmt.Errorf("switch refused: Claude is writing its credentials, try again in a minute: %w", lockErr)
 	}
-	return rel, nil
+	return lock, nil
 }

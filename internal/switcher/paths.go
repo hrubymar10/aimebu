@@ -88,6 +88,14 @@ type Manager struct {
 	// beforeStorageLock is a test seam: it runs in a link-model Claude Switch after the eligibility
 	// checks and before Claude's storage-write lock is taken, the window in which a login can land.
 	beforeStorageLock func()
+	// afterStorageLock is a test seam: it runs in a link-model Claude Switch right after the
+	// storage-write lock is taken, before it is first checked — the window in which a stalled
+	// holder's lock directory can be taken over.
+	afterStorageLock func()
+	// beforeTokenCopyMutation is a test seam: it runs in a token-copy Switch before its first
+	// mutation, after the OAuth refresh lock is taken and first checked — the window in which
+	// a stalled holder's lock directory can be taken over.
+	beforeTokenCopyMutation func()
 
 	// installed is what the last switch of each tool made by this Manager put into the live file (see LastInstalled).
 	installedMu sync.Mutex

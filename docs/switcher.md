@@ -172,7 +172,13 @@ and rides along to the next account. On the link model Claude's
 `<configdir>/.storage-write.lock` is held from the first read of the live file to
 the end of the swap, so an MCP refresh cannot land between the read and the
 write; a switch that cannot take it within 3 seconds is refused with nothing
-changed. A Claude process that rewrites a stale copy after the lock is released
+changed. Both Claude lock directories are ownership-pinned: the directory
+identity recorded at creation is re-checked before every mtime refresh and
+before release, so a stale holder that lost its lock to a takeover never
+touches or deletes the successor's lock, and the switcher aborts before writing
+when a lock it holds is found lost before the swap (a loss discovered only
+after the swap is reported as the swap being unverified). A Claude process that
+rewrites a stale copy after the lock is released
 is the same limitation as for the account login: switch with the sessions
 stopped. A profile's own stored MCP logins come back with it, and a switch
 carries them forward like any other: logging out of an MCP server while
