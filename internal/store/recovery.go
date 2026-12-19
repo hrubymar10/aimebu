@@ -701,7 +701,7 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 	if !full {
 		// A disk-full recovery is not handed to the worker's manager: resuming into a full volume would repeat the death, so the people
 		// decide it after freeing space.
-		handed, err := tx.handRecoveryToLead(id, projectID, roomID, agentID, originID, handReason, handDetail)
+		handed, err := tx.handRecoveryToLead(id, projectID, roomID, agentID, originID, handReason, handDetail, false)
 		if err != nil || handed {
 			return err
 		}
@@ -715,7 +715,7 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 // a note. detail carries the reason a held answer could not be delivered (empty for the other reasons); it is stated in the note, so the
 // lead decides on evidence instead of retrying blind. It reports false when there is no manager to hand it to, and the item then stays
 // with the people.
-func (tx *Tx) handRecoveryToLead(id, projectID, roomID, agentID, originID, reason, detail string) (bool, error) {
+func (tx *Tx) handRecoveryToLead(id, projectID, roomID, agentID, originID, reason, detail string, resendNote bool) (bool, error) {
 	leadID, leadRoom, due, err := tx.workerRecoveryLead(projectID, roomID, agentID)
 	if err != nil || leadID == "" {
 		return false, err
@@ -735,11 +735,15 @@ func (tx *Tx) handRecoveryToLead(id, projectID, roomID, agentID, originID, reaso
 	// and only the human view translates. The worker-output link keeps the raw
 	// ids: it is a URL, not prose.
 	body := fmt.Sprintf("Recovery handed to the lead for agent @%s in room #%s: %s (exit code %s). Evidence: %s. [Worker output](/api/rooms/%s/agents/%s/output). Item ID: %s.", agentID, roomID, reason, exitCode.String, evidence.String, roomID, agentID, id)
+	settledBy := "a correction note did not settle it"
+	if resendNote {
+		settledBy = "a held-reply resend note did not settle it"
+	}
 	switch reason {
 	case answerHeldReason:
-		body = fmt.Sprintf("Agent @%s in room #%s sent a final answer that could not be delivered, and a correction note did not settle it. Item ID: %s. resolve_recovery with choice \"retry\" asks it once more to resend; \"abandon\" drops the held answer. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, id, roomID, agentID)
+		body = fmt.Sprintf("Agent @%s in room #%s sent a final answer that could not be delivered, and %s. Item ID: %s. resolve_recovery with choice \"retry\" asks it once more to resend; \"abandon\" drops the held answer. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, settledBy, id, roomID, agentID)
 		if detail != "" {
-			body = fmt.Sprintf("Agent @%s in room #%s sent a final answer that could not be delivered, and a correction note did not settle it. Reason: %s. Item ID: %s. resolve_recovery with choice \"retry\" asks it once more to resend; \"abandon\" drops the held answer. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, recoveryEvidence(detail), id, roomID, agentID)
+			body = fmt.Sprintf("Agent @%s in room #%s sent a final answer that could not be delivered, and %s. Reason: %s. Item ID: %s. resolve_recovery with choice \"retry\" asks it once more to resend; \"abandon\" drops the held answer. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, settledBy, recoveryEvidence(detail), id, roomID, agentID)
 		}
 	case brokenSessionReason:
 		if detail == contextOverflowDetail {
@@ -788,12 +792,12 @@ func (tx *Tx) workerRecoveryLead(projectID, roomID, workerID string) (string, st
 	var managerID string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
 		WHERE a.id=(SELECT created_by FROM agent WHERE id=?) AND a.project_id=?
-		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL`, workerID, projectID).Scan(&managerID)
+		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND `+recoveryLeadHealthySQL("a"), workerID, projectID).Scan(&managerID)
 	if err != nil && err != sql.ErrNoRows {
 		return "", "", "", err
 	}
 	if err == sql.ErrNoRows {
-		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&managerID)
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND `+recoveryLeadHealthySQL("a")+` ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&managerID)
 		if err == sql.ErrNoRows {
 			return "", "", "", nil
 		}
@@ -806,6 +810,19 @@ func (tx *Tx) workerRecoveryLead(projectID, roomID, workerID string) (string, st
 		return "", "", "", err
 	}
 	return managerID, leadRoom, time.Now().UTC().Add(time.Duration(minutes) * time.Minute).Format(timestampLayout), nil
+}
+
+// recoveryLeadHealthySQL is the shared predicate for a manager that can still take a worker recovery or its notice: active, not
+// recovery-blocked, and not revoked.
+func recoveryLeadHealthySQL(alias string) string {
+	return alias + ".desired='active' AND " + alias + ".recovery_block=0 AND " + alias + ".revoked_at IS NULL"
+}
+
+// recoveryLeadHealthy reports whether a manager still passes the shared healthy-manager predicate.
+func (tx *Tx) recoveryLeadHealthy(leadID string) (bool, error) {
+	var healthy bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a WHERE a.id=? AND `+recoveryLeadHealthySQL("a")+`)`, leadID).Scan(&healthy)
+	return healthy, err
 }
 
 // definiteFailure says whether the turn's process exit reported a failure before it did anything (see adapter.ExitInfo.DefiniteFailure),
@@ -1141,6 +1158,24 @@ func (tx *Tx) resolveQuiescenceWaitingItems(originID, actor, choice, source stri
 		}
 	}
 	return nil
+}
+
+// openLeadRoomFor is leadRoomFor for a notice that must land in a room the lead can still read: the chosen room is returned only while its
+// lifecycle is open, and empty otherwise.
+func (tx *Tx) openLeadRoomFor(projectID, roomID, leadID string) (string, error) {
+	room, err := tx.leadRoomFor(projectID, roomID, leadID)
+	if err != nil || room == "" {
+		return "", err
+	}
+	var lifecycle string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, room).Scan(&lifecycle)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || lifecycle != "open" {
+		return "", err
+	}
+	return room, nil
 }
 
 // leadRoomFor is the room a notice about a worker of roomID reaches the lead in: roomID when the lead is seated there, else the project's

@@ -229,7 +229,7 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 					return err
 				}
 				if !sent {
-					return tx.deliveryFailedInbox(parent, false)
+					return tx.deliveryFailedInbox(parent, false, false)
 				}
 			}
 		}
@@ -955,7 +955,14 @@ func (tx *Tx) routeInvalidReply(parent answerTurn, input AnswerInput, detail str
 			return err
 		}
 		if !sent || !wakeable {
-			return tx.deliveryFailedInbox(parent, false)
+			resendNote := sent
+			if !resendNote {
+				resendNote, err = tx.heldReplyNoteOnTurn(parent.id)
+				if err != nil {
+					return err
+				}
+			}
+			return tx.deliveryFailedInbox(parent, false, resendNote)
 		}
 		return nil
 	}
@@ -973,18 +980,32 @@ func (tx *Tx) routeInvalidReply(parent answerTurn, input AnswerInput, detail str
 		return err
 	}
 	if !sent || !wakeable {
-		return tx.deliveryFailedInbox(parent, true)
+		resendNote := sent
+		if !resendNote {
+			resendNote, err = tx.heldReplyNoteOnTurn(parent.id)
+			if err != nil {
+				return err
+			}
+		}
+		return tx.deliveryFailedInbox(parent, true, resendNote)
 	}
 	return nil
+}
+
+// heldReplyNoteOnTurn says whether the turn was woken by a held-reply note (whole or partial).
+func (tx *Tx) heldReplyNoteOnTurn(turnID string) (bool, error) {
+	var woken bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
+		WHERE tn.turn_id=? AND m.author_kind='system' AND (m.body LIKE ? OR m.body LIKE ?))`, turnID, heldReplyNotePrefix+"%", partialHeldNotePrefix+"%").Scan(&woken)
+	return woken, err
 }
 
 // invalidReplyNote tells an agent why its previous reply was held, as a system turn note only it can see, and wakes it to resend it. It
 // reports false when the turn was itself woken by such a note (the repair failed too), so a repeating invalid shape ends with the lead
 // instead of a loop of notes and turns.
 func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string) (bool, error) {
-	var woken bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
-		WHERE tn.turn_id=? AND m.author_kind='system' AND (m.body LIKE ? OR m.body LIKE ?))`, turn.id, heldReplyNotePrefix+"%", partialHeldNotePrefix+"%").Scan(&woken); err != nil || woken {
+	woken, err := tx.heldReplyNoteOnTurn(turn.id)
+	if err != nil || woken {
 		return false, err
 	}
 	// A parser error quotes what the agent wrote (a field name, a character); the room can read this note, so only the fixed
@@ -1021,7 +1042,7 @@ func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string
 			body += " Use this exact answer schema: <json-schema>" + string(answer.ResponseSchema) + "</json-schema>."
 		}
 	}
-	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{turn.agentID}})
+	_, err = tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }
 
@@ -1174,13 +1195,14 @@ func writeHeldMessages(b *strings.Builder, held []HeldMessage, agentOnly bool) {
 // that the same kind of note already woke (no loop).
 func (tx *Tx) routeUndeliverable(parent answerTurn, input AnswerInput, receipt AnswerReceipt, dropped []droppedMessage) error {
 	toLead := receipt.HeldReason == "invalid_after_correction"
+	sent := false
 	if (receipt.HeldReason == "not_member" || receipt.HeldReason == "room_closed") && input.Parsed != nil && len(dropped) == len(input.Parsed.Messages) && len(dropped) > 0 {
 		ok, err := tx.agentOnlyReply(parent.agentID, input.Parsed.Messages)
 		if err != nil {
 			return err
 		}
 		if ok {
-			sent, err := tx.undeliverableAgentNote(parent, input, dropped)
+			sent, err = tx.undeliverableAgentNote(parent, input, dropped)
 			if err != nil {
 				return err
 			}
@@ -1192,7 +1214,15 @@ func (tx *Tx) routeUndeliverable(parent answerTurn, input AnswerInput, receipt A
 			}
 		}
 	}
-	return tx.deliveryFailedInbox(parent, toLead)
+	resendNote := sent
+	if !resendNote {
+		var err error
+		resendNote, err = tx.heldReplyNoteOnTurn(parent.id)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.deliveryFailedInbox(parent, toLead, resendNote)
 }
 
 // agentOnlyReply says whether every message of a reply is addressed to agents and to nobody else (see routeUndeliverable).

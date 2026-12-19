@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
 // An answer may name the message it replies to by its number, as a JSON number or the "#N" form, and the reply is stored to that message.
@@ -152,4 +155,93 @@ func TestAnswerHeldRecoveryCarriesTheReason(t *testing.T) {
 	if !strings.Contains(retryNote, "could not be delivered: the reply has text around the JSON object") {
 		t.Fatalf("retry note=%q, want the held reason in it", retryNote)
 	}
+}
+
+func latestLeadRecoveryNote(t *testing.T, s *Store, leadID string) string {
+	t.Helper()
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id
+		WHERE n.agent_id=? AND n.wake_reason='worker_recovery' ORDER BY m.seq DESC LIMIT 1`, leadID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// A first hold that could not be repaired because the worker stopped or was blocked, and a second hold woken by a held-reply note, all name
+// the held-reply resend note in the lead's recovery line. A correction turn abandoned without a resend still names a correction note.
+func TestAnswerHeldLeadNoteNamesResendNote(t *testing.T) {
+	t.Parallel()
+	t.Run("stopped first hold", func(t *testing.T) {
+		s, f, _, lead := workerRecoveryFixture(t)
+		if _, err := s.db.Exec(`UPDATE turn SET exec='running' WHERE id=?`, f.turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET desired='stopped' WHERE id=?`, f.agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, "not json"); err != nil || receipt.Result != "held" {
+			t.Fatalf("receipt=%+v err=%v", receipt, err)
+		}
+		body := latestLeadRecoveryNote(t, s, lead.ID)
+		if !strings.Contains(body, "held-reply resend note did not settle it") || strings.Contains(body, "correction note did not settle it") {
+			t.Fatalf("lead note=%q", body)
+		}
+	})
+	t.Run("blocked first hold", func(t *testing.T) {
+		s, f, _, lead := workerRecoveryFixture(t)
+		if _, err := s.db.Exec(`UPDATE turn SET exec='running' WHERE id=?`, f.turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET recovery_block=1 WHERE id=?`, f.agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, "not json"); err != nil || receipt.Result != "held" {
+			t.Fatalf("receipt=%+v err=%v", receipt, err)
+		}
+		body := latestLeadRecoveryNote(t, s, lead.ID)
+		if !strings.Contains(body, "held-reply resend note did not settle it") || strings.Contains(body, "correction note did not settle it") {
+			t.Fatalf("lead note=%q", body)
+		}
+	})
+	t.Run("second hold on woken turn", func(t *testing.T) {
+		s, f, _, lead := workerRecoveryFixture(t)
+		raiseWorkerLeadCard(t, s, f)
+		body := latestLeadRecoveryNote(t, s, lead.ID)
+		if !strings.Contains(body, "held-reply resend note did not settle it") || strings.Contains(body, "correction note did not settle it") {
+			t.Fatalf("lead note=%q", body)
+		}
+	})
+	t.Run("abandoned correction", func(t *testing.T) {
+		s, f, _ := recoveryFixture(t, false)
+		ctx := context.Background()
+		policy, _ := json.Marshal(TurnPolicy{Capabilities: adapter.Capabilities{NoActionMode: true}})
+		if _, err := s.db.Exec(`UPDATE turn SET policy_json=? WHERE id=?`, string(policy), f.turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		lead, err := s.CreateAgent(ctx, Agent{Slug: "correctionlead", ProjectID: f.project.ID, RoleID: "role_leader_default", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.agent.MachineID, CheckoutID: f.agent.CheckoutID, KeyHash: "correction-lead-key", CreatedBy: "usr_recovery"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddMember(ctx, f.room.ID, "agent", lead.ID); err != nil {
+			t.Fatal(err)
+		}
+		first, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, `{"messages":[`)
+		if err != nil || first.Result != "correction_requested" {
+			t.Fatalf("correction request=%+v err=%v", first, err)
+		}
+		if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 0, true, false); err != nil {
+			t.Fatal(err)
+		}
+		child, err := s.CorrectionTurn(ctx, f.turn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AbandonSpecialTurn(ctx, child.ID, "dispatch_failed"); err != nil {
+			t.Fatal(err)
+		}
+		body := latestLeadRecoveryNote(t, s, lead.ID)
+		if !strings.Contains(body, "correction note did not settle it") || strings.Contains(body, "held-reply resend note did not settle it") {
+			t.Fatalf("lead note=%q", body)
+		}
+	})
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -461,5 +462,198 @@ func TestOpenRecoveryInClosedRoomStaysVisible(t *testing.T) {
 	items, err := s.InboxForUser(ctx, owner)
 	if open != 1 || err != nil || len(items) != 1 {
 		t.Fatalf("a lost turn's recovery in a closed room must stay open and listed: open=%d items=%+v err=%v", open, items, err)
+	}
+}
+
+// raiseWorkerLeadCard holds a worker's answer twice so the delivery-failure card reaches its lead. It returns the open card's id and room.
+func raiseWorkerLeadCard(t *testing.T, s *Store, f executionFixture) (string, string) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE turn SET exec='running' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, "not json"); err != nil || receipt.Result != "held" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	second := nextNormalTurn(t, s, f, f.turn, heldNote(t, s, f.room.ID).ID)
+	if receipt, err := applyCandidate(t, s, second, f.agent.ID, 0, "still not json"); err != nil || receipt.Result != "held" {
+		t.Fatalf("second receipt=%+v err=%v", receipt, err)
+	}
+	var itemID, roomID string
+	if err := s.db.QueryRow(`SELECT id,room_id FROM inbox_item WHERE agent_id=? AND kind='delivery_failed' AND state='open'`, f.agent.ID).Scan(&itemID, &roomID); err != nil {
+		t.Fatal(err)
+	}
+	return itemID, roomID
+}
+
+// autoSettleLeadCounts returns how many auto-settle notices the room carries and how many worker_recovery notes the lead has.
+func autoSettleLeadCounts(t *testing.T, s *Store, leadID, roomID string) (notices, notes int) {
+	t.Helper()
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE '%settled automatically%'`, roomID).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='worker_recovery'`, leadID).Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	return notices, notes
+}
+
+// A delivered reply settles the held card once even when two writers race and when the settlement is replayed; the healthy lead gets one
+// notice and one worker_recovery note naming the worker and item.
+func TestDeliveryFailedAutoSettleConcurrentAndReplay(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	settle := func() error {
+		return s.Tx(ctx, func(tx *Tx) error {
+			return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_concurrent", roomID)
+		})
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- settle() }()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := settle(); err != nil {
+		t.Fatal(err)
+	}
+	var state, by string
+	var rev int
+	if err := s.db.QueryRow(`SELECT state,rev,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &rev, &by); err != nil {
+		t.Fatal(err)
+	}
+	if state != "resolved" || rev != 1 || by != "system (auto-settled)" {
+		t.Fatalf("state=%q rev=%d resolved_by=%q", state, rev, by)
+	}
+	var events int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=?`, itemID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("resolved events=%d err=%v", events, err)
+	}
+	var agentID, payload string
+	if err := s.db.QueryRow(`SELECT agent_id,payload_json FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=?`, itemID).Scan(&agentID, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if agentID != f.agent.ID || !strings.Contains(payload, `"choice":"dismiss"`) || !strings.Contains(payload, `"actor":"`+f.agent.ID+`"`) || !strings.Contains(payload, `"reason":"answer delivered"`) || !strings.Contains(payload, `"source":"auto_settle"`) {
+		t.Fatalf("event agent=%q payload=%s", agentID, payload)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 1 || notes != 2 {
+		t.Fatalf("notices=%d notes=%d, want one auto-settle notice and the handover plus wake note", notices, notes)
+	}
+	var noteMessage, noteRoom, noteBody string
+	if err := s.db.QueryRow(`SELECT n.message_id,n.room_id,m.body FROM note n JOIN message m ON m.id=n.message_id
+		WHERE n.agent_id=? AND n.wake_reason='worker_recovery' AND m.body LIKE '%settled automatically%'`, lead.ID).Scan(&noteMessage, &noteRoom, &noteBody); err != nil {
+		t.Fatal(err)
+	}
+	if noteRoom != roomID || !strings.Contains(noteBody, "@"+f.agent.ID) || !strings.Contains(noteBody, itemID) {
+		t.Fatalf("note room=%q body=%q", noteRoom, noteBody)
+	}
+}
+
+// A card already escalated to people (lead_due_at cleared) settles silently when its reply finally lands, and a late lead decision still names
+// the system resolver.
+func TestDeliveryFailedAutoSettleEscalatedCardDoesNotNotifyFormerLead(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at=NULL WHERE id=?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	_, beforeNotes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_after_escalation", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 0 || notes != beforeNotes {
+		t.Fatalf("escalated card wrote notices=%d notes=%d (before %d)", notices, notes, beforeNotes)
+	}
+	var by string
+	var rev int
+	if err := s.db.QueryRow(`SELECT rev,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&rev, &by); err != nil {
+		t.Fatal(err)
+	}
+	if by != "system (auto-settled)" {
+		t.Fatalf("resolved_by=%q", by)
+	}
+	_, _, err := s.DecideRecoveryAsAgent(ctx, itemID, lead.ID, "late-decision", "retry", "", rev)
+	var settled *AlreadySettledError
+	if !errors.As(err, &settled) {
+		t.Fatalf("late decision err=%v, want AlreadySettledError", err)
+	}
+	if settled.By != "system (auto-settled)" || settled.How != "dismiss" || !strings.Contains(settled.Error(), "already resolved by system (auto-settled) (choice dismiss)") {
+		t.Fatalf("late decision error=%q", settled.Error())
+	}
+}
+
+// A lead that became blocked or revoked before the reply lands gets neither notice nor wake note; the card still settles.
+func TestDeliveryFailedAutoSettleSkipsBlockedOrRevokedLead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		prepare string
+	}{
+		{"blocked", `UPDATE agent SET recovery_block=1 WHERE id=?`},
+		{"revoked", `UPDATE agent SET revoked_at='2026-12-19T00:00:00Z' WHERE id=?`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _, lead := workerRecoveryFixture(t)
+			ctx := context.Background()
+			itemID, roomID := raiseWorkerLeadCard(t, s, f)
+			if _, err := s.db.Exec(tc.prepare, lead.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, beforeNotes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+			if err := s.Tx(ctx, func(tx *Tx) error {
+				return tx.resolveDeliveryFailures(f.agent.ID, "trn_unhealthy_lead", roomID)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+			if notices != 0 || notes != beforeNotes {
+				t.Fatalf("unhealthy lead got notices=%d notes=%d (before %d)", notices, notes, beforeNotes)
+			}
+			var state, by string
+			if err := s.db.QueryRow(`SELECT state,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &by); err != nil {
+				t.Fatal(err)
+			}
+			if state != "resolved" || by != "system (auto-settled)" {
+				t.Fatalf("state=%q resolved_by=%q", state, by)
+			}
+		})
+	}
+}
+
+// A closed lead room keeps the auto-settlement silent: no notice or wake note in a room the lead can no longer read.
+func TestDeliveryFailedAutoSettleClosedLeadRoomStaysSilent(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, roomID); err != nil {
+		t.Fatal(err)
+	}
+	_, beforeNotes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_closed_room", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 0 || notes != beforeNotes {
+		t.Fatalf("closed room got notices=%d notes=%d (before %d)", notices, notes, beforeNotes)
+	}
+	var state, by string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &by); err != nil {
+		t.Fatal(err)
+	}
+	if state != "resolved" || by != "system (auto-settled)" {
+		t.Fatalf("state=%q resolved_by=%q", state, by)
 	}
 }

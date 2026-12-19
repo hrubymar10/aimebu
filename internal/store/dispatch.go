@@ -544,7 +544,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				return err
 			}
 			if roomKind != "home" {
-				if _, err := tx.handRecoveryToLead(id, projectID, roomID, agentID, "", turnBudgetReason, ""); err != nil {
+				if _, err := tx.handRecoveryToLead(id, projectID, roomID, agentID, "", turnBudgetReason, "", false); err != nil {
 					return err
 				}
 			}

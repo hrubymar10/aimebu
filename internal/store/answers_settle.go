@@ -108,7 +108,7 @@ func (tx *Tx) ensureCorrectionTurn(parent answerTurn) error {
 // room_closed and not_member holds are never re-asked by an agent, so they stay with people. The card records the rooms the held reply meant
 // to reach (read back out of the stored candidate), so a later committed reply that reaches one of them settles the card even when it was
 // raised in the turn's own room.
-func (tx *Tx) deliveryFailedInbox(parent answerTurn, toLead bool) error {
+func (tx *Tx) deliveryFailedInbox(parent answerTurn, toLead, resendNote bool) error {
 	var projectID string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, parent.agentID).Scan(&projectID); err != nil {
 		return err
@@ -157,7 +157,7 @@ func (tx *Tx) deliveryFailedInbox(parent answerTurn, toLead bool) error {
 	}
 	if leadID != "" {
 		// A worker's undeliverable answer is the lead's to settle first; people see it only once the lead's interval passes (SweepWorkerRecoveries).
-		_, err := tx.handRecoveryToLead(id, projectID, parent.roomID, parent.agentID, parent.id, answerHeldReason, saved.Error)
+		_, err := tx.handRecoveryToLead(id, projectID, parent.roomID, parent.agentID, parent.id, answerHeldReason, saved.Error, resendNote)
 		return err
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: parent.roomID, AgentID: parent.agentID, TurnID: parent.id,
@@ -252,14 +252,73 @@ func (tx *Tx) resolveDeliveryFailures(agentID, turnID string, roomIDs ...string)
 		if !deliveryFailureSettled(x.turnID, x.roomID, x.options, turnID, posted) {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_at=? WHERE id=?`, timestamp(), x.id); err != nil {
+		settled, err := tx.settleDeliveryFailure(x.id, x.projectID, x.roomID, agentID, turnID)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: x.projectID, RoomID: x.roomID, AgentID: agentID, PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": x.id})}); err != nil {
+		if !settled {
+			continue
+		}
+		if err := tx.notifyAutoSettledDeliveryFailure(x.id, x.projectID, x.roomID, agentID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// settleDeliveryFailure closes one open delivery-failure card as the system, requiring the card to still be open so racing or replayed
+// settlements cannot bump its revision or record a second resolution. Only a settlement that changed the row appends the event.
+func (tx *Tx) settleDeliveryFailure(itemID, projectID, roomID, agentID, turnID string) (bool, error) {
+	updated, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=?
+		WHERE id=? AND state='open' AND kind='delivery_failed'`, answerAutoSettleActor, timestamp(), itemID)
+	if err != nil {
+		return false, err
+	}
+	rows, err := updated.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if rows != 1 {
+		return false, nil
+	}
+	_, err = tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
+		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "choice": "dismiss", "actor": agentID, "reason": "answer delivered", "source": "auto_settle"})})
+	return err == nil, err
+}
+
+const answerAutoSettleActor = "system (auto-settled)"
+
+// notifyAutoSettledDeliveryFailure tells the manager a card was routed to that the held answer finally arrived, but only while the card is
+// still with that manager (lead_due_at set), the manager is healthy, and its room is open. The wake path mirrors handRecoveryToLead: one
+// system notice in the manager's room and a queued worker_recovery note pointing at it.
+func (tx *Tx) notifyAutoSettledDeliveryFailure(itemID, projectID, roomID, agentID string) error {
+	var leadID string
+	var leadDue bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(recovery_lead_id,''),lead_due_at IS NOT NULL FROM inbox_item WHERE id=?`, itemID).Scan(&leadID, &leadDue)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if leadID == "" || !leadDue {
+		return nil
+	}
+	healthy, err := tx.recoveryLeadHealthy(leadID)
+	if err != nil || !healthy {
+		return err
+	}
+	leadRoom, err := tx.openLeadRoomFor(projectID, roomID, leadID)
+	if err != nil || leadRoom == "" {
+		return err
+	}
+	body := fmt.Sprintf("The held answer from agent @%s in room #%s was delivered; its delivery failure settled automatically. Item ID: %s.", agentID, roomID, itemID)
+	message, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
+	if err != nil {
+		return err
+	}
+	_, err = tx.InsertNote(Note{AgentID: leadID, MessageID: message.ID, RoomID: leadRoom, WakeReason: "worker_recovery"})
+	return err
 }
 
 // deliveryFailureSettled says whether a committed reply settles one open delivery-failure card: the card's own turn, the card's room, or a
@@ -351,7 +410,7 @@ func (tx *Tx) brokenSessionRecovery(parent answerTurn) error {
 		return err
 	}
 	if leadID == "" {
-		return tx.deliveryFailedInbox(parent, false)
+		return tx.deliveryFailedInbox(parent, false, false)
 	}
 	options, err := json.Marshal(inboxAsk{Text: "The agent answered twice in a row with an empty answer and no tool activity: its session looks broken.",
 		Options: []string{"Restart", "Abandon"}, Phase: brokenSessionReason})
@@ -366,7 +425,7 @@ func (tx *Tx) brokenSessionRecovery(parent answerTurn) error {
 		VALUES (?,?,?,?,?,'agent',?,'recovery',?,?)`, id, projectID, parent.roomID, parent.id, parent.agentID, parent.agentID, string(options), timestamp()); err != nil {
 		return err
 	}
-	_, err = tx.handRecoveryToLead(id, projectID, parent.roomID, parent.agentID, parent.id, brokenSessionReason, "")
+	_, err = tx.handRecoveryToLead(id, projectID, parent.roomID, parent.agentID, parent.id, brokenSessionReason, "", false)
 	return err
 }
 

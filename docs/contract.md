@@ -1978,7 +1978,19 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   cards whose recorded intended target rooms it reached: a delivery-failure
   card stores the rooms its held reply meant to reach, so the reply's
   successful resend settles the card even when the card was raised in the
-  turn's room while the reply was meant for another one.
+  turn's room while the reply was meant for another one. Such a settled card
+  records `resolved_by` `system (auto-settled)` and one `inbox_item_resolved`
+  event (`choice: dismiss`, `reason: answer delivered`, `source: auto_settle`,
+  `actor` the author agent id); the update requires the card to still be
+  open, so a race or replay writes nothing and bumps the revision once. While
+  the card is still assigned to a healthy manager in an open lead room
+  (`lead_due_at` set and the same healthy predicate as recovery placement), it
+  gets one system notice and one queued `worker_recovery` note naming the
+  worker and item; an escalated card, a blocked or revoked manager, or a
+  closed lead room settles silently. A late manager decision then reports
+  `already resolved by system (auto-settled) (choice dismiss)`. The lead's
+  recovery line for a held answer says whether a held-reply resend note or a
+  correction note did not settle it.
 - `room_closed` / `not_member` targets (a room outside the agent's project,
   a closed room, a room the agent is not an active member of, a private chat
   with a person that is not the turn's own, a private chat between agents the

@@ -1008,7 +1008,18 @@ with nothing proving its process gone stays for a person, since only a
 decision can accept that overlap. The dispatcher also runs this settling (and
 the answered-question check above) every ten seconds, which catches a turn
 whose kill raises its recovery only after the stop, and items opened before
-the rule existed. An invalid optional decoration (`proposed_answers`, `open_questions`, `visual_plan`, `appendix_pages`, or an `ask` with attention controls) never holds an answer: it is dropped and the receipt carries a warning naming the field and the rule. A malformed final answer never reaches people first, a lead's included (a lead with nobody above it is told the same way and gets the card and room notice only if its resend is held too). The author gets
+the rule existed. An open `delivery_failed` card also settles when the agent's
+held reply is finally delivered: the committed reply closes it with
+`resolved_by` `system (auto-settled)` and one `inbox_item_resolved` event
+carrying `choice: dismiss`, `reason: answer delivered`, `source: auto_settle`
+and `actor` the author agent id; replaying or racing the settlement writes
+nothing and does not bump the revision twice. While the card is still with its
+manager (`lead_due_at` set), that manager passes the healthy predicate and its
+lead room is open, it receives one system notice and one queued
+`worker_recovery` note naming the worker and item; an escalated card, a
+blocked or revoked manager or a closed lead room settles silently, and a late
+manager decision still reports `already resolved by system (auto-settled)
+(choice dismiss)`. An invalid optional decoration (`proposed_answers`, `open_questions`, `visual_plan`, `appendix_pages`, or an `ask` with attention controls) never holds an answer: it is dropped and the receipt carries a warning naming the field and the rule. A malformed final answer never reaches people first, a lead's included (a lead with nobody above it is told the same way and gets the card and room notice only if its resend is held too). The author gets
 the system note "Your previous reply was held: <error>. Send your final answer
 again…" — the error names the exact cause (which message, which field, what was
 wrong and how to fix it, for example "message 0 is a handoff without an
@@ -1023,9 +1034,10 @@ lead — since the second hold can never happen; the note still waits for when
 the agent can act again. When that does not settle it (the resent answer is held too)
 the failure goes to the project lead as a `delivery_failed` item with phase
 `answer_held` (choices Retry and Abandon, for the lead through `resolve_recovery` and for people after escalation), routed and
-escalated like any worker recovery; the lead's note carries the same reason
-(`Reason: …`) as its evidence, and the lead's Retry sends the worker a
-correction note that repeats it. Two empty answers (`invalid_answer: EOF`) in
+escalated like any worker recovery; the lead's note says whether a
+held-reply resend note or a correction note did not settle it, carries the
+same reason (`Reason: …`) as its evidence, and the lead's Retry sends the
+worker a correction note that repeats it. Two empty answers (`invalid_answer: EOF`) in
 a row from one agent, with no tool activity in either turn, are a broken
 session: the lead gets one `recovery` item with phase `broken_session`
 (choices `restart`, for the lead through `resolve_recovery` and for people after escalation, which clears the native session so the next turn starts
