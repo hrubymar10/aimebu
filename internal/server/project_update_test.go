@@ -146,8 +146,33 @@ func TestProjectFolderDoesNotMoveUnderALiveWorktree(t *testing.T) {
 	if resp.StatusCode != 409 || out["error"] != "folder_in_use" {
 		t.Fatalf("move under a worktree: %d %+v", resp.StatusCode, out)
 	}
-	// Once the worktree is removed the folder can move.
+	// Once the worktree is removed the folder can move — unless a machine's own
+	// instance still stands, which the global row alone does not show.
 	if _, err := f.exec(`UPDATE room_worktree SET state='removed'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at) VALUES (?,?,'/trees/live','ready','now')`, f.room.ID, f.machineID); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.request("PATCH", "/api/projects/"+f.project.ID, map[string]string{"folder": t.TempDir()}, true)
+	var live map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&live)
+	resp.Body.Close()
+	if resp.StatusCode != 409 || live["error"] != "folder_in_use" {
+		t.Fatalf("move under a live instance: %d %+v", resp.StatusCode, live)
+	}
+	projects := f.request("GET", "/api/projects", nil, true)
+	var listed []store.Project
+	if err := json.NewDecoder(projects.Body).Decode(&listed); err != nil {
+		t.Fatal(err)
+	}
+	projects.Body.Close()
+	for _, p := range listed {
+		if p.ID == f.project.ID && !p.FolderInUse {
+			t.Fatal("the projects list does not mark the folder in use under a live instance")
+		}
+	}
+	if _, err := f.exec(`UPDATE room_worktree_instance SET state='removed'`); err != nil {
 		t.Fatal(err)
 	}
 	resp = f.request("PATCH", "/api/projects/"+f.project.ID, map[string]string{"folder": t.TempDir()}, true)

@@ -32,7 +32,9 @@ func (s *Store) ProjectsForUser(ctx context.Context, userID string) ([]Project, 
 	}
 	rows, err := s.readDB.QueryContext(ctx, `SELECT p.id,p.name,p.folder,COALESCE(p.repo_url,''),m.role,COALESCE(p.archived_at,''),
 		EXISTS(SELECT 1 FROM agent a WHERE a.project_id=p.id) OR
-		EXISTS(SELECT 1 FROM room_worktree w JOIN room r ON r.id=w.room_id WHERE r.project_id=p.id AND w.state<>'removed')
+		EXISTS(SELECT 1 FROM room_worktree w JOIN room r ON r.id=w.room_id WHERE r.project_id=p.id AND w.state<>'removed') OR
+		EXISTS(SELECT 1 FROM room_worktree_instance i JOIN room r ON r.id=i.room_id
+			WHERE r.project_id=p.id AND (i.state IN ('ready','preserved') OR (i.state='failed' AND i.canonical_path<>'')))
 		FROM project p JOIN membership m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.created_at,p.id`, userID)
 	if err != nil {
 		return nil, err

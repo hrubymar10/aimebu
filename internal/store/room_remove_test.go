@@ -52,6 +52,67 @@ func TestRemoveRoomRefusesWhatItShouldNotRemove(t *testing.T) {
 	}
 }
 
+// Each machine's own worktree instance decides whether the room may go, not the room's global
+// row alone: a second writer's live instance on a machine whose records were already removed
+// keeps the room, while a failed instance that kept no path and a fully removed fleet do not.
+func TestRemoveRoomRefusesWhenAnyMachineInstanceIsLive(t *testing.T) {
+	t.Parallel()
+	s, project, _, _, _ := wakeFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved) VALUES ('mch_remote','remote','hash',1)`); err != nil {
+		t.Fatal(err)
+	}
+	seedClosed := func(title string) string {
+		t.Helper()
+		room, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: title, CreatedBy: "owner"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+			VALUES (?,'main','b','p','removed','t','t')`, room.ID); err != nil {
+			t.Fatal(err)
+		}
+		return room.ID
+	}
+	seedInstance := func(roomID, machineID, state, path string) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at) VALUES (?,?,?,?,?)`,
+			roomID, machineID, path, state, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := seedClosed("instance live on the host")
+	seedInstance(host, "mch_wake", "removed", "/tmp/host-tree")
+	seedInstance(host, "mch_remote", "ready", "/tmp/remote-tree")
+	if err := s.RemoveRoom(ctx, host); !errors.Is(err, ErrRoomNotRemovable) {
+		t.Fatalf("a ready remote instance must keep the room, got %v", err)
+	}
+	preserved := seedClosed("instance preserved on a remote")
+	seedInstance(preserved, "mch_remote", "preserved", "/tmp/preserved-tree")
+	if err := s.RemoveRoom(ctx, preserved); !errors.Is(err, ErrRoomNotRemovable) {
+		t.Fatalf("a preserved remote instance must keep the room, got %v", err)
+	}
+	failed := seedClosed("instance failed with a kept path")
+	seedInstance(failed, "mch_remote", "failed", "/tmp/failed-tree")
+	if err := s.RemoveRoom(ctx, failed); !errors.Is(err, ErrRoomNotRemovable) {
+		t.Fatalf("a failed instance that kept its path must keep the room, got %v", err)
+	}
+	emptyPath := seedClosed("instance failed without a path")
+	seedInstance(emptyPath, "mch_remote", "failed", "")
+	if err := s.RemoveRoom(ctx, emptyPath); err != nil {
+		t.Fatalf("a failed instance without a path must not block the removal: %v", err)
+	}
+	allRemoved := seedClosed("every instance removed")
+	seedInstance(allRemoved, "mch_wake", "removed", "/tmp/host-tree")
+	seedInstance(allRemoved, "mch_remote", "removed", "/tmp/remote-tree")
+	if err := s.RemoveRoom(ctx, allRemoved); err != nil {
+		t.Fatalf("a fully removed fleet must not block the removal: %v", err)
+	}
+}
+
 func TestRemoveRoomDeletesItsContentAndKeepsReferencesElsewhere(t *testing.T) {
 	t.Parallel()
 	s, project, task, one, _ := wakeFixture(t)

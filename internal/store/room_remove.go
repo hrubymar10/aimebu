@@ -73,6 +73,17 @@ func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 		if worktree > 0 {
 			return ErrRoomNotRemovable
 		}
+		// Each machine's own instance decides with the global row: a writer on a machine
+		// whose records were already removed still stands in a live instance, so a
+		// ready or preserved one, or a failed one that kept its path, keeps the room.
+		var instances int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_worktree_instance
+			WHERE room_id=? AND (state IN ('ready','preserved') OR (state='failed' AND canonical_path<>''))`, id).Scan(&instances); err != nil {
+			return err
+		}
+		if instances > 0 {
+			return ErrRoomNotRemovable
+		}
 		// A second writer's worktree is on disk and may hold work: removing the room would delete its record (and so its place in Health) and
 		// leave the folder behind. It has to be removed first.
 		var agentTrees int

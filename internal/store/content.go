@@ -87,7 +87,9 @@ func (tx *Tx) updateProject(id string, name, folder *string, actorID string, ren
 		var inUse int
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT
 			(SELECT COUNT(*) FROM agent WHERE project_id=?1) +
-			(SELECT COUNT(*) FROM room_worktree w JOIN room r ON r.id=w.room_id WHERE r.project_id=?1 AND w.state<>'removed')`, id).Scan(&inUse); err != nil {
+			(SELECT COUNT(*) FROM room_worktree w JOIN room r ON r.id=w.room_id WHERE r.project_id=?1 AND w.state<>'removed') +
+			(SELECT COUNT(*) FROM room_worktree_instance i JOIN room r ON r.id=i.room_id
+				WHERE r.project_id=?1 AND (i.state IN ('ready','preserved') OR (i.state='failed' AND i.canonical_path<>'')))`, id).Scan(&inUse); err != nil {
 			return project, err
 		}
 		if inUse > 0 {
