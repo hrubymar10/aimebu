@@ -168,7 +168,7 @@ func (m *Manager) markTokenCopies(tools ...string) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(m.tokenCopiesPath(), append(data, '\n'), 0o600)
+	return atomicWriteFollow(m.tokenCopiesPath(), append(data, '\n'), 0o600)
 }
 
 func (m *Manager) unmarkTokenCopies(tool string) error {
@@ -191,7 +191,7 @@ func (m *Manager) unmarkTokenCopies(tool string) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(m.tokenCopiesPath(), append(data, '\n'), 0o600)
+	return atomicWriteFollow(m.tokenCopiesPath(), append(data, '\n'), 0o600)
 }
 
 // UnmigrateTokenCopies returns one tool to the switcher's link model. The full

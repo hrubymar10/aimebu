@@ -888,7 +888,7 @@ func (r *TargetRefresher) persistRotated(tool, name string, rotated []byte) (str
 		return "", err
 	}
 	path := filepath.Join(dir, RotatedRescueName(name, time.Now().UTC()))
-	if err := atomicWriteBytes(path, rotated, 0o600); err != nil {
+	if err := atomicWriteFollowBytes(path, rotated, 0o600); err != nil {
 		return "", err
 	}
 	// Rescue files kept by an aborted or failed commit would pile up; keep the

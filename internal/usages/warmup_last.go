@@ -55,7 +55,7 @@ func (s *warmupLastStore) set(key string, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteBytes(s.path, append(data, '\n'), 0o600)
+	return atomicWriteFollowBytes(s.path, append(data, '\n'), 0o600)
 }
 
 func (r *TargetRefresher) warmupLastStore() *warmupLastStore {

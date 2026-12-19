@@ -81,7 +81,7 @@ func RecordRemovedProfile(root, tool, name string, credentials []byte) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteBytes(removedProfilesPath(root), append(data, '\n'), 0o600)
+	return atomicWriteFollowBytes(removedProfilesPath(root), append(data, '\n'), 0o600)
 }
 
 // WasRefreshTokenRemoved checks an in-flight rotation against explicit Remove

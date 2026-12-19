@@ -337,7 +337,7 @@ func (m *Manager) writeProfileMeta(tool, name string, meta profileMeta) {
 	if err != nil {
 		return
 	}
-	_ = atomicWrite(m.profileMetaPath(tool, name), data, 0o600)
+	_ = atomicWriteFollow(m.profileMetaPath(tool, name), data, 0o600)
 }
 
 // claudeEmailFromDotJSON reads oauthAccount.emailAddress from claude-code's

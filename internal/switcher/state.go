@@ -8,6 +8,8 @@ import (
 	"syscall"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 const stateVersion = 1
@@ -61,7 +63,7 @@ func (m *Manager) saveState(s State) error {
 		return err
 	}
 	data = append(data, '\n')
-	return atomicWrite(m.statePath(), data, 0o600)
+	return atomicWriteFollow(m.statePath(), data, 0o600)
 }
 
 // atomicWrite writes data to a temp file in the same directory, then renames it
@@ -102,6 +104,15 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	}
 	ok = true
 	return nil
+}
+
+// atomicWriteFollow publishes metadata files (state.json, the manual choice,
+// alert identities, profile labels) through internal/atomicfile with the
+// follow policy, so a symlinked path keeps pointing at the file behind it.
+// The credential and backup writers keep atomicWrite: a live credentials file
+// that is itself a symlink must be replaced, not followed.
+func atomicWriteFollow(path string, data []byte, mode os.FileMode) error {
+	return atomicfile.Write(path, data, atomicfile.Options{Mode: mode, FollowSymlinks: true})
 }
 
 // fileLock wraps a flock'd file descriptor.

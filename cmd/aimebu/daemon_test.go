@@ -882,3 +882,29 @@ func TestTestServerEarlyExitReportsStderr(t *testing.T) {
 		t.Fatalf("early exit did not report the server's stderr: exit %v, output %q", err, output)
 	}
 }
+
+// The pid file's write must use a unique temp file in the server directory and
+// never depend on the old fixed path+'.tmp' name being free: a crashed earlier
+// start can leave anything there.
+func TestWritePIDFileSurvivesAStaleFixedTempName(t *testing.T) {
+	root := t.TempDir()
+	serverDir := filepath.Join(root, "server")
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := pidFilePath(root)
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePIDFile(root); err != nil {
+		t.Fatalf("a stale %s.tmp directory must not fail the write: %v", path, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(raw)) != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("pid file contents: %q %v", raw, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("pid file mode: %v %v", info, err)
+	}
+}

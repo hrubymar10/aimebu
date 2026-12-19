@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 var (
@@ -40,16 +42,11 @@ func NewOwnerSetup(path string, create func(ctx context.Context, login, password
 	if err != nil {
 		return nil, "", err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(token+"\n"), 0600); err != nil {
-		return nil, "", err
-	}
-	if err := os.Chmod(tmp, 0600); err != nil {
-		_ = os.Remove(tmp)
-		return nil, "", err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	// The replace policy: the token file is replaced where it stands, so a
+	// symlink planted at the path is replaced instead of followed, and the
+	// write is durable (unique temp, file and directory synced) before the
+	// link in the startup message is printed.
+	if err := atomicfile.Write(path, []byte(token+"\n"), atomicfile.Options{Mode: 0600}); err != nil {
 		return nil, "", err
 	}
 	return &OwnerSetup{Create: create, Throttle: NewThrottler(), Now: time.Now, hash: sha256.Sum256([]byte(token)), path: path, open: true}, token, nil

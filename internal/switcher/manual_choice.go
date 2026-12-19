@@ -59,7 +59,7 @@ func (m *Manager) writeManualChoice(tool string, choice ManualChoice) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(m.manualChoicePath(tool), append(data, '\n'), 0o600); err != nil {
+	if err := atomicWriteFollow(m.manualChoicePath(tool), append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("write manual choice: %w", err)
 	}
 	return nil

@@ -86,7 +86,7 @@ func (m *Manager) loadSwitchedAwayForWrite() map[string]time.Time {
 func (m *Manager) saveSwitchedAway(entries map[string]time.Time) {
 	data, err := json.MarshalIndent(entries, "", "  ")
 	if err == nil {
-		err = atomicWrite(m.switchedAwayPath(), append(data, '\n'), 0o600)
+		err = atomicWriteFollow(m.switchedAwayPath(), append(data, '\n'), 0o600)
 	}
 	if err != nil {
 		// Without the record the grace is not enforced for this profile.

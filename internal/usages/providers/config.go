@@ -10,6 +10,8 @@ import (
 	"syscall"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 type ProviderConfig struct {
@@ -224,27 +226,7 @@ func (s *Store) UpdateConfig(update func(*Config) error) (Config, error) {
 		return Config{}, err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(s.Root, ".config-*.tmp")
-	if err != nil {
-		return Config{}, err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return Config{}, err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return Config{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return Config{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return Config{}, err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := atomicfile.Write(path, data, atomicfile.Options{Mode: 0600, FollowSymlinks: true}); err != nil {
 		return Config{}, fmt.Errorf("save usage config: %w", err)
 	}
 	return cfg, nil

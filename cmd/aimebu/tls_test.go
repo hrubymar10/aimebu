@@ -436,3 +436,34 @@ func TestGeneratedTLSOnTheHTTPPortSkipsWithAReason(t *testing.T) {
 		t.Fatalf("configured TLS on the HTTP port: (%v, %v)", cert, err)
 	}
 }
+
+// The generated key and certificate are written through the replace policy:
+// the mode the caller asks for survives, the file is durable (file and
+// directory synced through internal/atomicfile, whose seam tests pin the sync
+// order), and a file already at the path is replaced, never chmodded.
+func TestWriteTLSFileKeepsModeAndReplaces(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"key", 0o600},
+		{"cert", 0o644},
+	} {
+		path := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(path, []byte("stale"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeTLSFile(path, []byte("fresh"), tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || string(raw) != "fresh" {
+			t.Fatalf("%s contents: %q %v", tc.name, raw, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != tc.mode {
+			t.Fatalf("%s mode: %v %v", tc.name, info, err)
+		}
+	}
+}

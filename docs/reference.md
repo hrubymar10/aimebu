@@ -492,7 +492,16 @@ filters on a click). Changes collect in a save bar at the bottom of the pane
 (Save, Discard, and the password field only when a security-sensitive key
 changed). Saving validates with the same resolver and rewrites
 the file atomically, mode 0600, in aimebu's commented format — hand-written
-comments are lost, the generated header says so too. Saving a security-sensitive
+comments are lost, the generated header says so too. The write is durable:
+the generated contents go to a unique temp file, are synced to the disk, and
+a rename publishes them, followed by a sync of the directory, so a crash
+loses neither the contents nor the rename. A `config.toml` that is itself a
+symlink keeps pointing where it did: the write follows the link — every
+component, with a bound of forty symlink levels, beyond which the save fails
+with a too-many-links error and changes nothing — and replaces the file
+behind it; a dangling link's missing target is created and the link is left
+in place. `aimebu config init --force` saves through the same writer. Saving a
+security-sensitive
 key (bind, allow, allowed_hosts, trusted_proxies, allow_native,
 force_enable_remote_machines, debug_pprof and the `[tls]` keys) asks for the
 owner's password again. The answer marks which changed settings a running

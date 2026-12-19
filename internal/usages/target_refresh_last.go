@@ -88,7 +88,7 @@ func (s *refreshLastStore) set(tool, name string, l lastRotation) {
 		Last    map[string]lastRotation `json:"last"`
 	}{1, s.data}, "", "  ")
 	if err == nil {
-		_ = atomicWriteBytes(s.path, append(raw, '\n'), 0o600)
+		_ = atomicWriteFollowBytes(s.path, append(raw, '\n'), 0o600)
 	}
 }
 

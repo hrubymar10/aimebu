@@ -12,6 +12,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/eval"
 	"github.com/hrubymar10/aimebu/v2/internal/eval/live"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
@@ -39,7 +40,7 @@ func selfTestSaveRecord(dir string, record selfTestRecord) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "run.json"), raw, 0o600)
+	return atomicfile.Write(filepath.Join(dir, "run.json"), raw, atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 }
 
 func selfTestFinish(dir, runID string, record selfTestRecord, options *live.Options, cases []eval.Case, runErr error) error {

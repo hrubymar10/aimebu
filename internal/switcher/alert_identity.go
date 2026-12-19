@@ -32,7 +32,7 @@ func (m *Manager) EnsureUsageAlertIdentities() error {
 		if _, err := rand.Read(value); err != nil {
 			return err
 		}
-		if err := atomicWrite(m.alertIdentityPath(profile.Tool, profile.Name), []byte(hex.EncodeToString(value)), 0600); err != nil {
+		if err := atomicWriteFollow(m.alertIdentityPath(profile.Tool, profile.Name), []byte(hex.EncodeToString(value)), 0600); err != nil {
 			return err
 		}
 	}

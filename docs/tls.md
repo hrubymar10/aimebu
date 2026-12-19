@@ -16,7 +16,10 @@ aimebu server
 Set both certificate variables or neither. With neither set, the aimebu-server
 stores `server/tls/cert.pem` and `server/tls/key.pem` under its config directory,
 reuses them across restarts, and renews them within 30 days of expiry or when
-the host's names or interface addresses change. The key is mode `0600`; the
+the host's names or interface addresses change. Both files are written
+durably: the new contents go to a unique temp file, are synced to the disk,
+and a rename replaces the old file where it stands, followed by a sync of the
+directory. The key is mode `0600`; the
 certificate lasts 397 days and covers localhost, loopback addresses, the host
 name, its `.local` name and non-loopback interface addresses (container
 interfaces — `docker*`, `br-*`, `veth*` — are left out, their addresses come

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 const (
@@ -95,38 +97,15 @@ func Read(serverDir string) (Record, error) {
 	return record, nil
 }
 
-// Write stores the record atomically: a temp file in the same directory, mode
-// 0600, then a rename over the record, so a reader sees the previous record or
-// the new one and never a half-written file.
+// Write stores the record atomically: a synced temp file in the same
+// directory, mode 0600, then a rename over the record and a directory sync,
+// so a reader sees the previous record or the new one, never a half-written
+// file, and a crash loses neither the contents nor the rename.
 func Write(serverDir string, record Record) error {
 	body, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
 	body = append(body, '\n')
-	if err := os.MkdirAll(serverDir, 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(serverDir, ".db-check-*.json")
-	if err != nil {
-		return err
-	}
-	name := temp.Name()
-	defer os.Remove(name)
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
-	}
-	if _, err := temp.Write(body); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, Path(serverDir))
+	return atomicfile.Write(Path(serverDir), body, atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 }

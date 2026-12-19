@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
@@ -82,22 +83,7 @@ func (c *Client) copyLegacySession(ctx context.Context, d protocol.Delivery, con
 }
 
 func writeLegacyMarker(path, handle string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".v1-marker-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	if _, err := tmp.WriteString(handle + "\n"); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(path, []byte(handle+"\n"), atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 }
 
 func userHomePath(env, suffix string) string {

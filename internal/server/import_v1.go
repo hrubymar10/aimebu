@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
@@ -571,30 +572,7 @@ func writeV1MigrationMarker(root, source string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	file, err := os.CreateTemp(root, ".v2-migrated.*")
-	if err != nil {
-		return err
-	}
-	tmp := file.Name()
-	if _, err = file.WriteString(source + "\n"); err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	dir, err := os.Open(root)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return atomicfile.Write(path, []byte(source+"\n"), atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 }
 
 func (s *Server) importV1Job(w http.ResponseWriter, r *http.Request) {

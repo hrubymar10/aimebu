@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 // FileHeader is the comment block every generated file starts with. It says
@@ -221,40 +222,18 @@ func ValidateValue(key, value string) error {
 	return nil
 }
 
-// WriteFile writes body to the config file atomically: a temp file in the
-// same directory, mode 0600, then a rename over the target, so a reader
-// never sees a half-written file and a failure never destroys the old one.
+// WriteFile writes body to the config file atomically: a synced temp file in
+// the same directory, mode 0600, then a rename over the target, followed by a
+// sync of the directory, so a reader never sees a half-written file, a failure
+// never destroys the old one and a crash loses neither the contents nor the
+// rename. A config.toml that is itself a symlink keeps pointing at the file
+// behind it, which is the one replaced.
 func WriteFile(body string) error {
 	path, err := Path()
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(dir, ".config-*.toml")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	defer os.Remove(tempName)
-	if _, err := temp.WriteString(body); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempName, path)
+	return atomicfile.Write(path, []byte(body), atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 }
 
 // SortedKeys returns the value map's keys in table-then-key order, for

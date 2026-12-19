@@ -111,7 +111,7 @@ type refreshStateStore struct {
 }
 
 func newRefreshStateStore(root string) *refreshStateStore {
-	s := &refreshStateStore{root: root, data: newRefreshStateData(), write: atomicWriteBytes}
+	s := &refreshStateStore{root: root, data: newRefreshStateData(), write: atomicWriteFollowBytes}
 	if root != "" {
 		s.path = filepath.Join(root, refreshStateFileName)
 	}

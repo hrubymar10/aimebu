@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 )
 
@@ -151,23 +152,10 @@ func ensureGeneratedCertificate(certPath, keyPath string) error {
 }
 
 func writeTLSFile(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tls-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err := f.Chmod(mode); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	// The replace policy: a generated key or certificate is replaced where
+	// it stands, and the write is durable (unique temp, file and directory
+	// synced) before the server points at the files.
+	return atomicfile.Write(path, data, atomicfile.Options{Mode: mode})
 }
 
 // containerOnlyInterface says whether an interface name belongs to a

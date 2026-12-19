@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 // rotatedRescueTimeFormat names rotated-credential rescue files under
@@ -126,4 +128,14 @@ func atomicWriteBytes(path string, data []byte, mode os.FileMode) error {
 	}
 	cleanup = false
 	return os.Chmod(path, mode)
+}
+
+// atomicWriteFollowBytes publishes cold bookkeeping files (removed-profile
+// records, refresh and warmup timestamps, the refresh state file, the rotated
+// rescue copies) through internal/atomicfile with the follow policy, so a
+// symlinked path keeps pointing at the file behind it. The live credential and
+// store writers keep atomicWriteBytes: a live credentials file that is itself
+// a symlink must be replaced, not followed.
+func atomicWriteFollowBytes(path string, data []byte, mode os.FileMode) error {
+	return atomicfile.Write(path, data, atomicfile.Options{Mode: mode, FollowSymlinks: true})
 }

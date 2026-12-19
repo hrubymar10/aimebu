@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 // `aimebu server start|stop|status` run the same server as `aimebu server`, detached, with the log file in server/. The foreground command
@@ -114,16 +116,11 @@ func removeStalePID(root string) {
 
 // writePIDFile records this process as the server of root. It is called with the writer lock held.
 func writePIDFile(root string) error {
+	// The replace policy and a unique temp name: a stale path+'.tmp' from a
+	// crashed start must never be reused or clobber the pid of a second
+	// server, and the pid must be on the disk before the rename publishes it.
 	path := pidFilePath(root)
-	temporary := path + ".tmp"
-	if err := os.WriteFile(temporary, []byte(strconv.Itoa(os.Getpid())+"\n"), 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	return nil
+	return atomicfile.Write(path, []byte(strconv.Itoa(os.Getpid())+"\n"), atomicfile.Options{Mode: 0600})
 }
 
 // removePIDFile removes the pid file if it still names this process.

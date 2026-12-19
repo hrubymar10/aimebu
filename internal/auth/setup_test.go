@@ -198,3 +198,28 @@ func TestNilSetupHasNoPathAndVerifiesNothing(t *testing.T) {
 		t.Fatal("a nil setup is closed")
 	}
 }
+
+// A crashed earlier start could leave a directory or a file at the old fixed
+// temp name; the write must use a unique temp file and never depend on that
+// name being free.
+func TestNewOwnerSetupSurvivesAStaleFixedTempName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "setup-token")
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setup, token, err := NewOwnerSetup(path, func(context.Context, string, string) (string, error) {
+		return "", errors.New("not used")
+	})
+	if err != nil {
+		t.Fatalf("a stale %s.tmp directory must not fail the write: %v", path, err)
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("token file: %v %v", info, statErr)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.TrimSpace(string(raw)) != token || !setup.Open() {
+		t.Fatalf("token file contents %q, open=%v", raw, setup.Open())
+	}
+}
