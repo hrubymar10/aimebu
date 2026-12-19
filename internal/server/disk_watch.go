@@ -215,6 +215,19 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 // diskAdmissionRefusal returns the refusal message when a fresh reading of the machine's data-root volume or the volume holding
 // path is at or above the refusal level. A machine with no fresh reading (unsupported, never reported, or reported over 15 minutes
 // ago) never blocks admission.
+func diskVolumeDisplay(label, volume string) string {
+	if label == "" {
+		label = freespace.VolumeLabel(volume)
+	}
+	if label == "" || label == volume {
+		return volume
+	}
+	if volume == "" {
+		return label
+	}
+	return label + " (" + volume + ")"
+}
+
 func (s *Server) diskAdmissionRefusal(ctx context.Context, machineID, path string) string {
 	settings, err := s.Store.DiskSettings(ctx)
 	if err != nil {
@@ -242,7 +255,7 @@ func (s *Server) diskAdmissionRefusal(ctx context.Context, machineID, path strin
 				continue
 			}
 			return fmt.Sprintf("the volume %s on machine %s is too full to start new work: %s free (%d%% used), at or above the refusal level (%s). Free space first (the Health page shows the figures).",
-				row.Volume, row.MachineName, freespace.FormatBytes(row.FreeBytes), freespace.PercentUsed(usage),
+				diskVolumeDisplay(row.Label, row.Volume), row.MachineName, freespace.FormatBytes(row.FreeBytes), freespace.PercentUsed(usage),
 				effective.Refusal.Describe())
 		}
 	}

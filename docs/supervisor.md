@@ -148,8 +148,9 @@ a machine no longer reports and stale `machine_disk_notice` rows when a volume
 leaves a report; a reported `device` is never persisted or used for path
 matching. On the rising edge over the notice level it posts one
 notice to the home room of every open project with a root on that volume and
-one `disk_space_low` owner event naming the machine, volume, free and total
-bytes and the largest worktrees; the persisted hysteresis bit suppresses
+one `disk_space_low` owner event naming the machine, volume label and real
+path (only when the label differs from the path), free and total bytes,
+`device`, `label` and the largest worktrees; the persisted hysteresis bit suppresses
 repeats — including after a supervisor or server restart — until a reading
 drops below the notice level and rises again. `GET /api/disk` shows the
 settings and each machine volume with `notice` and `stale` (a snapshot older
@@ -158,7 +159,7 @@ than 15 minutes is stale; an unparseable or missing reading is unknown).
 At or above the refusal level the server refuses new spawns and new
 `run_command` jobs on that machine when the volume holding the target path or
 the machine's data root is full, with 409 `disk_full` naming the machine,
-volume, free space and the Health page. A machine without the capability, or
+volume label and path, free space and the Health page. A machine without the capability, or
 whose latest reading is stale, never blocks admission (unknown means allow);
 turns already running and commands already started continue. An older
 supervisor sends no `disk_watch` and receives no `disk_watch_config` frame;
@@ -1814,8 +1815,8 @@ machine has no fresh reading; the Health page shows the same figures), and the
 item stays with the people; it is never routed to a worker's manager, because
 resuming into a full volume would only repeat the death. A launch that never
 started is offered Retry alone; a turn that died mid-flight keeps Resume, but
-Resume is refused — naming the machine's volume, the free space, the used
-percent and the refusal level — while that volume stays at or above its
+Resume is refused — naming the machine's volume label and path, the free
+space, the used percent and the refusal level — while that volume stays at or above its
 effective refusal setting (the volume's override or the global default,
 3 GiB free unless saved as a `percent_used` or `gib_free` threshold; the
 same setting as the spawn and `run_command` admission, edited on the

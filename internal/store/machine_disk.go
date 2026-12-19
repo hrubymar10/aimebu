@@ -226,6 +226,8 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				"machine_id":   machineID,
 				"machine_name": machineName,
 				"volume":       volume.Volume,
+				"device":       device,
+				"label":        label,
 				"free_bytes":   volume.FreeBytes,
 				"total_bytes":  volume.TotalBytes,
 				"used_percent": freespace.PercentUsed(usage),

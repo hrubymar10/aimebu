@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -457,7 +458,7 @@ func TestDiskFullCardAndResumeUseTheAgentMachinesVolume(t *testing.T) {
 	report := func(free int64, observed time.Time) {
 		t.Helper()
 		if err := s.RecordMachineDiskReport(ctx, f.agent.MachineID, DiskWatchReport{ObservedAt: observed.UTC().Format(time.RFC3339),
-			Volumes: []DiskWatchVolume{{Volume: "/remote-disk", FreeBytes: free, TotalBytes: 100 << 30, Roots: []string{f.project.Folder, filepath.Dir(checkout)}}}}); err != nil {
+			Volumes: []DiskWatchVolume{{Volume: "/remote-disk", Label: "Remote", FreeBytes: free, TotalBytes: 100 << 30, Roots: []string{f.project.Folder, filepath.Dir(checkout)}}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -472,7 +473,7 @@ func TestDiskFullCardAndResumeUseTheAgentMachinesVolume(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("human inbox=%+v err=%v", items, err)
 	}
-	for _, want := range []string{"/remote-disk", machineName, "Health"} {
+	for _, want := range []string{"Remote (/remote-disk)", machineName, "Health"} {
 		if !strings.Contains(items[0].Question, want) {
 			t.Fatalf("card question %q misses %q", items[0].Question, want)
 		}
@@ -481,8 +482,8 @@ func TestDiskFullCardAndResumeUseTheAgentMachinesVolume(t *testing.T) {
 		t.Fatal("resume on the agent machine's full volume was taken")
 	} else {
 		var refused *DiskFullRefusalError
-		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "/remote-disk") || !strings.Contains(err.Error(), machineName) {
-			t.Fatalf("resume err = %v, want refusal naming the machine volume", err)
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "Remote (/remote-disk)") || !strings.Contains(err.Error(), machineName) {
+			t.Fatalf("resume err = %v, want refusal naming the machine volume label and path", err)
 		}
 	}
 	// A stale machine snapshot is unknown and never blocks the Resume.
@@ -728,6 +729,48 @@ func TestPathOnVolumeNeverMatchesSameDeviceOutsideRoots(t *testing.T) {
 	}
 	if deviceColumns != 0 {
 		t.Fatalf("machine_disk_volume still persists a device column")
+	}
+}
+
+func TestDiskNoticeNamesDeviceAndLabel(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, home, _ := fixture(t, s)
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_label','mac-label','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_label',?)`, project.ID, project.Folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMachineDiskReport(ctx, "mch_label", DiskWatchReport{ObservedAt: time.Now().UTC().Format(time.RFC3339), Volumes: []DiskWatchVolume{
+		{Volume: "/Volumes/WD500", Device: "101", Label: "WD500", FreeBytes: 7 << 30, TotalBytes: 50 << 30, Roots: []string{project.Folder}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE room_id=? AND author_kind='system' AND body LIKE 'Disk space is low%'`, home.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "mac-label") || !strings.Contains(body, "WD500 (/Volumes/WD500)") {
+		t.Fatalf("notice body = %q, want the machine, volume label and path", body)
+	}
+	var payloadJSON string
+	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='disk_space_low' AND payload_json LIKE '%"machine_id":"mch_label"%'`).Scan(&payloadJSON); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(payloadJSON), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["device"] != "101" || payload["label"] != "WD500" || payload["volume"] != "/Volumes/WD500" ||
+		payload["free_bytes"] != float64(7<<30) || payload["total_bytes"] != float64(50<<30) || payload["used_percent"] != float64(86) {
+		t.Fatalf("disk_space_low payload = %+v, want device and label beside the existing volume and usage keys", payload)
+	}
+	for _, key := range []string{"machine_id", "machine_name", "worktrees", "projects", "notice"} {
+		if _, ok := payload[key]; !ok {
+			t.Fatalf("disk_space_low payload lacks existing key %q: %+v", key, payload)
+		}
 	}
 }
 

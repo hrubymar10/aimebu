@@ -98,17 +98,19 @@ func (s *Store) diskUsage() (freespace.Usage, error) {
 // where the figures are shown.
 type DiskFullRefusalError struct {
 	Volume      string
+	Label       string
 	MachineName string
 	FreeBytes   int64
 	TotalBytes  int64
 	Refusal     freespace.Threshold
 }
 
-func diskFullVolumeName(volume, machineName string) string {
+func diskFullVolumeName(volume, label, machineName string) string {
+	shown := diskVolumeDisplay(label, volume)
 	if machineName != "" {
-		return "the volume " + volume + " on machine " + machineName
+		return "the volume " + shown + " on machine " + machineName
 	}
-	return "the volume holding aimebu's data on the host machine (" + volume + ")"
+	return "the volume " + shown + " holding aimebu's data on the host machine"
 }
 
 func (e *DiskFullRefusalError) Error() string {
@@ -122,7 +124,7 @@ func (e *DiskFullRefusalError) Error() string {
 	if refusal.Unit == freespace.UnitGiBFree {
 		over = fmt.Sprintf("%s free, at or below the refusal level (%s)", freespace.FormatBytes(e.FreeBytes), refusal.Describe())
 	}
-	return diskFullVolumeName(e.Volume, e.MachineName) + " is still too full to run a turn on: " + over +
+	return diskFullVolumeName(e.Volume, e.Label, e.MachineName) + " is still too full to run a turn on: " + over +
 		". Free space first (the Health page shows the figures), then Retry"
 }
 
@@ -252,7 +254,7 @@ func diskFullRefusalTx(tx *Tx, turnID string) error {
 	if !effective.Refusal.AtOrAbove(usage) {
 		return nil
 	}
-	return &DiskFullRefusalError{Volume: usage.Volume, MachineName: name, FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes,
+	return &DiskFullRefusalError{Volume: usage.Volume, Label: usage.Label, MachineName: name, FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes,
 		Refusal: effective.Refusal}
 }
 
@@ -267,7 +269,17 @@ func diskFullQuestion(usage freespace.Usage, machineName string, settings DiskSe
 	free := freespace.FormatBytes(usage.FreeBytes)
 	where := "the volume holding aimebu's data on the host machine"
 	if machineName != "" && usage.Volume != "" {
-		where = "the volume " + usage.Volume + " on machine " + machineName
+		where = "the volume " + diskVolumeDisplay(usage.Label, usage.Volume) + " on machine " + machineName
+	} else if usage.Volume != "" {
+		label := usage.Label
+		if label == "" {
+			label = freespace.VolumeLabel(usage.Volume)
+		}
+		if label != "" && label != usage.Volume {
+			where = "the volume " + diskVolumeDisplay(label, usage.Volume) + " holding aimebu's data on the host machine"
+		} else {
+			where += " (" + usage.Volume + ")"
+		}
 	}
 	if usage.Volume == "" {
 		free = "an unknown amount of space"
