@@ -334,11 +334,13 @@ type Frame struct {
 	Desired             []DesiredAgent       `json:"desired,omitempty"`
 	Redeliver           []Delivery           `json:"redeliver,omitempty"`
 	ResendReceipts      []ReceiptBody        `json:"resend_receipts,omitempty"`
-	// UnknownTurns, in hello_ack, names the hello's open turns the server's store does not know, which it dropped (recording a
-	// supervisor_journal_unknown_turn event for each) instead of refusing the whole hello. A supervisor that receives the field settles
-	// every named turn in its journal (SettleUnknownTurns): a turn whose process is still alive is ended first, the way a stop's cancel
-	// ends one, its end is recorded like any other, and the row is then settled so it leaves the hello inventory, the pending exits and
-	// the pending answers. No capability flag: a supervisor that predates the field ignores the unknown ack field.
+	// UnknownTurns, in hello_ack, names the hello's open turns the server dropped instead of refusing the whole hello: turns
+	// the server's store does not know (a supervisor_journal_unknown_turn event each) and turns of an agent no longer bound on
+	// this machine, revoked or moved away (a supervisor_journal_stale_turn event each, with Reason set). A supervisor that
+	// receives the field settles every named turn in its journal (SettleUnknownTurns): a turn whose process is still alive is
+	// ended first, the way a stop's cancel ends one, its end is recorded like any other, and the row is then settled so it
+	// leaves the hello inventory, the pending exits and the pending answers. No capability flag: a supervisor that predates the
+	// field ignores the unknown ack field.
 	UnknownTurns []UnknownTurn `json:"unknown_turns,omitempty"`
 	AgentID      string        `json:"agent_id,omitempty"`
 	LauncherID   string        `json:"launcher_id,omitempty"`
@@ -695,11 +697,14 @@ type HelloAgent struct {
 	OpenTurns  []OpenTurn `json:"open_turns"`
 }
 
-// UnknownTurn is one hello_ack unknown_turns item: an open turn the supervisor's journal still holds that the server's store does not know.
+// UnknownTurn is one hello_ack unknown_turns item: an open turn the supervisor's journal still holds that the server dropped.
+// Reason is optional and empty for a turn the store does not know; "unbound_agent" names a turn the store knows but whose
+// agent is no longer bound on the machine (revoked or moved away), still settled the same way.
 type UnknownTurn struct {
 	AgentID    string `json:"agent_id"`
 	Generation int    `json:"generation"`
 	TurnID     string `json:"turn_id"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type OpenTurn struct {

@@ -127,14 +127,19 @@ type turnBinding struct {
 	generation int
 }
 
-// unknownTurn is one journal turn the store does not know: it is dropped from the hello (RecordSupervisorJournalUnknownTurns
+// unknownTurn is one journal turn the store does not know, or one whose agent is no longer bound on this machine (revoked
+// or moved away): it is dropped from the hello (RecordSupervisorJournalUnknownTurns or RecordSupervisorJournalStaleTurns
 // records it) and named in the hello_ack's unknown_turns, so the supervisor settles it in its journal and its next hello
-// carries nothing for it.
+// carries nothing for it. An unbound agent's turn is validated strictly first and then treated the same way: the store
+// knows the turn, but no delivery or exit path of this machine can settle it any more.
 type unknownTurn struct {
 	agentID    string
 	generation int
 	turnID     string
+	reason     string
 }
+
+const unknownTurnReasonUnboundAgent = "unbound_agent"
 
 type machineOutage struct {
 	since time.Time
@@ -399,14 +404,18 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seenHello := map[string]bool{}
+	seenTurns := map[string]bool{}
 	journaled := map[string]turnBinding{}
 	unknownTurns := map[string]unknownTurn{}
 	for _, item := range hello.Agents {
 		generation, ok := bound[item.AgentID]
-		if !ok || (generation != item.Generation && len(item.OpenTurns) == 0) {
+		if (!ok || generation != item.Generation) && len(item.OpenTurns) == 0 {
+			// A bound agent normally matches the connection's generation; an unbound one (revoked, or moved to another machine)
+			// may only appear when it still carries open journal turns, which are validated below and dropped as stale.
 			conn.Close(websocket.StatusPolicyViolation, "invalid agent binding")
 			return
 		}
+		unbound := !ok
 		key := item.AgentID + "/" + strconv.Itoa(item.Generation)
 		if seenHello[key] {
 			conn.Close(websocket.StatusPolicyViolation, "duplicate agent binding")
@@ -418,6 +427,11 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 				conn.Close(websocket.StatusPolicyViolation, "empty journal turn id")
 				return
 			}
+			if seenTurns[turn.TurnID] {
+				conn.Close(websocket.StatusPolicyViolation, "duplicate journal turn")
+				return
+			}
+			seenTurns[turn.TurnID] = true
 			turnAgent, turnGeneration, err := s.Store.TurnBinding(ctx, turn.TurnID)
 			if errors.Is(err, sql.ErrNoRows) {
 				// A journal can outlive the turns it holds: a database restored beside a journal that survived, an import, or a turn
@@ -436,20 +450,32 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 				conn.Close(websocket.StatusPolicyViolation, "invalid journal turn owner")
 				return
 			}
-			if _, duplicate := journaled[turn.TurnID]; duplicate {
-				conn.Close(websocket.StatusPolicyViolation, "duplicate journal turn")
-				return
+			if unbound {
+				// The agent was revoked or moved away after this turn was dispatched: this machine can never settle the turn
+				// through an answer or an exit any more, so it is dropped and named in unknown_turns for the supervisor to
+				// settle in its journal, including a running row (the supervisor ends the live process first).
+				unknownTurns[turn.TurnID] = unknownTurn{agentID: item.AgentID, generation: item.Generation, turnID: turn.TurnID, reason: unknownTurnReasonUnboundAgent}
+				continue
 			}
 			journaled[turn.TurnID] = turnBinding{item.AgentID, item.Generation}
 		}
 	}
 	if len(unknownTurns) > 0 {
-		ids := make([]string, 0, len(unknownTurns))
+		var unknownIDs, staleIDs []string
 		for _, item := range unknownTurns {
-			ids = append(ids, item.turnID)
+			if item.reason == unknownTurnReasonUnboundAgent {
+				staleIDs = append(staleIDs, item.turnID)
+			} else {
+				unknownIDs = append(unknownIDs, item.turnID)
+			}
 		}
-		if err := s.Store.RecordSupervisorJournalUnknownTurns(ctx, machineID, hello.JournalID, ids); err != nil {
+		if err := s.Store.RecordSupervisorJournalUnknownTurns(ctx, machineID, hello.JournalID, unknownIDs); err != nil {
 			telemetry.ReportError(ctx, "machine", fmt.Errorf("connection setup: recording the unknown journal turns: %w", err))
+			conn.Close(websocket.StatusInternalError, "machine state error")
+			return
+		}
+		if err := s.Store.RecordSupervisorJournalStaleTurns(ctx, machineID, hello.JournalID, staleIDs); err != nil {
+			telemetry.ReportError(ctx, "machine", fmt.Errorf("connection setup: recording the stale journal turns: %w", err))
 			conn.Close(websocket.StatusInternalError, "machine state error")
 			return
 		}
@@ -464,6 +490,11 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	open := map[string]store.JournalTurn{}
 	for _, agent := range hello.Agents {
 		for _, turn := range agent.OpenTurns {
+			// Only turns this connection bound reconcile: a dropped turn (unknown or unbound stale) is left out, so the
+			// store treats it the way it treats any turn this journal does not carry.
+			if _, boundTurn := journaled[turn.TurnID]; !boundTurn {
+				continue
+			}
 			open[turn.TurnID] = store.JournalTurn{TurnID: turn.TurnID, Exec: turn.Exec, ProcessAlive: turn.ProcessAlive, HasAnswer: turn.HasAnswer, AnswerRev: turn.AnswerRev, Digest: turn.Digest}
 		}
 	}
@@ -672,7 +703,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	unknown := make([]protocol.UnknownTurn, 0, len(unknownTurns))
 	for _, item := range unknownTurns {
-		unknown = append(unknown, protocol.UnknownTurn{AgentID: item.agentID, Generation: item.generation, TurnID: item.turnID})
+		unknown = append(unknown, protocol.UnknownTurn{AgentID: item.agentID, Generation: item.generation, TurnID: item.turnID, Reason: item.reason})
 	}
 	diskWatch := s.diskWatchForMachine(ctx, c)
 	// Queue the acknowledgement and mark the connection ready under the same lock that dispatch takes: once HelloAck is on its way the

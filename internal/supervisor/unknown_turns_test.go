@@ -13,10 +13,11 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
-// The hello_ack's unknown_turns settle takes a row's exec into account: a running row takes the recorded end and is
-// acknowledged, an exited row is acknowledged, an answered row without a terminal receipt takes one, and a turn the
-// journal does not hold settles nothing. Whatever the shape, the turn then leaves OpenTurns, PendingExits and
-// PendingAnswers — the three readings Owes counts — so a journal whose only debt was that turn owes nothing.
+// The hello_ack's unknown_turns settle (for a turn the store does not know or one of an agent no longer bound on the
+// machine) takes a row's exec into account: a running row takes the recorded end and is acknowledged, an exited row is
+// acknowledged, an answered row without a terminal receipt takes one, and a turn the journal does not hold settles
+// nothing. Whatever the shape, the turn then leaves OpenTurns, PendingExits and PendingAnswers — the three readings Owes
+// counts — so a journal whose only debt was that turn owes nothing.
 func TestSettleUnknownTurnLeavesNoTraceInTheInventory(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -116,7 +117,7 @@ func (t *blockingTurn) Wait() (adapter.ExitInfo, error) {
 // alive. When that waiter later observes the exit it must neither reopen the settled row nor record a second end — the
 // journal's RecordExitInfo updates only a row still running, so the waiter's write is refused with ErrNoRows and the turn
 // ends quietly (internal/supervisor/client.go:1960-1972) — and no exit is sent for it (the settled row is not pending, and
-// the server would refuse the frame anyway: the turn row is gone).
+// the server would refuse the frame anyway: the turn row is gone, or the agent is no longer bound on this machine).
 func TestSettleUnknownTurnEndsTheLiveProcessOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

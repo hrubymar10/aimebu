@@ -36,7 +36,7 @@ var systemEventKinds = []string{
 	"usage_login_rejected", "pricing_missing",
 	"scope_control_requested", "notes_dropped",
 	"machine_created", "machine_approved", "machine_revoked", "machine_key_rotated", "machine_pairing_created", "machine_scope_updated", "supervisor_instance_gone",
-	"supervisor_journal_stuck", "supervisor_multiple_active", "supervisor_journal_unknown_turn",
+	"supervisor_journal_stuck", "supervisor_multiple_active", "supervisor_journal_unknown_turn", "supervisor_journal_stale_turn",
 	"user_created", "user_deactivated", "user_admin_changed", "user_invite_created", "user_invite_redeemed",
 	"credential_alert", "db_check_failed", "disk_space_low",
 	"update_status", "full_backup",

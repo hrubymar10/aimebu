@@ -489,7 +489,8 @@ func TestAcceptsGzip(t *testing.T) {
 // bytes and 1,342,119 across scripts under go test -run
 // TestTheBundleStaysWithinItsCeilings, so both ceilings go to the next 1024
 // above the measure (entry 634,880 = 620 x 1024; all scripts 1,342,464 =
-// 1,311 x 1024).
+// 1,311 x 1024). The unbound-agent journal turn label on top measures 634,682
+// entry bytes and 1,342,210 across scripts, inside both ceilings.
 const entryCeiling = 634_880
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures

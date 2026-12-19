@@ -689,10 +689,11 @@ func (j *Journal) SettleRefusedExit(ctx context.Context, agentID, turnID string)
 	return generation, true, nil
 }
 
-// SettleUnknownTurn settles one journal turn the server's store does not know, which its hello_ack named in unknown_turns: a turn
-// whose answer and exit the server refuses for ever (its turn row is gone, so RecordProcessInfo's lookup errors and the answer is
-// dropped), so resending either would keep the journal open for ever — Owes stays true (instance_journals.go reads OpenTurns,
-// PendingExits and PendingAnswers) and a drain never finishes. The row's exec decides the settle: a running row takes the recorded
+// SettleUnknownTurn settles one journal turn the server dropped from the hello and named in hello_ack.unknown_turns: a turn the
+// store does not know (its row is gone, so RecordProcessInfo's lookup errors and the answer is dropped) or one whose agent is no
+// longer bound on that machine (revoked or moved away, so its frames fail the binding check), so resending either would keep the
+// journal open for ever — Owes stays true (instance_journals.go reads OpenTurns, PendingExits and PendingAnswers) and a drain
+// never finishes. The row's exec decides the settle: a running row takes the recorded
 // end (the caller ends the live process first; the end is the stop's cancel, exit 130) and then acks as an exited row; a row that
 // is already exited and unacknowledged is acked; an answered row whose latest receipt is not terminal takes a terminal receipt so
 // OpenTurns' answered-turn clause stops holding it. A turn with no row at all settles nothing (the caller is told so with a nil
@@ -838,8 +839,8 @@ func (j *Journal) RecordReceipt(ctx context.Context, receipt protocol.ReceiptBod
 // acknowledged exit without an answer is settled: the server only resends
 // receipts for answered turns and RecordReceipt needs an answer row, so such a
 // turn could never leave the inventory. Keeping it would grow every hello and,
-// once the agent moved to another machine, make this machine's hello fail its
-// agent binding check forever.
+// once the agent moved to another machine, leave an unbound-agent turn in the
+// inventory for the server to drop into unknown_turns again on every hello.
 func (j *Journal) OpenTurns(ctx context.Context) ([]protocol.HelloAgent, error) {
 	rows, err := j.db.QueryContext(ctx, `SELECT t.agent_id,t.generation,t.turn_id,t.exec,
 		COALESCE(a.answer_rev,0),COALESCE(a.digest,''),a.turn_id IS NOT NULL

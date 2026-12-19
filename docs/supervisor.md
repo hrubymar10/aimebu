@@ -262,8 +262,10 @@ to the one that matches its build and environment (see above). The local manager
   server refuses this way stays journaled for the usual paths.
   The one exception to "a turn that is still running is left alone" is the
   `unknown_turns` field of `hello_ack`: the turns it names are open turns the
-  server's store does not know, so its exit reports and answers are refused
-  (`forbidden`) and no path can settle them — the journal holds them for ever
+  server dropped — turns its store does not know, and turns of an agent no
+  longer bound on that machine (revoked or moved away, named with reason
+  `unbound_agent`) — so the server refuses their exit reports and answers
+  (`forbidden`) and no path can settle them; the journal holds them for ever
   and a drain never finishes. For each named turn the supervisor ends a live
   process the way a stop's cancel ends one, records that end, and settles the
   row, so it leaves the hello inventory, the pending exits and the pending
@@ -836,18 +838,24 @@ reject the whole hello, or every turn the journal still carries behind it
 never drains. The unknown turn is dropped and recorded as a
 `supervisor_journal_unknown_turn` event for the system-events feed, naming
 the machine, the journal and the turn; the turns the store does know drain as
-usual. A turn the store knows but another agent or generation claims, and a
-turn frame with no turn id, are still refused with a policy-violation close.
-Because a dropped turn's row is gone, the server can never settle it again —
-every exit report and answer for it is refused — so the same hello_ack names
-the dropped turns in its `unknown_turns` field. A supervisor that receives
-the field settles every named turn in its journal (a live process is ended
-the way a stop's cancel ends one, the end is recorded like any other, and
-the row is settled), so the turn leaves the hello inventory, the pending
-exits and the pending answers: the next hello carries nothing for it and a
-drain whose only debt was that turn finishes. An older supervisor ignores
-the unknown ack field; the server keeps recording the event on every hello
-until it is upgraded.
+usual. Nor is a hello refused when it names an open turn of an agent no longer
+bound on that machine (revoked, or moved to another machine): the turn's
+binding and owner are checked strictly first, then it is dropped and recorded
+as a `supervisor_journal_stale_turn` event, and it is not reconciled as an open
+turn of the hello. A turn the store knows but another agent or generation
+claims, a turn owned by another journal, a duplicate turn, and a turn frame
+with no turn id, are still refused with a policy-violation close. Because the
+server can never settle a dropped turn again — an unknown turn's row is gone,
+and an unbound agent's frames fail the binding check, so every exit report and
+answer for it is refused — the same hello_ack names the dropped turns in its
+`unknown_turns` field, a stale turn with reason `unbound_agent`. A supervisor
+that receives the field settles every named turn in its journal (a live
+process is ended the way a stop's cancel ends one, the end is recorded like
+any other, and the row is settled), so the turn leaves the hello inventory,
+the pending exits and the pending answers: the next hello carries nothing for
+it and a drain whose only debt was that turn finishes. An older supervisor
+ignores the unknown ack field; the server keeps recording the unknown-turn or
+stale-turn event on every hello until it is upgraded.
 
 The journal uses SQLite WAL with `synchronous=FULL`. On `deliver`, the
 supervisor sends `ack persisted`, commits `turn_start`, sends `ack accepted`,

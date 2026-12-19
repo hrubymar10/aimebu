@@ -1515,8 +1515,8 @@ func TestFakeCorrectionTurnCommitsAfterInvalidBatch(t *testing.T) {
 }
 
 // An exit without an answer never gets a receipt. Once the server has
-// acknowledged it, the journal must stop listing the turn, or a later switch
-// to another machine leaves this machine's hello failing its binding check.
+// acknowledged it, the journal must stop listing the turn; when it does not (the
+// next test), a later switch to another machine must still admit this machine's hello.
 func TestSupervisorReconnectsAfterAgentSwitchedAwayFromAnswerlessExit(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -1592,6 +1592,88 @@ func TestSupervisorReconnectsAfterAgentSwitchedAwayFromAnswerlessExit(t *testing
 		t.Fatalf("source machine could not reconnect after its agent moved away: %v", err)
 	case <-time.After(20 * time.Second):
 		t.Fatal("reconnect timed out")
+	}
+}
+
+// The same reconnect with the exit still unacknowledged in the journal: the source machine's hello must be admitted and
+// its unknown_turns must settle the moved agent's turn, or the journal would owe work for ever and a drain never finish.
+func TestSupervisorReconnectsAfterAgentSwitchedAwayWithUnackedExit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	ctx := context.Background()
+	journal, err := supervisor.OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	if _, err := journal.RecordStart(ctx, supervisor.StartRecord{TurnID: turn.ID, AgentID: agent.ID, Generation: 0, Mode: "normal", SpecJSON: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RecordExitInfo(ctx, turn.ID, adapter.ExitInfo{ExitCode: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO machine(id,name,key_hash,approved) VALUES ('mch_switch_target','remote','hash',1)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE agent SET machine_id='mch_switch_target', generation=generation+1 WHERE id=?`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := adapter.NewFake()
+	client := supervisor.NewClient(f.machineID, f.machineKey, f.http.URL, journal, fake)
+	client.OnError = func(error) {}
+	ready := make(chan struct{}, 1)
+	client.OnReady = func() { ready <- struct{}{} }
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.RunOnce(runCtx) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("reconnect failed: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("reconnect timed out")
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		open, err := journal.OpenTurns(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exits, err := journal.PendingExits(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers, err := journal.PendingAnswers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(open) == 0 && len(exits) == 0 && len(answers) == 0 && !journal.Owes(ctx) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the journal still holds the moved agent's unacked exit: open=%+v exits=%+v answers=%+v owes=%t", open, exits, answers, journal.Owes(ctx))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	found := false
+	for _, event := range systemEvents(t, f) {
+		if event.Kind == "supervisor_journal_stale_turn" && strings.Contains(event.PayloadJSON, turn.ID) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the moved agent's stale turn was not recorded for the system-events feed")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("RunOnce did not stop")
 	}
 }
 

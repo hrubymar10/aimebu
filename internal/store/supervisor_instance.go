@@ -224,12 +224,24 @@ func (s *Store) RecordSupervisorMultipleActive(ctx context.Context, machineID, j
 // it holds, and the server drops such a turn instead of refusing the whole hello. The payload names the machine, the journal
 // and the turn, so the open work of the journal can be compared with the store's own.
 func (s *Store) RecordSupervisorJournalUnknownTurns(ctx context.Context, machineID, journalID string, turnIDs []string) error {
+	return s.recordSupervisorJournalTurnEvents(ctx, machineID, journalID, "supervisor_journal_unknown_turn", turnIDs)
+}
+
+// RecordSupervisorJournalStaleTurns is RecordSupervisorJournalUnknownTurns for the turns a hello dropped because their agent
+// is no longer bound on that machine (revoked, or moved to another machine): the store still knows the turn, but no
+// delivery or exit path of that machine can settle it any more, so the server names it in hello_ack.unknown_turns with
+// reason "unbound_agent" and records one supervisor_journal_stale_turn event per turn for the system-events feed.
+func (s *Store) RecordSupervisorJournalStaleTurns(ctx context.Context, machineID, journalID string, turnIDs []string) error {
+	return s.recordSupervisorJournalTurnEvents(ctx, machineID, journalID, "supervisor_journal_stale_turn", turnIDs)
+}
+
+func (s *Store) recordSupervisorJournalTurnEvents(ctx context.Context, machineID, journalID, kind string, turnIDs []string) error {
 	if len(turnIDs) == 0 {
 		return nil
 	}
 	return s.Tx(ctx, func(tx *Tx) error {
 		for _, turnID := range turnIDs {
-			if _, err := tx.AppendEvent(Event{Kind: "supervisor_journal_unknown_turn",
+			if _, err := tx.AppendEvent(Event{Kind: kind,
 				PayloadJSON: payloadJSON(map[string]string{"machine_id": machineID, "journal": journalID, "turn_id": turnID})}); err != nil {
 				return err
 			}
