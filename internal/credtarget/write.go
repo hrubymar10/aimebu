@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
@@ -40,6 +40,24 @@ var ErrLockLost = errors.New("credtarget: storage-write lock lost")
 // without importing this package.
 var ErrRefreshTokenPresent = fmt.Errorf("credtarget: target holds a refresh token that has not been imported: %w", usages.ErrTargetHoldsLogin)
 
+// ErrTargetChanged is returned when the target's contents changed between the
+// read that built the write and the publish: another writer stored something
+// in between (a running Codex session rewrites auth.json without honouring
+// any lock). The write was abandoned without publishing; a caller may simply
+// write again, which re-reads the file and rebuilds from what is there now.
+// The same error reports a clear that refused because the file changed under
+// it.
+//
+// It wraps atomicfile.ErrChanged, which is how the compare-and-swap inside the
+// publisher reports the mismatch.
+var ErrTargetChanged = fmt.Errorf("credtarget: target changed while it was written: %w", atomicfile.ErrChanged)
+
+// maxWriteAttempts bounds how often a target write re-reads and retries when
+// the compare-and-swap finds the file changed: the first attempt plus two
+// retries. A target that keeps changing under the writer is abandoned with
+// ErrTargetChanged instead of spinning.
+const maxWriteAttempts = 3
+
 const (
 	defaultLockTimeout       = 3 * time.Second
 	defaultHeartbeatInterval = 5 * time.Second
@@ -61,6 +79,7 @@ type Writer struct {
 	afterLock         func() // test hook: runs while the lock is held
 	beforeStaleRemove func() // test hook: runs between judging a lock stale and removing it
 	beforeHeartbeat   func() // test hook: runs at the top of each heartbeat tick, before the identity check
+	beforeWrite       func() // test hook: runs right before the file is published or removed, after the last guard checks
 }
 
 // WriteTarget builds and writes t's new content from the full credential. It
@@ -76,6 +95,19 @@ type Writer struct {
 // running privileged), fsync, rename. Codex: the same write without the lock
 // (codex has no cross-process lock). A missing target is created (file 0600,
 // directory 0700 if it had to be made).
+//
+// Because Codex honours no lock, the write carries a compare-and-swap guard:
+// the file that was read is snapshotted (existence and the SHA-256 of its full
+// contents; the file's mode is not part of the signal), and the publish
+// re-checks the snapshot right before the rename. A file that changed in
+// between — a running Codex session wrote it — is never clobbered: the write
+// re-reads the file, rebuilds and retries, at most twice (three attempts),
+// with the guards re-run on every attempt. A target that keeps changing is
+// abandoned with ErrTargetChanged; an unimported login that appeared is
+// refused immediately with ErrRefreshTokenPresent, without a retry. The
+// window between the check and the rename itself is not closed — no Codex-side
+// lock exists to close it with — so a change landing inside it can still
+// publish; the write narrows the lost-update window, it does not eliminate it.
 //
 // The write is skipped when the built content equals what is on disk, so an
 // idle tick never touches the file's mtime; the comparison is against the built
@@ -137,107 +169,101 @@ func (w *Writer) write(t Target, full []byte, loginImported, restoreFull bool, g
 			}
 		}()
 	}
-	if w.afterLock != nil {
-		w.afterLock()
-	}
-	// The lock we hold may no longer be ours (a stalled hold lets a contender take
-	// the stale directory over): refuse to work from a lock we do not own, before
-	// anything is read or written.
-	if lock != nil {
-		if checkErr := lock.check(); checkErr != nil {
-			return checkErr
+	// The lock, where one is taken, is held across every attempt: a retry
+	// re-reads the same file under the same exclusion, it does not queue again.
+	for attempt := 1; ; attempt++ {
+		if w.afterLock != nil {
+			w.afterLock()
 		}
-	}
-	existing, err := os.ReadFile(t.Path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if guard != nil {
-		proceed, guardErr := guard(existing, !errors.Is(err, fs.ErrNotExist))
-		if guardErr != nil || !proceed {
-			return guardErr
-		}
-	}
-	if !loginImported && refreshTokenOnDisk(t.Tool, existing) {
-		return fmt.Errorf("%w: %s", ErrRefreshTokenPresent, t.Path)
-	}
-	var built []byte
-	if restoreFull {
-		built, err = BuildFullTarget(t.Tool, existing, full)
-	} else {
-		built, err = BuildTarget(t.Tool, existing, full)
-	}
-	if err != nil {
-		return err
-	}
-	info, statErr := os.Stat(t.Path)
-	if bytes.Equal(existing, built) && statErr == nil {
-		if info.Mode().Perm() != 0o600 {
-			if lock != nil {
-				if checkErr := lock.check(); checkErr != nil {
-					return checkErr
-				}
+		// The lock we hold may no longer be ours (a stalled hold lets a contender take
+		// the stale directory over): refuse to work from a lock we do not own, before
+		// anything is read or written.
+		if lock != nil {
+			if checkErr := lock.check(); checkErr != nil {
+				return checkErr
 			}
-			return os.Chmod(t.Path, 0o600)
 		}
-		return nil
-	}
-	// Last look before the mutating action: the lock must still be ours, or the
-	// replacement is aborted leaving the target as it was.
-	if lock != nil {
-		if checkErr := lock.check(); checkErr != nil {
-			return checkErr
+		existing, readErr := os.ReadFile(t.Path)
+		exists := !errors.Is(readErr, fs.ErrNotExist)
+		if readErr != nil && exists {
+			return readErr
 		}
+		// The compare-and-swap signal: what we read must still be what is
+		// published over. Existence and the SHA-256 of the full contents; the
+		// file's mode is not part of the signal — a mode fix is decided below,
+		// not treated as another writer's change.
+		snap := atomicfile.Missing()
+		if exists {
+			snap = atomicfile.SnapshotOf(existing)
+		}
+		if guard != nil {
+			proceed, guardErr := guard(existing, exists)
+			if guardErr != nil || !proceed {
+				return guardErr
+			}
+		}
+		if !loginImported && refreshTokenOnDisk(t.Tool, existing) {
+			return fmt.Errorf("%w: %s", ErrRefreshTokenPresent, t.Path)
+		}
+		var built []byte
+		if restoreFull {
+			built, err = BuildFullTarget(t.Tool, existing, full)
+		} else {
+			built, err = BuildTarget(t.Tool, existing, full)
+		}
+		if err != nil {
+			return err
+		}
+		if exists && bytes.Equal(existing, built) {
+			info, statErr := os.Stat(t.Path)
+			switch {
+			case statErr == nil && info.Mode().Perm() != 0o600:
+				if lock != nil {
+					if checkErr := lock.check(); checkErr != nil {
+						return checkErr
+					}
+				}
+				return os.Chmod(t.Path, 0o600)
+			case statErr == nil:
+				return nil
+			}
+			// The file vanished between the read and the stat: fall through to
+			// the guarded publish, which refuses (and retries) unless it is
+			// still the file we read.
+		}
+		// Last look before the mutating action: the lock must still be ours, or the
+		// replacement is aborted leaving the target as it was.
+		if lock != nil {
+			if checkErr := lock.check(); checkErr != nil {
+				return checkErr
+			}
+		}
+		if w.beforeWrite != nil {
+			w.beforeWrite()
+		}
+		publishErr := atomicfile.Publish(t.Path, snap, built, atomicfile.Options{Mode: 0o600})
+		if publishErr == nil {
+			return nil
+		}
+		if !errors.Is(publishErr, atomicfile.ErrChanged) {
+			return publishErr
+		}
+		if attempt >= maxWriteAttempts {
+			return fmt.Errorf("%w: %s", ErrTargetChanged, t.Path)
+		}
+		// The file changed under us: start over from what is on disk now. The
+		// guards run again on the fresh read, so a login that appeared in the
+		// meantime is still refused, immediately and without another attempt.
 	}
-	return writeAtomic(t.Path, built, info)
 }
 
-// writeAtomic puts data at path through a temp file in the same directory, so a
-// reader sees the old file or the new one and never a partial one. info, when
-// not nil, describes the file being replaced: its owner is kept when the process
-// is privileged enough to set it.
-func writeAtomic(path string, data []byte, info os.FileInfo) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
+// mapChanged turns the publisher's compare-and-swap mismatch into the
+// credential writer's own error, with the target path named.
+func mapChanged(err error, path string) error {
+	if errors.Is(err, atomicfile.ErrChanged) {
+		return fmt.Errorf("%w: %s", ErrTargetChanged, path)
 	}
-	name := tmp.Name()
-	done := false
-	defer func() {
-		if !done {
-			_ = tmp.Close()
-			_ = os.Remove(name)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return err
-	}
-	if info != nil && os.Geteuid() == 0 {
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && (st.Uid != 0 || st.Gid != 0) {
-			if err := tmp.Chown(int(st.Uid), int(st.Gid)); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		return err
-	}
-	done = true
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync() // best effort: make the rename itself durable
-		_ = d.Close()
-	}
-	return nil
+	return err
 }
 
 // refreshTokenOnDisk reports whether a credential document holds a usable refresh

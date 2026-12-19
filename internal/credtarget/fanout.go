@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 )
 
 // TargetWriter writes one target; *Writer implements it, tests use fakes.
@@ -75,6 +77,9 @@ func (f *FanOut) ClearActive(tool string) error {
 		return errors.New("credtarget: fan-out is not fully wired")
 	}
 	targets := f.Registry.ActiveTargets(tool)
+	// The refusal pre-check captures what each readable target holds, so the
+	// removal below can refuse a file that changed between the two passes.
+	snaps := make(map[string]atomicfile.Snapshot, len(targets))
 	for _, t := range targets {
 		data, err := os.ReadFile(t.Path)
 		switch {
@@ -84,6 +89,9 @@ func (f *FanOut) ClearActive(tool string) error {
 			// An unreadable target may hold a login: refuse rather than delete what cannot be inspected.
 			return fmt.Errorf("%s: cannot check for an unimported login: %w", t.ID, err)
 		}
+		if err == nil {
+			snaps[t.ID] = atomicfile.SnapshotOf(data)
+		}
 	}
 	clearer, _ := f.Writer.(targetClearer)
 	var errs []error
@@ -91,8 +99,8 @@ func (f *FanOut) ClearActive(tool string) error {
 		var err error
 		if clearer != nil {
 			err = clearer.ClearTarget(t)
-		} else if rmErr := os.Remove(t.Path); rmErr != nil && !os.IsNotExist(rmErr) {
-			err = rmErr
+		} else if rmErr := atomicfile.Remove(t.Path, snaps[t.ID]); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			err = mapChanged(rmErr, t.Path)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", t.ID, err))

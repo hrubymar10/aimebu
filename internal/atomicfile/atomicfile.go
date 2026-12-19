@@ -32,11 +32,15 @@ type Options struct {
 }
 
 // Test seams: the sync and rename steps are variables so tests can observe
-// their order and inject failures.
+// their order and inject failures. beforeRenameHook is the seam a test uses
+// to act between the temp file's completion and the guarded re-check just
+// before the rename; it is nil in production.
 var (
 	syncFile = (*os.File).Sync
 	syncDir  = (*os.File).Sync
 	rename   = os.Rename
+
+	beforeRenameHook func()
 )
 
 // Write publishes data at path. It writes a unique temp file in the target's
@@ -46,45 +50,26 @@ var (
 // are the only steps that can fail after the publication happened, and both
 // are reported.
 func Write(path string, data []byte, opts Options) error {
-	mode := opts.Mode
-	if mode == 0 {
-		mode = 0o600
-	}
-	// Only the configured path's own parent is created. A resolution that
-	// lands elsewhere must find its directory already there.
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	target, dir, base, err := resolveTarget(path, opts)
+	if err != nil {
 		return err
 	}
-	r := resolver{wanted: path}
-	var dir, base string
-	if opts.FollowSymlinks {
-		target, err := r.resolve(path)
-		if err != nil {
-			return err
-		}
-		dir, base = filepath.Dir(target), filepath.Base(target)
-		info, err := os.Stat(dir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("atomicfile: %s resolves to %s whose directory does not exist; not creating directories outside the configured path: %w", path, target, err)
-			}
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("atomicfile: %s resolves to %s under %s, which is not a directory", path, target, dir)
-		}
-	} else {
-		var err error
-		dir, base, err = r.resolveParent(path)
-		if err != nil {
-			return err
-		}
-	}
-	return publish(filepath.Join(dir, base), dir, base, data, mode)
+	return publish(target, dir, base, data, opts.mode(), nil)
 }
 
-// publish writes the temp file and renames it over target.
-func publish(target, dir, base string, data []byte, mode os.FileMode) error {
+// mode is the mode a publication uses: zero means 0600.
+func (o Options) mode() os.FileMode {
+	if o.Mode == 0 {
+		return 0o600
+	}
+	return o.Mode
+}
+
+// publish writes the temp file and renames it over target. guard, when not
+// nil, runs between the temp file's completion and the rename: a mismatch it
+// reports aborts the publication and the temp file is removed, leaving the
+// target as the other writer left it.
+func publish(target, dir, base string, data []byte, mode os.FileMode, guard func() error) error {
 	// A replacement keeps the replaced file's owner when the process is
 	// privileged enough to set it, so a root-run server does not hand its
 	// files to root (the same rule the credential writers use).
@@ -127,6 +112,17 @@ func publish(target, dir, base string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	// The seam first, so a mutation a test injects here is what the guard sees.
+	if beforeRenameHook != nil {
+		beforeRenameHook()
+	}
+	// The guarded re-check: as close to the rename as the two-step design
+	// allows, and always after the new contents are complete on the disk.
+	if guard != nil {
+		if err := guard(); err != nil {
+			return err
+		}
 	}
 	if err := rename(name, target); err != nil {
 		return err

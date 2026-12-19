@@ -259,6 +259,20 @@ refresh token** (Claude: the `refreshToken` key is deleted; Codex:
 `refresh_token` is `""` with `auth_mode: chatgptAuthTokens`). Sessions use the
 access token until it expires and re-read the file when it is rewritten.
 
+Target writes carry a compare-and-swap guard: the writer snapshots the file
+it read (whether it exists and the SHA-256 of its full contents; the file's
+mode is not part of the signal) and publishes only while the file still
+matches — re-checked after the new contents are written, synced and closed,
+immediately before the rename. A running Codex session rewrites `auth.json` without
+honouring any lock, so a write that finds the file changed re-reads it, rebuilds and tries
+again — at most twice, three attempts in all — and abandons a target that
+keeps changing with a target-changed error; an unimported login that appeared
+is refused immediately, without a retry. Clearing a target is conditional the
+same way: a clear that finds the file changed under it refuses and leaves the
+file alone. The window between the re-check and the rename (for a clear,
+between the re-check and the removal) is not closed (no Codex-side lock exists
+to close it with); a change landing inside it can still publish or be removed.
+
 - `aimebu switcher migrate-copies` converts an install, per tool, all or
   nothing. It **refuses with exit code 2** when a live access token has less
   than 15 minutes left, because a session may be refreshing it right then;

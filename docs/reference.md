@@ -500,12 +500,22 @@ the file atomically, mode 0600, in aimebu's commented format — hand-written
 comments are lost, the generated header says so too. The write is durable:
 the generated contents go to a unique temp file, are synced to the disk, and
 a rename publishes them, followed by a sync of the directory, so a crash
-loses neither the contents nor the rename. A `config.toml` that is itself a
+loses neither the contents nor the rename. A failure of that final directory
+sync is reported even though the rename already happened: the file is
+published, and a caller must not treat the error as the write not having
+taken place. The configured path's own parent directory is created before
+the symlinks are resolved, so a missing subdirectory behind a symlinked
+parent is created inside the link's target — meant for the configured
+config directory; a resolution that would land outside it still finds its
+directory already there or fails. A `config.toml` that is itself a
 symlink keeps pointing where it did: the write follows the link — every
 component, with a bound of forty symlink levels, beyond which the save fails
 with a too-many-links error and changes nothing — and replaces the file
-behind it; a dangling link's missing target is created and the link is left
-in place. `aimebu config init --force` saves through the same writer. Saving a
+behind it; a dangling link's missing target is created (its directory must
+already exist, or the write fails and changes nothing) and the link is left
+in place. Under the replace policy a writer running as root keeps the owner
+of the file it replaces; when the target path ends in a symlink, that is
+the owner of the file behind the link. `aimebu config init --force` saves through the same writer. Saving a
 security-sensitive
 key (bind, allow, allowed_hosts, trusted_proxies, allow_native,
 force_enable_remote_machines, debug_pprof and the `[tls]` keys) asks for the
