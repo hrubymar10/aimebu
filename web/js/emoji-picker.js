@@ -4,6 +4,7 @@ import { CATEGORIES, SKIN_TONES, WORK_EMOJI, entryOf, loadEmoji, matchedAlias, s
 import { activeBlock, columnsFor, layoutRows, neighbour, placement, rowAt, rowOfCell, visibleRange } from './emoji-grid-model.js';
 import { useAlive } from './hooks/use-alive.js';
 import { IconButton } from './components/icon-button.js';
+import { claimPopover, closePopover, releasePopover } from './popover-owner.js';
 import { Fragment, createPortal, html, render, useLayoutEffect, useMemo, useRef, useState } from './ui.js';
 // The Slack-style emoji picker: category tabs, a search box that is focused on open, a grid, a footer that previews the
 // hovered emoji and a skin-tone selector. It is anchored to the control that opened it (a bottom sheet on a phone), and `onPick(glyph, entry)` runs after
@@ -39,7 +40,7 @@ const SectionIcon = ({ paths }) => html`<svg width="16" height="16" viewBox="0 0
   ${paths.map(([tag, attrs]) => html`<${tag} ...${attrs} />`)}</svg>`;
 
 export function emojiPickerOpen() { return !!current; }
-export function closeEmojiPicker(restoreFocus = true) { current?.close(restoreFocus); }
+export function closeEmojiPicker(restoreFocus = true) { if (current) closePopover(current, restoreFocus); }
 // How many cell buttons are in the page right now (the tests hold this to a bound).
 export function emojiPickerCellCount() { return document.querySelectorAll('.emoji-picker .emoji-cell').length; }
 
@@ -47,18 +48,27 @@ export function openEmojiPicker({ anchor, onPick }) {
   const wasAnchor = current?.anchor === anchor;
   closeEmojiPicker(false);
   if (wasAnchor) return;
-  const handle = { anchor };
-  handle.close = (restoreFocus = true) => {
-    if (current !== handle) return;
-    current = null;
-    if (emojiPickerAnchor.value === anchor) emojiPickerAnchor.value = null;
-    render(null, root);
-    if (restoreFocus && anchor.isConnected) anchor.focus();
+  const handle = {
+    anchor,
+    contains: node => {
+      const picker = document.querySelector('.emoji-picker'), scrim = document.querySelector('.emoji-picker-scrim');
+      return !!((picker && picker.contains(node)) || (scrim && scrim.contains(node)));
+    },
+    close: restoreFocus => {
+      if (current !== handle) return;
+      current = null;
+      if (emojiPickerAnchor.value === anchor) emojiPickerAnchor.value = null;
+      render(null, root);
+      if (restoreFocus && anchor.isConnected) anchor.focus();
+      releasePopover(handle);
+    },
   };
+  const close = (restoreFocus = true) => { if (current === handle) closePopover(handle, restoreFocus); };
+  claimPopover(handle);
   current = handle;
   emojiPickerAnchor.value = anchor; // the openers' aria-expanded reads this
   // Inside a modal dialog (Settings) the rest of the page is inert, so the picker joins it.
-  render(html`<${EmojiPicker} anchor=${anchor} onPick=${onPick} close=${handle.close} target=${anchor.closest('dialog[open]') || document.body} />`, root);
+  render(html`<${EmojiPicker} anchor=${anchor} onPick=${onPick} close=${close} target=${anchor.closest('dialog[open]') || document.body} />`, root);
 }
 
 function useSizes(gridRef, canvasRef, rootRef, rows, tick) {

@@ -1,4 +1,5 @@
 import { focusPopover, returnFocus } from './popover-focus.js';
+import { claimPopover, closePopover, releasePopover } from './popover-owner.js';
 import { createPortal, html, render, signal } from './ui.js';
 import { maskName } from './usage-privacy.js';
 import { UsagesStore } from './pages/usages/store.js';
@@ -42,6 +43,12 @@ export class UsagesPopover {
     this.chat = options?.chat || document.querySelector('.chat');
     this.toggleHost = options?.toggleHost || document.querySelector('#usages-toggle-host');
     this.ticket = 0;
+    const owner = this;
+    this.handle = {
+      get anchor() { return owner.toggle; },
+      contains: node => !!owner.popover?.contains(node),
+      close: restoreFocus => { owner.closeFromOwner(restoreFocus); },
+    };
     // A switcher that cannot be read (no switcher, a 503) counts as none, so the figures still show.
     const altSource = Object.create(source); altSource.switcher = () => Promise.resolve(source.switcher?.()).catch(() => null);
     // The store first: the views read it on their first draw. The body element exists only once the popover has rendered,
@@ -61,10 +68,11 @@ export class UsagesPopover {
   // Nothing of what was drawn stays after a sign-out: the tiles, the cached usage, switcher state and credential tokens.
   reset() { this.store.forget(); this.bodyError.value = ''; this.status.value = ''; this.ticket++; }
   open() {
+    claimPopover(this.handle);
     this.syncRefresh(); this.status.value = ''; this.bodyError.value = ''; this.shown.value = true;
     // The portal draws the popover after the signal change (next microtask/frame); focus it once it exists.
     const load = this.load();
-    requestAnimationFrame(() => focusPopover(this.popover));
+    requestAnimationFrame(() => { if (this.shown.peek()) focusPopover(this.popover); });
     return load;
   }
   // Open the panel unless it already is (a second call must not toggle it shut); the load is refreshed either way.
@@ -90,7 +98,14 @@ export class UsagesPopover {
       await new Promise(resolve => requestAnimationFrame(resolve));
     }
   }
-  close() { this.ticket++; returnFocus(this.popover, this.toggle); this.shown.value = false; }
+  close(restoreFocus = true) { closePopover(this.handle, restoreFocus); }
+  closeFromOwner(restoreFocus) {
+    if (!this.shown.peek()) { releasePopover(this.handle); return; }
+    this.ticket++;
+    if (restoreFocus) returnFocus(this.popover, this.toggle);
+    this.shown.value = false;
+    releasePopover(this.handle);
+  }
   // Ask the server to fetch fresh snapshots (rate limited to one forced refresh per cooldown
   // window, shared with Settings), then re-read the overview the usual way.
   async refresh() {

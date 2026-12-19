@@ -772,6 +772,7 @@ and "Getting work done": a fixed set of 26), then category tabs, search by name,
 preview, and a skin-tone selector remembered in `localStorage` (every person in
 a joined emoji such as 🧑‍🤝‍🧑 or 💏 gets the tone; a bottom sheet on a phone). It is one shared popover that opens beside its button (to the right of it, above it where there is room, inside the window) and draws only the rows in view of its virtual grid, about a hundred cells instead of the 1,900 of the database; between opens it is out of the page. The emoji data is the vendored gemoji database in
 `web/vendor/gemoji/` (see `web/vendor/README.md`). A reply is a message in the room like any other and shows its quote; the conversation it belongs to (the root and everything replying down the chain) opens in a side panel.
+Menus and popovers are one-at-a-time across the web UI: opening a system-events panel, top-bar overflow, room or project menu, context menu, emoji picker, sort menu, health or usages panel, message usage popover or the spawn dialog's continue menu closes the previously open one without moving focus back to its old anchor; focus stays in the newly opened overlay. Escape, a close button or clicking the same toggle restores focus to its anchor, while outside clicks and unmounting close without the focus bounce.
 Agent final answers can add display-only visual plan blocks using the v1
 vocabulary (Markdown, file tree, data model, endpoint, annotated code, diff,
 checklist, question form, diagram, canvas, or prototype) and collapsed Markdown

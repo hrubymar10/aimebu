@@ -7,6 +7,7 @@ import { formatDateTime } from '../../time.js';
 import { countedActive, leafView, roomStatus, roomType, tracksStatus, treeOf, unreadDisplay } from './model.js';
 import { loadPreviewAll } from './store.js';
 import { ProjectStatus } from './project-status.js';
+import { claimPopover, closePopover, releasePopover } from '../../popover-owner.js';
 
 const CHEVRONS = { down: '6 9 12 15 18 9', right: '9 18 15 12 9 6' };
 
@@ -61,27 +62,41 @@ function arm(event, store) {
 // In manual sort, a project's home row has a ☰ button for its actions (a new room; moving it up or down) and as the handle the row is dragged by.
 // The menu is a real menu: Escape or a click elsewhere closes it, the arrows
 // move between its items, and it is reachable by keyboard and touch because the button is always on the row's tab order while the row is hovered/focused.
-function ProjectMenu({ project, room, controls, manual, store, onAdd, disabled }) {
+export function ProjectMenu({ project, room, controls, manual, store, onAdd, disabled }) {
   const id = room.kind === 'dm' ? room.id : project.id, name = room.kind === 'dm' ? room.title : project.name;
-  const [open, setOpen] = useState(false), box = useRef(null);
+  const [open, setOpen] = useState(false), box = useRef(null), list = useRef(null), toggle = useRef(null), handle = useRef(null), openRef = useRef(false);
+  function closeOwn(restoreFocus = false) {
+    if (!openRef.current) { releasePopover(handle.current); return; }
+    openRef.current = false;
+    if (restoreFocus) toggle.current?.focus();
+    setOpen(false);
+    releasePopover(handle.current);
+  }
+  if (!handle.current) handle.current = {
+    get anchor() { return toggle.current; },
+    contains: node => !!list.current?.contains(node),
+    close: restoreFocus => { closeOwn(restoreFocus); },
+  };
+  const show = () => { claimPopover(handle.current); openRef.current = true; setOpen(true); };
   useEffect(() => {
     if (!open) return undefined;
-    const outside = event => { if (box.current && !box.current.contains(event.target)) setOpen(false); };
+    const outside = event => { if (box.current && !box.current.contains(event.target)) closePopover(handle.current, false); };
     document.addEventListener('click', outside);
     return () => document.removeEventListener('click', outside);
   }, [open]);
-  useLayoutEffect(() => { if (open) box.current?.querySelector('.project-menu-item:not(:disabled)')?.focus(); }, [open]);
-  const pick = action => () => { setOpen(false); box.current?.querySelector('.project-menu-btn')?.focus(); action(); };
+  useEffect(() => () => { openRef.current = false; releasePopover(handle.current); }, []);
+  useLayoutEffect(() => { if (open) list.current?.querySelector('.project-menu-item:not(:disabled)')?.focus(); }, [open]);
+  const pick = action => () => { closePopover(handle.current, true); action(); };
   const keys = event => {
     if (!open) return; // a closed menu leaves every key (Escape closes the phone overlay and the panels) to the page
-    const items = [...box.current.querySelectorAll('.project-menu-item:not(:disabled)')], index = items.indexOf(document.activeElement);
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); box.current.querySelector('.project-menu-btn').focus(); }
+    const items = [...list.current.querySelectorAll('.project-menu-item:not(:disabled)')], index = items.indexOf(document.activeElement);
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopover(handle.current, true); }
     else if (event.key === 'ArrowDown' && items.length) { event.preventDefault(); items[(index + 1) % items.length].focus(); }
     else if (event.key === 'ArrowUp' && items.length) { event.preventDefault(); items[(index - 1 + items.length) % items.length].focus(); }
   };
   return html`<span class=${open ? 'project-menu is-open' : 'project-menu'} ref=${box} onKeyDown=${keys}>
-    <button type="button" class=${manual ? 'row-btn project-move project-menu-btn project-grip' : 'row-btn project-move project-menu-btn'} title=${manual ? `${name} actions (drag to move)` : `${name} actions`} aria-label=${`${name} actions`} aria-haspopup="menu" aria-expanded=${String(open)} onPointerDown=${event => { if (manual && event.pointerType !== 'touch') arm(event, store); }} onClick=${() => setOpen(!open)}><span class="icon-mask icon-mask-menu" aria-hidden="true"></span></button>
-    ${open && html`<div class="project-menu-list" role="menu" aria-label=${`${name} actions`}>
+    <button type="button" ref=${toggle} class=${manual ? 'row-btn project-move project-menu-btn project-grip' : 'row-btn project-move project-menu-btn'} title=${manual ? `${name} actions (drag to move)` : `${name} actions`} aria-label=${`${name} actions`} aria-haspopup="menu" aria-expanded=${String(open)} onPointerDown=${event => { if (manual && event.pointerType !== 'touch') arm(event, store); }} onClick=${() => { if (openRef.current) closePopover(handle.current, false); else show(); }}><span class="icon-mask icon-mask-menu" aria-hidden="true"></span></button>
+    ${open && html`<div class="project-menu-list" role="menu" ref=${list} aria-label=${`${name} actions`}>
       ${room.kind !== 'dm' && html`<button type="button" class="row-btn project-menu-item project-menu-add" role="menuitem" disabled=${disabled} onClick=${pick(onAdd)}>New room</button>`}
       ${manual && html`<button type="button" class="row-btn project-menu-item project-menu-up" role="menuitem" disabled=${controls.first} onClick=${pick(() => store.moveProject(id, -1))}>Move up</button>
       <button type="button" class="row-btn project-menu-item project-menu-down" role="menuitem" disabled=${controls.last} onClick=${pick(() => store.moveProject(id, 1))}>Move down</button>`}

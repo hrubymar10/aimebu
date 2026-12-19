@@ -12,6 +12,7 @@ export class TopbarStore {
     this.version = signal({ text: '', hidden: true });
     this.focus = signal({ n: 0, index: -1 });
     this.click = click; this.flush = () => {};
+    this.onOpenChange = null;
   }
 
   set(change) { batch(change); this.flush(); }
@@ -19,6 +20,7 @@ export class TopbarStore {
   focusOn(index) { this.focus.value = { n: this.focus.value.n + 1, index }; }
 
   setOpen(open) {
+    this.onOpenChange?.(!!open);
     this.set(() => { this.open.value = open; if (open) this.focusOn(visibleIndexes(this.items.value)[0] ?? -1); });
   }
 

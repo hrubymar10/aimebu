@@ -545,6 +545,14 @@ Owner's decision (2026-10-28): continue with the remaining units.
   `context-menu-model.js`, vm-tested by `scripts/test-context-menu-model.cjs`. The room row's items are `pages/sidebar/row-menu.js` over `rowMenu` in
   `model.js`; the message's are `pages/chat/message-menu.js`. Mark unread in the open room sets the store's `held`: `markSeen` sends nothing for it and
   `treeOf` draws its count and dot (`countedActive`) until the room is left; `ReadMarker.idle` makes a mark unread wait for the marks already out.
+- One app-wide popover owner: `web/js/popover-owner.js` keeps the one open menu or popover handle (`claimPopover`, `releasePopover`,
+  `closePopover`, `currentPopover`). A new claim becomes the owner first and closes the previous owner with `restoreFocus = false`; a handle closes
+  or releases only itself while it is current, so a late cleanup cannot close a newer overlay. Unmount, disappearance, outside clicks and
+  replacement never restore focus, while Escape, the close button and explicit toggles do; each owner still owns its own DOM, outside listeners and
+  focus return. The registered owners are every app popover/menu root: the context menu, system events, message usage, usages, health, topbar
+  overflow, emoji picker, sidebar sort menu, project menu, room menu, spawn dialog's continue menu, and the topbar menu. `scripts/test-popover-owner.cjs`
+  tests the registry; `scripts/test-popover-owner-page.cjs` checks the runtime overlay inventory and the cross-owner pointer and keyboard handoffs at
+  desktop and phone widths (only one visible root and one registry owner, focus in the new overlay rather than bouncing to the old anchor).
 - Done for the room header's phone overflow menu: `web/js/pages/room-menu/` (`store.js` reads the header's buttons through a mutation observer and the
   phone breakpoint, `room-menu.js` has the button and the menu, `page.js` mounts them in two box-less hosts, the menu on the body). Its items still click
   the real header buttons. `room-menu.js` is gone.

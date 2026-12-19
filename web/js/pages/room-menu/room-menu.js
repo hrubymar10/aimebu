@@ -21,7 +21,7 @@ export function RoomMenu({ store }) {
     items[(move + items.length) % items.length].focus();
   };
   const { top, right } = store.position.value;
-  return html`<div class="room-menu" id="room-menu" role="menu" aria-label="Room actions" hidden=${!open} style=${open ? { top: `${top}px`, right: `${right}px` } : {}} ref=${menu} onKeyDown=${onKeyDown}>
+  return html`<div class="room-menu" id="room-menu" role="menu" aria-label="Room actions" hidden=${!open} style=${open ? { top: `${top}px`, right: `${right}px` } : {}} ref=${node => { menu.current = node; store.menu = node; }} onKeyDown=${onKeyDown}>
     ${open && store.items.value.map(entry => html`<button type="button" class="row-btn room-menu-item" role="menuitem" disabled=${entry.disabled} onClick=${() => store.choose(entry)}>${entry.label}</button>`)}
   </div>`;
 }

@@ -2,6 +2,7 @@ import { html, effect } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
 import { clearHost } from '../mount-host.js';
 import { TopbarStore } from './store.js';
+import { claimPopover, releasePopover } from '../../popover-owner.js';
 import { MoreItems } from './components.js';
 import { MOVE_KEYS, PHONE_TUCK, planTuck } from './model.js';
 
@@ -22,6 +23,16 @@ export class TopbarMenu {
     this.tucked = new Set(); this.widths = new Map(); this.frame = 0;
     const badges = this.targets.map(target => target.querySelector?.('.badge') || null);
     this.store = new TopbarStore({ items: sources.map((source, index) => ({ label: source.label, badge: badges[index] })), click: index => this.targets[index].click() });
+    const owner = this;
+    this.handle = {
+      anchor: this.toggle,
+      contains: node => owner.menu.contains(node),
+      close: () => {
+        if (owner.store.open.peek()) owner.store.setOpen(false);
+        releasePopover(owner.handle);
+      },
+    };
+    this.store.onOpenChange = open => { if (open) claimPopover(this.handle); else releasePopover(this.handle); };
     toggle.setAttribute('aria-haspopup', 'menu');
     clearHost(menu);
     this.page = mountPreactPage(menu, () => html`<${MoreItems} store=${this.store} root=${menu} />`, { onError: error => console.error('top bar menu:', error) });
@@ -152,6 +163,8 @@ export class TopbarMenu {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    releasePopover(this.handle);
+    this.store.onOpenChange = null;
     if (this.frame) cancelAnimationFrame(this.frame);
     for (const observer of this.observers) observer.disconnect();
     for (const stop of this.stops) stop();

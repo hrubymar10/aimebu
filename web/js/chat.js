@@ -186,7 +186,7 @@ export class Chat {
   beginOpen(room) {
     this.announcer.reset(); this.pendingDraft = null;
     if (this.room?.id !== room.id) { this.renderPending(); if (this.recall) this.recall.index = null; }
-    closeMessageUsage(); this.room = room; this.syncEmpty(); this.setRoomFacts(room); this.say(''); this.notice.clear(); this.threadNotice.clear();
+    closeMessageUsage(false); this.room = room; this.syncEmpty(); this.setRoomFacts(room); this.say(''); this.notice.clear(); this.threadNotice.clear();
     this.receiptsByMessage = new Map(); this.receiptSigs = new Map(); // the old room's strips never carried over: the rows are new
     this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.setReply(null);
     this.setControlsDisabled(false);

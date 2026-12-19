@@ -1,4 +1,5 @@
 import { html, render, useLayoutEffect, useRef } from '../ui.js';
+import { claimPopover, closePopover, releasePopover } from '../popover-owner.js';
 import { menuRows, opensMenu, placeMenu, stepIndex } from './context-menu-model.js';
 
 // The one context menu of the page (a room row's, a message's): a body-level Preact root that holds at most one open menu. It is a real menu
@@ -48,10 +49,18 @@ function Menu({ state }) {
   </div>`;
 }
 
-const outside = event => { if (current && !host.contains(event.target)) closeContextMenu(false); };
-// A scroll that was already under way when the menu opened (the row brought into view, momentum) lands just after it: only a later one closes it.
-const scrolled = event => { if (current && performance.now() - current.at > 150 && !(event.target instanceof Node && host.contains(event.target))) closeContextMenu(false); };
-const gone = () => closeContextMenu(false);
+function rawClose(handle, restoreFocus) {
+  if (current !== handle) { releasePopover(handle); return; }
+  const { returnFocus, onClose } = handle;
+  current = null;
+  document.removeEventListener('pointerdown', handle.outside, true);
+  document.removeEventListener('scroll', handle.scrolled, true);
+  removeEventListener('resize', handle.gone); removeEventListener('blur', handle.gone);
+  render(null, host);
+  releasePopover(handle);
+  if (restoreFocus && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  onClose?.();
+}
 
 // Opens a menu: { point: { x, y } in viewport pixels, label (its accessible name), items (see menuRows), returnFocus? (where the focus goes when it
 // closes; by default the element that had it), onClose? }. A menu already open is closed first. Answers a number that names this opening.
@@ -59,26 +68,27 @@ export function openContextMenu(options) {
   closeContextMenu(false);
   if (!host) { host = document.createElement('div'); host.className = 'context-menu-host'; }
   if (!host.isConnected) document.body.append(host);
-  const active = document.activeElement;
-  current = { ...options, returnFocus: options.returnFocus || (active && active !== document.body ? active : null), opening: ++opened, at: performance.now() };
+  const active = document.activeElement, returnFocus = options.returnFocus || (active && active !== document.body ? active : null);
+  const handle = { ...options, returnFocus, anchor: returnFocus, opening: ++opened, at: performance.now() };
+  handle.contains = node => !!host?.contains(node);
+  // A scroll that was already under way when the menu opened (the row brought into view, momentum) lands just after it: only a later one closes it.
+  handle.outside = event => { if (current === handle && !host.contains(event.target)) closePopover(handle, false); };
+  handle.scrolled = event => { if (current === handle && performance.now() - handle.at > 150 && !(event.target instanceof Node && host.contains(event.target))) closePopover(handle, false); };
+  handle.gone = () => closePopover(handle, false);
+  handle.close = restoreFocus => rawClose(handle, restoreFocus);
+  current = handle;
   render(html`<${Menu} state=${current} />`, host);
-  document.addEventListener('pointerdown', outside, true);
-  document.addEventListener('scroll', scrolled, true);
-  addEventListener('resize', gone); addEventListener('blur', gone);
-  return current.opening;
+  document.addEventListener('pointerdown', handle.outside, true);
+  document.addEventListener('scroll', handle.scrolled, true);
+  addEventListener('resize', handle.gone); addEventListener('blur', handle.gone);
+  claimPopover(handle);
+  return handle.opening;
 }
 
 // Closes the open menu, if any; `refocus` gives the focus back to where it was when the menu opened (Escape, Tab, an item chosen).
 export function closeContextMenu(refocus = false) {
   if (!current) return;
-  const { returnFocus, onClose } = current;
-  current = null;
-  document.removeEventListener('pointerdown', outside, true);
-  document.removeEventListener('scroll', scrolled, true);
-  removeEventListener('resize', gone); removeEventListener('blur', gone);
-  render(null, host);
-  if (refocus && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
-  onClose?.();
+  closePopover(current, refocus);
 }
 
 export const contextMenuOpen = () => !!current;

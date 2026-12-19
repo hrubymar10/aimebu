@@ -6,6 +6,7 @@ import { SidebarList } from './sidebar-list.js';
 import { SortMenu } from './sort-menu.js';
 import { SidebarStore } from './store.js';
 import { bindContextMenu } from '../../components/context-menu.js';
+import { claimPopover, closePopover, releasePopover } from '../../popover-owner.js';
 import { roomRowMenu } from './row-menu.js';
 
 export const SIDEBAR_PREVIEW_EVENT = 'aimebu:sidebar-preview';
@@ -99,6 +100,11 @@ export class Sidebar {
     menu.hidden = true;
     button.setAttribute('aria-controls', menu.id);
     this.menuPage = mountPreactPage(menu, () => html`<${SortMenu} store=${this.store} onPick=${key => { this.store.setSort(key); this.closeSortMenu(true); }} onToggle=${() => { this.store.setSplitDMs(!this.store.splitDMs.peek()); this.closeSortMenu(true); }} />`);
+    this.sortHandle = {
+      anchor: button,
+      contains: node => this.sortMenu.contains(node),
+      close: restoreFocus => this.closeSortFromOwner(restoreFocus),
+    };
     button.onclick = () => { if (menu.hidden) this.openSortMenu(); else this.closeSortMenu(true); };
     this.onOutside = event => { if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) this.closeSortMenu(false); };
     document.addEventListener('click', this.onOutside);
@@ -110,10 +116,17 @@ export class Sidebar {
     });
     this.stopSort = effect(() => { button.title = `Sort rooms: ${SORTS.find(([key]) => key === this.store.sort.value)?.[1] || ''}`; });
   }
-  openSortMenu() { this.sortMenu.hidden = false; this.sortButton.setAttribute('aria-expanded', 'true'); this.sortMenu.querySelector(`.sort-item[data-sort="${this.store.sort.peek()}"]`)?.focus(); }
-  closeSortMenu(refocus) { if (!this.sortMenu || this.sortMenu.hidden) return; this.sortMenu.hidden = true; this.sortButton.setAttribute('aria-expanded', 'false'); if (refocus) this.sortButton.focus(); }
+  openSortMenu() { claimPopover(this.sortHandle); this.sortMenu.hidden = false; this.sortButton.setAttribute('aria-expanded', 'true'); this.sortMenu.querySelector(`.sort-item[data-sort="${this.store.sort.peek()}"]`)?.focus(); }
+  closeSortMenu(refocus) { if (!this.sortMenu || this.sortMenu.hidden) return; closePopover(this.sortHandle, refocus); }
+  closeSortFromOwner(restoreFocus) {
+    if (!this.sortMenu || this.sortMenu.hidden) { releasePopover(this.sortHandle); return; }
+    this.sortMenu.hidden = true; this.sortButton.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) this.sortButton.focus();
+    releasePopover(this.sortHandle);
+  }
 
   destroy() {
+    releasePopover(this.sortHandle);
     this.store.destroy(); this.stopMenu?.();
     if (this.onPreview) {
       document.removeEventListener(SIDEBAR_PREVIEW_EVENT, this.onPreview);

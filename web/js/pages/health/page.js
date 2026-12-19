@@ -2,6 +2,7 @@ import { html, effect } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
 import { HttpLimitGuardSource } from '../../limit-guard-source.js';
 import { focusPopover, returnFocus } from '../../popover-focus.js';
+import { claimPopover, closePopover, releasePopover } from '../../popover-owner.js';
 import { HealthPopover } from './health-popover.js';
 import { HealthStore } from './store.js';
 import { badgeView } from './model.js';
@@ -20,6 +21,11 @@ export class Health {
     this.store = new HealthStore({ sidebar, agents, limitGuard: this.limitGuard, binaryState });
     this.toggle.setAttribute('aria-haspopup', 'dialog'); this.toggle.setAttribute('aria-expanded', 'false');
     this.popover.setAttribute('role', 'dialog'); this.popover.setAttribute('aria-label', 'Health');
+    this.handle = {
+      anchor: this.toggle,
+      contains: node => this.popover.contains(node),
+      close: restoreFocus => { this.applyOpen(false, restoreFocus); },
+    };
     this.page = mountPreactPage(this.popover, () => html`<${HealthPopover} store=${this.store} disk=${this.disk} onEntry=${(row, flag) => this.open(row, flag)} />`);
     this.stopBadge = effect(() => {
       const view = badgeView(this.store.badge());
@@ -33,10 +39,19 @@ export class Health {
     this.alive = true; this.turn = 0;
   }
 
-  setOpen(open) {
-    if (!open) returnFocus(this.popover, this.toggle);
+  setOpen(open, restoreFocus = true) {
+    if (open) { claimPopover(this.handle); this.applyOpen(true, false); }
+    else closePopover(this.handle, restoreFocus);
+  }
+
+  applyOpen(open, restoreFocus) {
+    if (!open) {
+      if (this.popover.hidden) { releasePopover(this.handle); return; }
+      if (restoreFocus) returnFocus(this.popover, this.toggle);
+    }
     this.popover.hidden = !open; this.toggle.setAttribute('aria-expanded', String(open));
-    if (open) { this.disk?.refresh(); focusPopover(this.popover); }
+    if (open) { this.disk?.refresh(); focusPopover(this.popover); return; }
+    releasePopover(this.handle);
   }
 
   async open(row, flag) {
@@ -64,6 +79,7 @@ export class Health {
   destroy() {
     this.alive = false; this.turn++;
     clearInterval(this.limitTimer); clearTimeout(this.pending); document.removeEventListener('keydown', this.onKey); this.stopBadge();
+    this.applyOpen(false, false); releasePopover(this.handle);
     this.store.destroy(); this.disk?.destroy(); this.page.destroy();
   }
 }

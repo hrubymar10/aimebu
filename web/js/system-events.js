@@ -1,5 +1,6 @@
 import { applyChatPreferences, chatPreferenceState } from './chat-preferences.js';
 import { focusPopover, returnFocus } from './popover-focus.js';
+import { claimPopover, closePopover, releasePopover } from './popover-owner.js';
 import { request } from './api.js';
 import { relativeTime, absoluteTime, formatDateTime } from './time.js';
 import './time-tip.js';
@@ -170,22 +171,36 @@ export class SystemEvents {
     this.topbar = document.querySelector('.topbar');
     this.draw();
     this.toggle = this.host.firstElementChild;
-    this.toggle.addEventListener('click', event => { event.stopPropagation(); this.opened ? this.close() : this.open(); });
-    document.addEventListener('click', event => { if (this.opened && !this.popover.contains(event.target) && !this.toggle.contains(event.target) && !event.target.closest?.('#more-menu')) this.close(); });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.opened) { this.close(); this.toggle.focus(); } });
-    document.addEventListener('chat-preferences-change', () => { if (!chatPreferenceState.value.showSystemEvents && this.opened) this.close(); else this.draw(); });
+    const owner = this;
+    this.handle = {
+      get anchor() { return owner.toggle; },
+      contains: node => !!owner.popover?.contains(node),
+      close: restoreFocus => { owner.closeFromOwner(restoreFocus); },
+    };
+    this.toggle.addEventListener('click', event => { event.stopPropagation(); this.opened ? this.close(true) : this.open(); });
+    document.addEventListener('click', event => { if (this.opened && !this.popover.contains(event.target) && !this.toggle.contains(event.target) && !event.target.closest?.('#more-menu')) this.close(false); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.opened) { this.close(true); this.toggle.focus(); } });
+    document.addEventListener('chat-preferences-change', () => { if (!chatPreferenceState.value.showSystemEvents && this.opened) this.close(false); else this.draw(); });
     applyChatPreferences();
   }
   draw() {
     render(html`<${SystemEventsView} owner=${this} revision=${(this.revision = (this.revision || 0) + 1)} />`, this.host);
     this.popover = this.topbar.querySelector('#system-events-popover');
   }
-  reset() { this.ticket++; this.events = []; this.unread = 0; this.close(); this.draw(); }
+  reset() { this.ticket++; this.events = []; this.unread = 0; this.close(false); this.draw(); }
   setUser() { this.draw(); applyChatPreferences(); }
   open() {
+    claimPopover(this.handle);
     this.opened = true; this.unread = 0; this.draw(); focusPopover(this.popover);
   }
-  close() { returnFocus(this.popover, this.toggle); this.opened = false; this.draw(); }
+  close(restoreFocus = true) { closePopover(this.handle, restoreFocus); }
+  closeFromOwner(restoreFocus) {
+    if (!this.opened) { releasePopover(this.handle); return; }
+    if (restoreFocus) returnFocus(this.popover, this.toggle);
+    this.opened = false;
+    releasePopover(this.handle);
+    this.draw();
+  }
 
   async load() {
     const ticket = ++this.ticket;

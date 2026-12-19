@@ -461,8 +461,8 @@ function resetWorkspace() {
 function closeEverythingOpen() {
   cancelAppDialogs();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
-  usagesPopover.close(); usagesPopover.reset();
-  health.setOpen(false);
+  usagesPopover.close(false); usagesPopover.reset();
+  health.setOpen(false, false);
   topbarMenu.store.setOpen(false);
   roomMenu.store.close();
   setRoomsOpen(false);

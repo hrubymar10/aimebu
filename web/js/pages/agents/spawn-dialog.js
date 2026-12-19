@@ -3,6 +3,7 @@ import { IconButton } from '../../components/icon-button.js';
 import { toolRows } from '../../spawn-model.js';
 import { MachineFields } from './machine-fields.js';
 import { EffortSelect, ModelPicker } from './model-picker.js';
+import { claimPopover, closePopover, releasePopover } from '../../popover-owner.js';
 
 // The reason line under the tool: plain words, or words with Settings → Harnesses & models as a button that opens it.
 function Reason({ id, className, text, store, host }) {
@@ -14,23 +15,37 @@ function Reason({ id, className, text, store, host }) {
 // more entries can join it. (No other entry point to the flow exists: the agent cards and the session history reopen an agent that was already started,
 // and Import Claude Code sessions makes agents from many sessions at once.) Arrow keys have nowhere to go with one item; Escape closes the menu (not
 // the dialog) and gives focus back to the button, Tab or a click outside closes it.
-function ContinueMenu({ enabled, onContinue }) {
+export function ContinueMenu({ enabled, onContinue }) {
   const [open, setOpen] = useState(false);
-  const root = useRef(null), item = useRef(null), toggle = useRef(null);
+  const root = useRef(null), item = useRef(null), toggle = useRef(null), list = useRef(null), handle = useRef(null), openRef = useRef(false);
+  function closeOwn(restoreFocus = false) {
+    if (!openRef.current) { releasePopover(handle.current); return; }
+    openRef.current = false;
+    if (restoreFocus) toggle.current?.focus();
+    setOpen(false);
+    releasePopover(handle.current);
+  }
+  if (!handle.current) handle.current = {
+    get anchor() { return toggle.current; },
+    contains: node => !!list.current?.contains(node),
+    close: restoreFocus => { closeOwn(restoreFocus); },
+  };
+  const show = () => { claimPopover(handle.current); openRef.current = true; setOpen(true); };
   useEffect(() => {
     if (!open) return undefined;
     item.current?.focus();
-    const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
+    const outside = event => { if (!root.current?.contains(event.target)) closePopover(handle.current, false); };
     document.addEventListener('pointerdown', outside, true);
     return () => document.removeEventListener('pointerdown', outside, true);
   }, [open]);
+  useEffect(() => () => { openRef.current = false; releasePopover(handle.current); }, []);
   const keys = event => {
-    if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); toggle.current?.focus(); }
-    else if (event.key === 'Tab' && open) setOpen(false);
+    if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); closePopover(handle.current, true); }
+    else if (event.key === 'Tab' && open) closePopover(handle.current, false);
   };
   return html`<span class="spawn-continue-menu" ref=${root} onKeyDown=${keys}>
-    <button type="button" id="spawn-sessions-menu" ref=${toggle} class="btn-icon" title="More" aria-label="More" aria-haspopup="menu" aria-expanded=${String(open)} onClick=${() => setOpen(!open)}><span class="icon-mask icon-mask-more" aria-hidden="true"></span></button>
-    <div class="spawn-continue-list" role="menu" hidden=${!open}><button type="button" id="spawn-sessions" ref=${item} role="menuitem" class="row-btn" disabled=${!enabled} onClick=${() => { setOpen(false); onContinue(); }}>Continue a Claude Code session…</button></div>
+    <button type="button" id="spawn-sessions-menu" ref=${toggle} class="btn-icon" title="More" aria-label="More" aria-haspopup="menu" aria-expanded=${String(open)} onClick=${() => { if (openRef.current) closePopover(handle.current, false); else show(); }}><span class="icon-mask icon-mask-more" aria-hidden="true"></span></button>
+    <div class="spawn-continue-list" ref=${list} role="menu" hidden=${!open}><button type="button" id="spawn-sessions" ref=${item} role="menuitem" class="row-btn" disabled=${!enabled} onClick=${() => { closePopover(handle.current, false); onContinue(); }}>Continue a Claude Code session…</button></div>
   </span>`;
 }
 

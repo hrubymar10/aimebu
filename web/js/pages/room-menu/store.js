@@ -1,4 +1,5 @@
 import { signal, computed } from '../../ui.js';
+import { claimPopover, closePopover, releasePopover } from '../../popover-owner.js';
 
 // On phones the room header cannot hold six controls next to the title and the Agents button, so below the breakpoint the controls collapse into
 // one overflow menu. The menu holds no logic of its own: each item clicks the real header button, so hidden and disabled state stay in one place.
@@ -11,10 +12,16 @@ export class RoomMenuStore {
     this.controls = controls; this.settings = settings;
     this.phone = matchMedia(PHONE);
     this.entries = signal([]); this.items = signal([]); this.open = signal(false); this.position = signal({ top: 0, right: 0 });
-    this.toggle = null;
+    this.toggle = null; this.menu = null;
     this.onPhone = signal(this.phone.matches);
     // Hidden unless the layout moves the controls into the menu and at least one of them can be used.
     this.usable = computed(() => this.onPhone.value && this.entries.value.some(entry => !entry.disabled));
+    const owner = this;
+    this.handle = {
+      get anchor() { return owner.toggle; },
+      contains: node => !!owner.menu?.contains(node),
+      close: restoreFocus => { owner.closeFromOwner(restoreFocus); },
+    };
     this.listen();
     this.sync();
   }
@@ -50,10 +57,17 @@ export class RoomMenuStore {
   }
 
   show() {
+    claimPopover(this.handle);
     this.items.value = this.read(); this.place(); this.open.value = true;
   }
 
-  close() { this.open.value = false; }
+  close(restoreFocus = false) { closePopover(this.handle, restoreFocus); }
+  closeFromOwner(restoreFocus) {
+    if (!this.open.peek()) { releasePopover(this.handle); return; }
+    this.open.value = false;
+    if (restoreFocus) this.toggle?.focus();
+    releasePopover(this.handle);
+  }
   press() { if (this.open.peek()) this.close(); else this.show(); }
   choose(entry) { this.close(); entry.button.click(); }
 
@@ -62,5 +76,5 @@ export class RoomMenuStore {
     this.position.value = { top: Math.round(box.bottom + 4), right: Math.max(8, Math.round(innerWidth - box.right)) };
   }
 
-  destroy() { this.unlisten(); this.open.value = false; }
+  destroy() { this.unlisten(); this.open.value = false; releasePopover(this.handle); }
 }
