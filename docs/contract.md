@@ -2023,8 +2023,29 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   person's waking message names with a live #room_<id> reference, when the
   person who wrote it and the agent are both current members of that room, and
   the ordinary target rules (the room's project, lifecycle and the agent's
-  membership) still apply. Without a live reference the reply stays in the
-  chat, and the refusal says to name the room with #room in the message. Each
+  membership) still apply. Without a live reference, or when the person no
+  longer has a footing in the named room, the target is refused; the refusal
+  says to reply in this chat instead and to ask the person to name an
+  accessible room with #room and send the answer again. When every message of
+  a held reply met that private-chat redirect gate, the whole hold takes a
+  neutral path: no Inbox item and no delivery-failure card are raised, the
+  author gets one agent-only note starting "Your previous reply was held: none
+  of the messages were sent. You tried to post in another room from a private
+  chat with a person. Reply in this chat instead, or ask the person to name an
+  accessible room with #room and send the answer again." listing only each
+  message number and safe room reference plus the gate's hint ("The person
+  must name that room with #room in their message before you may post there."
+  or "The person who woke this turn cannot enter that room."), and the
+  person's chat gets one neutral public system line "An agent reply was held
+  because it was addressed to another room, not this chat; nothing was posted
+  there. Ask the agent to reply here, or name an accessible room with #room in
+  your next message." Neither copies the reply text, the room title, or a raw
+  refusal reason; the line is written once per turn. If the note cannot be
+  written (the chat is closed, the agent has no live seat, or the turn was
+  already woken by a held-reply note), no loop and no card is created, and an
+  open chat still gets its neutral line. Other holds (a closed room, a room
+  outside the project, the ordinary membership failure, or a mixed set of
+  refusal classes) still raise the delivery-failure card. Each
   refusal reason is one sentence:
   "This room is outside the agent's project.", "The agent is not a member of
   this room." (a room of another project gets both), "This room is closing

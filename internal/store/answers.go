@@ -56,7 +56,16 @@ type HeldMessage struct {
 type droppedMessage struct {
 	index          int
 	reason, detail string
+	personDMGate   personDMGate
 }
+
+// personDMGate marks the private-chat redirect refusal a dropped message met. Every other dropped target leaves it empty.
+type personDMGate string
+
+const (
+	personDMNoReference     personDMGate = "no_reference"
+	personDMPersonNotMember personDMGate = "person_not_member"
+)
 
 type answerTurn struct {
 	id, parentID, agentID, sessionID, roomID, mode, exec, policyJSON string
@@ -280,7 +289,7 @@ func (tx *Tx) noActionMode(raw string) bool {
 	return json.Unmarshal([]byte(raw), &policy) == nil && policy.Capabilities.NoActionMode
 }
 
-var personDMRedirectDetailNoReference = "Replies in a private chat with a person must stay in that chat unless the person names the room with #room in their message."
+var personDMRedirectDetailNoReference = "Replies in a private chat with a person must stay in that chat unless the person names the room with #room in their message. Reply in this chat instead, or ask the person to name an accessible room with #room and send the answer again."
 var personDMRedirectDetailNotMember = "The person who woke this turn is not a member of that room."
 
 // personDMRedirectAllowed says whether one message of a turn woken in a private chat with a person may also target targetRoom beside the
@@ -290,19 +299,19 @@ var personDMRedirectDetailNotMember = "The person who woke this turn is not a me
 // agent's own membership of the room stays with the ordinary target rule checked after this one, so a missing seat there keeps its own
 // refusal text. detail is the refusal text when allowed is false: without a live reference the reply stays in the chat, and the text
 // says how to redirect it.
-func (tx *Tx) personDMRedirectAllowed(turnID, targetRoom string) (allowed bool, detail string, err error) {
+func (tx *Tx) personDMRedirectAllowed(turnID, targetRoom string) (allowed bool, gate personDMGate, detail string, err error) {
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.author_id,m.body FROM turn_note tn
 		JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
 		WHERE tn.turn_id=? AND m.author_kind='user'`, turnID)
 	if err != nil {
-		return false, personDMRedirectDetailNoReference, err
+		return false, personDMNoReference, personDMRedirectDetailNoReference, err
 	}
 	defer rows.Close()
 	referenced := false
 	for rows.Next() {
 		var author, body string
 		if err := rows.Scan(&author, &body); err != nil {
-			return false, personDMRedirectDetailNoReference, err
+			return false, personDMNoReference, personDMRedirectDetailNoReference, err
 		}
 		named := false
 		for _, span := range proseRoomRefSpans(body) {
@@ -322,19 +331,19 @@ func (tx *Tx) personDMRedirectAllowed(turnID, targetRoom string) (allowed bool, 
 			WHERE rm.room_id=? AND rm.member_kind='user' AND rm.member_id=? AND rm.left_at IS NULL
 			AND EXISTS(SELECT 1 FROM membership p WHERE p.project_id=(SELECT project_id FROM room WHERE id=rm.room_id) AND p.user_id=rm.member_id)
 			AND EXISTS(SELECT 1 FROM user u WHERE u.id=rm.member_id AND u.disabled_at IS NULL)`, targetRoom, author).Scan(&member); err != nil {
-			return false, personDMRedirectDetailNotMember, err
+			return false, personDMPersonNotMember, personDMRedirectDetailNotMember, err
 		}
 		if member == 1 {
-			return true, "", nil
+			return true, "", "", nil
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return false, personDMRedirectDetailNoReference, err
+		return false, personDMNoReference, personDMRedirectDetailNoReference, err
 	}
 	if referenced {
-		return false, personDMRedirectDetailNotMember, nil
+		return false, personDMPersonNotMember, personDMRedirectDetailNotMember, nil
 	}
-	return false, personDMRedirectDetailNoReference, nil
+	return false, personDMNoReference, personDMRedirectDetailNoReference, nil
 }
 
 func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome bool, warnings *[]string, dropped *[]droppedMessage) (reason, detail string, dbErr error) {
@@ -360,12 +369,12 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 		if turnRoomKind == "dm" && item.Room != turn.roomID && !agentChat {
 			// A turn woken in a person's chat may also post into a room that person's waking message names with a live #room_<id>
 			// reference, when the person is a member of it; without such a reference the reply stays in the chat.
-			allowed, redirectDetail, err := tx.personDMRedirectAllowed(turn.id, item.Room)
+			allowed, redirectGate, redirectDetail, err := tx.personDMRedirectAllowed(turn.id, item.Room)
 			if err != nil {
 				return "", "", err
 			}
 			if !allowed {
-				*dropped = append(*dropped, droppedMessage{i, "not_member", redirectDetail})
+				*dropped = append(*dropped, droppedMessage{index: i, reason: "not_member", detail: redirectDetail, personDMGate: redirectGate})
 				continue
 			}
 		}
@@ -382,12 +391,12 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 		// answer through dm_agent's own delivery rules, so a different room cannot bypass them.
 		targetAgentChat := itemKind == "dm" && projectID == AgentDMProjectID
 		if projectID != agentProject && !targetAgentChat {
-			*dropped = append(*dropped, droppedMessage{i, "not_member", outsideProjectDetail})
+			*dropped = append(*dropped, droppedMessage{index: i, reason: "not_member", detail: outsideProjectDetail})
 			continue
 		}
 		// The lifecycle check comes before the gate, so a member of a closed foreign chat reads that the room is closed, not a dm_agent refusal.
 		if lifecycle != "open" {
-			*dropped = append(*dropped, droppedMessage{i, "room_closed", "This room is closing or closed."})
+			*dropped = append(*dropped, droppedMessage{index: i, reason: "room_closed", detail: "This room is closing or closed."})
 			continue
 		}
 		if targetAgentChat && item.Room != turn.roomID {
@@ -411,7 +420,7 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 						return "", "", err
 					}
 					if detail != "" {
-						*dropped = append(*dropped, droppedMessage{i, "not_member", detail})
+						*dropped = append(*dropped, droppedMessage{index: i, reason: "not_member", detail: detail})
 						continue
 					}
 				}
@@ -427,7 +436,7 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 			if item.Force {
 				detail += " Force does not allow posting into a room you are not a member of."
 			}
-			*dropped = append(*dropped, droppedMessage{i, "not_member", detail})
+			*dropped = append(*dropped, droppedMessage{index: i, reason: "not_member", detail: detail})
 			continue
 		}
 		if !item.Force {
@@ -865,6 +874,12 @@ func committedRooms(input AnswerInput, held []HeldMessage) []string {
 const heldReplyNotePrefix = "Your previous reply was held: "
 const partialHeldNotePrefix = "Part of your previous reply was held: "
 
+const personDMRedirectHeldOpening = "Your previous reply was held: none of the messages were sent. You tried to post in another room from a private chat with a person. Reply in this chat instead, or ask the person to name an accessible room with #room and send the answer again."
+const personDMRedirectNoReferenceHint = "The person must name that room with #room in their message before you may post there."
+const personDMRedirectNotMemberHint = "The person who woke this turn cannot enter that room."
+const personDMRedirectPersonLine = "An agent reply was held because it was addressed to another room, not this chat; nothing was posted there. Ask the agent to reply here, or name an accessible room with #room in your next message."
+const personDMRedirectNeutralSourcePrefix = "answer_dm_redirect:"
+
 // The reasons a message's target is refused, each a sentence of its own; a room of another project also names the missing membership.
 const notMemberDetail = "The agent is not a member of this room."
 
@@ -1215,6 +1230,9 @@ func writeHeldMessages(b *strings.Builder, held []HeldMessage, agentOnly bool) {
 // that the same kind of note already woke (no loop).
 func (tx *Tx) routeUndeliverable(parent answerTurn, input AnswerInput, receipt AnswerReceipt, dropped []droppedMessage) error {
 	toLead := receipt.HeldReason == "invalid_after_correction"
+	if receipt.HeldReason == "not_member" && input.Parsed != nil && len(dropped) == len(input.Parsed.Messages) && len(dropped) > 0 && everyPersonDMRedirectDrop(dropped) {
+		return tx.personDMRedirectHeld(parent, input, dropped)
+	}
 	sent := false
 	if (receipt.HeldReason == "not_member" || receipt.HeldReason == "room_closed") && input.Parsed != nil && len(dropped) == len(input.Parsed.Messages) && len(dropped) > 0 {
 		ok, err := tx.agentOnlyReply(parent.agentID, input.Parsed.Messages)
@@ -1243,6 +1261,87 @@ func (tx *Tx) routeUndeliverable(parent answerTurn, input AnswerInput, receipt A
 		}
 	}
 	return tx.deliveryFailedInbox(parent, toLead, resendNote)
+}
+
+// everyPersonDMRedirectDrop says whether every held message met the private-chat redirect gate (personDMGate), so the whole
+// hold belongs to the neutral DM path rather than the delivery-failure card.
+func everyPersonDMRedirectDrop(dropped []droppedMessage) bool {
+	for _, d := range dropped {
+		if d.personDMGate == "" {
+			return false
+		}
+	}
+	return len(dropped) > 0
+}
+
+// personDMRedirectHeld handles a reply held whole by the private-chat redirect gate: the author gets one agent-only note (unless
+// its room, membership or turn already woke it) and the person's chat gets one neutral system line. Neither copies the refused
+// reply text, the target room's title, or a raw refusal reason, and no delivery-failure card is raised.
+func (tx *Tx) personDMRedirectHeld(parent answerTurn, input AnswerInput, dropped []droppedMessage) error {
+	if _, err := tx.personDMRedirectHeldNote(parent, input, dropped); err != nil {
+		return err
+	}
+	return tx.personDMRedirectNeutralLine(parent)
+}
+
+// personDMRedirectHeldNote writes the agent-only redirect note and reports whether it was written. A closed room, a missing or
+// revoked agent seat, or a turn already woken by a held-reply note leaves it unwritten so a repair cannot loop and no card appears.
+func (tx *Tx) personDMRedirectHeldNote(turn answerTurn, input AnswerInput, dropped []droppedMessage) (bool, error) {
+	var lifecycle string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, turn.roomID).Scan(&lifecycle); err != nil || lifecycle != "open" {
+		return false, err
+	}
+	var member bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member rm JOIN agent a ON a.id=rm.member_id
+		WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=? AND rm.left_at IS NULL AND a.revoked_at IS NULL)`, turn.roomID, turn.agentID).Scan(&member); err != nil || !member {
+		return false, err
+	}
+	var woken bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
+		WHERE tn.turn_id=? AND m.author_kind='system' AND (m.body LIKE ? OR m.body LIKE ?))`, turn.id, heldReplyNotePrefix+"%", partialHeldNotePrefix+"%").Scan(&woken); err != nil || woken {
+		return false, err
+	}
+	var b strings.Builder
+	b.WriteString(personDMRedirectHeldOpening)
+	noReference, notMember := false, false
+	for _, d := range dropped {
+		fmt.Fprintf(&b, "\n- message %d (%s)", d.index+1, safeReplyRef(input.Parsed.Messages[d.index].Room))
+		switch d.personDMGate {
+		case personDMNoReference:
+			noReference = true
+		case personDMPersonNotMember:
+			notMember = true
+		}
+	}
+	if noReference {
+		b.WriteString("\n" + personDMRedirectNoReferenceHint)
+	}
+	if notMember {
+		b.WriteString("\n" + personDMRedirectNotMemberHint)
+	}
+	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(),
+		Summary: "Held: reply addressed to another room", OnlyTargets: []string{turn.agentID}})
+	return err == nil, err
+}
+
+// personDMRedirectNeutralLine writes the one public system line in the person's chat for this turn, keyed in source_out_id so
+// a replay or a second call for the same turn writes nothing more. Closed rooms get none.
+func (tx *Tx) personDMRedirectNeutralLine(parent answerTurn) error {
+	var lifecycle string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, parent.roomID).Scan(&lifecycle); err != nil {
+		return err
+	}
+	if lifecycle != "open" {
+		return nil
+	}
+	source := personDMRedirectNeutralSourcePrefix + parent.id
+	var exists bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM message WHERE source_out_id=?)`, source).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err := tx.InsertMessage(Message{RoomID: parent.roomID, AuthorKind: "system", AuthorID: "system", Body: personDMRedirectPersonLine,
+		OnlyTargets: []string{}, SourceOutID: source})
+	return err
 }
 
 // agentOnlyReply says whether every message of a reply is addressed to agents and to nobody else (see routeUndeliverable).
