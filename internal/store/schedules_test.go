@@ -495,3 +495,113 @@ func TestCronScheduleCreateValidateAndCatchUpOnce(t *testing.T) {
 		t.Fatalf("spring gap = %s %v", got, err)
 	}
 }
+
+// One stored schedule whose next occurrence cannot be computed is paused and skipped on its own: the other due schedules of
+// the same pass still run and advance, the bad row is disabled with the skip recorded, one room notice names the expression
+// and how to re-enable it, and a later pass does not retry it.
+func TestAdvanceSchedulesIsolatesInvalidStoredSchedule(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker, _ := wakeFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	create := func(body string) Schedule {
+		t.Helper()
+		var item Schedule
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			var e error
+			item, e = tx.CreateSchedule(Schedule{RoomID: room.ID, ProjectID: project.ID, CreatorKind: "user", CreatorID: "owner", TargetAgentID: worker.ID, Body: body, Kind: "interval", Timezone: "UTC", IntervalSeconds: 300}, now)
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	first := create("first")
+	create("second")
+	// A stored row from before the validation existed: a sparse cron whose horizon holds no run.
+	due := now.Add(16 * time.Minute).UTC().Format(timestampLayout)
+	if _, err := s.db.Exec(`INSERT INTO schedule(id,room_id,project_id,creator_kind,creator_id,target_agent_id,target_lead,body,kind,timezone,interval_seconds,local_time,weekday,enabled,next_run_at,created_at,updated_at,cron_expr)
+		VALUES ('sch_sparse',?,?, 'user','owner',?,0,'sparse','cron','UTC',0,'',-1,1,?,?,?,'0 0 30 2 *')`, room.ID, project.ID, worker.ID, due, due, due); err != nil {
+		t.Fatal(err)
+	}
+	count, err := s.AdvanceSchedules(ctx, now.Add(16*time.Minute))
+	if err != nil {
+		t.Fatalf("a bad stored schedule must not fail the pass: %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("processed=%d, want 3", count)
+	}
+	var sparse struct {
+		enabled     int
+		rev         int
+		nextRunAt   string
+		lastOutcome string
+		lastReason  string
+		lastRunAt   string
+	}
+	if err := s.db.QueryRow(`SELECT enabled,rev,next_run_at,last_outcome,last_reason,COALESCE(last_run_at,'') FROM schedule WHERE id='sch_sparse'`).
+		Scan(&sparse.enabled, &sparse.rev, &sparse.nextRunAt, &sparse.lastOutcome, &sparse.lastReason, &sparse.lastRunAt); err != nil {
+		t.Fatal(err)
+	}
+	if sparse.enabled != 0 || sparse.rev != 1 || sparse.lastOutcome != "skipped" || sparse.lastRunAt == "" {
+		t.Fatalf("sparse row: %+v", sparse)
+	}
+	if sparse.nextRunAt != due {
+		t.Fatalf("next_run_at moved: %q, want the due instant %q", sparse.nextRunAt, due)
+	}
+	if !strings.Contains(sparse.lastReason, "never runs") || !strings.Contains(sparse.lastReason, "0 0 30 2 *") || !strings.Contains(sparse.lastReason, "paused") {
+		t.Fatalf("last_reason does not name the horizon failure and the expression: %q", sparse.lastReason)
+	}
+	var runs int
+	if err := s.db.QueryRow(`SELECT count(*) FROM schedule_run WHERE schedule_id='sch_sparse' AND outcome='skipped'`).Scan(&runs); err != nil || runs != 1 {
+		t.Fatalf("skipped runs=%d err=%v", runs, err)
+	}
+	var delivered int
+	if err := s.db.QueryRow(`SELECT count(*) FROM schedule_run WHERE schedule_id=? AND outcome='delivered'`, first.ID).Scan(&delivered); err != nil || delivered != 1 {
+		t.Fatalf("first valid schedule: delivered runs=%d err=%v", delivered, err)
+	}
+	var nextRun string
+	if err := s.db.QueryRow(`SELECT next_run_at FROM schedule WHERE id=?`, first.ID).Scan(&nextRun); err != nil {
+		t.Fatal(err)
+	}
+	if parsed, _ := time.Parse(timestampLayout, nextRun); !parsed.After(now.Add(16 * time.Minute)) {
+		t.Fatalf("the valid schedule did not advance: %q", nextRun)
+	}
+	messages, err := s.ListMessagesAfter(ctx, room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := 0
+	for _, message := range messages {
+		if message.AuthorKind == "system" && strings.Contains(message.Body, "0 0 30 2 *") && strings.Contains(message.Body, "Skipped") {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("horizon notices=%d", notices)
+	}
+	again, err := s.AdvanceSchedules(ctx, now.Add(16*time.Minute))
+	if err != nil || again != 0 {
+		t.Fatalf("the disabled schedule was retried: count=%d err=%v", again, err)
+	}
+}
+
+// Resuming a stored sparse schedule follows today's horizon behaviour: enabling still refuses while
+// the expression has no run within the horizon.
+func TestSetScheduleEnabledStillRefusesASparseRow(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker, _ := wakeFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	if _, err := s.db.Exec(`INSERT INTO schedule(id,room_id,project_id,creator_kind,creator_id,target_agent_id,target_lead,body,kind,timezone,interval_seconds,local_time,weekday,enabled,next_run_at,created_at,updated_at,cron_expr)
+		VALUES ('sch_sparse_on',?,?, 'user','owner',?,0,'sparse','cron','UTC',0,'',-1,0,?,?,?,'0 0 30 2 *')`, room.ID, project.ID, worker.ID, now.UTC().Format(timestampLayout), now.UTC().Format(timestampLayout), now.UTC().Format(timestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.SetScheduleEnabled("sch_sparse_on", room.ID, true, 0, now)
+		return err
+	})
+	if !errors.Is(err, ErrScheduleInvalid) {
+		t.Fatalf("enabling a sparse schedule must refuse: %v", err)
+	}
+}

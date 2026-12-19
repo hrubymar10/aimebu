@@ -359,16 +359,19 @@ func (tx *Tx) DeleteScheduleAsAgent(id, roomID string) error {
 	return tx.DeleteSchedule(id, roomID)
 }
 
-// AdvanceSchedules is a serial, transactional catch-up pass. One due instant
-// is processed per schedule, then next_run_at leaps to the future.
+// AdvanceSchedules is a serial catch-up pass: it lists up to 100 due schedules and then advances
+// each one in a transaction of its own, so a stored schedule whose next occurrence cannot be
+// computed (a sparse cron expression whose horizon holds no run) is paused and skipped on its own
+// while the other due schedules of the pass still run, commit independently. One due instant is
+// processed per schedule, then next_run_at leaps to the future.
 func (s *Store) AdvanceSchedules(ctx context.Context, now time.Time) (int, error) {
 	processed := 0
-	err := s.Tx(ctx, func(tx *Tx) error {
+	var ids []string
+	if err := s.Tx(ctx, func(tx *Tx) error {
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM schedule WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at,id LIMIT 100`, now.UTC().Format(timestampLayout))
 		if err != nil {
 			return err
 		}
-		ids := []string{}
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
@@ -379,19 +382,59 @@ func (s *Store) AdvanceSchedules(ctx context.Context, now time.Time) (int, error
 		}
 		err = rows.Err()
 		rows.Close()
+		return err
+	}); err != nil {
+		return processed, err
+	}
+	for _, id := range ids {
+		n, err := s.advanceOneSchedule(ctx, id, now)
 		if err != nil {
+			return processed, err
+		}
+		processed += n
+	}
+	return processed, nil
+}
+
+// advanceOneSchedule advances one schedule in a transaction of its own. It re-reads the row and
+// verifies it is still enabled and still due, so a pass that runs beside another writer cannot
+// advance a schedule somebody disabled or already moved; a row that no longer qualifies counts as
+// no work, and only a database or systemic failure returns an error.
+func (s *Store) advanceOneSchedule(ctx context.Context, id string, now time.Time) (int, error) {
+	var processed int
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var enabled bool
+		var due string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT enabled,next_run_at FROM schedule WHERE id=?`, id).Scan(&enabled, &due); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
 			return err
 		}
-		for _, id := range ids {
-			if err := tx.advanceSchedule(id, now); err != nil {
-				return err
-			}
-			processed++
+		if !enabled || due > now.UTC().Format(timestampLayout) {
+			return nil
 		}
+		if err := tx.advanceSchedule(id, now); err != nil {
+			return err
+		}
+		processed = 1
 		return nil
 	})
 	return processed, err
 }
+
+// horizonSkipReason names why a stored schedule's next occurrence cannot be computed: the schedule
+// is paused (enabled=0) with last_outcome skipped, and the room notice names the expression and how
+// to re-enable it. A cron that never runs within the scan horizon carries its own wording; the
+// plain refusal stands in for the kinds without one.
+func horizonSkipReason(err error) string {
+	text := err.Error()
+	if errors.Is(err, ErrScheduleInvalid) && !strings.Contains(text, "never runs") {
+		text = "next beyond horizon"
+	}
+	return fmt.Sprintf("%s: the schedule is paused; fix it and enable it again", text)
+}
+
 func (tx *Tx) advanceSchedule(id string, now time.Time) error {
 	s, err := scanSchedule(tx.tx.QueryRowContext(tx.ctx, `SELECT `+scheduleColumns+` FROM schedule WHERE id=?`, id))
 	if err != nil {
@@ -433,6 +476,23 @@ func (tx *Tx) advanceSchedule(id string, now time.Time) error {
 	if reason != "" {
 		outcome = "skipped"
 	}
+	// The next occurrence is computed before anything is written: a stored schedule whose
+	// horizon holds no next run is paused and skipped on its own, with the due instant left
+	// in next_run_at, instead of failing the pass.
+	enabled := s.Kind != "once" && roomLifecycle == "open"
+	next := s.NextRunAt
+	horizon := false
+	if enabled {
+		future, err := NextScheduleTime(s, now)
+		if err != nil {
+			horizon = true
+			enabled = false
+			outcome = "skipped"
+			reason = horizonSkipReason(err)
+		} else {
+			next = future.UTC().Format(timestampLayout)
+		}
+	}
 	if outcome == "delivered" || s.LastOutcome != outcome || s.LastReason != reason {
 		creator, err := tx.scheduleCreatorRef(s)
 		if err != nil {
@@ -455,15 +515,11 @@ func (tx *Tx) advanceSchedule(id string, now time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO schedule_run(schedule_id,due_at,processed_at,outcome,reason,message_id) VALUES (?,?,?,?,?,?)`, s.ID, s.NextRunAt, now.UTC().Format(timestampLayout), outcome, reason, messageID); err != nil {
 		return err
 	}
-	enabled := s.Kind != "once" && roomLifecycle == "open"
-	next := s.NextRunAt
-	if enabled {
-		future, err := NextScheduleTime(s, now)
-		if err != nil {
-			return err
-		}
-		next = future.UTC().Format(timestampLayout)
+	revBump := 0
+	if horizon {
+		revBump = 1
 	}
-	_, err = tx.Exec(`UPDATE schedule SET enabled=?,next_run_at=?,last_outcome=?,last_reason=?,last_run_at=?,updated_at=? WHERE id=?`, enabled, next, outcome, reason, now.UTC().Format(timestampLayout), now.UTC().Format(timestampLayout), id)
+	_, err = tx.Exec(`UPDATE schedule SET enabled=?,next_run_at=?,last_outcome=?,last_reason=?,last_run_at=?,updated_at=?,rev=rev+? WHERE id=?`,
+		enabled, next, outcome, reason, now.UTC().Format(timestampLayout), now.UTC().Format(timestampLayout), revBump, id)
 	return err
 }
