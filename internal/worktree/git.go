@@ -3,10 +3,12 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -39,10 +41,31 @@ func GitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	return guardedGit(ctx, dir, append(append([][2]string(nil), gitGuards...), gitFilterGuards(ctx, dir)...), args...)
 }
 
+// gitWaitDelay bounds the wait for git's output pipes once the command has exited or been cancelled: a background process a git child
+// started (hook, filter, credential helper, transport child) can inherit the pipes and hold them open after git itself is done.
+const gitWaitDelay = time.Second
+
+// guardedGit is the one host-side worktree git builder. The child leads its own process group and cancellation kills the whole group, so a
+// background process a hook, filter, credential helper or transport started ends with it instead of surviving and holding the inherited
+// output pipes open past the command; gitWaitDelay bounds the wait for pipes held by a process outside the group.
 func guardedGit(ctx context.Context, dir string, guards [][2]string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = withGitConfig(os.Environ(), guards)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGitGroup(cmd.Process) }
+	cmd.WaitDelay = gitWaitDelay
 	return cmd
+}
+
+// killGitGroup sends SIGKILL to the process group led by process and treats a group that is already gone as already cancelled.
+func killGitGroup(process *os.Process) error {
+	if process == nil {
+		return os.ErrProcessDone
+	}
+	if err := syscall.Kill(-process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
 }
 
 // gitFilterGuards reads every filter.* setting of dir's config with its scope (reading config runs nothing) and answers the settings that put
@@ -51,7 +74,6 @@ func gitFilterGuards(ctx context.Context, dir string) [][2]string {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := guardedGit(ctx, dir, gitGuards, "config", "-z", "--show-scope", "--get-regexp", `^filter\.`)
-	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return nil // none defined (exit 1), or not a repository: the command itself says what is wrong

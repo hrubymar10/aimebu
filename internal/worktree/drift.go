@@ -36,7 +36,6 @@ func BaseDrift(ctx context.Context, dir, baseRef, baseCommit string, min, subjec
 	countCtx, cancel := context.WithTimeout(ctx, driftTimeout)
 	defer cancel()
 	cmd := GitCommand(countCtx, dir, "rev-list", "--count", rng, "--")
-	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return Drift{}, ErrNoDrift
@@ -52,7 +51,6 @@ func BaseDrift(ctx context.Context, dir, baseRef, baseCommit string, min, subjec
 	logCtx, cancelLog := context.WithTimeout(ctx, driftTimeout)
 	defer cancelLog()
 	cmd = GitCommand(logCtx, dir, "log", "-"+strconv.Itoa(subjectCount), "--format=%s%x00", rng, "--")
-	cmd.WaitDelay = time.Second
 	out, err = cmd.Output()
 	if err != nil {
 		return Drift{}, ErrNoDrift

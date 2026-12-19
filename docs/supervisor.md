@@ -693,7 +693,12 @@ over every config file. Optional locks and prompts are off. So repository
 hooks no longer run on these host-side calls (a `worktree add` runs no
 `post-checkout`), while filters from the global and system config (git-lfs
 installed globally, say) still do. A filter driver added between the read of
-the config and the command is not covered. A status made this way does not go
+the config and the command is not covered. Each of these Git commands runs in
+its own process group, and cancelling or timing out the call kills the whole
+group, so a background process a hook, filter, credential helper or transport
+child started does not survive and hold the inherited output pipes open; a
+short `WaitDelay` additionally bounds the wait for output pipes held by a
+process that left the group. A status made this way does not go
 into submodules or embedded repositories (`diff.ignoreSubmodules=all`, and
 `--ignore-submodules=all` on the command, which a `.gitmodules` `ignore`
 setting cannot override): a nested repository has its own config, whose
