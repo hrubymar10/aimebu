@@ -351,6 +351,22 @@ async function main() {
       assert.equal(await gone.evaluate(() => window.__requests.length), 3, 'a destroyed viewer sends nothing');
       await gone.close();
     }
+    // A memory link without a revision opens the record; a link naming a revision opens the same record instead of redirecting
+    // into a pending review, while an unknown target reports a visible unavailable state.
+    {
+      const pending = record('g1', 'Suggested text', { scope: 'user_profile', scope_id: 'usr_1', approved_body: 'Accepted text', pending_action: 'update', can_review: true });
+      const page = await mount({ auto: { ...base(), [`GET ${PROFILE}`]: { records: [pending], can_edit: true, cap_bytes: 2048 }, [`GET ${PROFILE}/g1/review`]: pending } });
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1'));
+      await page.waitForSelector('.memory-review-content');
+      await page.$eval('#knowledge-close', el => el.click());
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1', undefined, 2));
+      await page.waitForFunction(() => document.querySelector('#knowledge-dialog').open && (document.querySelector('.knowledge-record[data-id="g1"]') || document.querySelector('.memory-review-content')));
+      assert.equal(await page.$('.memory-review-content'), null, 'a revision link does not redirect into a pending review');
+      assert.ok(await page.$('.knowledge-record[data-id="g1"]'), 'a revision link opens the record');
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'missing', undefined, 1));
+      await page.waitForFunction(() => document.querySelector('#knowledge-error').textContent === 'Unavailable');
+      await page.close();
+    }
     // A waiting edit opens the same review from Settings and from a room's memory link.
     // The accepted and proposed Markdown, both diff layouts, and the decision payload stay visible and guarded by the revision.
     {

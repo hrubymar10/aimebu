@@ -137,7 +137,7 @@ const ALLOWED = {
   'app.js': { tier1: 0, tier2: 28, section: 'Step 7: the shell', quote: 'remains imperative orchestration', line: 622 },
   'chat.js': { tier1: 11, tier2: 45, section: 'Raw-DOM files the Preact rule allows + Step 6: chat', quote: 'sets an attribute on', quote2: 'gives the store the DOM work as host methods', line: 429, line2: 574 },
   'code-highlight.js': { tier1: 8, tier2: 8, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
-  'markdown.js': { tier1: 89, tier2: 36, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
+  'markdown.js': { tier1: 89, tier2: 37, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'mermaid-island.js': { tier1: 6, tier2: 11, section: 'Step 6: chat (message content)', quote: 'mermaid draws its SVG', line: 557 },
   'mentions-highlight.js': { tier1: 6, tier2: 5, section: 'Step 6: chat (composer pickers)', quote: 'still raw DOM under the allowlist', line: 587 },
   'room-refs-highlight.js': { tier1: 5, tier2: 5, section: 'Step 6: chat (composer pickers)', quote: 'still raw DOM under the allowlist', line: 587 },
@@ -174,7 +174,6 @@ const ALLOWED = {
   'pages/sidebar/page.js': { tier1: 0, tier2: 17, section: 'Step 5: sidebar and navigation', quote: 'adapter that keeps the `Sidebar` API', line: 528 },
   'pages/sidebar/sidebar-list.js': { tier1: 0, tier2: 5, section: 'Step 5: sidebar and navigation', quote: 'adapter that keeps the `Sidebar` API', line: 528 },
   'pages/topbar/page.js': { tier1: 0, tier2: 8, section: 'Step 7: the shell (top bar menu)', quote: 'owns what stays outside the items', line: 598 },
-  'pages/chat/rows.js': { tier1: 0, tier2: 3, section: 'Step 6: chat (thread panel)', quote: 'The imperative leaves', line: 576 },
   // Leader-approved 2026-12-02, permanently: legitimate root or third-party writes, not Preact-migratable UI.
   'native-bridge.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the native classes on body and documentElement at boot' },
   'build-version.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the #build-version text and tooltip' },

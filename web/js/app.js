@@ -39,6 +39,7 @@ import { installSwipePanels } from './swipe-panels.js';
 import { swipePanelOpts } from './swipe-wiring.js';
 import { initUIVariants } from './ui-variant.js';
 import { copyText } from './markdown.js';
+import { parseAppRef } from './app-ref.js';
 import { LazyImportWizard } from './import-v1-lazy.js';
 import { offerHarnessSetup, anyHarnessConfigured, HARNESS_SKIP_PREFERENCE } from './harness-offer.js';
 import { showBuildVersion } from './build-version.js';
@@ -445,9 +446,10 @@ const roomMenu = new RoomMenu();
 const knowledge = new LazyKnowledge(() => ({ projects: [...sidebar.projects.values()], selectedProjectID: chat.room?.project_id }), () => chat.room, chat.openCrumb);
 inbox.store.openMemoryReview = id => knowledge.openRecord('review', '', id);
 chat.onOpenAppRef = ref => {
-  const [, kind, scope, key, id] = ref.split(':');
-  if (kind === 'inbox') { inbox.show(); void inbox.refresh({ notify: false }).then(() => inbox.focusItem(scope)); }
-  else if (kind === 'memory') void knowledge.openRecord(scope, key, id, sidebar.rooms.get(key));
+  const target = parseAppRef(ref);
+  if (!target) return;
+  if (target.kind === 'inbox') { inbox.show(); void inbox.refresh({ notify: false }).then(() => inbox.focusItem(target.id)); }
+  else if (target.kind === 'memory') void knowledge.openRecord(target.scope, target.scopeId, target.id, sidebar.rooms.get(target.scopeId), target.rev);
 };
 const handbook = new LazyHandbook(projectID => sidebar.projects.get(projectID)?.name || '');
 chat.openProjectMemory = projectID => knowledge.openProject('project', projectID);

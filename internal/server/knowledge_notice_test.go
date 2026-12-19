@@ -95,7 +95,7 @@ func TestAgentMemoryChangesPostInCallingRoom(t *testing.T) {
 				t.Fatalf("add: %d", resp.StatusCode)
 			}
 			body := latest()
-			if !strings.Contains(body, "added "+test.label) || !strings.Contains(body, "aimebu:memory:"+test.scope+":"+item.ScopeID+":"+item.ID) {
+			if !strings.Contains(body, "added "+test.label) || !strings.Contains(body, "aimebu:memory:"+test.scope+":"+item.ScopeID+":"+item.ID+":1") {
 				t.Fatalf("add notice: %q", body)
 			}
 			if test.pending && (!strings.Contains(body, "awaiting approval") || !strings.Contains(body, "aimebu:inbox:inb_")) {
@@ -123,9 +123,17 @@ func TestAgentMemoryChangesPostInCallingRoom(t *testing.T) {
 				path += "&scope_key=" + test.key
 			}
 			resp = request("PUT", path, map[string]any{"body": "new words", "rev": 1})
-			resp.Body.Close()
-			if resp.StatusCode != 200 || !strings.Contains(latest(), "updated "+test.label) {
+			if resp.StatusCode != 200 {
+				resp.Body.Close()
 				t.Fatalf("update: %d %q", resp.StatusCode, latest())
+			}
+			var updated store.KnowledgeRecord
+			if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if !strings.Contains(latest(), "updated "+test.label) || !strings.Contains(latest(), "aimebu:memory:"+test.scope+":"+item.ScopeID+":"+item.ID+":2") {
+				t.Fatalf("update notice: %q", latest())
 			}
 			before := latest()
 			resp = request("PUT", path, map[string]any{"body": "stale", "rev": 1})
@@ -135,7 +143,7 @@ func TestAgentMemoryChangesPostInCallingRoom(t *testing.T) {
 			}
 			resp = request("DELETE", path+"&rev=2", nil)
 			resp.Body.Close()
-			if resp.StatusCode != 200 || !strings.Contains(latest(), "removed "+test.label) {
+			if resp.StatusCode != 200 || !strings.Contains(latest(), "removed "+test.label) || !strings.Contains(latest(), "aimebu:memory:"+test.scope+":"+item.ScopeID+":"+item.ID+":3") {
 				t.Fatalf("remove: %d %q", resp.StatusCode, latest())
 			}
 		})

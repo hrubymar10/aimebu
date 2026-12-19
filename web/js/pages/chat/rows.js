@@ -7,6 +7,7 @@ import { handoffOutcome, treeLayout } from './model.js';
 import { fillVisualPlan, hasVisualPlan, VISUAL_PLAN_ROOT } from '../../visual-plan.js';
 import { AnswerControls, AnswerHistory } from '../../components/answer-controls.js';
 import { copyText } from '../../markdown.js';
+import { Markdown } from '../../markdown-leaf.js';
 import { highlightMentions } from '../../mentions-highlight.js';
 import { renderRoomRefs } from '../../room-refs-highlight.js';
 import { Receipts } from '../../read-receipts.js';
@@ -176,21 +177,9 @@ const Quote = ({ quote }) => html`<button type="button" class="row-btn quote" ti
 // Even drawn as plain text a notice renders the ids-are-truth tokens its body carries: the mention names the server already rewrote are
 // highlighted, and the room references become links from the entities table, under the same rules as any drawn body.
 function NoticeBody({ message, view, host }) {
-  const root = useRef(null), drawn = useRef(false), marked = useRef(false);
-  useLayoutEffect(() => {
-    // Plain text first, as it is (its line breaks are kept by the body's own pre-wrap); the class that gives v1's Markdown rules, which collapse them, only after it is drawn.
-    if (drawn.current) { host.renderBody(root.current, message); root.current.classList.toggle('md-rendered', !view.raw); }
-    else {
-      root.current.textContent = message.body; root.current.classList.remove('md-rendered');
-      if (!view.raw) { highlightMentions(root.current, host.mentionIndex); renderRoomRefs(root.current, message.entities, host.roomOrdinals); }
-    }
-    drawn.current = true;
-  }, [message, view.raw]);
-  useLayoutEffect(() => {
-    if (marked.current) host.highlight(root.current);
-    marked.current = true;
-  }, [view.mentionKey]);
-  return html`<span class="chat-msg-body" ref=${root} />`;
+  // Short notices render safe inline Markdown and in-app links; raw mode keeps the source text as written.
+  if (view.raw) return html`<span class="chat-msg-body">${message.body}</span>`;
+  return html`<${Markdown} source=${message.body} inline as="span" className="chat-msg-body" fillKey=${view.bodyKey} onFill=${node => { highlightMentions(node, host.mentionIndex); renderRoomRefs(node, message.entities, host.roomOrdinals); }} />`;
 }
 
 function SystemMessagePopup({ message, view, host, title, preview, link = false }) {
@@ -205,8 +194,8 @@ function SystemMessagePopup({ message, view, host, title, preview, link = false 
     catch { setCopied('Copy failed'); }
     setTimeout(() => setCopied(null), 1500);
   };
-  const followDialogLink = event => { if (!event.button && event.target.closest?.('a.msg-ref, .mention[role=button]')) dialog.current.close(); };
-  const followDialogKey = event => { if ((event.key === 'Enter' || event.key === ' ') && event.target.closest?.('.mention[role=button]')) dialog.current.close(); };
+  const followDialogLink = event => { if (!event.button && event.target.closest?.('a.app-ref, a[href^="#aimebu:"], a.msg-ref, .mention[role=button]')) dialog.current.close(); };
+  const followDialogKey = event => { if ((event.key === 'Enter' || event.key === ' ') && event.target.closest?.('a.app-ref, a[href^="#aimebu:"], a.msg-ref, .mention[role=button]')) dialog.current.close(); };
   // The disclosure is the row's quiet icon button (the bug glyph's convention: an SVG mask with a tooltip and a name, no text link),
   // so a long notice reads like the other system lines; it opens the same dialog, from the keyboard too.
   return html`<span class="system-popup-trigger"><span class="system-notice-preview">${preview}</span>${link

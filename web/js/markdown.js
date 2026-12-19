@@ -2,6 +2,7 @@
 // Source text is never parsed as HTML or assigned to innerHTML. (The one parse is code-highlight.js turning highlight.js's output
 // into DOM; it keeps only text and hljs-* spans.)
 import { cells, tableSpec } from './markdown-table.js';
+import { parseAppRef } from './app-ref.js';
 import { fenceLanguage, highlightCode, isDiffLanguage, looksLikeDiff, renderDiff } from './code-highlight.js';
 function text(value) { return document.createTextNode(value); }
 // The code block's copy button is an icon, never text: the glyph is a file in /icons drawn through a mask (see .icon-mask-* in
@@ -47,7 +48,7 @@ function appendInline(parent, source, depth = 0, inLink = false) {
       if (match) {
         const inside = match[2].trim(), titled = inside.match(/^(\S.*?)\s+(["'])(.*)\2$/);
         const address = titled ? titled[1] : inside, title = titled ? titled[3] : '';
-        const appRef = /^aimebu:(?:memory:\w+:\w+:knw_\w+|inbox:inb_\w+)$/.test(address);
+        const appRef = parseAppRef(address);
         // A server-relative address that names an agent's output is a link too (the delegated agent-output-link.js listener opens it in the
         // log dialog): recovery and stop notes carry it as [Worker output](/api/rooms/{room}/agents/{agent}/output), and leaving it as text
         // would leave the person to paste the address. It is kept on the same window (no target=_blank): the dialog takes the click.
@@ -60,7 +61,7 @@ function appendInline(parent, source, depth = 0, inLink = false) {
           try {
             const url = new URL(address);
             if (appRef || ['http:', 'https:', 'mailto:'].includes(url.protocol)) {
-              const link = document.createElement('a'); link.href = appRef ? `#${address}` : url.href; link.target = appRef ? '' : '_blank'; link.rel = 'noopener noreferrer'; if (title) link.title = title;
+              const link = document.createElement('a'); if (appRef) link.className = 'app-ref'; link.href = appRef ? `#${address}` : url.href; if (!appRef) { link.target = '_blank'; link.rel = 'noopener noreferrer'; } if (title) link.title = title;
               appendInline(link, match[1], depth + 1, true); parent.append(link); i += match[0].length; continue;
             }
           } catch {}

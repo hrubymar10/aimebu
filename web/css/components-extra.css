@@ -842,10 +842,13 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 /* "Show more" is the row's quiet icon button (the bug glyph's shape); .quiet-glyph paints its hover and focus in the accent. */
 .system-popup-link { flex: none; width: 20px; height: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: inherit; }
 /* The summary anchor ("Worker output") gets the theme's link colour, visited included, like a body's rendered links. */
-.system-notice-preview a, .system-notice-preview a:visited { color: var(--accent); text-decoration: none; }
+.system-notice-preview a, .system-notice-preview a:visited,
+.chat-msg-system-row .chat-msg-body a, .chat-msg-system-row .chat-msg-body a:visited { color: var(--accent); text-decoration: none; }
 @media (hover: hover) {
-.system-notice-preview a:hover { text-decoration: underline; }}
-.system-notice-preview a:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; border-radius: var(--radius-xs); }
+.system-notice-preview a:hover,
+.chat-msg-system-row .chat-msg-body a:hover { text-decoration: underline; }}
+.system-notice-preview a:focus-visible,
+.chat-msg-system-row .chat-msg-body a:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; border-radius: var(--radius-xs); }
 .system-message-dialog { width: min(720px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-primary); color: var(--text-primary); text-align: left; font-size: var(--font-xl); font-style: normal; }
 .system-message-dialog::backdrop { background: var(--scrim); }
 .system-message-dialog header { position: sticky; top: 0; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-6) var(--space-7); border-bottom: 1px solid var(--border); background: var(--bg-primary); }

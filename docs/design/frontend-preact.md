@@ -144,7 +144,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `app.js` | 0 | 28 | Step 7: the shell: “remains imperative orchestration” (:622) |
 | `chat.js` | 11 | 45 | Raw-DOM files the Preact rule allows + Step 6: chat: “sets an attribute on” (:429) and “gives the store the DOM work as host methods” (:574) |
 | `code-highlight.js` | 8 | 8 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
-| `markdown.js` | 89 | 36 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
+| `markdown.js` | 89 | 37 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `mermaid-island.js` | 6 | 11 | Step 6: chat (message content): “mermaid draws its SVG” (:557) |
 | `mentions-highlight.js` | 6 | 5 | Step 6: chat (composer pickers): “still raw DOM under the allowlist” (:587) |
 | `room-refs-highlight.js` | 5 | 5 | Step 6: chat (composer pickers): “still raw DOM under the allowlist” (:587) |
@@ -181,7 +181,6 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `pages/sidebar/page.js` | 0 | 17 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
 | `pages/sidebar/sidebar-list.js` | 0 | 5 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
 | `pages/topbar/page.js` | 0 | 8 | Step 7: the shell (top bar menu): “owns what stays outside the items” (:598) |
-| `pages/chat/rows.js` | 0 | 3 | Step 6: chat (thread panel): “The imperative leaves” (:576) |
 | `native-bridge.js` | 0 | 2 | leader-approved 2026-12-02: the native classes on body and documentElement at boot |
 | `build-version.js` | 0 | 2 | leader-approved 2026-12-02: the #build-version text and tooltip |
 | `time.js` | 0 | 4 | leader-approved 2026-12-02: the <time> tips’ text and data-time-tip |

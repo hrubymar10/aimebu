@@ -875,12 +875,17 @@ list, revise, and remove records with revision checks, and link new facts to a
 source message from a joined room.
 Each successful agent add, update, or removal writes a system notice in the
 room of the calling turn. It names the agent, scope, action, and approval
-state, and links to the record in Memory. A pending profile or shared note
-also links to its Inbox approval item. A task note may belong to another room;
-the notice names that room while staying in the calling room.
+state, and links to the record in Memory at that notice's revision
+(`aimebu:memory:<scope>:<scope_key>:<record_id>:<rev>`). A pending profile or
+shared note also links to its Inbox approval item. A task note may belong to
+another room; the notice names that room while staying in the calling room.
+Memory links render as safe inline Markdown links in both the short notice row
+and the opened notice dialog, and following one routes within the app. Old
+links without a revision still open the current record; a malformed address
+stays plain text, and a link to a missing or inaccessible record reports an
+unavailable state in the viewer.
 An agent memory write without a running turn is refused so it cannot change
-memory without a room notice. A record link reports when its target is gone
-or the viewer cannot access it.
+memory without a room notice.
 
 
 ## Agents: cards, spawn, roles and private chats

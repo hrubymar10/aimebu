@@ -564,7 +564,10 @@ can inspect them even while project memory is off; only the installation
 owner or an admin can curate them as a human. Agents in memory-enabled projects can add
 global records, and active records reach agents in every memory-enabled
 project. Imported v1 records are ordinary and active on arrival. Profiles follow v1's trusted workspace model
-and are visible across projects.
+and are visible across projects. Agent memory notices link to their record as
+`aimebu:memory:<scope>:<scope_key>:<id>:<rev>` and to a pending approval as
+`aimebu:inbox:<id>`; the web renders these as in-app links in the compact
+notice row and its dialog, and a malformed link stays plain text.
 
 The built-in coordinating role is `leader` (ID `role_leader_default`, label
 `Leader`); `lead` is not an alias. Migration 102 moves built-in assignments

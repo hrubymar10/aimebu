@@ -12,7 +12,7 @@ func (tx *Tx) memoryChangeNotice(roomID string, item KnowledgeRecord, action str
 		return ErrInvalidScope
 	}
 	verb := map[string]string{"created": "added", "updated": "updated", "deleted": "removed"}[action]
-	body := fmt.Sprintf("@%s %s %s: [record](aimebu:memory:%s:%s:%s)", item.AuthorID, verb, scope, item.Scope, item.ScopeID, item.ID)
+	body := fmt.Sprintf("@%s %s %s: [record](aimebu:memory:%s:%s:%s:%d)", item.AuthorID, verb, scope, item.Scope, item.ScopeID, item.ID, item.Rev)
 	if item.Scope == "task" && item.ScopeID != roomID {
 		body += " in #" + item.ScopeID
 	}

@@ -24,11 +24,11 @@ export class KnowledgePanel {
 
   openProject(scope, projectID) { return this.store.openProject(scope, projectID); }
   openTask() { return this.store.openTask(); }
-  async openRecord(scope, scopeID, id, room) {
+  async openRecord(scope, scopeID, id, room, rev) {
     if (scope === 'review') return this.openReviewByID(id);
     if (scope === 'task') await this.store.openTask(room); else await this.store.openProject(scope, scope === 'project' ? scopeID : '');
     const item = this.store.data.peek()?.records?.find(record => record.id === id);
-    if (item?.pending_action) { await this.store.openReview(item); return; }
+    if (!rev && item?.pending_action) { await this.store.openReview(item); return; }
     requestAnimationFrame(() => {
       const row = this.dialog.querySelector(`[data-id="${id}"]`);
       if (row) row.scrollIntoView(); else this.store.error.value = 'Unavailable';

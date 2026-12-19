@@ -792,6 +792,46 @@ async function main() {
     await page.close();
   }
 
+  // Memory notices render their app link inline in the short row and the long dialog; a malformed address stays plain text,
+  // and following a link closes the dialog before the app routes it. Screenshots cover desktop and phone.
+  {
+    const shots = path.join(__dirname, '..', '.aimebu', 'memory-notice-shots');
+    fs.mkdirSync(shots, { recursive: true });
+    for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]]) {
+      const page = await mount({ viewport });
+      await page.evaluate(() => window.__data.rooms.rm_a.messages.push(
+        { id: 'rm_a_mem_short', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: '@zoe updated project memory: [record](aimebu:memory:project:prj_a:knw_1:2); no approval needed', created_at: '2026-01-10T12:01:00Z' },
+        { id: 'rm_a_mem_legacy', seq: 132, no: 132, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: '@zoe updated project memory: [old record](aimebu:memory:project:prj_a:knw_3); no approval needed', created_at: '2026-01-10T12:01:30Z' },
+        { id: 'rm_a_mem_long', seq: 133, no: 133, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: '@zoe updated project memory: [record](aimebu:memory:project:prj_a:knw_1:2)\n\nSecond line **bold** and [bad](aimebu:memory:project:../../x:knw_2:1).', created_at: '2026-01-10T12:02:00Z' }));
+      await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+      const short = await page.$eval('[data-message-id=rm_a_mem_short] .chat-msg-body', body => {
+        const links = [...body.querySelectorAll('a')];
+        return { links: links.map(link => [link.className, link.getAttribute('href'), link.textContent, link.getAttribute('target')]), bold: !!body.querySelector('strong') };
+      });
+      assert.deepEqual(short, { links: [['app-ref', '#aimebu:memory:project:prj_a:knw_1:2', 'record', null]], bold: false }, `${name}: the short memory notice renders its app link inline with the revision`);
+      assert.deepEqual(await page.$eval('[data-message-id=rm_a_mem_legacy] .chat-msg-body', body => [...body.querySelectorAll('a')].map(link => [link.className, link.getAttribute('href'), link.textContent])), [['app-ref', '#aimebu:memory:project:prj_a:knw_3', 'old record']], `${name}: an old notice without a revision keeps its link`);
+      await page.evaluate(() => { window.__appRefs = []; window.__chat.onOpenAppRef = ref => window.__appRefs.push(ref); });
+      await page.$eval('[data-message-id=rm_a_mem_short] a.app-ref', node => node.click());
+      assert.deepEqual(await page.evaluate(() => window.__appRefs), ['aimebu:memory:project:prj_a:knw_1:2'], `${name}: clicking the inline notice link routes the revision`);
+      await page.$eval('[data-message-id=rm_a_mem_long] .system-popup-link', node => node.click());
+      assert.deepEqual(await page.$eval('[data-message-id=rm_a_mem_long] dialog .system-message-dialog-body', body => ({
+        links: [...body.querySelectorAll('a')].map(link => [link.className, link.getAttribute('href'), link.textContent]),
+        bold: body.querySelector('strong')?.textContent,
+        text: body.textContent,
+      })), { links: [['app-ref', '#aimebu:memory:project:prj_a:knw_1:2', 'record']], bold: 'bold', text: '@zoe updated project memory: recordSecond line bold and bad.' }, `${name}: the long notice renders Markdown and app links; a malformed address stays plain text`);
+      await page.evaluate(() => { window.__appRefs = []; window.__chat.onOpenAppRef = ref => window.__appRefs.push([ref, document.querySelector('[data-message-id=rm_a_mem_long] dialog').open]); });
+      await page.$eval('[data-message-id=rm_a_mem_long] dialog a.app-ref', node => node.click());
+      assert.deepEqual(await page.evaluate(() => window.__appRefs), [['aimebu:memory:project:prj_a:knw_1:2', false]], `${name}: following a notice app link closes the dialog before routing`);
+      await page.$eval('[data-message-id=rm_a_mem_long] .system-popup-link', node => node.click());
+      await page.focus('[data-message-id=rm_a_mem_long] dialog a.app-ref');
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await page.evaluate(() => window.__appRefs.at(-1)), ['aimebu:memory:project:prj_a:knw_1:2', false], `${name}: keyboard activation closes the dialog before routing`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `${name}: the notice layout fits the viewport`);
+      await page.screenshot({ path: path.join(shots, `${name}.png`) });
+      await page.close();
+    }
+  }
+
   // Long system notices show one line and open a readable, copyable Markdown dialog.
   {
     const page = await mount();
@@ -860,7 +900,7 @@ async function main() {
       const refs = [];
       window.__chat.onOpenAppRef = ref => refs.push(ref);
       const link = document.createElement('a'); document.body.append(link);
-      for (const ref of ['aimebu:memory:project:prj_a:knw_1', 'aimebu:inbox:inb_1']) {
+      for (const ref of ['aimebu:memory:project:prj_a:knw_1', 'aimebu:memory:project:prj_a:knw_1:2', 'aimebu:inbox:inb_1']) {
         link.href = `#${ref}`;
         const click = new MouseEvent('click', { bubbles: true, cancelable: true });
         link.dispatchEvent(click);
@@ -868,7 +908,7 @@ async function main() {
       }
       link.remove();
       return refs;
-    }), ['aimebu:memory:project:prj_a:knw_1', 'aimebu:inbox:inb_1'], 'memory and Inbox links are routed within the app');
+    }), ['aimebu:memory:project:prj_a:knw_1', 'aimebu:memory:project:prj_a:knw_1:2', 'aimebu:inbox:inb_1'], 'memory and Inbox links are routed within the app');
     if (process.env.A13_ROOM_REF_CASE !== 'error') {
       await page.evaluate(() => {
         window.__seed('room_rmb', 1);
