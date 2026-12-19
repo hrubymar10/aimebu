@@ -107,7 +107,8 @@ func (s *Server) pushDiskWatchConfigAll(ctx context.Context) {
 func (s *Server) applyDiskWatchFrame(ctx context.Context, c *machineConn, frame protocol.Frame) {
 	report := store.DiskWatchReport{ObservedAt: frame.ObservedAt}
 	for _, volume := range frame.Volumes {
-		item := store.DiskWatchVolume{Volume: volume.Volume, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes,
+		item := store.DiskWatchVolume{Volume: volume.Volume, Device: volume.Device, Label: volume.Label,
+			FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes,
 			Roots: append([]string(nil), volume.Roots...), DataRoot: volume.DataRoot}
 		for _, wt := range volume.Worktrees {
 			item.Worktrees = append(item.Worktrees, store.DiskWorktree{Name: wt.Name, Bytes: wt.Bytes})

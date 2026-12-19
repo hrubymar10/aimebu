@@ -129,6 +129,78 @@ func TestDiskWatchDeduplicatesSharedVolume(t *testing.T) {
 	}
 }
 
+func TestDiskWatchGroupsByDeviceAndEmitsLabel(t *testing.T) {
+	rootA, rootB, rootC := t.TempDir(), t.TempDir(), t.TempDir()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	c := &Client{DiskNow: func() time.Time { return now }}
+	c.DiskFree = func(path string) (freespace.Usage, error) {
+		switch freespace.CanonicalPath(path) {
+		case freespace.CanonicalPath(rootA):
+			return freespace.Usage{Volume: "/Volumes/WD500", Device: "42", FreeBytes: 5 << 30, TotalBytes: 100 << 30}, nil
+		case freespace.CanonicalPath(rootB):
+			return freespace.Usage{Volume: "/Volumes/WD500-alias", Device: "42", FreeBytes: 5 << 30, TotalBytes: 100 << 30}, nil
+		default:
+			return freespace.Usage{Volume: "/Volumes/Other", Device: "77", FreeBytes: 5 << 30, TotalBytes: 100 << 30}, nil
+		}
+	}
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{rootA, rootB, rootC}, Notice: freespace.DefaultNoticeThreshold()})
+	frame := c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 2 {
+		t.Fatalf("device grouping produced %d volumes: %+v", len(frame.Volumes), frame.Volumes)
+	}
+	first := frame.Volumes[0]
+	if first.Device != "42" || first.Label != "WD500" || len(first.Roots) != 2 {
+		t.Fatalf("first grouped volume = %+v", first)
+	}
+	if frame.Volumes[1].Device != "77" || frame.Volumes[1].Label != "Other" {
+		t.Fatalf("second grouped volume = %+v", frame.Volumes[1])
+	}
+}
+
+func TestDiskWatchMergesSymlinkAliasRoots(t *testing.T) {
+	target := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	c := &Client{DiskNow: func() time.Time { return now }}
+	c.DiskFree = func(path string) (freespace.Usage, error) {
+		return freespace.Usage{Volume: freespace.CanonicalVolume(path), FreeBytes: 5 << 30, TotalBytes: 100 << 30}, nil
+	}
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{target, alias}, Notice: freespace.DefaultNoticeThreshold()})
+	frame := c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 1 || len(frame.Volumes[0].Roots) != 2 {
+		t.Fatalf("symlink alias frame = %+v", frame.Volumes)
+	}
+}
+
+func TestDiskWatchPrunesRemovedVolumesFromState(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	volume := "/Volumes/First"
+	device := "1"
+	c := &Client{DiskNow: func() time.Time { return now }}
+	c.DiskFree = func(path string) (freespace.Usage, error) {
+		return freespace.Usage{Volume: volume, Device: device, FreeBytes: 5 << 30, TotalBytes: 100 << 30}, nil
+	}
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, Notice: freespace.DefaultNoticeThreshold()})
+	_ = c.diskWatchFrame(context.Background())
+	if len(c.diskState) != 1 {
+		t.Fatalf("initial disk state = %+v", c.diskState)
+	}
+	volume, device = "/Volumes/Second", "2"
+	_ = c.diskWatchFrame(context.Background())
+	if len(c.diskState) != 1 {
+		t.Fatalf("disk state after volume swap = %+v, want only the current volume", c.diskState)
+	}
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: nil, Notice: freespace.DefaultNoticeThreshold()})
+	frame := c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 0 || len(c.diskState) != 0 {
+		t.Fatalf("after roots dropped: volumes=%+v state=%+v", frame.Volumes, c.diskState)
+	}
+}
+
 func TestDiskWatchSkipsOperationMarkerFolder(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"room-a", ".ops"} {

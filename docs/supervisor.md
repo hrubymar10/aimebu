@@ -109,10 +109,16 @@ window.
 Every supervisor that advertises `supports_disk_watch` in `hello` measures
 free space with `statfs` at start and every five minutes (and right away when
 the server pushes a changed `disk_watch_config` or a changed `hello_ack`
-config) on the machine's data root and on every project root mapped to that
-machine, grouping roots that share a volume into one entry. The report
-(`disk_watch`) carries only the usage and the roots for each volume at that
-cadence; it does **not** walk worktrees on every report. Worktree sizes
+config) on the machine's data root, on every active project root mapped to
+that machine, and on the machine's ready or preserved `room_worktree_instance`
+paths that live outside those roots. Roots that resolve to the same canonical
+mount are grouped into one entry, including symlink aliases and volumes whose
+`st_dev` matches within one report frame; each entry carries an optional
+`device` for that in-frame grouping only and a short persisted `label` (the
+last canonical mount path element, with the system volume aliased to `/`).
+The report (`disk_watch`) carries only the usage and the roots for each
+volume at that cadence; it does **not** walk
+worktrees on every report. Worktree sizes
 (`worktrees:[{name,bytes}]`, the same `worktree_op inspect` measurement,
 largest ten) are measured only on the rising edge, when the volume is about
 to cross the notice level, and at most once an hour while it stays above the
@@ -127,7 +133,10 @@ whole number from 1 to 99, and `gib_free` is a positive number of GiB
 85% used and refusal at 3 GiB free. When both thresholds use the same unit,
 the refusal threshold must be strictly stricter (a higher `percent_used` or a
 lower `gib_free`); mixed units have no ordering constraint. The server keeps one stored reading
-per machine and volume. On the rising edge over the notice level it posts one
+per machine and canonical volume with its label, pruning snapshots for volumes
+a machine no longer reports and stale `machine_disk_notice` rows when a volume
+leaves a report; a reported `device` is never persisted or used for path
+matching. On the rising edge over the notice level it posts one
 notice to the home room of every open project with a root on that volume and
 one `disk_space_low` owner event naming the machine, volume, free and total
 bytes and the largest worktrees; the persisted hysteresis bit suppresses

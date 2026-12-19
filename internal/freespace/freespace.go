@@ -96,8 +96,61 @@ func (t Threshold) Describe() string {
 // not be read, which leaves the used share unknown.
 type Usage struct {
 	Volume     string
+	Device     string
+	Label      string
 	FreeBytes  int64
 	TotalBytes int64
+}
+
+// CanonicalPath resolves symlinks when the path exists and falls back to a
+// cleaned path when it does not, so aliases of one directory name one volume.
+func CanonicalPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+// CanonicalVolume is the canonical key of a volume mount path.
+func CanonicalVolume(volume string) string {
+	return CanonicalPath(volume)
+}
+
+// VolumeLabel is the short display label of a volume: the last element of
+// its mount path, with the system volume labelled "/".
+func VolumeLabel(volume string) string {
+	if volume == "" {
+		return ""
+	}
+	clean := filepath.Clean(volume)
+	if clean == string(filepath.Separator) || clean == systemDataVolume {
+		return string(filepath.Separator)
+	}
+	base := filepath.Base(clean)
+	if base == "." || base == string(filepath.Separator) || base == "" {
+		return clean
+	}
+	return base
+}
+
+const systemDataVolume = "/System/Volumes/Data"
+
+// DeviceID returns the decimal st_dev of the volume holding path, or empty
+// when the platform cannot read it.
+func DeviceID(path string) string {
+	canonical := CanonicalPath(path)
+	if canonical == "" {
+		return ""
+	}
+	dev, ok := deviceOf(canonical)
+	if !ok || dev == 0 {
+		return ""
+	}
+	return strconv.FormatUint(dev, 10)
 }
 
 // Measure is the volume measurement seam behind the supervisor's disk
@@ -128,8 +181,15 @@ func Statfs(path string) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
+	canonical := CanonicalPath(path)
+	volume := mountPoint(canonical)
+	if stat.mount != "" {
+		volume = CanonicalVolume(stat.mount)
+	}
 	return Usage{
-		Volume:     mountPoint(path),
+		Volume:     volume,
+		Device:     DeviceID(canonical),
+		Label:      VolumeLabel(volume),
 		FreeBytes:  stat.free,
 		TotalBytes: stat.total,
 	}, nil
@@ -174,6 +234,7 @@ func mountPoint(path string) string {
 	if err != nil {
 		abs = path
 	}
+	abs = CanonicalPath(abs)
 	volume := volumeRoot(abs)
 	for dir := abs; ; dir = filepath.Dir(dir) {
 		dev, ok := deviceOf(dir)

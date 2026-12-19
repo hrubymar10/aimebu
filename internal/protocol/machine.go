@@ -170,6 +170,8 @@ type DiskWatchWorktree struct {
 
 type DiskWatchVolume struct {
 	Volume     string              `json:"volume"`
+	Device     string              `json:"device,omitempty"`
+	Label      string              `json:"label,omitempty"`
 	FreeBytes  int64               `json:"free_bytes"`
 	TotalBytes int64               `json:"total_bytes"`
 	Roots      []string            `json:"roots"`

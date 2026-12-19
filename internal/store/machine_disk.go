@@ -29,6 +29,8 @@ type DiskWorktree struct {
 // DiskWatchVolume is one volume in a machine's disk-watch report.
 type DiskWatchVolume struct {
 	Volume     string         `json:"volume"`
+	Device     string         `json:"device,omitempty"`
+	Label      string         `json:"label,omitempty"`
 	FreeBytes  int64          `json:"free_bytes"`
 	TotalBytes int64          `json:"total_bytes"`
 	Roots      []string       `json:"roots"`
@@ -49,6 +51,7 @@ type MachineDiskVolume struct {
 	MachineID   string         `json:"machine_id"`
 	MachineName string         `json:"machine_name"`
 	Volume      string         `json:"volume"`
+	Label       string         `json:"label,omitempty"`
 	FreeBytes   int64          `json:"free_bytes"`
 	TotalBytes  int64          `json:"total_bytes"`
 	Roots       []string       `json:"roots"`
@@ -60,7 +63,7 @@ type MachineDiskVolume struct {
 }
 
 func (v MachineDiskVolume) Usage() freespace.Usage {
-	return freespace.Usage{Volume: v.Volume, FreeBytes: v.FreeBytes, TotalBytes: v.TotalBytes}
+	return freespace.Usage{Volume: v.Volume, Label: v.Label, FreeBytes: v.FreeBytes, TotalBytes: v.TotalBytes}
 }
 
 // StaleAt reports whether the reading is older than DiskSnapshotMaxAge at
@@ -79,17 +82,30 @@ func (v MachineDiskVolume) PathOnVolume(path string) bool {
 	if path == "" {
 		return false
 	}
-	path = filepath.Clean(path)
+	canonicalPath := freespace.CanonicalPath(path)
+	if canonicalPath == "" {
+		return false
+	}
 	for _, root := range v.Roots {
-		if root == "" {
-			continue
-		}
-		root = filepath.Clean(root)
-		if root == string(filepath.Separator) || path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+		if diskRootMatchesPath(root, canonicalPath) {
 			return true
 		}
 	}
 	return false
+}
+
+func diskRootMatchesPath(root, canonicalPath string) bool {
+	if root == "" || canonicalPath == "" {
+		return false
+	}
+	canonicalRoot := freespace.CanonicalPath(root)
+	if canonicalRoot == "" {
+		return false
+	}
+	if canonicalRoot == string(filepath.Separator) {
+		return canonicalPath == canonicalRoot
+	}
+	return canonicalPath == canonicalRoot || strings.HasPrefix(canonicalPath, canonicalRoot+string(filepath.Separator))
 }
 
 // RecordMachineDiskReport replaces one machine's stored volume readings with
@@ -126,10 +142,7 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 			return err
 		}
 		seen := map[string]bool{}
-		for _, volume := range report.Volumes {
-			if volume.Volume == "" || seen[volume.Volume] {
-				continue
-			}
+		for _, volume := range mergeDiskWatchVolumes(report.Volumes) {
 			seen[volume.Volume] = true
 			roots := cleanDiskRoots(volume.Roots)
 			worktrees := sortedWorktrees(volume.Worktrees)
@@ -145,14 +158,19 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 			if volume.DataRoot {
 				dataRoot = 1
 			}
-			if _, err := tx.Exec(`INSERT INTO machine_disk_volume(machine_id,volume,free_bytes,total_bytes,roots_json,worktrees_json,data_root,observed_at)
-				VALUES (?,?,?,?,?,?,?,?)
-				ON CONFLICT(machine_id,volume) DO UPDATE SET free_bytes=excluded.free_bytes,total_bytes=excluded.total_bytes,
+			device := strings.TrimSpace(volume.Device)
+			label := strings.TrimSpace(volume.Label)
+			if label == "" {
+				label = freespace.VolumeLabel(volume.Volume)
+			}
+			if _, err := tx.Exec(`INSERT INTO machine_disk_volume(machine_id,volume,label,free_bytes,total_bytes,roots_json,worktrees_json,data_root,observed_at)
+				VALUES (?,?,?,?,?,?,?,?,?)
+				ON CONFLICT(machine_id,volume) DO UPDATE SET label=excluded.label,free_bytes=excluded.free_bytes,total_bytes=excluded.total_bytes,
 					roots_json=excluded.roots_json,worktrees_json=excluded.worktrees_json,data_root=excluded.data_root,observed_at=excluded.observed_at`,
-				machineID, volume.Volume, volume.FreeBytes, volume.TotalBytes, string(rootsJSON), string(worktreesJSON), dataRoot, observedAt); err != nil {
+				machineID, volume.Volume, label, volume.FreeBytes, volume.TotalBytes, string(rootsJSON), string(worktreesJSON), dataRoot, observedAt); err != nil {
 				return err
 			}
-			usage := freespace.Usage{Volume: volume.Volume, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes}
+			usage := freespace.Usage{Volume: volume.Volume, Device: device, Label: label, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes}
 			above := settings.Notice.AtOrAbove(usage)
 			var notified int
 			err = tx.tx.QueryRowContext(tx.ctx, `SELECT notified FROM machine_disk_notice WHERE machine_id=? AND volume=?`, machineID, volume.Volume).Scan(&notified)
@@ -174,7 +192,7 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				ON CONFLICT(machine_id,volume) DO UPDATE SET notified=1`, machineID, volume.Volume); err != nil {
 				return err
 			}
-			body := diskNoticeText(machineName, usage, settings, worktrees)
+			body := diskNoticeText(machineName, usage, label, settings, worktrees)
 			affected := []string{}
 			for _, folder := range folders {
 				if !rootsTouchFolder(roots, folder.Folder) {
@@ -244,6 +262,9 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				return err
 			}
 		}
+		if _, err := tx.Exec(`DELETE FROM machine_disk_notice WHERE machine_id=? AND volume NOT IN (SELECT volume FROM machine_disk_volume WHERE machine_id=?)`, machineID, machineID); err != nil {
+			return err
+		}
 		return nil
 	})
 }
@@ -275,6 +296,35 @@ func machineProjectFoldersTx(tx *Tx, machineID string, isHost bool) ([]machinePr
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func mergeDiskWatchVolumes(in []DiskWatchVolume) []DiskWatchVolume {
+	out := []DiskWatchVolume{}
+	index := map[string]int{}
+	for _, volume := range in {
+		key := freespace.CanonicalVolume(volume.Volume)
+		if key == "" {
+			continue
+		}
+		volume.Volume = key
+		if i, ok := index[key]; ok {
+			existing := &out[i]
+			existing.FreeBytes, existing.TotalBytes = volume.FreeBytes, volume.TotalBytes
+			if existing.Device == "" {
+				existing.Device = volume.Device
+			}
+			if existing.Label == "" {
+				existing.Label = volume.Label
+			}
+			existing.Roots = append(existing.Roots, volume.Roots...)
+			existing.Worktrees = append(existing.Worktrees, volume.Worktrees...)
+			existing.DataRoot = existing.DataRoot || volume.DataRoot
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, volume)
+	}
+	return out
 }
 
 func cleanDiskRoots(roots []string) []string {
@@ -312,19 +362,46 @@ func sortedWorktrees(worktrees []DiskWorktree) []DiskWorktree {
 }
 
 func rootsTouchFolder(roots []string, folder string) bool {
-	folder = filepath.Clean(folder)
+	canonicalFolder := freespace.CanonicalPath(folder)
+	if canonicalFolder == "" {
+		return false
+	}
 	for _, root := range roots {
-		if root == folder || strings.HasPrefix(root, folder+string(filepath.Separator)) || strings.HasPrefix(folder, root+string(filepath.Separator)) {
+		canonicalRoot := freespace.CanonicalPath(root)
+		if canonicalRoot == "" {
+			continue
+		}
+		if canonicalRoot == canonicalFolder {
+			return true
+		}
+		if canonicalRoot == string(filepath.Separator) || canonicalFolder == string(filepath.Separator) {
+			continue
+		}
+		if strings.HasPrefix(canonicalRoot, canonicalFolder+string(filepath.Separator)) ||
+			strings.HasPrefix(canonicalFolder, canonicalRoot+string(filepath.Separator)) {
 			return true
 		}
 	}
 	return false
 }
 
-func diskNoticeText(machineName string, usage freespace.Usage, settings DiskSettings, worktrees []DiskWorktree) string {
+func diskVolumeDisplay(label, volume string) string {
+	if label == "" {
+		label = freespace.VolumeLabel(volume)
+	}
+	if label == "" || label == volume {
+		return volume
+	}
+	if volume == "" {
+		return label
+	}
+	return label + " (" + volume + ")"
+}
+
+func diskNoticeText(machineName string, usage freespace.Usage, label string, settings DiskSettings, worktrees []DiskWorktree) string {
 	used := freespace.PercentUsed(usage)
 	text := fmt.Sprintf("Disk space is low on %s: volume %s has %s free of %s (%d%% used), at or above the notice level (%s).",
-		machineName, usage.Volume, freespace.FormatBytes(usage.FreeBytes), freespace.FormatBytes(usage.TotalBytes),
+		machineName, diskVolumeDisplay(label, usage.Volume), freespace.FormatBytes(usage.FreeBytes), freespace.FormatBytes(usage.TotalBytes),
 		used, settings.Notice.Describe())
 	if len(worktrees) > 0 {
 		parts := make([]string, 0, len(worktrees))
@@ -343,7 +420,7 @@ func (s *Store) MachineDiskVolumes(ctx context.Context, machineID string, now ti
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,v.volume,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
+	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
 		v.data_root,v.observed_at,COALESCE(n.notified,0)
 		FROM machine_disk_volume v JOIN machine m ON m.id=v.machine_id
 		LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
@@ -360,7 +437,7 @@ func (s *Store) AllMachineDiskVolumes(ctx context.Context, now time.Time) ([]Mac
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,v.volume,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
+	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
 		v.data_root,v.observed_at,COALESCE(n.notified,0)
 		FROM machine_disk_volume v JOIN machine m ON m.id=v.machine_id
 		LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
@@ -378,7 +455,7 @@ func scanMachineDiskVolumes(rows *sql.Rows, now time.Time) ([]MachineDiskVolume,
 		var item MachineDiskVolume
 		var rootsJSON, worktreesJSON string
 		var dataRoot, notified int
-		if err := rows.Scan(&item.MachineID, &item.MachineName, &item.Volume, &item.FreeBytes, &item.TotalBytes,
+		if err := rows.Scan(&item.MachineID, &item.MachineName, &item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes,
 			&rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
 			return nil, err
 		}
@@ -390,6 +467,9 @@ func scanMachineDiskVolumes(rows *sql.Rows, now time.Time) ([]MachineDiskVolume,
 		}
 		if item.Roots == nil {
 			item.Roots = []string{}
+		}
+		if item.Label == "" {
+			item.Label = freespace.VolumeLabel(item.Volume)
 		}
 		item.DataRoot = dataRoot != 0
 		item.Notice = notified != 0
@@ -443,6 +523,7 @@ func (s *Store) MachineDiskWatchRoots(ctx context.Context, machineID string) ([]
 	defer rows.Close()
 	seen := map[string]bool{}
 	out := []string{}
+	canonicalRoots := []string{}
 	for rows.Next() {
 		var folder string
 		if err := rows.Scan(&folder); err != nil {
@@ -452,7 +533,47 @@ func (s *Store) MachineDiskWatchRoots(ctx context.Context, machineID string) ([]
 		if !seen[folder] {
 			seen[folder] = true
 			out = append(out, folder)
+			canonicalRoots = append(canonicalRoots, freespace.CanonicalPath(folder))
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	worktrees, err := s.db.QueryContext(ctx, `SELECT DISTINCT c.canonical_path FROM room_worktree_instance c
+		JOIN room r ON r.id=c.room_id JOIN project p ON p.id=r.project_id
+		WHERE c.machine_id=? AND c.canonical_path<>'' AND c.state IN ('ready','preserved') AND p.system=0 AND p.archived_at IS NULL
+		ORDER BY c.canonical_path`, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer worktrees.Close()
+	for worktrees.Next() {
+		var path string
+		if err := worktrees.Scan(&path); err != nil {
+			return nil, err
+		}
+		canonical := freespace.CanonicalPath(strings.TrimSpace(path))
+		if canonical == "" || seen[canonical] {
+			continue
+		}
+		inside := false
+		for _, root := range canonicalRoots {
+			if root == "" {
+				continue
+			}
+			if root == string(filepath.Separator) || canonical == root || strings.HasPrefix(canonical, root+string(filepath.Separator)) {
+				inside = true
+				break
+			}
+		}
+		if inside {
+			continue
+		}
+		seen[canonical] = true
+		out = append(out, canonical)
+	}
+	return out, worktrees.Err()
 }

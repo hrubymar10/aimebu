@@ -11,6 +11,7 @@ import (
 type volumeStat struct {
 	free  int64
 	total int64
+	mount string
 }
 
 func statfs(path string) (volumeStat, error) {
@@ -21,6 +22,7 @@ func statfs(path string) (volumeStat, error) {
 	return volumeStat{
 		free:  int64(stat.Bavail) * int64(stat.Bsize),
 		total: int64(stat.Blocks) * int64(stat.Bsize),
+		mount: statfsMountName(&stat),
 	}, nil
 }
 

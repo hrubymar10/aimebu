@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -461,5 +462,222 @@ func TestDiskNoticeDoesNotMoveRoomActivity(t *testing.T) {
 		if room.ID == home.ID && room.LastActivityAt != "2026-01-02T00:00:00.000Z" {
 			t.Fatalf("the disk notice moved the home room's activity to %q", room.LastActivityAt)
 		}
+	}
+}
+
+func TestDiskNoticeFiresAgainAfterVolumeLeavesAndReturns(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, home, _ := fixture(t, s)
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_gap','mac-gap','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_gap',?)`, project.ID, project.Folder); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	report := func(volume string) {
+		t.Helper()
+		volumes := []DiskWatchVolume{}
+		if volume != "" {
+			volumes = append(volumes, DiskWatchVolume{Volume: volume, FreeBytes: 7 << 30, TotalBytes: 50 << 30, Roots: []string{project.Folder}})
+		}
+		if err := s.RecordMachineDiskReport(ctx, "mch_gap", DiskWatchReport{ObservedAt: now, Volumes: volumes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := func() (notices, events int) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE 'Disk space is low%'`, home.ID).Scan(&notices); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='disk_space_low' AND payload_json LIKE '%"machine_id":"mch_gap"%'`).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		return notices, events
+	}
+	report("/data")
+	if n, e := counts(); n != 1 || e != 1 {
+		t.Fatalf("first low reading: notices=%d events=%d", n, e)
+	}
+	report("")
+	var pending int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id='mch_gap'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("volume left the report but left %d notice rows behind", pending)
+	}
+	report("/data")
+	if n, e := counts(); n != 2 || e != 2 {
+		t.Fatalf("volume returned low: notices=%d events=%d, want a fresh notice and event", n, e)
+	}
+}
+
+func TestDiskReportMergesAliasAndStoresCanonicalVolumes(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	target := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	project, err := s.CreateProject(ctx, Project{Name: "alias", Folder: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "home", Title: "Home", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_dev','mac-dev','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_dev',?)`, project.ID, target); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := s.RecordMachineDiskReport(ctx, "mch_dev", DiskWatchReport{ObservedAt: now, Volumes: []DiskWatchVolume{
+		{Volume: alias, Device: "101", Label: "AliasDisk", FreeBytes: 7 << 30, TotalBytes: 50 << 30, Roots: []string{alias}},
+		{Volume: target, Device: "101", FreeBytes: 6 << 30, TotalBytes: 50 << 30, Roots: []string{target, target + "/sub"}},
+		{Volume: "/vol/dev202", Device: "202", Label: "SecondDisk", FreeBytes: 5 << 30, TotalBytes: 100 << 30, Roots: []string{"/vol/dev202"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var notices, events, pending int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE 'Disk space is low%'`, home.ID).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='disk_space_low' AND payload_json LIKE '%"machine_id":"mch_dev"%'`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id='mch_dev'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 || events != 2 || pending != 2 {
+		t.Fatalf("alias report: notices=%d events=%d noticeRows=%d, want 1,2,2", notices, events, pending)
+	}
+	stored, err := s.MachineDiskVolumes(ctx, "mch_dev", time.Now().UTC())
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("stored volumes=%+v err=%v", stored, err)
+	}
+	byVolume := map[string]MachineDiskVolume{}
+	for _, volume := range stored {
+		byVolume[volume.Volume] = volume
+	}
+	merged := byVolume[target]
+	if merged.Label != "AliasDisk" || len(merged.Roots) != 3 || merged.FreeBytes != 6<<30 {
+		t.Fatalf("merged alias volume = %+v", merged)
+	}
+	if byVolume["/vol/dev202"].Label != "SecondDisk" {
+		t.Fatalf("second canonical volume = %+v", byVolume["/vol/dev202"])
+	}
+}
+
+func TestPathOnVolumeNeverMatchesSameDeviceOutsideRoots(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "volume-root")
+	other := filepath.Join(parent, "other-root")
+	outside := filepath.Join(parent, "outside")
+	for _, dir := range []string{root, other, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reportedDevice := freespace.DeviceID(root)
+	if reportedDevice == "" || freespace.DeviceID(outside) != reportedDevice {
+		t.Skipf("probe paths do not share a readable device: root=%q outside=%q", reportedDevice, freespace.DeviceID(outside))
+	}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_remote_stat','mac-remote','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMachineDiskReport(ctx, "mch_remote_stat", DiskWatchReport{ObservedAt: time.Now().UTC().Format(time.RFC3339), Volumes: []DiskWatchVolume{
+		{Volume: "/Volumes/Remote", Device: reportedDevice, Label: "Remote", FreeBytes: 7 << 30, TotalBytes: 50 << 30, Roots: []string{root}},
+		{Volume: "/Volumes/Other", Device: reportedDevice, Label: "Other", FreeBytes: 20 << 30, TotalBytes: 50 << 30, Roots: []string{other}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.MachineDiskVolumes(ctx, "mch_remote_stat", time.Now().UTC())
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("stored volumes=%+v err=%v", stored, err)
+	}
+	byVolume := map[string]MachineDiskVolume{}
+	for _, volume := range stored {
+		byVolume[volume.Volume] = volume
+	}
+	remote := byVolume["/Volumes/Remote"]
+	if remote.PathOnVolume(outside) {
+		t.Fatalf("PathOnVolume matched outside path %q on the same device %q as reported root %q", outside, reportedDevice, root)
+	}
+	if !remote.PathOnVolume(root) {
+		t.Fatalf("PathOnVolume missed reported root %q", root)
+	}
+	if best, ok := machineDiskVolumeBest(stored, outside); ok {
+		t.Fatalf("machineDiskVolumeBest matched outside path %q as %+v", outside, best)
+	}
+	var deviceColumns int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('machine_disk_volume') WHERE name='device'`).Scan(&deviceColumns); err != nil {
+		t.Fatal(err)
+	}
+	if deviceColumns != 0 {
+		t.Fatalf("machine_disk_volume still persists a device column")
+	}
+}
+
+func TestDiskWatchRootsIncludeExternalWorktreeInstances(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, _, _ := fixture(t, s)
+	task, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "Task", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_roots','mac-roots','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_roots',?)`, project.ID, project.Folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at) VALUES (?,'main','b','p','ready','t','t')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, state string
+	}{
+		{"/tmp/external-worktree", "ready"},
+		{"/tmp/removed-worktree", "removed"},
+	} {
+		room, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "Task " + tc.state, CreatedBy: "usr_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at) VALUES (?,'main','b','p','ready','t','t')`, room.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at) VALUES (?,'mch_roots',?,?,'t')`, room.ID, tc.path, tc.state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots, err := s.MachineDiskWatchRoots(ctx, "mch_roots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, root := range roots {
+		if root == "/tmp/external-worktree" {
+			found = true
+		}
+		if root == "/tmp/removed-worktree" {
+			t.Fatalf("removed worktree instance included in roots: %v", roots)
+		}
+	}
+	if !found {
+		t.Fatalf("external worktree instance missing from roots: %v", roots)
 	}
 }

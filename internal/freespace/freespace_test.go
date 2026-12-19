@@ -1,6 +1,10 @@
 package freespace
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestThresholdAtOrAbove(t *testing.T) {
 	t.Parallel()
@@ -117,14 +121,46 @@ func TestMeasureDefaultsToRoomyTestVolumeInTests(t *testing.T) {
 
 func TestStatfsReadsTheVolumeOfATempDir(t *testing.T) {
 	t.Parallel()
-	usage, err := Statfs(t.TempDir())
+	dir := t.TempDir()
+	usage, err := Statfs(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if usage.FreeBytes <= 0 || usage.TotalBytes <= 0 || usage.Volume == "" {
+	if usage.FreeBytes <= 0 || usage.TotalBytes <= 0 || usage.Volume == "" || usage.Device == "" {
 		t.Fatalf("usage = %+v", usage)
 	}
 	if usage.FreeBytes > usage.TotalBytes {
 		t.Fatalf("free above total: %+v", usage)
+	}
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	aliased, err := Statfs(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aliased.Volume != usage.Volume || aliased.Device != usage.Device {
+		t.Fatalf("symlink usage = %+v, want the same volume/device as %+v", aliased, usage)
+	}
+}
+
+func TestVolumeLabelAndCanonicalPath(t *testing.T) {
+	t.Parallel()
+	if got := VolumeLabel("/"); got != "/" {
+		t.Fatalf("VolumeLabel(/) = %q", got)
+	}
+	if got := VolumeLabel("/System/Volumes/Data"); got != "/" {
+		t.Fatalf("VolumeLabel(system data) = %q", got)
+	}
+	if got := VolumeLabel("/Volumes/WD500/"); got != "WD500" {
+		t.Fatalf("VolumeLabel(/Volumes/WD500/) = %q", got)
+	}
+	target, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := CanonicalPath(link); got != CanonicalPath(target) {
+		t.Fatalf("CanonicalPath(%q)=%q, want %q", link, got, CanonicalPath(target))
 	}
 }

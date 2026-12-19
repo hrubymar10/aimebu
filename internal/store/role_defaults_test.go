@@ -388,7 +388,7 @@ func TestRoomMentionMigrationUpdatesOnlyUneditedBuiltins(t *testing.T) {
 func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The full chain ends at migration 209, which records memory revisions; migration 208 stores per-section handbook update times instead of reading prose stamps;
+	// The full chain ends at migration 211, which adds the label to machine_disk_volume and the per-volume threshold table after migration 210 repaired manager deadlines and 209 recorded memory revisions; migration 208 stores per-section handbook update times instead of reading prose stamps;
 	// migration 206 moved the unedited dispatcher on to the body with the expects_replies stall rule (migration 204 moved it
 	// to the silent-turn etiquette paragraph; migration 205 adds note.delivery_body); migration 200 moved the unedited
 	// leader onto the approval-marker bodies and the unedited worker

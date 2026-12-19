@@ -120,6 +120,8 @@ func (c *Client) diskNow() time.Time {
 }
 
 type diskRootGroup struct {
+	key      string
+	volume   string
 	usage    freespace.Usage
 	roots    []string
 	dataRoot bool
@@ -153,11 +155,20 @@ func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 		if err != nil || usage.Volume == "" {
 			return
 		}
-		group, ok := groups[usage.Volume]
+		volume := freespace.CanonicalVolume(usage.Volume)
+		if volume == "" {
+			return
+		}
+		key := strings.TrimSpace(usage.Device)
+		if key == "" {
+			key = volume
+		}
+		group, ok := groups[key]
 		if !ok {
-			group = &diskRootGroup{usage: usage, projects: map[string]bool{}}
-			groups[usage.Volume] = group
-			order = append(order, usage.Volume)
+			usage.Volume = volume
+			group = &diskRootGroup{key: key, volume: volume, usage: usage, projects: map[string]bool{}}
+			groups[key] = group
+			order = append(order, key)
 		}
 		if dataRoot {
 			group.dataRoot = true
@@ -202,15 +213,17 @@ func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 	}
 	c.diskMu.Unlock()
 	volumes := make([]protocol.DiskWatchVolume, 0, len(order))
-	for _, volume := range order {
-		group := groups[volume]
-		usage := freespace.Usage{Volume: group.usage.Volume, FreeBytes: group.usage.FreeBytes, TotalBytes: group.usage.TotalBytes}
+	seen := map[string]bool{}
+	for _, key := range order {
+		seen[key] = true
+		group := groups[key]
+		usage := freespace.Usage{Volume: group.volume, Device: group.usage.Device, FreeBytes: group.usage.FreeBytes, TotalBytes: group.usage.TotalBytes}
 		above := notice.AtOrAbove(usage)
 		c.diskMu.Lock()
-		vs := state[volume]
+		vs := state[key]
 		if vs == nil {
 			vs = &diskVolumeWatchState{}
-			state[volume] = vs
+			state[key] = vs
 		}
 		measure := false
 		if above {
@@ -223,13 +236,21 @@ func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 		}
 		vs.Above = above
 		c.diskMu.Unlock()
-		item := protocol.DiskWatchVolume{Volume: volume, FreeBytes: group.usage.FreeBytes, TotalBytes: group.usage.TotalBytes,
+		item := protocol.DiskWatchVolume{Volume: group.volume, Device: group.usage.Device, Label: freespace.VolumeLabel(group.volume),
+			FreeBytes: group.usage.FreeBytes, TotalBytes: group.usage.TotalBytes,
 			Roots: group.roots, DataRoot: group.dataRoot}
 		if measure {
 			item.Worktrees = c.measureDiskWorktrees(ctx, group.projects)
 		}
 		volumes = append(volumes, item)
 	}
+	c.diskMu.Lock()
+	for key := range state {
+		if !seen[key] {
+			delete(state, key)
+		}
+	}
+	c.diskMu.Unlock()
 	return protocol.Frame{V: protocol.Version, Type: protocol.DiskWatch, ObservedAt: now.UTC().Format(time.RFC3339), Volumes: volumes}
 }
 

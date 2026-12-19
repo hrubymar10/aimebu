@@ -2640,7 +2640,18 @@ INSERT OR IGNORE INTO knowledge_revision(scope,scope_id,record_id,rev,body,appro
 -- and every answer was refused with with_manager. Both closes now clear the deadline with the close itself; this repairs
 -- the rows left holding one. Data only, no revision bump: a bump would refuse with stale_rev an answer already in flight.
 UPDATE inbox_item SET lead_due_at=NULL WHERE state IN ('superseded','withdrawn') AND lead_due_at IS NOT NULL;
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record. Migration 210 repairs the manager deadlines of superseded and dismissed routed asks; it is numbered after 209, which the knowledge-revision backfill took on the same base.
+`}, {211, `
+CREATE TABLE IF NOT EXISTS machine_disk_threshold (
+  machine_id TEXT NOT NULL REFERENCES machine(id) ON DELETE CASCADE,
+  volume TEXT NOT NULL,
+  notice_unit TEXT NOT NULL,
+  notice_value TEXT NOT NULL,
+  refusal_unit TEXT NOT NULL,
+  refusal_value TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (machine_id, volume)
+);
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record. Migration 210 repairs the manager deadlines of superseded and dismissed routed asks; it is numbered after 209, which the knowledge-revision backfill took on the same base. Migration 211 adds the label metadata to machine_disk_volume (ensureMachineDiskVolumeLabelColumn) and the per-volume machine_disk_threshold overrides.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3359,6 +3370,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if err == nil && m.version == 208 {
 			err = ensureHandbookSectionUpdatedColumns(ctx, tx)
 		}
+		if err == nil && m.version == 211 {
+			err = ensureMachineDiskVolumeLabelColumn(ctx, tx)
+		}
 		if err == nil && m.version == 146 {
 			err = migrateAttachmentPaths(ctx, tx)
 		}
@@ -3644,6 +3658,20 @@ func logProjectRoles(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return rows.Err()
+}
+
+// ensureMachineDiskVolumeLabelColumn adds the optional label metadata to stored
+// machine disk readings. Checking the column keeps migration replay safe.
+func ensureMachineDiskVolumeLabelColumn(ctx context.Context, tx *sql.Tx) error {
+	var present bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('machine_disk_volume') WHERE name='label')`).Scan(&present); err != nil {
+		return err
+	}
+	if present {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE machine_disk_volume ADD COLUMN label TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 // ensureHandbookSectionUpdatedColumns stores per-section handbook update times beside the

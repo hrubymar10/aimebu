@@ -8,6 +8,7 @@ import "errors"
 type volumeStat struct {
 	free  int64
 	total int64
+	mount string
 }
 
 // statfs cannot read a volume on a platform the project does not build for;

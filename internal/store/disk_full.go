@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -139,7 +138,7 @@ func machineDiskVolumeBest(rows []MachineDiskVolume, path string) (MachineDiskVo
 	}
 	cleanPath := ""
 	if path != "" {
-		cleanPath = filepath.Clean(path)
+		cleanPath = freespace.CanonicalPath(path)
 	}
 	var best MachineDiskVolume
 	bestLen := -1
@@ -151,12 +150,13 @@ func machineDiskVolumeBest(rows []MachineDiskVolume, path string) (MachineDiskVo
 			if root == "" {
 				continue
 			}
-			root = filepath.Clean(root)
-			if root == string(filepath.Separator) || cleanPath == root || strings.HasPrefix(cleanPath, root+string(filepath.Separator)) {
-				if len(root) > bestLen {
-					bestLen = len(root)
-					best = row
-				}
+			canonicalRoot := freespace.CanonicalPath(root)
+			if canonicalRoot == "" || !diskRootMatchesPath(root, cleanPath) {
+				continue
+			}
+			if len(canonicalRoot) > bestLen {
+				bestLen = len(canonicalRoot)
+				best = row
 			}
 		}
 	}
@@ -181,7 +181,7 @@ func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, turnID, machineID, machineName, path string, now time.Time) (freespace.Usage, string, bool, error) {
 	if machineID != "" {
-		rows, err := q.QueryContext(ctx, `SELECT v.volume,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,v.data_root,v.observed_at,COALESCE(n.notified,0)
+		rows, err := q.QueryContext(ctx, `SELECT v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,v.data_root,v.observed_at,COALESCE(n.notified,0)
 			FROM machine_disk_volume v LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
 			WHERE v.machine_id=?`, machineID)
 		if err != nil {
@@ -192,11 +192,14 @@ func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 			var item MachineDiskVolume
 			var rootsJSON, worktreesJSON string
 			var dataRoot, notified int
-			if err := rows.Scan(&item.Volume, &item.FreeBytes, &item.TotalBytes, &rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
+			if err := rows.Scan(&item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes, &rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
 				rows.Close()
 				return freespace.Usage{}, "", false, err
 			}
 			_ = json.Unmarshal([]byte(rootsJSON), &item.Roots)
+			if item.Label == "" {
+				item.Label = freespace.VolumeLabel(item.Volume)
+			}
 			item.DataRoot = dataRoot != 0
 			item.Notice = notified != 0
 			item.Stale = item.StaleAt(now)
