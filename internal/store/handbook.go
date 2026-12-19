@@ -41,17 +41,10 @@ func (e *HandbookLineTooLongError) Error() string {
 }
 
 var handbookSections = []struct{ Key, Title string }{{"current_state", "Current state"}, {"open_backlog", "Open backlog"}, {"conventions", "Conventions"}, {"gotchas", "Gotchas"}, {"timeline", "Timeline"}}
-var handbookUpdatedStamp = regexp.MustCompile(`\bUpdated\s+(\d{4}-\d{2}-\d{2})\b`)
 
 func handbookWarning(doc Handbook, now time.Time) string {
 	var warnings []string
-	var updated time.Time
-	if match := handbookUpdatedStamp.FindStringSubmatch(doc.Sections["current_state"]); match != nil {
-		updated, _ = time.Parse("2006-01-02", match[1])
-	}
-	if updated.IsZero() {
-		updated, _ = time.Parse(time.RFC3339Nano, doc.UpdatedAt)
-	}
+	updated := doc.SectionUpdatedAt("current_state")
 	if !updated.IsZero() && now.Sub(updated) > 48*time.Hour {
 		warnings = append(warnings, fmt.Sprintf("Current state was last updated %d h ago (over 48 h)", int(now.Sub(updated).Hours())))
 	}
@@ -68,14 +61,27 @@ func handbookWarning(doc Handbook, now time.Time) string {
 
 // Handbook is the current project document or an immutable past snapshot.
 type Handbook struct {
-	Rev        int64             `json:"rev"`
-	Sections   map[string]string `json:"sections"`
-	Markdown   string            `json:"markdown"`
-	UpdatedAt  string            `json:"updated_at"`
-	UpdatedBy  string            `json:"updated_by"`
-	LineCount  int               `json:"line_count"`
-	OverBudget bool              `json:"over_budget"`
-	Nudge      string            `json:"nudge,omitempty"`
+	Rev            int64             `json:"rev"`
+	Sections       map[string]string `json:"sections"`
+	SectionUpdated map[string]string `json:"-"`
+	Markdown       string            `json:"markdown"`
+	UpdatedAt      string            `json:"updated_at"`
+	UpdatedBy      string            `json:"updated_by"`
+	LineCount      int               `json:"line_count"`
+	OverBudget     bool              `json:"over_budget"`
+	Nudge          string            `json:"nudge,omitempty"`
+}
+
+// SectionUpdatedAt returns the stored last-update time of one handbook section, or the
+// document's update time for documents that predate stored section stamps.
+func (h Handbook) SectionUpdatedAt(section string) time.Time {
+	if raw := strings.TrimSpace(h.SectionUpdated[section]); raw != "" {
+		if updated, err := time.Parse(time.RFC3339Nano, raw); err == nil && !updated.IsZero() {
+			return updated
+		}
+	}
+	updated, _ := time.Parse(time.RFC3339Nano, h.UpdatedAt)
+	return updated
 }
 
 type HandbookRevision struct {
@@ -100,10 +106,14 @@ func emptyHandbookSections() map[string]string {
 	return m
 }
 
-func makeHandbook(rev int64, sections map[string]string, at, by string) Handbook {
+func makeHandbook(rev int64, sections, sectionUpdated map[string]string, at, by string) Handbook {
 	normalized := emptyHandbookSections()
 	for k := range normalized {
 		normalized[k] = sections[k]
+	}
+	stamps := make(map[string]string, len(sectionUpdated))
+	for section, updated := range sectionUpdated {
+		stamps[section] = updated
 	}
 	var b strings.Builder
 	for _, section := range handbookSections {
@@ -116,7 +126,7 @@ func makeHandbook(rev int64, sections map[string]string, at, by string) Handbook
 	}
 	md := strings.TrimSpace(b.String())
 	count := strings.Count(md, "\n") + 1
-	doc := Handbook{Rev: rev, Sections: normalized, Markdown: md, UpdatedAt: at, UpdatedBy: by, LineCount: count, OverBudget: count > 1000}
+	doc := Handbook{Rev: rev, Sections: normalized, SectionUpdated: stamps, Markdown: md, UpdatedAt: at, UpdatedBy: by, LineCount: count, OverBudget: count > 1000}
 	if doc.OverBudget {
 		doc.Nudge = "Handbook exceeds about 1000 lines; compress the oldest Timeline entries while preserving the current state and open backlog."
 	}
@@ -134,21 +144,27 @@ func handbookSectionOK(section string) bool {
 
 func scanHandbook(row *sql.Row) (Handbook, error) {
 	var rev int64
-	var raw, at, by string
-	if err := row.Scan(&rev, &raw, &at, &by); err != nil {
+	var raw, stampsRaw, at, by string
+	if err := row.Scan(&rev, &raw, &stampsRaw, &at, &by); err != nil {
 		return Handbook{}, err
 	}
 	sections := emptyHandbookSections()
 	if err := json.Unmarshal([]byte(raw), &sections); err != nil {
 		return Handbook{}, err
 	}
-	return makeHandbook(rev, sections, at, by), nil
+	stamps := map[string]string{}
+	if strings.TrimSpace(stampsRaw) != "" {
+		if err := json.Unmarshal([]byte(stampsRaw), &stamps); err != nil {
+			return Handbook{}, err
+		}
+	}
+	return makeHandbook(rev, sections, stamps, at, by), nil
 }
 
 func (tx *Tx) handbookForDelivery(projectID string) (Handbook, error) {
-	doc, err := scanHandbook(tx.tx.QueryRowContext(tx.ctx, `SELECT rev,sections_json,updated_at,updated_by FROM project_handbook WHERE project_id=?`, projectID))
+	doc, err := scanHandbook(tx.tx.QueryRowContext(tx.ctx, `SELECT rev,sections_json,section_updated_json,updated_at,updated_by FROM project_handbook WHERE project_id=?`, projectID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return makeHandbook(0, emptyHandbookSections(), "", ""), nil
+		return makeHandbook(0, emptyHandbookSections(), map[string]string{}, "", ""), nil
 	}
 	return doc, err
 }
@@ -157,7 +173,7 @@ func (s *Store) GetHandbook(ctx context.Context, projectID string) (Handbook, er
 	if err := s.checkTxReentry(ctx); err != nil {
 		return Handbook{}, err
 	}
-	doc, err := scanHandbook(s.db.QueryRowContext(ctx, `SELECT rev,sections_json,updated_at,updated_by FROM project_handbook WHERE project_id=?`, projectID))
+	doc, err := scanHandbook(s.db.QueryRowContext(ctx, `SELECT rev,sections_json,section_updated_json,updated_at,updated_by FROM project_handbook WHERE project_id=?`, projectID))
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project WHERE id=?)`, projectID).Scan(&exists); err != nil {
@@ -166,7 +182,7 @@ func (s *Store) GetHandbook(ctx context.Context, projectID string) (Handbook, er
 		if !exists {
 			return Handbook{}, sql.ErrNoRows
 		}
-		return makeHandbook(0, emptyHandbookSections(), "", ""), nil
+		return makeHandbook(0, emptyHandbookSections(), map[string]string{}, "", ""), nil
 	}
 	return doc, err
 }
@@ -178,7 +194,7 @@ func (s *Store) HandbookSnapshot(ctx context.Context, projectID string, rev int6
 	if err := s.checkTxReentry(ctx); err != nil {
 		return Handbook{}, err
 	}
-	return scanHandbook(s.db.QueryRowContext(ctx, `SELECT rev,sections_json,updated_at,updated_by FROM project_handbook_revision WHERE project_id=? AND rev=?`, projectID, rev))
+	return scanHandbook(s.db.QueryRowContext(ctx, `SELECT rev,sections_json,section_updated_json,updated_at,updated_by FROM project_handbook_revision WHERE project_id=? AND rev=?`, projectID, rev))
 }
 
 func (s *Store) HandbookRevisions(ctx context.Context, projectID string, limit int, before int64) (HandbookHistory, error) {
@@ -268,15 +284,21 @@ func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section 
 			return err
 		}
 		sections := emptyHandbookSections()
+		sectionUpdated := map[string]string{}
 		var oldRev int64
-		var raw string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT rev,sections_json FROM project_handbook WHERE project_id=?`, projectID).Scan(&oldRev, &raw)
+		var raw, stampsRaw string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT rev,sections_json,section_updated_json FROM project_handbook WHERE project_id=?`, projectID).Scan(&oldRev, &raw, &stampsRaw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if err == nil {
 			if err := json.Unmarshal([]byte(raw), &sections); err != nil {
 				return err
+			}
+			if strings.TrimSpace(stampsRaw) != "" {
+				if err := json.Unmarshal([]byte(stampsRaw), &sectionUpdated); err != nil {
+					return err
+				}
 			}
 		}
 		if rev != oldRev {
@@ -319,8 +341,13 @@ func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section 
 			return err
 		}
 		now := timestamp()
+		sectionUpdated[section] = now
+		encodedStamps, err := json.Marshal(sectionUpdated)
+		if err != nil {
+			return err
+		}
 		next := oldRev + 1
-		if _, err := tx.Exec(`INSERT INTO project_handbook(project_id,rev,sections_json,updated_at,updated_by) VALUES (?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET rev=excluded.rev,sections_json=excluded.sections_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by`, projectID, next, string(encoded), now, agentID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO project_handbook(project_id,rev,sections_json,section_updated_json,updated_at,updated_by) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET rev=excluded.rev,sections_json=excluded.sections_json,section_updated_json=excluded.section_updated_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by`, projectID, next, string(encoded), string(encodedStamps), now, agentID); err != nil {
 			return err
 		}
 		diff := "--- previous\n+++ current\n"
@@ -334,10 +361,10 @@ func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section 
 				diff += "+" + line + "\n"
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO project_handbook_revision(project_id,rev,sections_json,section,operation,diff,updated_at,updated_by) VALUES (?,?,?,?,?,?,?,?)`, projectID, next, string(encoded), section, operation, diff, now, agentID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO project_handbook_revision(project_id,rev,sections_json,section_updated_json,section,operation,diff,updated_at,updated_by) VALUES (?,?,?,?,?,?,?,?,?)`, projectID, next, string(encoded), string(encodedStamps), section, operation, diff, now, agentID); err != nil {
 			return err
 		}
-		out = makeHandbook(next, sections, now, agentID)
+		out = makeHandbook(next, sections, sectionUpdated, now, agentID)
 		return nil
 	})
 	return out, err

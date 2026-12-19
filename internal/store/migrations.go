@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 )
@@ -2605,7 +2606,7 @@ CREATE INDEX IF NOT EXISTS dispatcher_round_open ON dispatcher_round(dispatcher_
 -- Room agent lists and recovery cards read each agent's open recovery and delivery-failed Inbox items by agent and kind; resolved
 -- history dominates the table, so the index holds only open rows.
 CREATE INDEX IF NOT EXISTS inbox_open_agent_kind ON inbox_item(agent_id,kind) WHERE state='open'
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items.
+`}, {208, ""}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3321,6 +3322,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if err == nil && m.version == 205 {
 			err = ensureNoteDeliveryBodyColumn(ctx, tx)
 		}
+		if err == nil && m.version == 208 {
+			err = ensureHandbookSectionUpdatedColumns(ctx, tx)
+		}
 		if err == nil && m.version == 146 {
 			err = migrateAttachmentPaths(ctx, tx)
 		}
@@ -3606,6 +3610,86 @@ func logProjectRoles(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return rows.Err()
+}
+
+// ensureHandbookSectionUpdatedColumns stores per-section handbook update times beside the
+// sections and backfills them from the revision chain so existing prose stamps need not be
+// parsed. Checking the columns keeps migration replay safe.
+func ensureHandbookSectionUpdatedColumns(ctx context.Context, tx *sql.Tx) error {
+	added := false
+	for _, table := range []string{"project_handbook", "project_handbook_revision"} {
+		var present bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('`+table+`') WHERE name='section_updated_json')`).Scan(&present); err != nil {
+			return err
+		}
+		if present {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN section_updated_json TEXT NOT NULL DEFAULT '{}'`); err != nil {
+			return err
+		}
+		added = true
+	}
+	if !added {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT project_id,rev,section,updated_at FROM project_handbook_revision ORDER BY project_id,rev`)
+	if err != nil {
+		return err
+	}
+	type revisionStamp struct {
+		projectID string
+		rev       int64
+		section   string
+		updatedAt string
+	}
+	var revisions []revisionStamp
+	for rows.Next() {
+		var row revisionStamp
+		if err := rows.Scan(&row.projectID, &row.rev, &row.section, &row.updatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		revisions = append(revisions, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	stamps := map[string]string{}
+	currentProject := ""
+	flush := func() error {
+		if currentProject == "" {
+			return nil
+		}
+		encoded, err := json.Marshal(stamps)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE project_handbook SET section_updated_json=? WHERE project_id=?`, string(encoded), currentProject)
+		return err
+	}
+	for _, row := range revisions {
+		if row.projectID != currentProject {
+			if err := flush(); err != nil {
+				return err
+			}
+			currentProject = row.projectID
+			stamps = map[string]string{}
+		}
+		stamps[row.section] = row.updatedAt
+		encoded, err := json.Marshal(stamps)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE project_handbook_revision SET section_updated_json=? WHERE project_id=? AND rev=?`, string(encoded), row.projectID, row.rev); err != nil {
+			return err
+		}
+	}
+	return flush()
 }
 
 // LatestSchemaVersion returns the newest migration version this binary applies.

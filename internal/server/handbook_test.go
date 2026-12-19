@@ -95,6 +95,83 @@ func TestHandbookAgentAndHumanAPI(t *testing.T) {
 	}
 }
 
+func TestHandbookGetShowsStoredSectionStamp(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgentNamed(t, "role_leader_default", "leader")
+	content := "Updated 2020-01-01\nstored stamp"
+	resp := handbookToolPut(t, f, key, map[string]any{"section": "current_state", "content": content, "rev": 0})
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("put status=%d", resp.StatusCode)
+	}
+	doc, err := f.db.GetHandbook(t.Context(), f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Updated " + doc.SectionUpdatedAt("current_state").UTC().Format("2006-01-02")
+	if want == "Updated 2020-01-01" {
+		t.Fatalf("stored stamp fell back to prose: %q", want)
+	}
+	resp = f.toolRequest(t, "/api/agent/handbook", key)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("get status=%d body=%s", resp.StatusCode, body)
+	}
+	var view handbookView
+	if err := json.Unmarshal(body, &view); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, section := range view.Sections {
+		seen[section.Section] = section.Updated
+	}
+	if len(view.Sections) != 5 || seen["current_state"] != want || seen["timeline"] != want {
+		t.Fatalf("section stamps=%v want=%q", seen, want)
+	}
+}
+
+func TestHandbookUserAPIHasNoSectionUpdatedField(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgentNamed(t, "role_leader_default", "leader")
+	resp := handbookToolPut(t, f, key, map[string]any{"section": "current_state", "content": "state", "rev": 0})
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("put status=%d", resp.StatusCode)
+	}
+	doc, err := f.db.GetHandbook(t.Context(), f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.SectionUpdated["current_state"] == "" {
+		t.Fatal("store handbook lacks stored section stamp")
+	}
+	for _, path := range []string{
+		"/api/projects/" + f.project.ID + "/handbook",
+		"/api/projects/" + f.project.ID + "/handbook/history/1",
+	} {
+		resp := f.request("GET", path, nil, false)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s status=%d body=%s", path, resp.StatusCode, body)
+		}
+		if strings.Contains(string(body), "section_updated") || strings.Contains(string(body), "SectionUpdated") {
+			t.Fatalf("%s leaked section stamps: %s", path, body)
+		}
+	}
+}
+
 func TestHandbookReadModesAndCap(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -76,7 +76,8 @@ never rejected, whatever they mention.
 Each project has a durable handbook with fixed Markdown sections Current state,
 Open backlog, Conventions, Gotchas, and Timeline. SQLite keeps a current
 snapshot and append-only revision snapshots, including section, operation,
-author, time, and a textual diff. No existing file is imported. A lead role
+author, time, per-section last-update timestamps, and a textual diff. Prose
+`Updated ...` lines are never parsed for dates. No existing file is imported. A lead role
 identified by `cap_is_lead` can read and update it by section using optimistic
 revisions. Only a dispatcher in the leader-dispatcher flow can read Current
 state and Open backlog; workers and reviewers cannot access it. Any project
@@ -88,8 +89,9 @@ prune preserves the handbook, while full prune and project deletion remove it.
 
 Agent `handbook_get` accepts optional `section`, 1-based `offset`, positive
 `limit`, and case-insensitive substring `grep`. With no arguments it returns
-every visible section's name, line count, and `Updated YYYY-MM-DD` stamp when
-present, plus the first 50 lines per section. A section read defaults to 50
+every visible section's name, line count, and its stored `Updated YYYY-MM-DD`
+last-update stamp (falling back to the handbook update time), plus the first
+50 lines per section. A section read defaults to 50
 lines. A grep read returns matching lines with one adjacent line on each side,
 section names, and line numbers. Every response includes `total_lines`,
 `has_more`, and `next_offset`; the response is capped at 16 KiB on a line
@@ -108,8 +110,9 @@ with a line longer than 8 KiB (400 `invalid_request`, naming the line and sectio
 a stored line that still exceeds the read cap is skipped with a notice and the next offset.
 A lead turn gets one warning line when Current state is over 48 hours old or
 Open backlog exceeds 60 lines. The
-Current state age uses its parseable `Updated YYYY-MM-DD` stamp, or the
-handbook update time otherwise.
+Current state age uses the stored last-update time of the Current state
+section, or the handbook update time for documents that predate stored
+per-section stamps.
 
 ## 1. Identifiers and ordering
 

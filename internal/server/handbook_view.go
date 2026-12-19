@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,7 +12,6 @@ import (
 const handbookAnswerCap = 16 << 10
 
 var handbookOrder = []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}
-var handbookStamp = regexp.MustCompile(`(?m)\bUpdated\s+\d{4}-\d{2}-\d{2}\b`)
 
 type handbookLine struct {
 	Section string `json:"section"`
@@ -73,7 +71,10 @@ func handbookReadView(doc store.Handbook, limited bool, query url.Values) (handb
 			continue
 		}
 		lines := handbookContentLines(doc.Sections[key])
-		stamp := handbookStamp.FindString(doc.Sections[key])
+		stamp := ""
+		if updated := doc.SectionUpdatedAt(key); !updated.IsZero() {
+			stamp = "Updated " + updated.UTC().Format("2006-01-02")
+		}
 		name := strings.ReplaceAll(key, "_", " ")
 		name = strings.ToUpper(name[:1]) + name[1:]
 		out.Sections = append(out.Sections, handbookSectionSummary{Section: key, Name: name, LineCount: len(lines), Updated: stamp})

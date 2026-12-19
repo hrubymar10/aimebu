@@ -388,8 +388,10 @@ func TestRoomMentionMigrationUpdatesOnlyUneditedBuiltins(t *testing.T) {
 func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The last role rewrite is migration 206, which moves the unedited dispatcher on to the body with the expects_replies
-	// stall rule (migration 204 moved it to the silent-turn etiquette paragraph; migration 205 adds note.delivery_body); migration 200 moved the unedited leader onto the approval-marker bodies and the unedited worker
+	// The full chain ends at migration 208, which stores per-section handbook update times instead of reading prose stamps;
+	// migration 206 moved the unedited dispatcher on to the body with the expects_replies stall rule (migration 204 moved it
+	// to the silent-turn etiquette paragraph; migration 205 adds note.delivery_body); migration 200 moved the unedited
+	// leader onto the approval-marker bodies and the unedited worker
 	// on to the body with the needs_attention etiquette sentence.
 	for name, role := range map[string]struct{ id, prior, current, final string }{
 		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody, markerLeadRoleBody},

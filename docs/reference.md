@@ -128,7 +128,9 @@ the section as is, not a diff: it appends by default, and `position:"top"`
 puts it first in the section (how a Timeline entry stays newest-first), while
 a patch that looks like a unified diff is refused with the fix in the message.
 Updates over about 1000 lines succeed with a
-prompt to compress older Timeline entries. Plain prune keeps handbook history;
+prompt to compress older Timeline entries. Each section's last update time is
+stored in the database and shown by `handbook_get` as an `Updated YYYY-MM-DD`
+stamp; prose in the section is not parsed for dates. Plain prune keeps handbook history;
 `prune -a` and project deletion remove it. Repository docs remain canonical.
 
 

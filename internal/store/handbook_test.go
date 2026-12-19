@@ -181,25 +181,30 @@ func TestHandbookSoftLineBudget(t *testing.T) {
 func TestHandbookWarningThresholds(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	makeDoc := func(stamp string, age time.Duration, lines int) Handbook {
+	makeDoc := func(state, storedStamp string, age time.Duration, lines int) Handbook {
 		backlog := ""
 		if lines > 0 {
 			backlog = strings.Repeat("item\n", lines)
 		}
-		return Handbook{Sections: map[string]string{"current_state": stamp, "open_backlog": backlog}, UpdatedAt: now.Add(-age).Format(time.RFC3339Nano)}
+		doc := Handbook{Sections: map[string]string{"current_state": state, "open_backlog": backlog}, UpdatedAt: now.Add(-age).Format(time.RFC3339Nano)}
+		if storedStamp != "" {
+			doc.SectionUpdated = map[string]string{"current_state": storedStamp}
+		}
+		return doc
 	}
 	for _, tc := range []struct {
 		name                   string
 		doc                    Handbook
 		wantState, wantBacklog bool
 	}{
-		{"below both", makeDoc("Updated 2026-11-27", 47*time.Hour, 60), false, false},
-		{"at age threshold", makeDoc("no stamp", 48*time.Hour, 60), false, false},
-		{"stale stamp", makeDoc("Updated 2026-11-25", time.Hour, 60), true, false},
-		{"invalid stamp uses timestamp", makeDoc("Updated 2026-13-40", 49*time.Hour, 60), true, false},
-		{"fallback timestamp", makeDoc("no stamp", 49*time.Hour, 60), true, false},
-		{"over backlog", makeDoc("Updated 2026-11-27", time.Hour, 61), false, true},
-		{"both", makeDoc("Updated 2026-11-25", time.Hour, 61), true, true},
+		{"below both", makeDoc("no stamp", now.Add(-47*time.Hour).Format(time.RFC3339Nano), 60*time.Hour, 60), false, false},
+		{"at age threshold", makeDoc("no stamp", now.Add(-48*time.Hour).Format(time.RFC3339Nano), 60*time.Hour, 60), false, false},
+		{"stale stored stamp", makeDoc("no stamp", now.Add(-49*time.Hour).Format(time.RFC3339Nano), time.Hour, 60), true, false},
+		{"stale prose is not parsed", makeDoc("Updated 2026-11-25", "", time.Hour, 60), false, false},
+		{"invalid stored stamp uses timestamp", makeDoc("no stamp", "not-a-time", 49*time.Hour, 60), true, false},
+		{"fallback timestamp ignores prose", makeDoc("Updated 2026-11-25", "", 49*time.Hour, 60), true, false},
+		{"over backlog", makeDoc("no stamp", now.Add(-time.Hour).Format(time.RFC3339Nano), time.Hour, 61), false, true},
+		{"both", makeDoc("no stamp", now.Add(-49*time.Hour).Format(time.RFC3339Nano), time.Hour, 61), true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			warning := handbookWarning(tc.doc, now)
@@ -210,12 +215,89 @@ func TestHandbookWarningThresholds(t *testing.T) {
 	}
 }
 
+func TestHandbookPatchRefreshesSectionStampAndWarning(t *testing.T) {
+	t.Parallel()
+	s, project, _, _, lead := wakeFixture(t)
+	ctx := context.Background()
+	state := "plain state"
+	first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstStamp := first.SectionUpdated["current_state"]
+	firstTime, err := time.Parse(time.RFC3339Nano, firstStamp)
+	if err != nil || firstStamp == "" {
+		t.Fatalf("replace without prose stamp=%q err=%v", firstStamp, err)
+	}
+	if warning := handbookWarning(first, firstTime.Add(47*time.Hour)); warning != "" {
+		t.Fatalf("fresh replace warning=%q", warning)
+	}
+	snapshot, err := s.HandbookSnapshot(ctx, project.ID, first.Rev)
+	if err != nil || snapshot.SectionUpdated["current_state"] != firstStamp {
+		t.Fatalf("snapshot stamp=%q want=%q err=%v", snapshot.SectionUpdated["current_state"], firstStamp, err)
+	}
+	staleStamp := time.Now().UTC().Add(-49 * time.Hour).Format(timestampLayout)
+	if _, err := s.db.Exec(`UPDATE project_handbook SET section_updated_json=? WHERE project_id=?`, `{"current_state":"`+staleStamp+`"}`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := s.GetHandbook(ctx, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warning := handbookWarning(stale, time.Now().UTC()); !strings.Contains(warning, "Current state was last updated") {
+		t.Fatalf("stale stored stamp warning=%q", warning)
+	}
+	time.Sleep(5 * time.Millisecond)
+	appendPatch := "next line"
+	patched, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", nil, &appendPatch, nil, stale.Rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendStamp := patched.SectionUpdated["current_state"]
+	appendTime, err := time.Parse(time.RFC3339Nano, appendStamp)
+	if err != nil || !appendTime.After(firstTime) || appendTime.Before(time.Now().UTC().Add(-time.Hour)) {
+		t.Fatalf("append patch stamp=%q first=%q err=%v", appendStamp, firstStamp, err)
+	}
+	if warning := handbookWarning(patched, time.Now().UTC()); warning != "" {
+		t.Fatalf("append patch stale warning=%q", warning)
+	}
+	time.Sleep(5 * time.Millisecond)
+	topPatch := "top line"
+	position := "top"
+	topped, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", nil, &topPatch, &position, patched.Rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topStamp := topped.SectionUpdated["current_state"]
+	if topStamp == appendStamp {
+		t.Fatalf("top patch did not refresh stamp %q", topStamp)
+	}
+	if warning := handbookWarning(topped, time.Now().UTC()); warning != "" {
+		t.Fatalf("top patch stale warning=%q", warning)
+	}
+	backlog := "open item"
+	other, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "open_backlog", &backlog, nil, nil, topped.Rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.SectionUpdated["current_state"] != topStamp || other.SectionUpdated["open_backlog"] == "" {
+		t.Fatalf("backlog replace touched current_state: %+v", other.SectionUpdated)
+	}
+	snapshot, err = s.HandbookSnapshot(ctx, project.ID, patched.Rev)
+	if err != nil || snapshot.SectionUpdated["current_state"] != appendStamp || strings.Contains(snapshot.Sections["current_state"], topPatch) {
+		t.Fatalf("patch snapshot=%+v err=%v", snapshot, err)
+	}
+}
+
 func TestLeadTurnGetsOneHandbookWarning(t *testing.T) {
 	t.Parallel()
 	s, project, room, _, lead := wakeFixture(t)
 	ctx := context.Background()
 	state := "Updated 2020-01-01\nNeeds review"
 	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE project_handbook SET section_updated_json=? WHERE project_id=?`, `{"current_state":"2020-01-01T00:00:00.000000000Z"}`, project.ID); err != nil {
 		t.Fatal(err)
 	}
 	backlog := strings.Repeat("open\n", 61)
@@ -350,5 +432,74 @@ func TestHandbookPatchPosition(t *testing.T) {
 	hunk := "@@ -1 +1 @@"
 	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", &hunk, nil, nil, 5); err != nil {
 		t.Fatalf("content replacement may hold diff text: %v", err)
+	}
+}
+
+func TestHandbookSectionUpdatedMigrationBackfillsAndReplays(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "handbook-stamps.sqlite"), 207)
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO project(id,name,folder,created_at) VALUES (?,?,?,?)`, "prj_hb_mig", "Handbook Migration", "/tmp/hb-mig", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO project(id,name,folder,created_at) VALUES (?,?,?,?)`, "prj_hb_empty", "Handbook Empty", "/tmp/hb-empty", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	sections := `{"current_state":"state","open_backlog":"","conventions":"","gotchas":"","timeline":"old"}`
+	if _, err := db.Exec(`INSERT INTO project_handbook(project_id,rev,sections_json,updated_at,updated_by) VALUES (?,?,?,?,?)`, "prj_hb_mig", 2, sections, "2026-02-03T04:05:06.000000000Z", "agt_lead"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO project_handbook(project_id,rev,sections_json,updated_at,updated_by) VALUES (?,?,?,?,?)`, "prj_hb_empty", 1, sections, "2026-02-04T00:00:00.000000000Z", "agt_lead"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO project_handbook_revision(project_id,rev,sections_json,section,operation,diff,updated_at,updated_by) VALUES (?,?,?,?,?,?,?,?)`, "prj_hb_mig", 1, `{"current_state":"state","open_backlog":"","conventions":"","gotchas":"","timeline":""}`, "current_state", "replace", "--- previous\n+++ current\n+state\n", "2026-02-01T01:02:03.000000004Z", "agt_lead"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO project_handbook_revision(project_id,rev,sections_json,section,operation,diff,updated_at,updated_by) VALUES (?,?,?,?,?,?,?,?)`, "prj_hb_mig", 2, sections, "timeline", "append", "--- previous\n+++ current\n+old\n", "2026-02-03T04:05:06.000000000Z", "agt_lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateUpTo(ctx, db, 0); err != nil {
+		t.Fatal(err)
+	}
+	readStamps := func(table, where string, args ...any) map[string]string {
+		t.Helper()
+		var raw string
+		if err := db.QueryRow(`SELECT section_updated_json FROM `+table+` WHERE `+where, args...).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		stamps := map[string]string{}
+		if err := json.Unmarshal([]byte(raw), &stamps); err != nil {
+			t.Fatalf("stamps %q: %v", raw, err)
+		}
+		return stamps
+	}
+	wantCurrent := map[string]string{"current_state": "2026-02-01T01:02:03.000000004Z", "timeline": "2026-02-03T04:05:06.000000000Z"}
+	current := readStamps("project_handbook", "project_id=?", "prj_hb_mig")
+	rev1 := readStamps("project_handbook_revision", "project_id=? AND rev=?", "prj_hb_mig", 1)
+	rev2 := readStamps("project_handbook_revision", "project_id=? AND rev=?", "prj_hb_mig", 2)
+	if len(current) != len(wantCurrent) || current["current_state"] != wantCurrent["current_state"] || current["timeline"] != wantCurrent["timeline"] {
+		t.Fatalf("current stamps=%v want=%v", current, wantCurrent)
+	}
+	if len(rev1) != 1 || rev1["current_state"] != wantCurrent["current_state"] {
+		t.Fatalf("rev1 stamps=%v", rev1)
+	}
+	if len(rev2) != len(wantCurrent) || rev2["current_state"] != wantCurrent["current_state"] || rev2["timeline"] != wantCurrent["timeline"] {
+		t.Fatalf("rev2 stamps=%v", rev2)
+	}
+	if empty := readStamps("project_handbook", "project_id=?", "prj_hb_empty"); len(empty) != 0 {
+		t.Fatalf("handbook without revisions stamps=%v", empty)
+	}
+	if _, err := db.Exec(`DELETE FROM schema_version WHERE version=208`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateUpTo(ctx, db, 0); err != nil {
+		t.Fatal(err)
+	}
+	if replayed := readStamps("project_handbook", "project_id=?", "prj_hb_mig"); len(replayed) != len(wantCurrent) || replayed["current_state"] != wantCurrent["current_state"] || replayed["timeline"] != wantCurrent["timeline"] {
+		t.Fatalf("replayed stamps=%v want=%v", replayed, wantCurrent)
+	}
+	if version := LatestSchemaVersion(); version != 208 {
+		t.Fatalf("latest schema version=%d want 208", version)
 	}
 }
