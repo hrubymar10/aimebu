@@ -2,9 +2,14 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -95,5 +100,80 @@ func TestMachineSeenIsFlushedFromMemory(t *testing.T) {
 			t.Fatal("machine last_seen was not flushed from memory")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A reconnecting supervisor is answering heartbeats while its handshake settles pending spawns:
+// a held store write must not keep the read loop from replying to its ping until the writer releases.
+func TestMachineReconnectAnswersHeartbeatWhilePendingSpawnsWaitForWriter(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	f.srv.MachinePingInterval = time.Hour
+	f.dialReportingInstance(t, "journal-reconnect-writer", true)
+
+	handshake := make(chan struct{})
+	releaseHandshake := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(releaseHandshake) }) }
+	defer release()
+	f.srv.machineMu.Lock()
+	f.srv.machineHelloAckQueued = func() {
+		close(handshake)
+		<-releaseHandshake
+	}
+	f.srv.machineMu.Unlock()
+
+	header := http.Header{}
+	header.Set("X-Machine-ID", f.machineID)
+	header.Set("Authorization", "Bearer "+f.machineKey)
+	conn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(f.http.URL, "http")+"/api/machine", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-reconnect-writer",
+		SupportsStopReplay: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: true})
+	readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.HelloAck })
+	select {
+	case <-handshake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reconnecting handshake never queued its hello acknowledgement")
+	}
+
+	held := make(chan struct{})
+	releaseWriter := make(chan struct{})
+	writerDone := make(chan error, 1)
+	go func() {
+		writerDone <- f.db.Tx(context.Background(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE machine SET name=name WHERE id=?`, f.machineID)
+			close(held)
+			<-releaseWriter
+			return err
+		})
+	}()
+	<-held
+	defer func() {
+		close(releaseWriter)
+		if err := <-writerDone; err != nil {
+			t.Errorf("held writer: %v", err)
+		}
+	}()
+
+	release()
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ping})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		_, raw, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("a held writer left the reconnecting supervisor's ping unanswered during the handshake: %v", err)
+		}
+		var frame protocol.Frame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type == protocol.Pong {
+			return
+		}
 	}
 }

@@ -724,6 +724,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	helloAckQueued := s.machineHelloAckQueued
 	s.machineMu.Unlock()
 	s.rememberDiskWatchSent(c, diskWatch)
+	readDone := s.startMachineReader(ctx, c, machineID, conn)
 	if helloAckQueued != nil {
 		helloAckQueued()
 	}
@@ -763,6 +764,12 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.machineSeenFlusher(ctx, c) })
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.watchKeepAlivePause(ctx, c) })
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.replayPendingStops(ctx, c) })
+	<-readDone
+}
+
+// startMachineReader starts the ordered inbound handler and reads frames from the connection. It runs before the rest of the
+// handshake settles, so heartbeats are answered even while a held store write delays pending spawns.
+func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machineID string, conn *websocket.Conn) <-chan struct{} {
 	type inboundFrame struct {
 		frame protocol.Frame
 		bytes int
@@ -973,53 +980,60 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 	})
-	defer close(inbound)
-	for {
-		frame, frameBytes, err := readMachineFrameSized(ctx, conn)
-		if err != nil {
-			// Drain frames already accepted by the ordered handler before cleanup.
-			c.recordStopCause("read error: " + err.Error())
-			return
-		}
-		c.lastSeen.Store(time.Now().UnixNano())
-		if s.maintenance.Load() {
-			_ = conn.Close(websocket.StatusTryAgainLater, "import in progress")
-			c.stopWithCause("server maintenance")
-			return
-		}
-		if frame.V != protocol.Version {
-			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
-			continue
-		}
-		if frame.Type == protocol.Ping {
-			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: machineID})
-			continue
-		}
-		// Heartbeats update memory here and never wait for the writer; machineSeenFlusher persists that activity.
-		if frame.Type == protocol.Pong {
-			continue
-		}
-		item := inboundFrame{frame: frame, bytes: frameBytes}
-		queuedBytes := c.inboundQueuedBytes.Add(int64(frameBytes))
-		if queuedBytes > limits.maxBytes {
-			c.inboundQueuedBytes.Add(-int64(frameBytes))
-			c.stopWithCause(fmt.Sprintf("handler queue byte budget exceeded: queued_bytes=%d capacity_bytes=%d frame=%s size=%d", queuedBytes, limits.maxBytes, frame.Type, frameBytes))
-			return
-		}
-		select {
-		case inbound <- item:
-			if depth := len(inbound); depth >= limits.warnFrames && c.inboundPressureLogged.CompareAndSwap(false, true) {
-				log.Printf("machine %s: handler queue pressure: depth=%d capacity=%d queued_bytes=%d capacity_bytes=%d", machineID, depth, cap(inbound), c.inboundQueuedBytes.Load(), limits.maxBytes)
+	readDone := make(chan struct{})
+	c.workers.Add(1)
+	telemetry.Go(ctx, func() {
+		defer c.workers.Done()
+		defer close(readDone)
+		defer close(inbound)
+		for {
+			frame, frameBytes, err := readMachineFrameSized(ctx, conn)
+			if err != nil {
+				// Drain frames already accepted by the ordered handler before cleanup.
+				c.recordStopCause("read error: " + err.Error())
+				return
 			}
-		case <-c.done:
-			c.inboundQueuedBytes.Add(-int64(frameBytes))
-			return
-		default:
-			c.inboundQueuedBytes.Add(-int64(frameBytes))
-			c.stopWithCause(fmt.Sprintf("handler queue full: depth=%d capacity=%d frame=%s", len(inbound), cap(inbound), frame.Type))
-			return
+			c.lastSeen.Store(time.Now().UnixNano())
+			if s.maintenance.Load() {
+				_ = conn.Close(websocket.StatusTryAgainLater, "import in progress")
+				c.stopWithCause("server maintenance")
+				return
+			}
+			if frame.V != protocol.Version {
+				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
+				continue
+			}
+			if frame.Type == protocol.Ping {
+				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: machineID})
+				continue
+			}
+			// Heartbeats update memory here and never wait for the writer; machineSeenFlusher persists that activity.
+			if frame.Type == protocol.Pong {
+				continue
+			}
+			item := inboundFrame{frame: frame, bytes: frameBytes}
+			queuedBytes := c.inboundQueuedBytes.Add(int64(frameBytes))
+			if queuedBytes > limits.maxBytes {
+				c.inboundQueuedBytes.Add(-int64(frameBytes))
+				c.stopWithCause(fmt.Sprintf("handler queue byte budget exceeded: queued_bytes=%d capacity_bytes=%d frame=%s size=%d", queuedBytes, limits.maxBytes, frame.Type, frameBytes))
+				return
+			}
+			select {
+			case inbound <- item:
+				if depth := len(inbound); depth >= limits.warnFrames && c.inboundPressureLogged.CompareAndSwap(false, true) {
+					log.Printf("machine %s: handler queue pressure: depth=%d capacity=%d queued_bytes=%d capacity_bytes=%d", machineID, depth, cap(inbound), c.inboundQueuedBytes.Load(), limits.maxBytes)
+				}
+			case <-c.done:
+				c.inboundQueuedBytes.Add(-int64(frameBytes))
+				return
+			default:
+				c.inboundQueuedBytes.Add(-int64(frameBytes))
+				c.stopWithCause(fmt.Sprintf("handler queue full: depth=%d capacity=%d frame=%s", len(inbound), cap(inbound), frame.Type))
+				return
+			}
 		}
-	}
+	})
+	return readDone
 }
 
 func readMachineFrame(ctx context.Context, conn *websocket.Conn) (protocol.Frame, error) {
