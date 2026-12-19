@@ -531,6 +531,10 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 	previousStartLimit := daemonStartLimit
 	daemonStartLimit = 90 * time.Second
 	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	// A replacement cannot start until instanceSpawnGuard (15 s) has passed since the last spawn, and the gate runs this
+	// package in shards beside Chromium and the other Go binaries; a phase ceiling as generous as the start limit keeps a
+	// loaded gate from failing a healthy swap. A healthy swap never reaches it, so a longer one costs nothing.
+	const swapWait = 90 * time.Second
 	t.Setenv("AIMEBU_ALLOW", "192.0.2.0/24") // The host loopback address must be admitted even when people set a LAN-only list.
 	gate := filepath.Join(t.TempDir(), "release-fake-answer")
 	t.Setenv("AIMEBU_TEST_FAKE_GATE", gate)
@@ -569,7 +573,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 		t.Fatalf("start: %d %q %q", code, out, errOut)
 	}
 	var supervisorPIDAtStart int
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(swapWait)
 	for time.Now().Before(deadline) {
 		pid, held, err := supervisorPID(root)
 		if err == nil && held {
@@ -591,7 +595,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 		t.Fatal(err)
 	}
 	defer probe.Close()
-	deadline = time.Now().Add(30 * time.Second)
+	deadline = time.Now().Add(swapWait)
 	for time.Now().Before(deadline) {
 		var running int
 		if err := probe.QueryRow(`SELECT COUNT(*) FROM turn WHERE agent_id=? AND exec='running'`, agent.ID).Scan(&running); err == nil && running > 0 {
@@ -652,7 +656,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 		}
 	}
 	if changeEnvironment {
-		deadline = time.Now().Add(30 * time.Second)
+		deadline = time.Now().Add(swapWait)
 		for time.Now().Before(deadline) {
 			if strings.Contains(tailOfFile(serverLogPath(root), 30), "local supervisor restart pending") {
 				break
@@ -671,7 +675,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 	// A restart now, and an older build whose grace ran out, both cut the turn: it is continued once on the replacement.
 	restartNow = restartNow || olderBuild
 	if restartNow {
-		deadline = time.Now().Add(30 * time.Second)
+		deadline = time.Now().Add(swapWait)
 		replaced, continued := false, false
 		for time.Now().Before(deadline) {
 			if replacementSeen() {
@@ -699,7 +703,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 	if err := os.WriteFile(gate, []byte("go"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(30 * time.Second)
+	deadline = time.Now().Add(swapWait)
 	for time.Now().Before(deadline) {
 		var count int
 		var err error
@@ -719,7 +723,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 			}
 			if changeEnvironment || restartNow {
 				replaced := false
-				deadline = time.Now().Add(30 * time.Second)
+				deadline = time.Now().Add(swapWait)
 				for time.Now().Before(deadline) {
 					if replacementSeen() {
 						replaced = true

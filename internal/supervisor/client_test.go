@@ -447,6 +447,55 @@ func TestOwnerRestartJournalsOneTimeContinuation(t *testing.T) {
 	testStopAcceptingAndDrainJournalsTurn(t, true)
 }
 
+// An aimebu-supervisor on the owner's immediate restart cancels its run context before its drain
+// starts. When the adapter was started on that same context, its process has already exited by the
+// time StopAcceptingAndDrain calls turn.Cancel, so the exit carries no CancelIntent; the owner
+// restart must still classify it as interrupted so the server continues the turn once.
+func TestOwnerRestartWithRunContextCancelIsInterrupted(t *testing.T) {
+	ctx := context.Background()
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	fake := adapter.NewFake()
+	fake.Script("turn-owner-restart", adapter.Step{Kind: adapter.StepHang})
+	runCtx, stopRun := context.WithCancel(ctx)
+	turn, err := fake.Start(runCtx, adapter.TurnSpec{TurnID: "turn-owner-restart", Mode: adapter.ModeNormal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-owner-restart", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, fake)
+	client.active["agent"] = "turn-owner-restart"
+	client.running["agent"] = turn
+	client.turns.Add(1)
+	client.MarkRestartInterruption()
+	go client.runTurn(runCtx, protocol.Delivery{AgentID: "agent", TurnID: "turn-owner-restart", Mode: adapter.ModeNormal}, turn)
+	stopRun()
+	raw, err := turn.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.CancelIntent {
+		t.Fatalf("fake turn finished with CancelIntent=true before the drain cancelled it: %+v", raw)
+	}
+	drainCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := client.StopAcceptingAndDrain(drainCtx); err != nil {
+		t.Fatal(err)
+	}
+	exits, err := journal.PendingExits(ctx)
+	if err != nil || len(exits) != 1 || exits[0].TurnID != "turn-owner-restart" {
+		t.Fatalf("journaled exits=%+v %v", exits, err)
+	}
+	if !exits[0].Exit.Interrupted || exits[0].Exit.CancelIntent || exits[0].Exit.TerminalEvent {
+		t.Fatalf("owner restart exit is not classified as an interruption: %+v", exits[0].Exit)
+	}
+}
+
 func testStopAcceptingAndDrainJournalsTurn(t *testing.T, restart bool) {
 	ctx := context.Background()
 	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
