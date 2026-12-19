@@ -224,6 +224,14 @@ func (s *Store) RequestRoomWorktree(ctx context.Context, roomID, baseRef string)
 				// The room's worktree is made once, from one base. Say so, or the caller sees only "conflict".
 				return fmt.Errorf("the room's worktree is already based on %q, so base_ref %q cannot change it (omit base_ref, or send %q): %w", prior, baseRef, prior, ErrConflict)
 			}
+			// A retry after a failed opt-in that never recorded a base may still name one: the row was made
+			// before the request's base was known, so fill it in instead of leaving it empty for ever. A later
+			// differing base then conflicts like any other.
+			if prior == "" && baseRef != "" {
+				if _, err := tx.Exec(`UPDATE room_worktree SET base_ref=?,updated_at=? WHERE room_id=? AND base_ref=''`, baseRef, timestamp(), roomID); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {

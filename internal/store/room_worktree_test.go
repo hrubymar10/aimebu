@@ -167,3 +167,56 @@ func TestClosedRoomWorktreesMarkAQueuedOrRunningCommandInUse(t *testing.T) {
 	}
 	check(false, "a command outside the worktree does not hold it")
 }
+
+// A retry after a failed opt-in that never recorded a base fills the requested base in, and a later differing base then
+// conflicts like any other; a row that already carries an explicit base is untouched by an empty-base retry.
+func TestRequestRoomWorktreeFillsAnEmptyBaseOnRetry(t *testing.T) {
+	t.Parallel()
+	s, project, room, agent, _ := wakeFixture(t)
+	ctx := t.Context()
+	if _, err := s.RequestRoomWorktree(ctx, room.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordRoomWorktree(ctx, room.ID, agent.MachineID, "/tmp/wake/tree", "", "", "failed", "no commits yet", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RequestRoomWorktree(ctx, room.ID, "release"); err != nil {
+		t.Fatalf("retry with a base: %v", err)
+	}
+	var base string
+	if err := s.db.QueryRow(`SELECT base_ref FROM room_worktree WHERE room_id=?`, room.ID).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	if base != "release" {
+		t.Fatalf("the retry left base_ref=%q", base)
+	}
+	if _, err := s.RequestRoomWorktree(ctx, room.ID, "other"); err == nil {
+		t.Fatal("a later differing base must conflict")
+	}
+	if err := s.db.QueryRow(`SELECT base_ref FROM room_worktree WHERE room_id=?`, room.ID).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	if base != "release" {
+		t.Fatalf("the conflict changed base_ref: %q", base)
+	}
+	// A ready row with an explicit base is untouched by an empty-base retry.
+	explicit, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "explicit base", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RequestRoomWorktree(ctx, explicit.ID, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordRoomWorktree(ctx, explicit.ID, agent.MachineID, "/tmp/wake/explicit", "main", "abc", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RequestRoomWorktree(ctx, explicit.ID, ""); err != nil {
+		t.Fatalf("empty-base retry on an explicit row: %v", err)
+	}
+	if err := s.db.QueryRow(`SELECT base_ref FROM room_worktree WHERE room_id=?`, explicit.ID).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	if base != "main" {
+		t.Fatalf("the empty-base retry changed an explicit base: %q", base)
+	}
+}

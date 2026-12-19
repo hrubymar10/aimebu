@@ -147,3 +147,44 @@ func TestExplicitWorktreeRequestOnAnUnbornRepositoryStillFails(t *testing.T) {
 		t.Fatal("an explicit worktree request on a repository with no commits must fail")
 	}
 }
+
+// An explicit opt-in that failed because the repository had no commits leaves the room's worktree row without a base;
+// a retry that names a base records it, and the worktree is made from it.
+func TestExplicitWorktreeRetryUsesRequestedBaseAfterUnbornFailure(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	machine, _ := f.db.MachineByID(t.Context(), f.machineID)
+	root := f.project.Folder
+	gitTest(t, root, "init", "-q") // no commit: there is nothing to branch from
+	if _, item, err := f.srv.roomCheckoutPath(t.Context(), f.room, machine, true, ""); err == nil || item != nil {
+		t.Fatalf("unborn explicit request: item=%v err=%v", item, err)
+	}
+	failed, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || failed.State != "failed" || failed.BaseRef != "" {
+		t.Fatalf("failed row: %+v found=%v err=%v", failed, found, err)
+	}
+	gitTest(t, root, "config", "user.name", "Test")
+	gitTest(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", "tracked.txt")
+	gitTest(t, root, "commit", "-qm", "base")
+	gitTest(t, root, "branch", "release")
+	path, item, err := f.srv.roomCheckoutPath(t.Context(), f.room, machine, true, "release")
+	if err != nil || item == nil {
+		t.Fatalf("retry with a base: path=%q item=%v err=%v", path, item, err)
+	}
+	want := filepath.Join(root, ".aimebu", "worktrees", f.room.ID)
+	if path != want || item.State != "ready" || item.BaseRef != "release" {
+		t.Fatalf("retry item: path=%q item=%+v", path, item)
+	}
+	if item.BaseCommit != gitRevParse(t, root, "rev-parse", "release") {
+		t.Fatalf("the worktree was not made from release: %+v", item)
+	}
+	row, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || row.BaseRef != "release" || row.State != "ready" {
+		t.Fatalf("recorded row: %+v found=%v err=%v", row, found, err)
+	}
+}
