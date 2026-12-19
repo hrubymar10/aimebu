@@ -1,6 +1,13 @@
-// A horizontal swipe on a phone (max-width 700px) opens and closes the side panels. A swipe that starts within EDGE_PX of the left edge and moves
-// right opens the rooms panel; one that starts within EDGE_PX of the right edge and moves left opens the agents panel. The opposite swipe on an
-// open panel closes it from anywhere, so the edge only counts for opening. The module only reads touch events and calls the two setters it is
+// A horizontal swipe opens and closes the side panels: on a phone (max-width 700px), and on a touch screen wider than a phone (the wide
+// layout), where the same edge swipe drives the desktop column toggles. A swipe that starts within EDGE_PX of the left edge and moves
+// right opens the rooms panel; one that starts within EDGE_PX of the right edge and moves left opens the agents panel. On a phone the
+// opposite swipe on an open panel closes it from anywhere, so the edge only counts for opening; on the wide layout an edge swipe acts
+// only on its own side's column (a left-edge swipe opens rooms when they are closed, a right-edge swipe opens agents when they are
+// closed, and an edge swipe on an already-open column does nothing), while a swipe that starts outside both edge zones keeps the
+// close-anywhere chain. Whether opening a closed column also closes the one on the other side is the setters' business, not this
+// module's: above 900px the columns stay open together, and at 701-900px on a coarse pointer the desktop toggles (the TABLET
+// side-panel-open chain) keep one side panel open at a time, so the swipe follows the one-panel rule exactly like the header toggles.
+// The module only reads touch events and calls the two setters it is
 // given; the panels draw themselves. Nothing here writes to the DOM.
 //
 // The edge zones are measured from the viewport and move inward by the safe-area insets (a notch in landscape): the --swipe-inset-left and
@@ -33,15 +40,21 @@ const editing = doc => {
 // The safe-area inset of one side in CSS px; 0 when the property is missing or not a length.
 const inset = (doc, name) => parseFloat(getComputedStyle(doc.documentElement).getPropertyValue(name)) || 0;
 
-// opts: phone() says whether the narrow layout is on; roomsOpen() and agentsOpen() say which panel is open; setRoomsOpen(open) and
-// setAgentsOpen(open) change it.
+// opts: phone() says whether the narrow phone layout is on (there the panels are overlay drawers and a swipe may close one from anywhere);
+// touchWide() says whether the wide layout is on a touch screen, where the same edge swipe drives the desktop column toggles. The engine
+// only calls the setter of the column its own edge is on (an edge swipe on an already-open column calls neither setter); whether opening
+// a closed column also closes the one on the other side is the setters' business, not this module's: above 900px the columns stay open
+// together, and at 701-900px on a coarse pointer the desktop toggles (the TABLET side-panel-open chain) keep one side panel open at a
+// time, so the swipe follows the one-panel rule exactly like the header toggles. A middle swipe closes an open column the way a phone
+// swipe does. roomsOpen() and agentsOpen()
+// say which panel is open; setRoomsOpen(open) and setAgentsOpen(open) change it.
 export function installSwipePanels(opts, doc = document) {
   if (doc.__swipePanels) return;
   doc.__swipePanels = true;
   let start = null;
   doc.addEventListener('touchstart', event => {
     start = null;
-    if (event.touches.length !== 1 || touchGestureBusy() || !opts.phone() || doc.querySelector('dialog[open]') || editing(doc)) return;
+    if (event.touches.length !== 1 || touchGestureBusy() || !(opts.phone() || opts.touchWide?.()) || doc.querySelector('dialog[open]') || editing(doc)) return;
     const touch = event.touches[0];
     if (scrollsSideways(event.target, doc.documentElement)) return;
     const width = doc.defaultView.innerWidth;
@@ -63,6 +76,13 @@ export function installSwipePanels(opts, doc = document) {
     if (!from || !touch || touchGestureBusy() || !doc.defaultView.getSelection().isCollapsed) return;
     const dx = touch.clientX - from.x, dy = Math.abs(touch.clientY - from.y);
     if (Math.abs(dx) < MIN_PX || Math.abs(dx) <= RATIO * dy) return;
+    const wide = !opts.phone() && !!opts.touchWide?.(); // the wide layout: an edge swipe acts only on its own side's column above 900px, and the toggles' one-panel rule shapes 701-900px; a middle swipe keeps the close-anywhere chain
+    if (wide) {
+      if (dx > 0 && from.leftEdge) { if (!opts.roomsOpen()) opts.setRoomsOpen(true); return; }
+      if (dx < 0 && from.rightEdge) { if (!opts.agentsOpen()) opts.setAgentsOpen(true); return; }
+      // A wide middle swipe falls through to the phone chain below: with a column open it closes that one from anywhere, and it never
+      // opens one (the open branches need a start in the edge zone).
+    }
     if (dx > 0) {
       if (opts.agentsOpen()) opts.setAgentsOpen(false);
       else if (!opts.roomsOpen() && from.leftEdge) opts.setRoomsOpen(true);
