@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 )
 
 const homebrewReleasesURL = "https://api.github.com/repos/hrubymar10/aimebu/releases?per_page=30"
@@ -73,7 +75,8 @@ func CheckHomebrew(ctx context.Context, client *http.Client, url, runningVersion
 			tags = append(tags, release.Tag)
 		}
 	}
-	channel := channelFromEnvironment("")
+	root, _ := configroot.FromEnv()
+	channel := channelFromEnvironment(root)
 	if channel == "" {
 		channel = DefaultChannel(tags, version)
 	}

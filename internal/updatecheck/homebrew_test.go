@@ -69,6 +69,34 @@ func TestCheckHomebrewConfiguredPrereleaseChannel(t *testing.T) {
 	}
 }
 
+// CheckHomebrew reads the channel file from the configured config root, not from
+// the default ~/.aimebu, so a non-default AIMEBU_CONFIG_DIR install is honoured.
+func TestCheckHomebrewReadsChannelFromConfigRoot(t *testing.T) {
+	tempRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tempRoot, "update-channel"), []byte(Prerelease+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decoyHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(decoyHome, ".aimebu"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyHome, ".aimebu", "update-channel"), []byte(Stable+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIMEBU_CONFIG_DIR", tempRoot)
+	t.Setenv("HOME", decoyHome)
+	t.Setenv("AIMEBU_UPDATE_CHANNEL", "")
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`[{"tag_name":"v2.1.0-beta.1"},{"tag_name":"v2.0.1"}]`))
+	}))
+	defer fixture.Close()
+	status, err := CheckHomebrew(context.Background(), fixture.Client(), fixture.URL, "aimebu v2.0.0")
+	if err != nil || status.State != "available" || status.Version != "v2.1.0-beta.1" || status.Channel != Prerelease {
+		t.Fatalf("config-root status=%+v err=%v", status, err)
+	}
+}
+
 func TestCheckHomebrewOffersNewerBetaWhenNoStableReleaseExists(t *testing.T) {
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
