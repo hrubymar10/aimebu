@@ -131,7 +131,10 @@ func (s *Server) runUpdateCheck(ctx context.Context, layout updatecheck.CloneLay
 func (s *Server) recordUpdateStatus(ctx context.Context, status updatecheck.Status) {
 	previous, hadPrevious := s.updateStatus.snapshot()
 	if status.State == "" && previous.State == "" {
-		return // nothing to report before and nothing now
+		// The first-ever clean check stores its checked_at but announces nothing:
+		// the admins' banner then knows the check ran and found nothing to do.
+		s.updateStatus.store(status)
+		return
 	}
 	// A later successful check that finds nothing (the update was applied and the
 	// server restarted onto it, or the release was withdrawn) clears the stored

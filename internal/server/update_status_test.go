@@ -166,6 +166,68 @@ func TestUpdateStatusEventsReachEveryAdminAndClear(t *testing.T) {
 	}
 }
 
+// The first-ever clean check is recorded so the admins' banner knows the check
+// ran, though it announces nothing.
+func TestUpdateStatusRecordsACleanCheck(t *testing.T) {
+	t.Parallel()
+	w := newAdminWorld(t)
+	ctx := t.Context()
+	_, last, err := w.f.db.EventBounds(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := func(user string) int {
+		t.Helper()
+		_, through, err := w.f.db.EventBounds(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := w.f.db.EventsAfter(ctx, user, last, through)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range events {
+			if e.Kind == "update_status" {
+				n++
+			}
+		}
+		return n
+	}
+	t0 := time.Now().UTC()
+	w.f.srv.recordUpdateStatus(ctx, updatecheck.Status{CheckedAt: t0})
+	code, body := w.json(t, w.owner, "GET", "/api/update-status", nil)
+	if code != 200 || body["checked"] != true || body["state"] != "" || body["channel"] != "" {
+		t.Fatalf("clean check status: code=%d body=%v", code, body)
+	}
+	if body["checked_at"] != store.TimestampString(t0) {
+		t.Fatalf("clean check checked_at: %v, want %s", body["checked_at"], store.TimestampString(t0))
+	}
+	if n := seen(w.owner.id); n != 0 {
+		t.Fatalf("the owner saw %d update_status events for a clean check, want 0", n)
+	}
+	if n := seen(w.admin.id); n != 0 {
+		t.Fatalf("an admin saw %d update_status events for a clean check, want 0", n)
+	}
+
+	// A second clean check stays silent and only advances checked_at.
+	t1 := t0.Add(30 * time.Second)
+	w.f.srv.recordUpdateStatus(ctx, updatecheck.Status{CheckedAt: t1})
+	code, body = w.json(t, w.owner, "GET", "/api/update-status", nil)
+	if code != 200 || body["checked"] != true || body["state"] != "" {
+		t.Fatalf("second clean check status: code=%d body=%v", code, body)
+	}
+	if body["checked_at"] != store.TimestampString(t1) {
+		t.Fatalf("second clean check checked_at: %v, want %s", body["checked_at"], store.TimestampString(t1))
+	}
+	if n := seen(w.owner.id); n != 0 {
+		t.Fatalf("the owner saw %d update_status events after two clean checks, want 0", n)
+	}
+	if n := seen(w.admin.id); n != 0 {
+		t.Fatalf("an admin saw %d update_status events after two clean checks, want 0", n)
+	}
+}
+
 // A status is stored only after its event committed: a failed event write leaves the
 // previous status, and the next check announces the change again.
 func TestUpdateStatusIsStoredOnlyAfterItsEventCommits(t *testing.T) {
