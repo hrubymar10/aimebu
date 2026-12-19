@@ -119,28 +119,39 @@ export class HttpAgentSource {
     this.available = this.defaultAvailable;
     this.outputShare.reset();
   }
-  async list(roomID) {
+  async list(roomID, { staged = false } = {}) {
     const epoch = this.epoch;
     try {
       const cards = await request(`/api/rooms/${roomID}/agents`);
-      if (epoch !== this.epoch) return [];
-      this.available = true;
-      const current = cards.map(card => {
-        const prior = this.agents.get(card.id);
-        // An older room read can finish after a control response. Keep the
-        // newer revision so Stop/Reactivate cannot visually run backward.
-        const older = prior && ((card.generation ?? 0) < (prior.generation ?? 0)
-          || (card.desired_rev ?? 0) < (prior.desired_rev ?? 0));
-        const accepted = older ? { ...prior, room_id: card.room_id } : card;
-        this.agents.set(card.id, accepted);
-        return accepted;
-      });
-      return current.map(card => this.normalize(card));
+      if (epoch !== this.epoch) return staged ? null : [];
+      if (staged) return { staged: true, epoch, cards, available: true };
+      return this.acceptList({ staged: true, epoch, cards, available: true });
     } catch (error) {
-      if (epoch !== this.epoch) return [];
-      if (error.status === 404) { this.available = false; return []; }
+      if (epoch !== this.epoch) return staged ? null : [];
+      if (error.status === 404) {
+        if (staged) return { staged: true, epoch, cards: [], available: false };
+        this.available = false; return [];
+      }
       throw error;
     }
+  }
+  // The store decides whether a staged list still belongs to the room on
+  // show before source records, availability and revisions are updated. An
+  // older room read can finish after a control response, so keep the newer
+  // revision and never let Stop/Reactivate visually run backward.
+  acceptList(staged) {
+    if (!staged?.staged || staged.epoch !== this.epoch) return null;
+    if (!staged.available) { this.available = false; return []; }
+    this.available = true;
+    const current = staged.cards.map(card => {
+      const prior = this.agents.get(card.id);
+      const older = prior && ((card.generation ?? 0) < (prior.generation ?? 0)
+        || (card.desired_rev ?? 0) < (prior.desired_rev ?? 0));
+      const accepted = older ? { ...prior, room_id: card.room_id } : card;
+      this.agents.set(card.id, accepted);
+      return accepted;
+    });
+    return current.map(card => this.normalize(card));
   }
   // The Claude Code sessions of the project's folder on a machine, or one session by id wherever it worked.
   claudeSessions(projectID, { machineID = '', launcherID = '', sessionID = '' } = {}) {

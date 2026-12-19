@@ -81,7 +81,7 @@ const signin = new Signin({
 const chat = new Chat(async room => {
   const generation = sessionGeneration;
   await sidebar.refreshProject(room.project_id);
-  if (generation !== sessionGeneration) return;
+  if (generation !== sessionGeneration || chat.room?.id !== room.id) return;
   const current = sidebar.rooms.get(room.id) || room;
   chat.setRoomFacts(current); agents.setRoomFacts(current);
 });
@@ -590,19 +590,25 @@ async function openRoom(room, messageID, { listed = false, keepShown = false } =
   if (!ownsAddress(room)) history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(room.id)}`); // settings of this room own the address
   try { localStorage.setItem('aimebu2.lastRoom', room.id); } catch { /* private mode: nothing to remember */ }
   teamFlowHome.setRoom(room);
-  try { await chat.open(room); } catch (error) {
+  // Chat establishes the destination before the agent list starts in the same turn: the roster read must not hold up
+  // the messages, the room switch or a message jump, and its failures belong to the panel, not to room access.
+  const chatOpening = chat.open(room);
+  const rosterOpening = agents.setRoom(room);
+  rosterOpening.catch(error => { if (current()) captureError(error, 'room.open.agents'); });
+  try { await chatOpening; } catch (error) {
+    // Take only the failed selection's work away: a newer selection owns the screen and keeps its roster.
+    if (!current()) { agents.abandonRoom(room.id); return false; }
+    agentsLostTarget(room.id);
     // The room was removed (or taken away) after the list was read, in another tab or by another person: say so and go to the project's home
     // room. A 403 is the same: the person no longer reaches it.
-    if (![403, 404].includes(error?.status) || !current()) throw error;
+    if (![403, 404].includes(error?.status)) throw error;
     handbook.setRoom(null);
-    if (keepShown) { agentsLostTarget(room.id); showToast(`${room.title || 'That room'} no longer exists.`); sidebar.forgetRoom(room.id); sidebar.refreshProject(room.project_id).catch(() => {}); return false; }
+    if (keepShown) { showToast(`${room.title || 'That room'} no longer exists.`); sidebar.forgetRoom(room.id); sidebar.refreshProject(room.project_id).catch(() => {}); return false; }
     await roomGone(room);
     return false;
   }
   if (!current() || chat.room?.id !== room.id) return false;
   knowledge.setRoom(room);
-  await agents.setRoom(room);
-  if (!current()) return false;
   appView.classList.add('chat-open');
   if (messageID) await chat.jumpToMessage(messageID);
   if (!current()) return false;
@@ -613,13 +619,18 @@ async function openRoom(room, messageID, { listed = false, keepShown = false } =
 // Resolves 'synced', 'gone' (the room cannot be read any more: open it the ordinary way, which says so) or 'stale' (the session it began in ended
 // meanwhile: nothing more is done for it).
 async function syncOpenRoom(room, generation = sessionGeneration) {
+  const selection = roomSelectionGeneration;
+  const current = () => generation === sessionGeneration && selection === roomSelectionGeneration && chat.room?.id === room.id;
   chat.setRoomFacts(room); agents.setRoomFacts(room); inbox.setRoom(room); knowledge.setRoom(room); handbook.setRoom(room);
-  try { await Promise.all([chat.syncInPlace(), agents.refresh()]); } catch (error) {
-    if (generation !== sessionGeneration) return 'stale';
+  const chatSync = chat.syncInPlace();
+  const rosterSync = Promise.resolve(agents.refresh()).catch(error => { if (current()) captureError(error, 'room.sync.agents'); return false; });
+  try { await chatSync; } catch (error) {
+    if (!current()) return 'stale';
     if ([403, 404].includes(error?.status)) return 'gone';
     throw error;
   }
-  return generation === sessionGeneration ? 'synced' : 'stale';
+  void rosterSync;
+  return current() ? 'synced' : 'stale';
 }
 async function snapshot(generation = sessionGeneration, cursor = request('/api/events/cursor')) {
   // Take the cursor before the HTTP snapshots. Events committed while those

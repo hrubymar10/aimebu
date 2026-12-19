@@ -498,8 +498,11 @@ func TestAcceptsGzip(t *testing.T) {
 // The spawn-refusal card state and agent summary chip on top measure 638,196
 // entry bytes and 1,345,787 across scripts, so both ceilings go to the next
 // 1024 above the measure (entry 638,976 = 624 x 1024; all scripts 1,346,560 =
-// 1,315 x 1024).
-const entryCeiling = 638_976
+// 1,315 x 1024). The parallel room opening work on top measures 639,000 entry
+// bytes and 1,346,591 across scripts, so both ceilings go to the next 1024
+// above the measure (entry 640,000 = 625 x 1024; all scripts 1,347,584 =
+// 1,316 x 1024).
+const entryCeiling = 640_000
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -526,8 +529,10 @@ const entryCeiling = 638_976
 // 1,342,119 across scripts, so the ceiling goes to 1,342,464 = 1,311 x 1024.
 // The roster lifetime work on top measures 1,345,198, so it goes to
 // 1,345,536 = 1,314 x 1024. The spawn-refusal card state and agent summary
-// chip on top measure 1,345,787, so it goes to 1,346,560 = 1,315 x 1024.
-const allScriptsCeiling = 1_346_560
+// chip on top measure 1,345,787, so it goes to 1,346,560 = 1,315 x 1024. The
+// parallel room opening work on top measures 1,346,591, so it goes to
+// 1,347,584 = 1,316 x 1024.
+const allScriptsCeiling = 1_347_584
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

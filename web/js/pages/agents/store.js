@@ -106,6 +106,14 @@ export class AgentsStore {
     this.available.value = this.source.available !== false;
   }
 
+  // A selection of this room failed or was superseded before its reads
+  // settled: they can no longer draw or commit source records. A newer
+  // destination is left untouched.
+  abandonRoom(roomID) {
+    if (!roomID || this.cardsRoomID !== roomID) return;
+    this.listTicket++; this.humansTicket++;
+  }
+
   // `humans: false` leaves the members read out: an agent event says nothing about who is in the room (a person joining, leaving or coming online has
   // its own event, see refreshPresence), and the members list was most of the server's polling reads.
   // A read that a newer one supersedes (an agent event during a room's first load) hands its wish for the members to the newer one: `humansWanted`.
@@ -118,11 +126,18 @@ export class AgentsStore {
       this.state.value = 'loading';
       this.publish();
     }
-    let list = null, failed = false;
-    try { list = await this.source.list(roomID); } catch { failed = true; }
-    // Two reads for the same room can finish in either order: only the newest may draw.
+    let list = null, failed = false, staged = null;
+    try {
+      const result = await this.source.list(roomID, { staged: true });
+      if (result && result.staged) staged = result; else list = result;
+    } catch { failed = true; }
+    // Two reads for the same room can finish in either order: only the newest may draw or commit source records.
     if (!this.alive || generation !== this.generation || this.room?.id !== roomID || ticket !== this.listTicket
       || (this.source.epoch !== undefined && this.source.epoch !== sourceEpoch)) return false;
+    if (!failed && staged) {
+      list = typeof this.source.acceptList === 'function' ? this.source.acceptList(staged) : null;
+      if (list == null) return false;
+    }
     if (failed || list == null || this.source.available === false) {
       batch(() => { this.loaded.value = false; this.state.value = 'unavailable'; this.available.value = this.source.available !== false; });
       this.onCards();

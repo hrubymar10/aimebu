@@ -665,6 +665,64 @@ async function main() {
     await page.close();
   }
 
+  // A list answer is staged until its ticket is accepted: a superseded read cannot write source records, availability or cards, while an
+  // accepted read reconciles revisions so an older list does not undo a newer control response. A selection polls switches only after its own
+  // accepted read is still the current destination.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada', { desired: 'active', desired_rev: 1, generation: 1 })]);
+    await page.evaluate(() => { window.__oldRead = window.__panel.refresh(); });
+    const oldList = await waitRequest(page, 'GET', '/api/rooms/r1/agents');
+    await page.evaluate(() => { window.__newRead = window.__panel.refresh(); });
+    const newList = await page.evaluate(() => window.__requests.findLastIndex(request => request.path === '/api/rooms/r1/agents' && !request.answered));
+    await answer(page, newList, 200, [agent('a1', 'ada', { desired: 'active', desired_rev: 1, generation: 1 })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await page.evaluate(() => window.__newRead); await settle(page);
+    await answer(page, oldList, 404, { message: 'gone' });
+    await page.evaluate(() => window.__oldRead); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({
+      available: window.__panel.source.available,
+      state: window.__panel.store.state.peek(),
+      ids: [...window.__panel.source.agents.keys()],
+      cards: [...window.__panel.cards.keys()],
+      humans: window.__panel.store.humans.peek().length,
+    })), { available: true, state: 'ready', ids: ['a1'], cards: ['a1'], humans: 2 }, 'a superseded list answer leaves source records, availability and cards untouched');
+    await page.evaluate(() => {
+      const source = window.__panel.source;
+      source.agents.set('a1', { ...source.agents.get('a1'), desired: 'stopped', observed: 'stopped', desired_rev: 2, generation: 2 });
+      window.__olderList = window.__panel.refresh();
+    });
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada', { desired: 'active', observed: 'idle', desired_rev: 1, generation: 1 })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await page.evaluate(() => window.__olderList); await settle(page);
+    assert.deepEqual(await page.evaluate(() => {
+      const source = window.__panel.source.agents.get('a1'), card = window.__panel.cards.get('a1');
+      return { source: [source.desired, source.observed, source.desired_rev, source.generation], card: [card.desired, card.desired_rev] };
+    }), { source: ['stopped', 'stopped', 2, 2], card: ['stopped', 2] }, 'an accepted older list keeps the newer control revision in source and on the card');
+    await page.close();
+  }
+  {
+    const page = await mount();
+    await page.evaluate(() => { window.__polls = []; window.__panel.pollSwitches = async function () { window.__polls.push(this.room?.id || ''); }; });
+    await page.evaluate(room => { window.__failed = window.__panel.setRoom(room); }, room('r1'));
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 500, { message: 'failed' });
+    await page.evaluate(() => window.__failed); await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.__polls), [], 'a failed roster read does not start switch polling');
+    await page.evaluate(room => { window.__first = window.__panel.setRoom(room); }, room('r2'));
+    const staleList = await waitRequest(page, 'GET', '/api/rooms/r2/agents');
+    await page.evaluate(room => { window.__second = window.__panel.setRoom(room); }, room('r3'));
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r3/agents'), 200, [agent('a1', 'ada', { room_id: 'r3', switch: { state: 'starting' } })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r3/members'), 200, people);
+    await page.evaluate(() => window.__second); await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.__polls), ['r3'], 'only the current accepted destination polls switches');
+    await answer(page, staleList, 200, [agent('a1', 'ada', { room_id: 'r2' })]);
+    await page.evaluate(() => window.__first); await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.__polls), ['r3'], 'a stale read settling later cannot poll');
+    assert.equal(await count(page, 'GET', '/api/rooms/r2/agents'), 1, 'each selection requests its roster once');
+    assert.equal(await count(page, 'GET', '/api/rooms/r3/agents'), 1, 'the destination requests its roster once');
+    await page.close();
+  }
+
   // waitForCard answers true when the card is there or arrives for the same room, and false when the time is up or the room is another one.
   {
     const page = await mount();

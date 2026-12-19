@@ -43,6 +43,7 @@ node scripts/test-inbox-page.cjs
 node scripts/test-agents-page.cjs
 node scripts/test-spawn-page.cjs
 node scripts/test-room-members-page.cjs
+node scripts/test-room-open-page.cjs
 node scripts/test-sender-profile-page.cjs
 node scripts/test-chats-trace.cjs
 node scripts/test-sidebar-page.cjs

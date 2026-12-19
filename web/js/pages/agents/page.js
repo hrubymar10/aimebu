@@ -106,9 +106,11 @@ export class AgentsPanel {
     // is still finishing, or a refresh): that would take the drawer away from someone who has just opened it.
     this.setRoomFacts(room);
     if (this.drawerRoomID !== room.id) { this.setMobileOpen(false); this.drawerRoomID = room.id; }
-    await this.refresh();
-    void this.pollSwitches();
+    const generation = this.generation;
+    const refreshed = await this.refresh();
+    if (refreshed && this.room?.id === room.id && this.generation === generation) void this.pollSwitches();
   }
+  abandonRoom(roomID) { this.store.abandonRoom(roomID); }
   waitForCard(id, roomID, timeout = 2000) {
     if (this.room?.id === roomID && this.cards.has(id)) return Promise.resolve(true);
     return new Promise(resolve => {
