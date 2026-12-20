@@ -673,6 +673,9 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 		}
 		rows.Close()
 		if len(routingIDs) == 1 {
+			if _, err := tx.claimUnownedRoutingRoom(routingIDs[0], projectID, agentID); err != nil {
+				return AgentCard{}, err
+			}
 			if err := tx.setFlowRoomHome(routingIDs[0], agentID); err != nil {
 				return AgentCard{}, err
 			}

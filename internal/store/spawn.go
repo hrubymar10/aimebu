@@ -487,26 +487,30 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	// seating sets it, and a project without the room yet leaves the home to the first seat. A lead's home follows the same rule from
 	// its join into the project home room (joinLeadToProjectRooms, below); no own home logic here.
 	if in.RoleKey == "dispatcher" {
-		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND lifecycle='open' ORDER BY id`, projectID)
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,COALESCE(assigner_agent_id,'') FROM room WHERE project_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND lifecycle='open' ORDER BY id`, projectID)
 		if err != nil {
 			return AgentCard{}, err
 		}
-		var routingIDs []string
+		var unownedIDs []string
 		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
+			var id, owner string
+			if err := rows.Scan(&id, &owner); err != nil {
 				rows.Close()
 				return AgentCard{}, err
 			}
-			routingIDs = append(routingIDs, id)
+			if owner == "" {
+				unownedIDs = append(unownedIDs, id)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
 			return AgentCard{}, err
 		}
 		rows.Close()
-		if len(routingIDs) == 1 {
-			if err := tx.AddMember(routingIDs[0], "agent", agent.ID); err != nil {
+		// A new dispatcher claims the sole unowned open routing room, never a
+		// routing room another dispatcher already owns.
+		if len(unownedIDs) == 1 {
+			if err := tx.AddMember(unownedIDs[0], "agent", agent.ID); err != nil {
 				return AgentCard{}, err
 			}
 		}

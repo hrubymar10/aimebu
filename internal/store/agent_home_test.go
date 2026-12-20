@@ -123,12 +123,19 @@ func TestSpawnHomesDispatcherToRoutingRoom(t *testing.T) {
 	if got := homeRoomOfAgent(t, s, disp.ID); got != routing {
 		t.Fatalf("dispatcher homed in %q, want the routing room %q", got, routing)
 	}
-	disp2, err := spawnAsOwner(s, routing, actor, "dispatcher", "k-disp2")
+	disp2, err := spawnAsOwner(s, task.ID, actor, "dispatcher", "k-disp2")
 	if err != nil {
-		t.Fatalf("spawn dispatcher into routing: %v", err)
+		t.Fatalf("spawn second dispatcher into a task room: %v", err)
 	}
-	if got := homeRoomOfAgent(t, s, disp2.ID); got != routing {
-		t.Fatalf("dispatcher homed in %q, want the routing room %q", got, routing)
+	if got := homeRoomOfAgent(t, s, disp2.ID); got == routing {
+		t.Fatalf("second dispatcher homed in %q, want not the first dispatcher's routing room", got)
+	}
+	var member int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, routing, disp2.ID).Scan(&member); err != nil {
+		t.Fatal(err)
+	}
+	if member != 0 {
+		t.Fatalf("second dispatcher is a member of the first dispatcher's routing room")
 	}
 }
 
@@ -447,9 +454,10 @@ func TestRoleChangeAppliesSeatRuleToExistingRoutingSeat(t *testing.T) {
 		})
 	}
 	readRev()
-	// The worker already holds a seat in the keyed routing room.
-	if err := s.AddMember(context.Background(), routing, "agent", worker.ID); err != nil {
-		t.Fatalf("seat the worker in the routing room: %v", err)
+	// The worker already holds a legacy seat in the keyed routing room (a
+	// direct AddMember is refused to non-dispatchers under track ownership).
+	if _, err := s.db.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES (?,?,?,?)`, routing, "agent", worker.ID, timestamp()); err != nil {
+		t.Fatal(err)
 	}
 	// A worker's first non-DM join adopts the task room as home; the seat itself does not (it is not yet a dispatcher).
 	if got := homeRoomOfAgent(t, s, worker.ID); got != task.ID {
@@ -532,13 +540,12 @@ func TestSeatRuleSkipsStoppedDispatcher(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE room SET team_flow_room_key='routing' WHERE id=?`, routing.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES (?,?,?,?),(?,?,?,?)`,
+		routing.ID, "agent", stopped.ID, timestamp(), routing.ID, "agent", live.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		for _, agent := range []Agent{stopped, live} {
-			if err := tx.AddMember(routing.ID, "agent", agent.ID); err != nil {
-				return err
-			}
-		}
-		return nil
+		return tx.reseatExistingFlowRoomSeats(routing.ID, project.ID)
 	}); err != nil {
 		t.Fatal(err)
 	}

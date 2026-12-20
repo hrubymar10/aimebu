@@ -446,6 +446,28 @@ func (tx *Tx) autoJoinRoutingAllowed(roomID, agentID string, lead bool, kind, ke
 	return owner == agentID, nil
 }
 
+// claimUnownedRoutingRoom gives an unowned open routing room its first
+// dispatcher owner, but only when it is the project's sole unowned open
+// routing room: a second unowned room is never guessed by age or title.
+func (tx *Tx) claimUnownedRoutingRoom(roomID, projectID, memberID string) (bool, error) {
+	var unowned int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND COALESCE(assigner_agent_id,'')=''`, projectID).Scan(&unowned); err != nil {
+		return false, err
+	}
+	if unowned != 1 {
+		return false, nil
+	}
+	res, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND COALESCE(assigner_agent_id,'')=''`, memberID, roomID, projectID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (s *Store) AddMember(ctx context.Context, roomID, kind, memberID string) error {
 	return s.Tx(ctx, func(tx *Tx) error { return tx.AddMember(roomID, kind, memberID) })
 }
@@ -487,11 +509,11 @@ func (tx *Tx) setFlowRoomHome(roomID, memberID string) error {
 		AND EXISTS (SELECT 1 FROM agent a JOIN role ro ON ro.id=a.role_id
 			WHERE a.id=?
 				AND ((ro.cap_is_lead=1 AND (SELECT kind FROM room WHERE id=?)='home')
-					OR (ro.role_key='dispatcher' AND EXISTS (SELECT 1 FROM room rr WHERE rr.id=? AND `+routingRoomKeySQL("rr.team_flow_room_key")+`)))
+					OR (ro.role_key='dispatcher' AND EXISTS (SELECT 1 FROM room rr WHERE rr.id=? AND `+routingRoomKeySQL("rr.team_flow_room_key")+` AND COALESCE(rr.assigner_agent_id,'')=?)))
 				AND (a.home_room_id IS NULL
 					OR (COALESCE((SELECT r.team_flow_room_key FROM room r WHERE r.id=a.home_room_id),'')=''
 						AND (SELECT r.kind FROM room r WHERE r.id=a.home_room_id)='task')))`,
-		roomID, memberID, memberID, roomID, roomID); err != nil {
+		roomID, memberID, memberID, roomID, roomID, memberID); err != nil {
 		return err
 	}
 	// A worker keeps the first-non-DM-join rule: its first non-DM room becomes its home while it has none. A lead or dispatcher never
@@ -509,9 +531,47 @@ func (tx *Tx) setFlowRoomHome(roomID, memberID string) error {
 // already in by automatic join makes it an ordinary member.
 func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 	if kind == "agent" {
-		var projectID, flowKey, roomKind string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.project_id,p.team_flow_key,r.kind FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`, roomID).Scan(&projectID, &flowKey, &roomKind); err != nil {
+		var projectID, flowKey, roomKind, roomKey, roomTitle, roomPurpose string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.project_id,p.team_flow_key,r.kind,r.team_flow_room_key,r.title,r.purpose FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`, roomID).Scan(&projectID, &flowKey, &roomKind, &roomKey, &roomTitle, &roomPurpose); err != nil {
 			return err
+		}
+		// A routing room admits only its durable owner dispatcher and the
+		// project lead. A second dispatcher is never seated in another
+		// dispatcher's routing room; the sole unowned routing room is claimed
+		// by the first dispatcher admitted to it. A non-dispatcher's refusal
+		// keeps the flow's own team_flow_rule answer when the flow has a join
+		// rule, and falls back to ErrForbidden otherwise.
+		routingDenied := false
+		if roomKind != "dm" && flowRoomKind(roomKind, roomKey, roomTitle, roomPurpose) == "routing" {
+			var agentProjectID, role string
+			var lead bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,ro.role_key,ro.cap_is_lead FROM agent a JOIN role ro ON ro.id=a.role_id WHERE a.id=?`, memberID).Scan(&agentProjectID, &role, &lead); err != nil {
+				return err
+			}
+			if agentProjectID != projectID {
+				return ErrForbidden
+			}
+			if !lead {
+				if role != "dispatcher" {
+					routingDenied = true
+				} else {
+					var owner string
+					if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, roomID).Scan(&owner); err != nil {
+						return err
+					}
+					if owner == "" {
+						claimed, err := tx.claimUnownedRoutingRoom(roomID, projectID, memberID)
+						if err != nil {
+							return err
+						}
+						if !claimed {
+							return ErrForbidden
+						}
+					} else if owner != memberID {
+						return ErrForbidden
+					}
+				}
+			}
 		}
 		if roomKind != "dm" && flowKey != "" && flowKey != "custom" {
 			var agentProjectID, key, title, role, purpose string
@@ -528,6 +588,9 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 			if !allowed {
 				return &TeamFlowRuleError{Detail: flowJoinRefusalDetail(flowKey, flowRoomKind(roomKind, key, title, purpose), role)}
 			}
+		}
+		if routingDenied {
+			return ErrForbidden
 		}
 		// Whenever a lead or dispatcher is seated in its role's flow room, that room becomes its home: the project home room for a lead
 		// and the flow's keyed routing room for a dispatcher (never by title), overriding a task-room home or none, never another flow

@@ -272,12 +272,16 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	return err
 }
 
-// workerIdleManager is whoever manages the worker: the agent that spawned it (a lead, or a role that can spawn, such as a flow's
-// dispatcher) while it is active and healthy, otherwise an active project lead. Healthy means not in an error state: observed is
-// not stopped or lost (the schema's observed values are idle, in_turn, interrupting, stopped, lost — a spawner mid-turn
-// (in_turn, interrupting) still gets the notice, its note queues behind its turn), plus the same not-recovery-blocked and
-// not-revoked conditions. A person's spawn (created_by is a user, not an agent) matches no agent row and falls through to the
-// lead. The same rule workerRecoveryLead applies, without its settings gate: the idle notice has its own interval and no off switch.
+// workerIdleManager is whoever manages the worker: its durable owner
+// (assigner_agent_id; NULL resolves to the project's lead) while that owner is
+// an active healthy manager able to lead or spawn, otherwise an active healthy
+// project lead, through resolveManagerOwner. Healthy means not in an error
+// state: observed is not stopped or lost (the schema's observed values are
+// idle, in_turn, interrupting, stopped, lost — a manager mid-turn (in_turn,
+// interrupting) still gets the notice, its note queues behind its turn), plus
+// not recovery-blocked and not revoked. The same rule workerRecoveryLead
+// applies, without its settings gate: the idle notice has its own interval and
+// no off switch.
 func (tx *Tx) workerIdleManager(workerID, projectID string) (string, error) {
 	return tx.resolveManagerOwner(projectID, workerID, true)
 }

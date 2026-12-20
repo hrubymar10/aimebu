@@ -162,7 +162,9 @@ func (tx *Tx) healthyManager(agentID string, checkObserved bool) (bool, error) {
 	if agentID == "" {
 		return false, nil
 	}
-	query := `SELECT EXISTS(SELECT 1 FROM agent a WHERE a.id=? AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL`
+	query := `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.id=? AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1)`
 	if checkObserved {
 		query += ` AND a.observed NOT IN ('stopped','lost')`
 	}

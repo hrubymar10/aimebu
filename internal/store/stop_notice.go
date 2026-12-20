@@ -63,26 +63,12 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 	}
 	if leadID == "" {
 		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL ORDER BY a.id LIMIT 1`, projectID, workerID).Scan(&leadID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-	}
-	if actorID != "" && leadID == actorID {
-		return nil
-	}
-	leadRoom, err := tx.leadRoomFor(projectID, roomID, leadID)
-	if err != nil || leadRoom == "" {
-		return err
-	}
-	var open bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, leadRoom).Scan(&open); err != nil {
-		return err
-	}
-	if !open {
-		return nil
+		if errors.Is(err, sql.ErrNoRows) {
+			leadID = ""
+		}
 	}
 	actor := "A person"
 	switch actorKind {
@@ -97,26 +83,39 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 			return err
 		}
 	}
-	message, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
-		Summary: fmt.Sprintf("%s stopped %s", actor, slug), SummaryLink: fmt.Sprintf("/api/rooms/%s/agents/%s/output", leadRoom, workerID),
-		Body: fmt.Sprintf("%s stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", actor, slug, workerID, turnID, roomID, leadRoom, workerID)})
-	if err != nil {
-		return err
-	}
-	if _, err := tx.InsertNote(Note{AgentID: leadID, MessageID: message.ID, RoomID: leadRoom, WakeReason: "worker_stopped"}); err != nil {
-		return err
-	}
-	_, err = tx.AppendEvent(Event{Kind: workerStoppedEvent, ProjectID: projectID, RoomID: roomID, AgentID: workerID, TurnID: turnID,
-		PayloadJSON: payloadJSON(map[string]string{"lead_id": leadID, "message_id": message.ID})})
-	if err != nil {
-		return err
+	if leadID != "" && (actorID == "" || leadID != actorID) {
+		leadRoom, err := tx.leadRoomFor(projectID, roomID, leadID)
+		if err != nil {
+			return err
+		}
+		if leadRoom != "" {
+			var open bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, leadRoom).Scan(&open); err != nil {
+				return err
+			}
+			if open {
+				message, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
+					Summary: fmt.Sprintf("%s stopped %s", actor, slug), SummaryLink: fmt.Sprintf("/api/rooms/%s/agents/%s/output", leadRoom, workerID),
+					Body: fmt.Sprintf("%s stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", actor, slug, workerID, turnID, roomID, leadRoom, workerID)})
+				if err != nil {
+					return err
+				}
+				if _, err := tx.InsertNote(Note{AgentID: leadID, MessageID: message.ID, RoomID: leadRoom, WakeReason: "worker_stopped"}); err != nil {
+					return err
+				}
+				if _, err := tx.AppendEvent(Event{Kind: workerStoppedEvent, ProjectID: projectID, RoomID: roomID, AgentID: workerID, TurnID: turnID,
+					PayloadJSON: payloadJSON(map[string]string{"lead_id": leadID, "message_id": message.ID})}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	var dispatcherID string
 	if owner != "" && owner != workerID && owner != leadID {
 		var ownerDispatcher bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
 			WHERE a.id=? AND a.project_id=? AND r.role_key='dispatcher' AND a.desired='active'
-			AND a.recovery_block=0 AND a.revoked_at IS NULL)`, owner, projectID).Scan(&ownerDispatcher); err != nil {
+			AND a.recovery_block=0 AND a.revoked_at IS NULL AND a.observed NOT IN ('stopped','lost'))`, owner, projectID).Scan(&ownerDispatcher); err != nil {
 			return err
 		}
 		if ownerDispatcher {
@@ -129,16 +128,14 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 			return err
 		}
 	}
-	if dispatcherID == "" {
-		return nil
-	}
-	if dispatcherID == actorID {
+	if dispatcherID == "" || dispatcherID == actorID {
 		return nil
 	}
 	dispatcherRoom, err := tx.idleNoticeRoom(projectID, roomID, dispatcherID)
 	if err != nil || dispatcherRoom == "" {
 		return err
 	}
+	var open bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, dispatcherRoom).Scan(&open); err != nil {
 		return err
 	}

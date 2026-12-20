@@ -27,13 +27,15 @@ type managerRoute struct {
 	Due  string
 }
 
-// workerAskManager is the ask-side twin of workerRecoveryLead, with one deliberate difference: no fallback to an arbitrary
-// active project lead. A worker recovery needs a decision from someone, so a person-spawned worker's recovery goes to a lead;
-// an ask belongs to whoever the asking agent answers to, so an agent spawned by a person (or by nobody) has no manager and its
-// ask goes to the people. The manager is the agent that spawned the asker (a lead, or a role that can spawn, such as a flow's
-// dispatcher) while it is active and healthy; a lead's own ask stays with the people, and worker_recovery_to_lead off leaves
-// every ask with the people. An attention card of the same agent is handed over by the same test (messageForPersonSQL in
-// read_cursor.go repeats these conditions so the person's label appears exactly when no manager takes the card).
+// workerAskManager is the ask-side twin of workerRecoveryLead: the manager is
+// the asker's durable owner (assigner_agent_id; NULL resolves to the project's
+// lead) while it is an active healthy manager able to lead or spawn, otherwise
+// the project's healthy active lead fallback, through resolveManagerOwner. A
+// lead's own ask stays with the people, and worker_recovery_to_lead off leaves
+// every ask with the people. An attention card of the same agent is handed
+// over by the same test (messageForPersonSQL in read_cursor.go repeats these
+// conditions so the person's label appears exactly when no manager takes the
+// card).
 func (tx *Tx) workerAskManager(projectID, roomID, askerID string) (managerRoute, error) {
 	var askerIsLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, askerID).Scan(&askerIsLead); err != nil {

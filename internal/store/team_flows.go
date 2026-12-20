@@ -603,10 +603,13 @@ func flowReuseRoomID(ctx context.Context, db rowQuerier, projectID string, spec 
 	var id string
 	var err error
 	if isRoutingRoomKey(spec.Key) {
+		// A flow's routing spec reuses only the room with that exact key (or
+		// its own title), never an arbitrary routing-* room of another
+		// dispatcher's track: the bare routing key is not a wildcard.
 		err = db.QueryRowContext(ctx, `SELECT id FROM room WHERE project_id=? AND lifecycle='open' AND kind<>'dm'
-			AND (`+routingRoomKeySQL("room.team_flow_room_key")+` OR title=?)
-			ORDER BY CASE WHEN team_flow_room_key=? THEN 0 WHEN team_flow_room_key='routing' THEN 1 ELSE 2 END,created_at,id LIMIT 1`,
-			projectID, spec.Title, spec.Key).Scan(&id)
+			AND (team_flow_room_key=? OR title=?)
+			ORDER BY CASE WHEN team_flow_room_key=? THEN 0 ELSE 1 END,created_at,id LIMIT 1`,
+			projectID, spec.Key, spec.Title, spec.Key).Scan(&id)
 	} else {
 		err = db.QueryRowContext(ctx, `SELECT id FROM room WHERE project_id=? AND lifecycle='open' AND kind<>'dm'
 			AND (team_flow_room_key=? OR title=?)
@@ -731,14 +734,27 @@ func (tx *Tx) reseatExistingFlowRoomSeats(roomID, projectID string) error {
 	if err != nil {
 		return err
 	}
+	var routing bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT `+routingRoomKeySQL("r.team_flow_room_key")+` FROM room r WHERE r.id=?`, roomID).Scan(&routing); err != nil {
+		return err
+	}
+	if routing {
+		for _, id := range seated {
+			var dispatcher bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND r.role_key='dispatcher')`, id).Scan(&dispatcher); err != nil {
+				return err
+			}
+			if dispatcher {
+				if _, err := tx.claimUnownedRoutingRoom(roomID, projectID, id); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	for _, id := range seated {
 		if err := tx.setFlowRoomHome(roomID, id); err != nil {
 			return err
 		}
-	}
-	var routing bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT `+routingRoomKeySQL("r.team_flow_room_key")+` FROM room r WHERE r.id=?`, roomID).Scan(&routing); err != nil {
-		return err
 	}
 	if routing {
 		for _, id := range seated {

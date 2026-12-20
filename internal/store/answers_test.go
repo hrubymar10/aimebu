@@ -165,7 +165,7 @@ func TestMissedMentionForwardsOneMessageThroughSharedRoutingRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{f.agent.ID, peer.ID, third.ID} {
-		if err := s.AddMember(ctx, routing.ID, "agent", id); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES (?,?,?,?)`, routing.ID, "agent", id, timestamp()); err != nil {
 			t.Fatal(err)
 		}
 	}

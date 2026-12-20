@@ -52,7 +52,7 @@ func (tx *Tx) NotePersonAgentChange(agentID, actorID, action, before, after, roo
 	if owner != "" && owner != agentID && !seen[owner] {
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
 			WHERE a.id=? AND a.project_id=? AND r.role_key='dispatcher' AND a.desired='active'
-			AND a.recovery_block=0 AND a.revoked_at IS NULL)`, owner, projectID).Scan(&ownerDispatcher); err != nil {
+			AND a.recovery_block=0 AND a.revoked_at IS NULL AND a.observed NOT IN ('stopped','lost'))`, owner, projectID).Scan(&ownerDispatcher); err != nil {
 			return err
 		}
 	}
