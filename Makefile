@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release app-tap test-app-build test-app-tap test-tap-commit
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release app-tap test-app-build test-app-tap test-tap-commit test-livedbcopy
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -73,7 +73,10 @@ test-full: ## Run every test in CI, under one exclusive lock
 		scripts/test-lock.sh --exclusive make test-full-locked; \
 	fi
 
-test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-app-tap test-tap-commit test-upgrade e2e test-release-scratch
+test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-app-tap test-tap-commit test-livedbcopy test-upgrade e2e test-release-scratch
+
+test-livedbcopy: ## Check scripts/live-db-copy.sh against a WAL fixture in a temporary root (never the real data root)
+	@go run ./scripts/livedbcopy
 
 test-tap-commit: ## Check the signed tap mutation with a local gh stub
 	@bash scripts/test-tap-commit.sh

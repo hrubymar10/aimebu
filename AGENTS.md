@@ -119,6 +119,10 @@ and the guard regex need no lock. Use an
 isolated temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and
 `AIMEBU_CONFIG_DIR` so tests cannot alter real credentials or bus state;
 preserve `GOPATH`, `GOCACHE`, and `GOMODCACHE` from the host environment.
+Never open `~/.aimebu*/server/*.sqlite*` through sqlite, not even read-only
+(a second connection on the live database once crashed the server through
+its WAL): inspect real data only through a copy made with
+`scripts/live-db-copy.sh`, and run checks against that copy.
 Every Go test package calls `testenv.Main` or `testenv.Isolate` from TestMain.
 That helper redirects HOME, all XDG homes, and harness and server config homes
 to a fresh temporary root; the agent-environment data-root guard (see
