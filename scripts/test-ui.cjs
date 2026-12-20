@@ -817,7 +817,7 @@ async function main() {
     const answerControlsResult = await first.evaluate(async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const sent = [];
-      const buttons = answerControls({ proposed_answers: ['Proceed', 'Hold'], free_text: true }, async value => { sent.push(value); }, { mention: '@tess' });
+      const buttons = answerControls({ proposed_answers: ['Proceed', 'Hold'], free_text: true }, async value => { sent.push(value); return true; }, { mention: '@tess' });
       document.body.append(buttons);
       // A click sends the answer addressed to the author, as v1 does; there is no pencil and no "Other answer" box.
       const plainShape = { classes: [...buttons.querySelectorAll('button')].map(button => button.className), extras: buttons.querySelectorAll('textarea, form, .answer-edit-open').length };
@@ -827,7 +827,7 @@ async function main() {
         { question: 'Scope?', options: ['Small', 'Large'] },
         { question: 'When?', options: ['Now', 'Later'] },
       ] };
-      const questions = answerControls(questionItem, async value => { sent.push(value); });
+      const questions = answerControls(questionItem, async value => { sent.push(value); return true; });
       document.body.append(questions);
       const trigger = questions.querySelector('button');
       const countAtStart = trigger.querySelector('.open-questions-count').textContent;
@@ -869,10 +869,51 @@ async function main() {
       emptyOther: '1/2 answered', allAnswered: '2/2 answered',
       review: { subtitle: 'Review 2/2 answers', sendShown: true, items: 2 },
     });
+    // Only a sent answer (submit resolving true) counts: undefined or false keeps the Open Questions dialog open on the draft, clears pending and shows the fallback error.
+    const refusedSubmit = await first.evaluate(async () => {
+      const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
+      const out = { questions: [], buttons: [] };
+      for (const outcome of [undefined, false]) {
+        let calls = 0;
+        const item = { id: `oq-refused-${String(outcome)}`, open_questions: [{ question: 'Scope?', options: ['Small', 'Large'] }] };
+        const host = answerControls(item, async () => { calls++; return outcome; });
+        document.body.append(host);
+        host.querySelector('.open-questions-open').click();
+        const dialog = [...document.querySelectorAll('.open-questions-dialog')].pop();
+        dialog.querySelector('input[name="question-0"][value="1"]').click();
+        const beforeSubmit = dialog.querySelector('.open-questions-subtitle').textContent;
+        dialog.querySelector('form').requestSubmit();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        out.questions.push({
+          outcome: String(outcome), calls, open: dialog.open, beforeSubmit, subtitle: dialog.querySelector('.open-questions-subtitle').textContent,
+          kept: dialog.querySelector('input[name="question-0"][value="1"]').checked, stored: !!sessionStorage.getItem(`aimebu2.oq.${item.id}`),
+          error: dialog.querySelector('.answer-error').textContent, sendDisabled: dialog.querySelector('.open-questions-send').disabled,
+        });
+        dialog.close(); await new Promise(resolve => setTimeout(resolve, 0)); host.remove(); sessionStorage.removeItem(`aimebu2.oq.${item.id}`);
+        let buttonCalls = 0;
+        const button = answerControls({ proposed_answers: ['Proceed'] }, async () => { buttonCalls++; return outcome; });
+        document.body.append(button);
+        const control = button.querySelector('.proposed-answer-btn');
+        control.click(); await new Promise(resolve => setTimeout(resolve, 0));
+        out.buttons.push({ outcome: String(outcome), calls: buttonCalls, error: button.querySelector('.answer-error')?.textContent, disabled: control.disabled });
+        button.remove();
+      }
+      return out;
+    });
+    assert.deepEqual(refusedSubmit, {
+      questions: [
+        { outcome: 'undefined', calls: 1, open: true, beforeSubmit: 'Review 1/1 answers', subtitle: 'Review 1/1 answers', kept: true, stored: true, error: 'Could not send answers', sendDisabled: false },
+        { outcome: 'false', calls: 1, open: true, beforeSubmit: 'Review 1/1 answers', subtitle: 'Review 1/1 answers', kept: true, stored: true, error: 'Could not send answers', sendDisabled: false },
+      ],
+      buttons: [
+        { outcome: 'undefined', calls: 1, error: 'Could not send answer', disabled: false },
+        { outcome: 'false', calls: 1, error: 'Could not send answer', disabled: false },
+      ],
+    }, 'a submit that resolves undefined or false keeps the Open Questions dialog open with the draft, clears pending and shows the fallback error');
     // Open Questions: moving between the options with the arrow keys is looking around, not answering (it does not move on); a click does.
     const arrowing = await first.evaluate(async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
-      const host = answerControls({ id: 'oq-arrow', open_questions: [{ question: 'Scope?', options: ['Small', 'Large'] }, { question: 'When?', options: ['Now', 'Later'] }] }, async () => {});
+      const host = answerControls({ id: 'oq-arrow', open_questions: [{ question: 'Scope?', options: ['Small', 'Large'] }, { question: 'When?', options: ['Now', 'Later'] }] }, async () => true);
       document.body.append(host); host.querySelector('.open-questions-open').click();
       const dialog = [...document.querySelectorAll('.open-questions-dialog')].pop(), where = () => dialog.querySelector('.open-questions-subtitle').textContent;
       const sheet = dialog.querySelector('.open-question-sheet:not([hidden])'), radios = [...sheet.querySelectorAll('input[type=radio]')];
@@ -892,7 +933,7 @@ async function main() {
       for (let i = 0; i < 200 && document.querySelector('.open-questions-dialog'); i++) await new Promise(resolve => setTimeout(resolve, 10)); // the dialog of the check before is still closing
       const questions = [{ question: 'Scope?', options: ['Small', 'Large'] }, { question: 'When?', options: ['Now', 'Later'] }];
       const sent = [], host = document.createElement('div'); document.body.append(host);
-      const draw = (rev, tag) => render(html`<${AnswerControls} item=${{ id: 'oq-redraw', rev, open_questions: questions }} submit=${async text => { sent.push([tag, text]); }} />`, host);
+      const draw = (rev, tag) => render(html`<${AnswerControls} item=${{ id: 'oq-redraw', rev, open_questions: questions }} submit=${async text => { sent.push([tag, text]); return true; }} />`, host);
       draw(1, 'old');
       host.querySelector('.open-questions-open').click();
       const dialog = document.querySelector('.open-questions-dialog');
@@ -917,7 +958,7 @@ async function main() {
       for (let i = 0; i < 200 && document.querySelector('.open-questions-dialog'); i++) await new Promise(resolve => setTimeout(resolve, 10));
       const questions = [{ question: 'Scope?', options: ['Small', 'Large'] }];
       const sent = [], host = document.createElement('div'); document.body.append(host);
-      const draw = rev => render(html`<${AnswerControls} item=${{ id: 'oq-gone', rev, open_questions: questions }} submit=${async text => { sent.push(text); }} />`, host);
+      const draw = rev => render(html`<${AnswerControls} item=${{ id: 'oq-gone', rev, open_questions: questions }} submit=${async text => { sent.push(text); return true; }} />`, host);
       draw(1); host.querySelector('.open-questions-open').click();
       const opened = !!document.querySelector('.open-questions-dialog');
       render(null, host); await frame(); // the row is gone, with nothing drawn in its place
@@ -932,13 +973,13 @@ async function main() {
     // The inbox has no composer, so its chips come with an "Answer…" button that opens a small field for an answer of one's own, which is sent as it stands.
     assert.deepEqual(await first.evaluate(async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
-      const sent = [], host = answerControls({ proposed_answers: ['Proceed'], free_text: true }, async value => { sent.push(value); }, { freeAnswer: true });
+      const sent = [], host = answerControls({ proposed_answers: ['Proceed'], free_text: true }, async value => { sent.push(value); return true; }, { freeAnswer: true });
       document.body.append(host);
       const open = host.querySelector('.answer-free-open'), form = host.querySelector('form');
       const closed = [open.textContent, form.hidden, open.getAttribute('aria-expanded')];
       open.click(); const opened = [form.hidden, open.getAttribute('aria-expanded'), document.activeElement === form.querySelector('textarea')];
       form.querySelector('textarea').value = 'Proceed, but carefully'; form.requestSubmit(); await new Promise(resolve => setTimeout(resolve, 0));
-      const without = answerControls({ proposed_answers: ['Proceed'], free_text: true }, async () => {}); const room = !!without.querySelector('.answer-free-open, form');
+      const without = answerControls({ proposed_answers: ['Proceed'], free_text: true }, async () => true); const room = !!without.querySelector('.answer-free-open, form');
       host.remove();
       return { closed, opened, sent, room };
     }), { closed: ['Own answer…', true, 'false'], opened: [false, 'true', true], sent: ['Proceed, but carefully'], room: false }, 'the inbox can give a free-text answer; the room view has no such box');
@@ -949,7 +990,7 @@ async function main() {
       const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js');
       const sent = [], composed = [], host = document.createElement('div'); document.body.append(host);
       const item = { id: 'inb', kind: 'question', options: ['Proceed', 'Hold', 'Revise'], free_text: true, can_decide: true };
-      render(html`<${AnswerControls} item=${item} submit=${async value => { sent.push(value); }} mention="@tess" compose=${text => composed.push(text)} />`, host);
+      render(html`<${AnswerControls} item=${item} submit=${async value => { sent.push(value); return true; }} mention="@tess" compose=${text => composed.push(text)} />`, host);
       const buttons = () => [...host.querySelectorAll('.answer-controls button')];
       const before = buttons().map(button => [button.textContent.trim(), button.disabled, button.classList.contains('chosen')]);
       buttons()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
@@ -1036,7 +1077,7 @@ async function main() {
     const proposedAnswers = await first.evaluate(async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const sent = [], composed = [];
-      const wrap = answerControls({ proposed_answers: ['Proceed', 'Hold'] }, async value => { sent.push(value); }, { mention: '@tess', compose: text => composed.push(text) });
+      const wrap = answerControls({ proposed_answers: ['Proceed', 'Hold'] }, async value => { sent.push(value); return true; }, { mention: '@tess', compose: text => composed.push(text) });
       document.body.append(wrap);
       const [proceed, hold] = wrap.querySelectorAll('.proposed-answer-btn');
       proceed.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true }));
@@ -1045,7 +1086,7 @@ async function main() {
       const afterClick = { sent: [...sent], composed: [...composed], disabled: [...wrap.querySelectorAll('button')].every(button => button.disabled) };
       wrap.remove();
       // Without a composer to hand (the inbox), Shift-click sends like any click.
-      const inbox = answerControls({ proposed_answers: ['Proceed'] }, async value => { sent.push(value); });
+      const inbox = answerControls({ proposed_answers: ['Proceed'] }, async value => { sent.push(value); return true; });
       document.body.append(inbox);
       inbox.querySelector('.proposed-answer-btn').dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true })); await new Promise(resolve => setTimeout(resolve, 0));
       const inboxSent = sent.at(-1);
@@ -1073,7 +1114,7 @@ async function main() {
       const host = answerControls({ id: 'oq-phone', open_questions: [
         { question: 'Which rollout approach should we use for the production database migration this quarter?', description: 'A long description. '.repeat(30), options },
         { question: 'When?', options: ['Now', 'Later'] },
-      ] }, async () => {});
+      ] }, async () => true);
       document.body.append(host);
       host.querySelector('.open-questions-open').click();
       const dialog = [...document.querySelectorAll('.open-questions-dialog')].pop();
