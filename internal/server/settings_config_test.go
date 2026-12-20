@@ -272,6 +272,98 @@ func TestSettingsConfigGetAndPutSurviveAFileThatDoesNotParse(t *testing.T) {
 	}
 }
 
+// A bool row shows the effective boolean spelled true/false, whatever the
+// raw source holds: an environment spelling the rule accepts (ne0's
+// "false"/"2"/empty enable, eq1's "1" enables) and the file's "1"/"0" are
+// canonicalized in value and file_value, so the checkbox shows the truth.
+func TestSettingsConfigGetCanonicalizesBoolValues(t *testing.T) {
+	t.Cleanup(func() { _ = appconfig.Load() })
+	writeConfigFile(t, "[server]\nport = 9998\n")
+	// ne0 with the raw env spelling "false": the setting is ENABLED, and the
+	// view must say so with "true", not echo "false".
+	t.Setenv("AIMEBU_USAGES", "false")
+	f := newFixture(t)
+	resp := f.request(http.MethodGet, "/api/settings/config", nil, false)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET: %d", resp.StatusCode)
+	}
+	defer resp.Body.Close()
+	var view struct {
+		Tables []struct {
+			Settings []struct {
+				Key       string  `json:"key"`
+				Kind      string  `json:"kind"`
+				Value     string  `json:"value"`
+				Source    string  `json:"source"`
+				FileValue *string `json:"file_value"`
+			} `json:"settings"`
+		} `json:"tables"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	row := map[string]*struct {
+		Key       string  `json:"key"`
+		Kind      string  `json:"kind"`
+		Value     string  `json:"value"`
+		Source    string  `json:"source"`
+		FileValue *string `json:"file_value"`
+	}{}
+	for _, table := range view.Tables {
+		for i, setting := range table.Settings {
+			s := &table.Settings[i]
+			row[setting.Key] = s
+		}
+	}
+	if got := row["server.usages"]; got == nil || got.Value != "true" || got.Source != "env" {
+		t.Fatalf("ne0 with env false: %+v, want value true from env", got)
+	}
+	if got := row["server.port"]; got == nil || got.Value != "9998" {
+		t.Fatalf("server.port untouched: %+v", got)
+	}
+	// eq1 with the raw env spelling "1": value true; the file sets a bool too,
+	// so file_value shows the file's canonical spelling.
+	t.Setenv("AIMEBU_DEBUG_PPROF", "1")
+	resp = f.request(http.MethodGet, "/api/settings/config", nil, false)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("second GET: %d", resp.StatusCode)
+	}
+	view = struct {
+		Tables []struct {
+			Settings []struct {
+				Key       string  `json:"key"`
+				Kind      string  `json:"kind"`
+				Value     string  `json:"value"`
+				Source    string  `json:"source"`
+				FileValue *string `json:"file_value"`
+			} `json:"settings"`
+		} `json:"tables"`
+	}{}
+	if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	row = map[string]*struct {
+		Key       string  `json:"key"`
+		Kind      string  `json:"kind"`
+		Value     string  `json:"value"`
+		Source    string  `json:"source"`
+		FileValue *string `json:"file_value"`
+	}{}
+	for _, table := range view.Tables {
+		for i, setting := range table.Settings {
+			s := &table.Settings[i]
+			row[setting.Key] = s
+		}
+	}
+	if got := row["server.debug_pprof"]; got == nil || got.Value != "true" || got.Source != "env" {
+		t.Fatalf("eq1 with env 1: %+v, want value true from env", got)
+	}
+	if got := row["server.embedded_supervisor"]; got == nil || got.Value != "true" {
+		t.Fatalf("the default-on bool: %+v, want true", got)
+	}
+}
+
 func TestSettingsConfigPutNeedsTheOwnerPasswordForSensitiveKeys(t *testing.T) {
 	dir := writeConfigFile(t, "")
 	f := newFixture(t)

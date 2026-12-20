@@ -84,6 +84,12 @@ func (s *Server) settingsConfigGet(w http.ResponseWriter, r *http.Request) {
 			}
 			source := appconfig.SourceOf(setting.Env)
 			value := appconfig.Lookup(setting.Env)
+			if setting.Kind == appconfig.KindBool {
+				// The checkbox shows the effective boolean, so the view spells
+				// it canonically instead of the raw source spelling (an env
+				// "0"/"2"/empty, a file "1"/"0").
+				value = appconfig.CanonicalBool(setting.Env, value)
+			}
 			if setting.Secret {
 				value = appconfig.MaskValue(value)
 			}
@@ -94,6 +100,9 @@ func (s *Server) settingsConfigGet(w http.ResponseWriter, r *http.Request) {
 			}
 			if source == appconfig.SourceEnv {
 				if fileValue, set := appconfig.FileValue(setting.Env); set {
+					if setting.Kind == appconfig.KindBool {
+						fileValue = appconfig.CanonicalBool(setting.Env, fileValue)
+					}
 					if setting.Secret {
 						fileValue = appconfig.MaskValue(fileValue)
 					}

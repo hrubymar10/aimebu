@@ -88,6 +88,11 @@ func printEnvironmentSources(w io.Writer) {
 	for _, s := range appconfig.Registry() {
 		source := appconfig.SourceOf(s.Env)
 		value := appconfig.Lookup(s.Env)
+		if s.Kind == appconfig.KindBool {
+			// The table shows the effective boolean, not the raw spelling
+			// the environment or the file happens to hold.
+			value = appconfig.CanonicalBool(s.Env, value)
+		}
 		if s.Secret {
 			value = appconfig.MaskValue(value)
 		}

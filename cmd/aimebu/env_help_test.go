@@ -124,6 +124,42 @@ func TestCommandEnvPassHelpListsEveryRefusedNamePattern(t *testing.T) {
 // keys and internal/appconfig's registry in step, both ways: a key in the
 // table must name its own variable in the registry, and every registered
 // setting must show its key in the table.
+// `aimebu help env` spells a bool setting's effective value true/false
+// whatever the raw source holds: AIMEBU_USAGES=false (which enables, the
+// ne0 rule) shows "true", not the raw spelling a person would misread.
+func TestHelpEnvCanonicalizesBoolValues(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[server]\nport = 9998\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := appconfig.Load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIMEBU_USAGES", "false")
+	var out bytes.Buffer
+	printEnvironmentSources(&out)
+	text := out.String()
+	// The usages line in the values table: env source, canonical true. The
+	// variable's help line in the table above also mentions it, so match the
+	// values-table row by its leading variable name and source column.
+	found := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " "), "AIMEBU_USAGES ") && strings.Contains(line, " env ") {
+			found = true
+			if !strings.Contains(line, " true") {
+				t.Fatalf("AIMEBU_USAGES=false (which enables) is not shown as env true: %q", line)
+			}
+			if strings.Contains(line, " false") {
+				t.Fatalf("AIMEBU_USAGES line shows the raw spelling: %q", line)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("AIMEBU_USAGES missing from the help env values table:\n%s", text)
+	}
+}
+
 func TestEnvironmentFileKeysMatchRegistry(t *testing.T) {
 	for _, entry := range environment {
 		parts := strings.Split(entry.file, ",")

@@ -114,17 +114,17 @@ var registry = []Setting{
 	{Env: "AIMEBU_OWNER_LOGIN", Table: "server", Key: "owner_login", Kind: KindString, Restart: true,
 		Doc: "Bootstrap the owner account's login on first start (the password stays environment-only: the server clears it after reading it, and a file would keep it at rest)"},
 	{Env: "AIMEBU_EMBEDDED_SUPERVISOR", Table: "server", Key: "embedded_supervisor", Kind: KindBool, Default: "true", boolRule: "ne0", Restart: true,
-		Doc: "Set false to run without the local supervisor; the host machine's Disabled setting also stops it"},
+		Doc: "Unset or set to anything but 0 to run the local supervisor; set 0 to run without it (the host machine's Disabled setting also stops it)"},
 	{Env: "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", Table: "server", Key: "force_enable_remote_machines", Kind: KindBool, Default: "false", boolRule: "eq1", Sensitive: true, Restart: true,
-		Doc: "Set true to force-enable remote machines, which v2.0 disables (they are experimental and return in v2.1)"},
+		Doc: "Set 1 to force-enable remote machines, which v2.0 disables (they are experimental and return in v2.1)"},
 	{Env: "AIMEBU_ALLOW_NATIVE", Table: "server", Key: "allow_native", Kind: KindBool, Default: "false", boolRule: "eq1", Sensitive: true, Restart: true,
-		Doc: "Set true when migrating a database to enable host-native launchers; has no effect afterwards"},
+		Doc: "Set 1 when migrating a database to enable host-native launchers; has no effect afterwards"},
 	{Env: "AIMEBU_USAGES", Table: "server", Key: "usages", Kind: KindBool, Default: "true", boolRule: "ne0", Restart: true,
-		Doc: "Set false to disable credential reads and provider usage requests"},
+		Doc: "Unset or set to anything but 0 to enable credential reads and provider usage requests; set 0 to disable them"},
 	{Env: "AIMEBU_EFFORT", Table: "server", Key: "effort_enabled", Kind: KindBool, Default: "false", boolRule: "eq1",
-		Doc: "Set true to pass an agent's reasoning effort preference to its harness; off (the v2.0 default) hides effort controls and launches every turn with the harness default"},
+		Doc: "Set 1 to pass an agent's reasoning effort preference to its harness; off (the v2.0 default) hides effort controls and launches every turn with the harness default"},
 	{Env: "AIMEBU_DEBUG_PPROF", Table: "server", Key: "debug_pprof", Kind: KindBool, Default: "false", boolRule: "eq1", Sensitive: true, Restart: true,
-		Doc: "Serve owner and admin profiling endpoints under /api/debug/pprof/ when true"},
+		Doc: "Serve owner and admin profiling endpoints under /api/debug/pprof/ when set 1"},
 	{Env: "AIMEBU_DB_CHECK_INTERVAL", Table: "server", Key: "db_check_interval", Kind: KindDuration, Default: "1h", Restart: true,
 		Doc: "How often the server runs PRAGMA quick_check on its database (a Go duration such as 1h; 0 disables it)"},
 
@@ -422,6 +422,19 @@ func lookup(env string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// CanonicalBool renders a bool setting's raw source spelling as the
+// canonical "true"/"false" the web and `help env` show: an environment
+// value parses by the setting's rule (only "1" enables, anything but "0"
+// enables, or any non-empty value enables), a file value is the TOML bool
+// the file holds, and nothing set answers the documented default. A value
+// that is not a registered bool comes back unchanged.
+func CanonicalBool(env, value string) string {
+	if s, ok := byEnv[env]; !ok || s.Kind != KindBool {
+		return value
+	}
+	return boolText(Bool(env))
 }
 
 // Bool answers a registered bool setting: the environment value parses by the

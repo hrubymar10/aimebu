@@ -353,6 +353,83 @@ func TestLoadDoesNotKeepAnotherRootsLastGoodFile(t *testing.T) {
 	}
 }
 
+// CanonicalBool spells a bool setting's effective value true/false whatever
+// the raw source holds: every environment spelling each rule accepts (eq1:
+// "1" enables, "" and "true" and "2" do not; ne0: "false", "2" and the empty
+// string enable, "0" does not; present: anything non-empty enables), a file
+// bool, and the documented default when nothing is set.
+func TestCanonicalBoolSpellsEveryRule(t *testing.T) {
+	// eq1: only "1" enables.
+	t.Setenv("AIMEBU_DEBUG_PPROF", "1")
+	if got := CanonicalBool("AIMEBU_DEBUG_PPROF", Lookup("AIMEBU_DEBUG_PPROF")); got != "true" {
+		t.Fatalf("eq1 with 1: %q", got)
+	}
+	t.Setenv("AIMEBU_DEBUG_PPROF", "true")
+	if got := CanonicalBool("AIMEBU_DEBUG_PPROF", Lookup("AIMEBU_DEBUG_PPROF")); got != "false" {
+		t.Fatalf("eq1 with true: %q", got)
+	}
+	t.Setenv("AIMEBU_DEBUG_PPROF", "")
+	if got := CanonicalBool("AIMEBU_DEBUG_PPROF", Lookup("AIMEBU_DEBUG_PPROF")); got != "false" {
+		t.Fatalf("eq1 with empty: %q", got)
+	}
+	os.Unsetenv("AIMEBU_DEBUG_PPROF")
+	// ne0: only "0" disables.
+	t.Setenv("AIMEBU_USAGES", "0")
+	if got := CanonicalBool("AIMEBU_USAGES", Lookup("AIMEBU_USAGES")); got != "false" {
+		t.Fatalf("ne0 with 0: %q", got)
+	}
+	t.Setenv("AIMEBU_USAGES", "false")
+	if got := CanonicalBool("AIMEBU_USAGES", Lookup("AIMEBU_USAGES")); got != "true" {
+		t.Fatalf("ne0 with false: %q", got)
+	}
+	t.Setenv("AIMEBU_USAGES", "2")
+	if got := CanonicalBool("AIMEBU_USAGES", Lookup("AIMEBU_USAGES")); got != "true" {
+		t.Fatalf("ne0 with 2: %q", got)
+	}
+	t.Setenv("AIMEBU_USAGES", "")
+	if got := CanonicalBool("AIMEBU_USAGES", Lookup("AIMEBU_USAGES")); got != "true" {
+		t.Fatalf("ne0 with empty: %q", got)
+	}
+	os.Unsetenv("AIMEBU_USAGES")
+	// present: any non-empty enables.
+	t.Setenv("AIMEBU_DEBUG", "1")
+	if got := CanonicalBool("AIMEBU_DEBUG", Lookup("AIMEBU_DEBUG")); got != "true" {
+		t.Fatalf("present with 1: %q", got)
+	}
+	t.Setenv("AIMEBU_DEBUG", "0")
+	if got := CanonicalBool("AIMEBU_DEBUG", Lookup("AIMEBU_DEBUG")); got != "true" {
+		t.Fatalf("present with 0: %q", got)
+	}
+	t.Setenv("AIMEBU_DEBUG", "")
+	if got := CanonicalBool("AIMEBU_DEBUG", Lookup("AIMEBU_DEBUG")); got != "false" {
+		t.Fatalf("present with empty: %q", got)
+	}
+	os.Unsetenv("AIMEBU_DEBUG")
+	// Defaults when nothing is set.
+	if got := CanonicalBool("AIMEBU_USAGES", ""); got != "true" {
+		t.Fatalf("usages default: %q", got)
+	}
+	if got := CanonicalBool("AIMEBU_EFFORT", ""); got != "false" {
+		t.Fatalf("effort default: %q", got)
+	}
+	// A file bool canonicalizes too (a file holds "1"/"0" in the raw map, rendered through renderValue).
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[server]\nport = 9998\n[debug]\nlog_lookups = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := CanonicalBool("AIMEBU_DEBUG", Lookup("AIMEBU_DEBUG")); got != "true" {
+		t.Fatalf("file bool true: %q", got)
+	}
+	// A non-bool value comes back unchanged.
+	if got := CanonicalBool("AIMEBU_PORT", "9998"); got != "9998" {
+		t.Fatalf("non-bool passthrough: %q", got)
+	}
+}
+
 // A number the web PUTs must survive the round trip through the file: a
 // spelling Go's ParseFloat or Atoi accepts but TOML does not (a non-finite
 // float, a hexadecimal mantissa, a leading zero in an integer) would leave
