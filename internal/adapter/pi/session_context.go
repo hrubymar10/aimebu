@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
 // storedSessionTokens reports the size in tokens of the stored native session a turn would resume: the prompt of the
@@ -86,6 +88,6 @@ func sessionFileTokens(path string) (int64, bool) {
 // be resumed or retried, so the store continues the agent on a fresh native session with the overflow handoff, the way
 // it continues an overflow the harness itself reported.
 func oversizeSessionError(used, window int64, cause error) error {
-	return fmt.Errorf("the stored native session (%d tokens) exceeds the model's context window (%d tokens) and compaction failed: %w",
-		used, window, cause)
+	return adapter.ClassifyError(fmt.Errorf("the stored native session (%d tokens) exceeds the model's context window (%d tokens) and compaction failed: %w",
+		used, window, cause), adapter.ErrContextOverflowCompactionFailed)
 }

@@ -16,14 +16,16 @@ import (
 // refused while the volume is still too full (see DiskFullRefusalError).
 const diskFullReason = "disk_full"
 
-// diskFullEvidence reads a disk-full death out of the process failure's own
+// DiskFullEvidence reads a disk-full death out of the process failure's own
 // text: the sanitized error event and stderr tail of a failed exit. Go
 // writes "no space left on device" (syscall.ENOSPC's own text), and shell
 // tools echo the same sentence from launch scripts, so one matcher covers
 // both; "ENOSPC" is the errno name the supervisor and the C libraries spell
 // it with. A turn summary or result text never counts: an agent that merely
-// talked about a full disk did not die of one.
-func diskFullEvidence(texts ...string) bool {
+// talked about a full disk did not die of one. It is exported so the
+// supervisor's start-failure classification reuses the same detector instead
+// of copying it.
+func DiskFullEvidence(texts ...string) bool {
 	for _, text := range texts {
 		if text == "" {
 			continue
@@ -301,7 +303,7 @@ func diskFullQuestion(usage freespace.Usage, machineName string, settings DiskSe
 // the exit, with the leading exit line dropped, trimmed the way a held
 // answer's detail is. The summary is never quoted: it is the turn's result
 // text too, which an agent that merely talked about a full disk fills with
-// the same words (see diskFullEvidence).
+// the same words (see DiskFullEvidence).
 func diskFullDetail(evidence string) string {
 	detail := strings.TrimSpace(evidence)
 	if rest, ok := strings.CutPrefix(detail, "Process exited with code "); ok {

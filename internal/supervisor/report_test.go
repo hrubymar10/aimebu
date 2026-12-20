@@ -85,9 +85,9 @@ func TestReportKeepsAHarnessOwnWordsOutOfSentry(t *testing.T) {
 	var logged []string
 	c := &Client{OnError: func(err error) { logged = append(logged, err.Error()) }}
 	c.degraded("an idle warm process ended by itself", errors.New("agent agt_01M7KH0FE9BS: its idle warm process ended by itself: ERROR user alice@example.com token=hunter2 in /Users/alice/x"))
-	c.report("harness failed to start", errors.New("exec: \"claude\": cannot run /home/bob/bin/claude: permission denied"))
+	c.report("harness failed to start: unknown", errors.New("exec: \"claude\": cannot run /home/bob/bin/claude: permission denied"))
 	got := transport.sent()
-	if len(got) != 2 || got[0].Exception[0].Value != "an idle warm process ended by itself" || got[1].Exception[0].Value != "harness failed to start" {
+	if len(got) != 2 || got[0].Exception[0].Value != "an idle warm process ended by itself" || got[1].Exception[0].Value != "harness failed to start: unknown" {
 		t.Fatalf("only the phrase of each call site should go out, got %+v", got)
 	}
 	if len(logged) != 2 || !strings.Contains(logged[0], "hunter2") || !strings.Contains(logged[1], "permission denied") {
@@ -216,8 +216,9 @@ func TestStartFailureDaemonCheckAcrossLauncherKinds(t *testing.T) {
 			telemetry.Current().Flush(time.Second)
 			got := transport.sent()
 			if row.wantReported {
-				if len(got) != 1 || got[0].Exception[0].Value != "harness failed to start" {
-					t.Fatalf("the start failure must be reported once, by its phrase: %+v", got)
+				if len(got) != 1 || got[0].Exception[0].Value != "harness failed to start: unknown" ||
+					got[0].Tags["cause_category"] != "unknown" {
+					t.Fatalf("the start failure must be reported once, by its category-qualified phrase with its tag: %+v", got)
 				}
 			} else if len(got) != 0 {
 				t.Fatalf("a start failure with the daemon down must not be reported: %+v", got)

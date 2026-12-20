@@ -547,7 +547,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 						payload["work_tree"] = workTree
 					}
 				}
-				if !cancel && mode == "normal" && diskFullEvidence(errorEvent, stderr) {
+				if !cancel && mode == "normal" && DiskFullEvidence(errorEvent, stderr) {
 					payload["disk_full"] = "1"
 				}
 				if summary := adapter.SanitizeStderr(info.ErrorSummary); summary != "" {
@@ -589,7 +589,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		// talked about a full disk would be classified and refused a resume for it. The card names the cause and the room left, and no
 		// automatic continuation runs, because writing anything would fail the same way until a person frees space.
 		diskFull := !terminal && !cancel && mode == "normal" && !providerLimited && !limitStall &&
-			diskFullEvidence(errorEvent, stderr)
+			DiskFullEvidence(errorEvent, stderr)
 		interrupted := info.Interrupted && !limitStall && !terminal && !cancel && !providerLimited && !diskFull && mode == "normal"
 		resourceExhausted := info.ResourceExhausted && !limitStall && !terminal && !cancel && !providerLimited && !diskFull && mode == "normal"
 		// A cancel the supervisor reports for an agent whose desired state is already stopped is the deliberate stop working: a person,

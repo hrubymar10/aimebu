@@ -155,6 +155,16 @@ var ErrHarnessContainerTimeout = errors.New("harness container timed out")
 // never classified as this (the layer checks the parent context first).
 var ErrLauncherKilled = errors.New("harness launcher was killed")
 
+// ErrHarnessImageOutdated means the harness container refused a command run outside a turn with exit 126 and no
+// exit marker: the image predates command runs. The layer already knows this condition from the exit code and the
+// marker, so the reporting path classifies it by error kind and never by matching the launcher's message.
+var ErrHarnessImageOutdated = errors.New("harness image is outdated")
+
+// ErrContextOverflowCompactionFailed means a stored session exceeded the model's declared context window and the
+// pre-turn compaction refused or failed to compact it. The adapter knows this condition at the producer
+// (internal/adapter/pi/session_context.go, oversizeSessionError), so the reporting path matches the error kind.
+var ErrContextOverflowCompactionFailed = errors.New("context overflow compaction failed")
+
 // classified pairs an error with a sentinel kind so errors.Is(err, kind) matches while the error's own message
 // and cause chain stay unchanged. Producers use ClassifyError for a condition they already know at the boundary;
 // the reporting path classifies by the kind, never by matching message text.

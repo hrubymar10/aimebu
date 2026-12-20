@@ -77,7 +77,8 @@ func layerAgentDir(ctx context.Context, command string, args []string, checkout,
 		}
 		var exit *exec.ExitError
 		if _, marked := os.Stat(hostMarker); errors.As(err, &exit) && exit.ExitCode() == 126 && marked != nil {
-			return errors.New("Pi Docker agent directory: the harness container cannot run commands outside a turn; rebuild the harness image (`bin/harness-docker-ctrl rebuild` in harness-docker), then retry")
+			message := errors.New("Pi Docker agent directory: the harness container cannot run commands outside a turn; rebuild the harness image (`bin/harness-docker-ctrl rebuild` in harness-docker), then retry")
+			return adapter.ClassifyError(message, adapter.ErrHarnessImageOutdated)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			message := fmt.Sprintf("Pi Docker agent directory: the harness container did not answer within %g s (a fresh harness-docker generation may still be starting, or Docker is busy); retry", layerTimeout.Seconds())

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
@@ -26,15 +27,19 @@ import (
 // runtime, before the first resumed turn. A marker makes redelivery harmless; sources are opened read-only and are never renamed.
 var legacySessionHandlePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+// errLegacySessionCopyRejected marks the defensive refusal of a v1 session copy: the protocol or store sent an
+// import that cannot be copied to this supervisor, which is a regression signal rather than a harness failure.
+var errLegacySessionCopyRejected = errors.New("legacy session copy rejected")
+
 func (c *Client) copyLegacySession(ctx context.Context, d protocol.Delivery, containerized bool) error {
 	if !d.ImportLegacySession {
 		return nil
 	}
 	if containerized || !d.NativeSessionStarted || d.NativeSessionHandle == "" || c.ConfigDir == "" {
-		return errors.New("v1 session copy requires a native resumed turn and a supervisor config directory")
+		return adapter.ClassifyError(errors.New("v1 session copy requires a native resumed turn and a supervisor config directory"), errLegacySessionCopyRejected)
 	}
 	if !legacySessionHandlePattern.MatchString(d.NativeSessionHandle) || strings.Contains(d.NativeSessionHandle, "..") {
-		return errors.New("v1 session handle contains invalid characters")
+		return adapter.ClassifyError(errors.New("v1 session handle contains invalid characters"), errLegacySessionCopyRejected)
 	}
 	sum := sha256.Sum256([]byte(d.AgentID))
 	agentHash := hex.EncodeToString(sum[:])

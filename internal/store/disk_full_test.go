@@ -262,8 +262,8 @@ func TestDiskFullEvidence(t *testing.T) {
 		{"the path /mnt/enospcdata is missing", false},
 		{"", false},
 	} {
-		if got := diskFullEvidence(tc.text); got != tc.want {
-			t.Fatalf("diskFullEvidence(%q) = %t", tc.text, got)
+		if got := DiskFullEvidence(tc.text); got != tc.want {
+			t.Fatalf("DiskFullEvidence(%q) = %t", tc.text, got)
 		}
 	}
 }

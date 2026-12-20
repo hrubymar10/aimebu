@@ -74,12 +74,23 @@ func ReportErrorWithTags(ctx context.Context, area string, err error, tags map[s
 // ReportCause is ReportError for an error whose text may carry what must not leave: an account or profile name, a person's file, a harness's own output.
 // `cause` is a fixed phrase of the caller's, and it alone (with the area) is the event's message and key; the error itself is not sent.
 func ReportCause(ctx context.Context, area, cause string) {
-	reportCause(ctx, area, cause, sentry.LevelError)
+	reportCause(ctx, area, cause, sentry.LevelError, nil)
+}
+
+// ReportCauseWithTags is ReportCause with fixed, validated context tags beside the phrase; the tags never shape the
+// message or the dedupe key, which the category-qualified cause already separates.
+func ReportCauseWithTags(ctx context.Context, area, cause string, tags map[string]string) {
+	reportCause(ctx, area, cause, sentry.LevelError, tags)
 }
 
 // WarnCause is ReportCause for a degraded state the program recovers from by itself.
 func WarnCause(ctx context.Context, area, cause string) {
-	reportCause(ctx, area, cause, sentry.LevelWarning)
+	reportCause(ctx, area, cause, sentry.LevelWarning, nil)
+}
+
+// WarnCauseWithTags is WarnCause with fixed, validated context tags beside the phrase.
+func WarnCauseWithTags(ctx context.Context, area, cause string, tags map[string]string) {
+	reportCause(ctx, area, cause, sentry.LevelWarning, tags)
 }
 
 // maxCrumbs bounds the process's breadcrumb trail, like the client's MaxBreadcrumbs.
@@ -118,11 +129,11 @@ func report(ctx context.Context, area string, level sentry.Level, err error, tag
 	send(ctx, area, key, level, redacted, tags)
 }
 
-func reportCause(ctx context.Context, area, cause string, level sentry.Level) {
+func reportCause(ctx context.Context, area, cause string, level sentry.Level, tags map[string]string) {
 	if cause == "" || ctx.Err() != nil {
 		return
 	}
-	send(ctx, area, area+": "+cause, level, errors.New(cause), nil)
+	send(ctx, area, area+": "+cause, level, errors.New(cause), tags)
 }
 
 func send(ctx context.Context, area, key string, level sentry.Level, err error, tags map[string]string) {

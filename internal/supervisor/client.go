@@ -1702,9 +1702,12 @@ func (c *Client) reportStartFailurePreflight(ctx context.Context, conn *websocke
 
 func (c *Client) reportStartFailureWithResource(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, startErr error, launchedByHarness bool) error {
 	startErr = c.markDockerDownStart(delivery, startErr)
-	c.report("harness failed to start", fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr))
-	c.forgetTurnInterrupt(delivery.AgentID, delivery.TurnID) // an interrupt that came while it was starting has nothing left to cut
+	// Compute the exit once, after the Docker-down mark, so reporting classifies the same ResourceNeverStarted and
+	// sanitized evidence the journaled and sent exit carries, while the settlement order stays unchanged.
 	exit := startFailureExit(startErr, launchedByHarness)
+	c.reportStartFailureCategory(startFailureCategory(startErr, exit),
+		fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr))
+	c.forgetTurnInterrupt(delivery.AgentID, delivery.TurnID) // an interrupt that came while it was starting has nothing left to cut
 	if err := c.Journal.RecordExitInfo(ctx, delivery.TurnID, exit); err != nil {
 		return err
 	}
@@ -2636,12 +2639,39 @@ func (c *Client) report(cause string, err error) {
 	telemetry.ReportCause(context.Background(), "supervisor", cause)
 }
 
+// reportStartFailureCategory dispatches a classified start failure after computing its exit: the local log gets the
+// whole error once, a confirmed Docker-down failure stays local-only before any level dispatch, and telemetry gets
+// only the category-qualified fixed cause and the validated cause_category tag. Warnings are the categories the
+// system recovers from or an environment condition; every other category is an error.
+func (c *Client) reportStartFailureCategory(category StartFailureCategory, err error) {
+	if err == nil {
+		return
+	}
+	c.reportLocal(err)
+	if errors.Is(err, adapter.ErrDockerUnavailable) || category == StartFailureDockerUnavailable {
+		return
+	}
+	if !category.Valid() {
+		category = StartFailureUnknown
+	}
+	cause := "harness failed to start: " + string(category)
+	tags := map[string]string{"cause_category": string(category)}
+	if category.warning() {
+		telemetry.WarnCauseWithTags(context.Background(), "supervisor", cause, tags)
+		return
+	}
+	telemetry.ReportCauseWithTags(context.Background(), "supervisor", cause, tags)
+}
+
 // degraded is report for what the supervisor recovers from by itself (a turn that falls back to cold, a warm process that ended on its own): a warning.
 func (c *Client) degraded(cause string, err error) {
 	if err == nil {
 		return
 	}
 	c.reportLocal(err)
+	if errors.Is(err, adapter.ErrDockerUnavailable) {
+		return // confirmed Docker-down has local-only precedence over every dispatch path, warnings included
+	}
 	telemetry.WarnCause(context.Background(), "supervisor", cause)
 }
 
