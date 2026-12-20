@@ -1,4 +1,4 @@
-import { html } from '../../ui.js';
+import { html, Fragment } from '../../ui.js';
 import { request } from '../../api.js';
 import { ModelPicker } from '../agents/model-picker.js';
 import { IconButton } from '../../components/icon-button.js';
@@ -60,21 +60,42 @@ export function describeTarget(options, target) {
   return target ? [target.machine_name || target.machine_id, target.launcher_label || target.tool, target.model].filter(Boolean).join(' · ') : 'No available agent';
 }
 
-export function TargetPicker({ label, prefix, options, value, onChange, withName = true, name, nameBusy, nameError, onName, onDice }) {
+function targetFields({ label, prefix, options, value, onChange, withName = true, name, nameBusy, nameError, onName, onDice }) {
   const machines = [...new Map(options.map(option => [option.machine_id, { value: option.machine_id, label: option.machine_name }])).values()];
   const machine = chosen(machines, value?.machine_id);
   const tools = [...new Map(options.filter(option => option.machine_id === machine?.value).map(option => [option.launcher_id, { value: option.launcher_id, label: option.tool_label }])).values()];
   const tool = chosen(tools, value?.launcher_id);
   const models = options.filter(option => option.machine_id === machine?.value && option.launcher_id === tool?.value);
   const change = next => { if (next) onChange({ machine_id: next.machine_id, tool: next.tool, variant: next.variant, launcher_id: next.launcher_id, model: next.model }); };
-  return html`<fieldset class="team-setup-target"><legend>${label}</legend>
+  return html`<${Fragment}>
     ${withName && html`<div class="team-setup-name"><label for=${`${prefix}-name`}>Name</label><div class="team-setup-name-row"><input id=${`${prefix}-name`} autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="21" placeholder="Automatic" aria-describedby=${`${prefix}-name-error`} value=${name || ''} onInput=${event => onName(event.currentTarget.value)} /><${IconButton} name="dice" label="Another name" id=${`${prefix}-name-dice`} disabled=${nameBusy} onClick=${onDice} /></div><p id=${`${prefix}-name-error`} class="error team-setup-name-error" role="alert">${nameError}</p></div>`}
     <label>Machine<select aria-label=${`${label} machine`} value=${machine?.value || ''} onChange=${event => change(options.find(option => option.machine_id === event.currentTarget.value))}>
       ${machines.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}</select></label>
     <label>Tool<select aria-label=${`${label} tool`} value=${tool?.value || ''} onChange=${event => change(options.find(option => option.machine_id === machine?.value && option.launcher_id === event.currentTarget.value))}>
       ${tools.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}</select></label>
     <${ModelPicker} prefix=${prefix} models=${models.map(item => ({ value: item.model, label: modelChoice(item.model, item.model_label, item.tool).text, title: `${modelChoice(item.model, item.model_label, item.tool).title} · ${item.machine_name}` }))} value=${value?.model || ''} onChange=${model => change(models.find(item => item.model === model))} />
+  <//>`;
+}
+
+const dispatcherTrackHint = `routing for the first dispatcher, routing-${'<name>'} for another.`;
+
+export function TargetPicker({ label, ...fields }) {
+  return html`<fieldset class="team-setup-target"><legend>${label}</legend>${targetFields({ label, ...fields })}</fieldset>`;
+}
+
+// One dispatcher card for the wizard's first dispatcher and each extra one: the same legend, fields, Track hint and remove/dice controls every time.
+export function DispatcherCard({ label, prefix, options, value, onChange, withName = true, name, nameBusy, nameError, onName, onDice, track, onTrack, trackID, hintID, removeID, onRemove, extraID }) {
+  return html`<fieldset class="team-setup-target team-setup-dispatcher-card" data-extra=${extraID || null}>
+    <legend>${label}</legend>
+    ${onRemove && html`<${IconButton} id=${removeID} name="trash" label="Remove dispatcher" danger className="team-setup-dispatcher-remove" onClick=${onRemove} />`}
+    ${targetFields({ label, prefix, options, value, onChange, withName, name, nameBusy, nameError, onName, onDice })}
+    <label class="team-setup-dispatcher-track">Track<input id=${trackID} autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby=${hintID} value=${track} onInput=${event => onTrack(event.currentTarget.value)} /><small id=${hintID} class="team-setup-hint">${dispatcherTrackHint}</small></label>
   </fieldset>`;
+}
+
+export function DispatcherAddButton({ disabled, onClick }) {
+  const label = disabled ? 'Add dispatcher (limit of 8 dispatchers reached)' : 'Add dispatcher (up to 8)';
+  return html`<div class="team-setup-dispatcher-actions"><${IconButton} id="team-setup-add-dispatcher" name="plus" label=${label} disabled=${disabled} onClick=${onClick} /></div>`;
 }
 
 // What happens to a role between the current flow and the chosen one, in the words of the spec.

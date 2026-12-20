@@ -6,7 +6,7 @@ import { modelChoiceForMachine } from '../../model-choice.js';
 import { TeamFlowCards, TeamFlowPreview } from './team-flow-page.js';
 import {
   projectPath, cleanTarget, roleLabel, flowLetter, loadChoices, initialTarget, initialDefaults, describeTarget,
-  TargetPicker, StatusBanner, RecommendedModels, KeptAgent, MigrationSummary, MigrationProgress, isModelChange, MIGRATION_TERMINAL, activeAgents, StoppedLine, interruptAgent, dismissMigration, ReviewerTradeoff,
+  TargetPicker, DispatcherCard, DispatcherAddButton, StatusBanner, RecommendedModels, KeptAgent, MigrationSummary, MigrationProgress, isModelChange, MIGRATION_TERMINAL, activeAgents, StoppedLine, interruptAgent, dismissMigration, ReviewerTradeoff,
 } from './team-wizard-parts.js';
 import { ROLE_DEFAULTS_CHANGED } from '../../role-defaults.js';
 import { captureError } from '../../telemetry.js';
@@ -328,15 +328,15 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const sameFlow = !setupMode && selected === from;
   const liveDispatchers = (entryOf('dispatcher')?.agents || []).filter(agent => agent.state !== 'stopped').length;
   const dispatcherTotal = setupMode || roleStatus === 'new' ? 1 + dispatcherExtras.length : liveDispatchers + dispatcherExtras.length;
-  const canAddDispatcher = roleKey === 'dispatcher' && roleStatus !== 'leaving' && !(!setupMode && !roleStatus) && dispatcherTotal < 8 && (roleStatus === 'new' || roleStatus === 'kept');
-  const renderDispatcherExtras = () => html`<div class="team-setup-dispatcher-extras">
-    ${dispatcherExtras.map((item, index) => html`<fieldset key=${item.id} class="team-setup-dispatcher-extra" data-extra=${item.id}><legend>Dispatcher ${index + (roleStatus === 'new' ? 2 : liveDispatchers + 1)}</legend>
-      <label>Track<input id=${`team-setup-dispatcher-${item.id}-track`} autocomplete="off" autocapitalize="none" spellcheck="false" value=${item.track} onInput=${event => updateDispatcherExtra(item.id, { track: event.currentTarget.value })} /></label>
-      ${options.length > 0 && html`<${TargetPicker} label="Dispatcher" prefix=${`team-setup-dispatcher-${item.id}`} options=${options} value=${item.target} withName=${true} name=${item.name} nameBusy=${item.nameBusy} nameError=${item.nameError} onChange=${target => updateDispatcherExtra(item.id, { target })} onName=${value => updateDispatcherExtra(item.id, { name: value, nameError: '' })} onDice=${() => filterExtraName(item.id)} />`}
-      <button type="button" class="btn" id=${`team-setup-dispatcher-${item.id}-remove`} onClick=${() => setDispatcherExtras(old => old.filter(entry => entry.id !== item.id))}>Remove dispatcher</button>
-    </fieldset>`)}
-    ${canAddDispatcher && html`<button type="button" class="btn" id="team-setup-add-dispatcher" onClick=${addDispatcherExtra}>Add dispatcher</button>`}
-  </div>`;
+  const dispatcherAddAllowed = roleKey === 'dispatcher' && roleStatus !== 'leaving' && !(!setupMode && !roleStatus) && (roleStatus === 'new' || roleStatus === 'kept');
+  const dispatcherAtLimit = dispatcherTotal >= 8;
+  const firstDispatcherLabel = dispatcherExtras.length === 0 ? 'Dispatcher' : 'Dispatcher 1';
+  const renderDispatcherExtraCards = () => dispatcherExtras.map((item, index) => html`<${DispatcherCard} key=${item.id} extraID=${item.id}
+    label=${`Dispatcher ${index + (roleStatus === 'new' ? 2 : liveDispatchers + 1)}`} prefix=${`team-setup-dispatcher-${item.id}`} options=${options} value=${item.target} withName=${true}
+    name=${item.name} nameBusy=${item.nameBusy} nameError=${item.nameError} onChange=${target => updateDispatcherExtra(item.id, { target })} onName=${value => updateDispatcherExtra(item.id, { name: value, nameError: '' })} onDice=${() => filterExtraName(item.id)}
+    track=${item.track} onTrack=${value => updateDispatcherExtra(item.id, { track: value })} trackID=${`team-setup-dispatcher-${item.id}-track`} hintID=${`team-setup-dispatcher-${item.id}-track-hint`}
+    removeID=${`team-setup-dispatcher-${item.id}-remove`} onRemove=${() => setDispatcherExtras(old => old.filter(entry => entry.id !== item.id))} />`);
+  const renderDispatcherAdd = () => dispatcherAddAllowed && html`<${DispatcherAddButton} disabled=${dispatcherAtLimit} onClick=${addDispatcherExtra} />`;
   return html`<section class=${`team-flow-home-card team-setup-wizard${embedded ? ' team-setup-embedded' : ''}`} aria-labelledby="team-flow-home-title">
     <div class="team-flow-heading"><small>${heading}${step > 1 && !switching ? ` · Step ${step} of ${steps.length}` : ''}</small><h2 id="team-flow-home-title">${switching ? migration.state === 'done' ? 'Team flow changed' : 'Changing your team flow' : step === 1 ? (setupMode ? 'Choose how your AI team works' : 'Choose a team flow') : stepLabel}</h2>
       ${step === 1 && !switching && html`<p>${state.key === 'custom' && state.review_pending ? 'Your existing setup is kept. Choose another flow, or keep the current custom setup.' : setupMode ? 'Pick a starting team flow. You can change it later in Project settings.' : 'Switching keeps the leader and your rooms and messages; other agents are kept, added, or hand off and stop.'}</p>`}</div>
@@ -350,10 +350,17 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         ${reuse && html`<p class="team-wizard-current">${reuse.slug || reuse.agent_id} keeps its name; pick the model it should run now.</p>`}
         ${candidatesOf(roleKey).length > 0 && html`<${LegacyOffer} role=${roleKey} label=${stepLabel} candidates=${candidatesOf(roleKey)} picked=${pickOf(roleKey)} onPick=${value => pickLegacy(roleKey, value)}
           confirmed=${legacyConfirmed[roleKey]} onConfirm=${value => setLegacyConfirmed(old => ({ ...old, [roleKey]: value }))} options=${options} />`}
-        ${options.length > 0 && html`<${TargetPicker} label=${stepLabel} prefix=${`team-setup-${roleKey}`} options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)} onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }}
-          name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')} />`}
-        ${roleKey === 'dispatcher' && html`<div class="team-setup-dispatcher-tracks"><label>Track<input id="team-setup-dispatcher-track" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="team-setup-dispatcher-track-hint" value=${dispatcherTrack} onInput=${event => { draftsTouched.current.dispatcher = true; setDispatcherTrack(event.currentTarget.value); }} /><small id="team-setup-dispatcher-track-hint" class="team-setup-hint">routing for the first dispatcher, routing-${"<name>"} for another.</small></label>${renderDispatcherExtras()}</div>`}`}
-      ${roleStatus === 'kept' && html`<div class="team-wizard-kept-list">${activeAgents(entryOf(roleKey)?.agents).map(agent => renderKept(agent, `team-setup-${roleKey}`))}<${StoppedLine} agents=${entryOf(roleKey)?.agents} /></div>${roleKey === 'dispatcher' && renderDispatcherExtras()}`}
+        ${options.length > 0 && (roleKey === 'dispatcher'
+          ? html`<div class="team-setup-dispatcher-cards">
+            <${DispatcherCard} label=${firstDispatcherLabel} prefix="team-setup-dispatcher" options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)}
+              onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }} name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')}
+              track=${dispatcherTrack} onTrack=${value => { draftsTouched.current.dispatcher = true; setDispatcherTrack(value); }} trackID="team-setup-dispatcher-track" hintID="team-setup-dispatcher-track-hint" />
+            ${renderDispatcherExtraCards()}
+            ${renderDispatcherAdd()}
+          </div>`
+          : html`<${TargetPicker} label=${stepLabel} prefix=${`team-setup-${roleKey}`} options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)} onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }}
+            name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')} />`)}`}
+      ${roleStatus === 'kept' && html`<div class="team-wizard-kept-list">${activeAgents(entryOf(roleKey)?.agents).map(agent => renderKept(agent, `team-setup-${roleKey}`))}<${StoppedLine} agents=${entryOf(roleKey)?.agents} /></div>${roleKey === 'dispatcher' && html`<div class="team-setup-dispatcher-cards team-setup-dispatcher-extras">${renderDispatcherExtraCards()}${renderDispatcherAdd()}</div>`}`}
       ${roleStatus === 'leaving' && html`<ul class="team-wizard-leaving">${activeAgents(entryOf(roleKey)?.agents).map(agent => html`<li key=${agent.agent_id}><strong>${agent.slug || agent.agent_id}</strong> · ${describeTarget(options, agent)}</li>`)}</ul><${StoppedLine} agents=${entryOf(roleKey)?.agents} />`}
       <${RecommendedModels} rows=${recommended} role=${roleKey} flowKey=${selected} options=${options} target=${stepTarget} />`}
     ${(stepLabel === 'Workers and reviewers' || stepLabel === 'Workers') && html`${!setupMode && (keptOf('worker').length > 0 || reviewersEnabled && keptOf('reviewer').length > 0) && html`<${StatusBanner} status="kept" role="workers" plural=${true} from=${fromLetter} to=${toLetter} />

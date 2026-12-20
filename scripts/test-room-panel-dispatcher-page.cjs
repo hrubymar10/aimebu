@@ -62,6 +62,8 @@ async function main() {
       window.__panel.store.loadDispatchers();
     });
     await page.waitForFunction(() => document.querySelector('#room-dispatcher-select')?.options.length === 2);
+    assert.equal(await page.$eval('#room-dispatcher-title', node => node.textContent), 'Dispatcher');
+    assert.equal(await page.$eval('label[for="room-dispatcher-select"]', node => node.textContent), "Owner of this room's track");
     assert.deepEqual(await page.$eval('#room-dispatcher-select', select => [select.value, [...select.options].map(option => [option.value, option.textContent])]),
       ['agt_a', [['agt_a', 'ada · routing'], ['agt_b', 'bert · routing-2']]], 'the select shows the current owner and the live healthy dispatchers with their tracks');
     assert.equal(await page.$eval('#room-dispatcher-select', select => select.disabled), false, 'an owner may move the room');

@@ -1584,16 +1584,41 @@ async function main() {
       await next('Leader');
       await next('Dispatcher');
       await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'cy');
+      const cardFields = selector => page.$eval(selector, card => [...card.children].filter(child => child.matches('.team-setup-name, label, .model-picker')).map(child => child.classList.contains('team-setup-name') ? 'name' : child.classList.contains('model-picker') ? 'model' : child.childNodes[0].textContent.trim().toLowerCase()));
+      const cardLegends = () => page.$$eval('.team-setup-dispatcher-card legend', nodes => nodes.map(node => node.textContent));
+      const cardHint = selector => page.$eval(selector, card => card.querySelector('small.team-setup-hint')?.textContent);
+      const order = ['name', 'machine', 'tool', 'model', 'track'];
+      assert.deepEqual(await cardLegends(), ['Dispatcher'], 'one dispatcher card is just Dispatcher');
+      assert.deepEqual(await cardFields('.team-setup-dispatcher-card'), order, 'the first card has name, machine, tool, model and track in that order');
+      assert.equal(await cardHint('.team-setup-dispatcher-card'), 'routing for the first dispatcher, routing-<name> for another.');
+      assert.equal(await page.$eval('.team-setup-dispatcher-card', card => card.querySelectorAll('fieldset').length), 0, 'the dispatcher card has no nested fieldset');
       assert.equal(await page.$eval('#team-setup-dispatcher-track', input => input.value), 'routing', 'the first dispatcher starts on the routing track');
+      assert.deepEqual(await page.$eval('#team-setup-add-dispatcher', button => ({ title: button.title, ariaLabel: button.getAttribute('aria-label'), plus: !!button.querySelector('.icon-mask-plus'), disabled: button.disabled, text: button.textContent })), { title: 'Add dispatcher (up to 8)', ariaLabel: 'Add dispatcher (up to 8)', plus: true, disabled: false, text: '' }, 'Add dispatcher is a plus icon button with a tooltip');
       await page.$eval('#team-setup-add-dispatcher', node => node.click());
       await page.waitForSelector('[data-extra=x1] #team-setup-dispatcher-x1-track');
       assert.equal(await page.$eval('#team-setup-dispatcher-x1-track', input => input.value), 'routing-2', 'a second dispatcher gets the next free routing-<name> track');
       await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-x1-name')?.value === 'dee');
+      assert.deepEqual(await cardLegends(), ['Dispatcher 1', 'Dispatcher 2'], 'two dispatchers are numbered Dispatcher 1 and Dispatcher 2');
+      assert.deepEqual(await cardFields('[data-extra=x1]'), order, 'an extra card has the same fields in the same order');
+      assert.equal(await cardHint('[data-extra=x1]'), 'routing for the first dispatcher, routing-<name> for another.');
+      assert.equal(await page.$eval('[data-extra=x1]', card => card.querySelectorAll('fieldset').length), 0, 'an extra dispatcher card has no nested fieldset');
+      assert.deepEqual(await page.$eval('#team-setup-dispatcher-x1-remove', button => ({ title: button.title, ariaLabel: button.getAttribute('aria-label'), danger: button.classList.contains('btn-danger'), trash: !!button.querySelector('.icon-mask-trash'), text: button.textContent })), { title: 'Remove dispatcher', ariaLabel: 'Remove dispatcher', danger: true, trash: true, text: '' }, 'Remove dispatcher is a red trash icon button with a tooltip');
       await page.$eval('#team-setup-add-dispatcher', node => node.click());
       await page.waitForSelector('[data-extra=x2]');
       assert.equal(await page.$eval('#team-setup-dispatcher-x2-track', input => input.value), 'routing-3');
-      await page.$eval('#team-setup-dispatcher-x2-remove', node => node.click());
-      await page.waitForFunction(() => !document.querySelector('[data-extra=x2]'));
+      assert.deepEqual(await cardLegends(), ['Dispatcher 1', 'Dispatcher 2', 'Dispatcher 3']);
+      assert.deepEqual(await cardFields('[data-extra=x2]'), order);
+      for (let n = 3; n <= 7; n++) {
+        await page.$eval('#team-setup-add-dispatcher', node => node.click());
+        await page.waitForSelector(`[data-extra=x${n}]`);
+      }
+      assert.deepEqual(await page.$eval('#team-setup-add-dispatcher', button => ({ title: button.title, ariaLabel: button.getAttribute('aria-label'), plus: !!button.querySelector('.icon-mask-plus'), disabled: button.disabled })), { title: 'Add dispatcher (limit of 8 dispatchers reached)', ariaLabel: 'Add dispatcher (limit of 8 dispatchers reached)', plus: true, disabled: true }, 'the add button stays visible and disabled at eight dispatchers');
+      for (let n = 2; n <= 7; n++) {
+        await page.$eval(`#team-setup-dispatcher-x${n}-remove`, node => node.click());
+        await page.waitForFunction(n => !document.querySelector(`[data-extra=x${n}]`), {}, n);
+      }
+      assert.deepEqual(await cardLegends(), ['Dispatcher 1', 'Dispatcher 2']);
+      assert.equal(await page.$eval('#team-setup-add-dispatcher', button => button.disabled), false, 'removing a dispatcher frees the add button again');
       await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
       await page.$eval('#team-setup-dispatcher-x1-track', input => { input.value = 'routing'; input.dispatchEvent(new Event('input', { bubbles: true })); });
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
