@@ -142,7 +142,7 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 			return err
 		}
 		seen := map[string]bool{}
-		for _, volume := range mergeDiskWatchVolumes(report.Volumes) {
+		for _, volume := range mergeDiskWatchVolumes(report.Volumes, isHost) {
 			seen[volume.Volume] = true
 			roots := cleanDiskRoots(volume.Roots)
 			worktrees := sortedWorktrees(volume.Worktrees)
@@ -304,12 +304,23 @@ func machineProjectFoldersTx(tx *Tx, machineID string, isHost bool) ([]machinePr
 	return out, rows.Err()
 }
 
-func mergeDiskWatchVolumes(in []DiskWatchVolume) []DiskWatchVolume {
+// mergeDiskWatchVolumes folds one machine's reported volumes into one entry
+// per volume. The host reports the filesystem the server itself sits on, so
+// its volume keys are canonicalised here; a remote machine's paths are
+// passed through cleaned but unresolved, because a symlink in them names a
+// directory on that machine and resolving them against the local
+// filesystem would merge or rename them wrongly.
+func mergeDiskWatchVolumes(in []DiskWatchVolume, canonicalize bool) []DiskWatchVolume {
 	out := []DiskWatchVolume{}
 	index := map[string]int{}
 	for _, volume := range in {
-		key := freespace.CanonicalVolume(volume.Volume)
-		if key == "" {
+		key := volume.Volume
+		if canonicalize {
+			key = freespace.CanonicalVolume(key)
+		} else {
+			key = filepath.Clean(key)
+		}
+		if key == "" || key == "." {
 			continue
 		}
 		volume.Volume = key

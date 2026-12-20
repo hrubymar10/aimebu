@@ -635,7 +635,9 @@ func TestDiskReportMergesAliasAndStoresCanonicalVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_dev','mac-dev','hash',1,0,?)`, timestamp()); err != nil {
+	// The host machine reports the filesystem the server sits on, so its
+	// volume keys are canonicalised here: an alias and its target merge.
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_dev','mac-dev','hash',1,1,?)`, timestamp()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_dev',?)`, project.ID, target); err != nil {
@@ -676,6 +678,48 @@ func TestDiskReportMergesAliasAndStoresCanonicalVolumes(t *testing.T) {
 	}
 	if byVolume["/vol/dev202"].Label != "SecondDisk" {
 		t.Fatalf("second canonical volume = %+v", byVolume["/vol/dev202"])
+	}
+}
+
+// A remote machine's volume names are its own: the report's paths are stored
+// as that machine sent them (cleaned), never resolved against the server's
+// filesystem, where an alias of the same directory would merge two volumes
+// of that machine into one.
+func TestDiskReportStoresARemoteMachinesVolumesAsReported(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	target := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_dev','mac-dev','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := s.RecordMachineDiskReport(ctx, "mch_dev", DiskWatchReport{ObservedAt: now, Volumes: []DiskWatchVolume{
+		{Volume: alias, Device: "101", FreeBytes: 7 << 30, TotalBytes: 50 << 30, Roots: []string{alias}},
+		{Volume: target, Device: "101", FreeBytes: 6 << 30, TotalBytes: 50 << 30, Roots: []string{target}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.MachineDiskVolumes(ctx, "mch_dev", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("stored volumes=%+v, want the two as reported", stored)
+	}
+	byVolume := map[string]MachineDiskVolume{}
+	for _, volume := range stored {
+		byVolume[volume.Volume] = volume
+	}
+	if _, ok := byVolume[alias]; !ok {
+		t.Fatalf("the alias volume was resolved against the local filesystem: %+v", stored)
+	}
+	if _, ok := byVolume[target]; !ok {
+		t.Fatalf("the target volume changed its spelling: %+v", stored)
 	}
 }
 
