@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
@@ -52,7 +53,8 @@ done
 var layerTimeout = 60 * time.Second
 
 func layerAgentDir(ctx context.Context, command string, args []string, checkout, dir string, refs map[string]string) error {
-	ctx, cancel := context.WithTimeout(ctx, layerTimeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, layerTimeout)
 	defer cancel()
 	marker := filepath.Join(filepath.Dir(dir), filepath.Base(dir)+".layer-exit")
 	hostMarker := filepath.Join(checkout, ".aimebu", "pi", filepath.Base(marker))
@@ -61,17 +63,46 @@ func layerAgentDir(ctx context.Context, command string, args []string, checkout,
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = checkout
 	cmd.Env = append(adapter.DockerControlEnv(refs), "HARNESS_DOCKER_RUN_COMMAND="+line, "HARNESS_DOCKER_CWD=",
-		"HARNESS_DOCKER_EXIT_MARKER="+hostMarker, "HARNESS_DOCKER_TIMEOUT_SECONDS=60")
+		"HARNESS_DOCKER_EXIT_MARKER="+hostMarker)
 	out, err := cmdprobe.CombinedOutput(cmd)
 	if err != nil {
+		reason := adapter.SanitizeStderr(string(out))
+		// Check the parent first: its cancellation, or a parent deadline that came first, is not the layer's own
+		// timeout and not a killed launcher. The child context also reports DeadlineExceeded for its own deadline.
+		if parentErr := parent.Err(); parentErr != nil {
+			if reason != "" {
+				return fmt.Errorf("Pi Docker agent directory: %s: %w", reason, parentErr)
+			}
+			return fmt.Errorf("Pi Docker agent directory: %w", parentErr)
+		}
 		var exit *exec.ExitError
 		if _, marked := os.Stat(hostMarker); errors.As(err, &exit) && exit.ExitCode() == 126 && marked != nil {
 			return errors.New("Pi Docker agent directory: the harness container cannot run commands outside a turn; rebuild the harness image (`bin/harness-docker-ctrl rebuild` in harness-docker), then retry")
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("Pi Docker agent directory: the harness container did not answer within %g s (a fresh harness-docker generation may still be starting, or Docker is busy); retry", layerTimeout.Seconds())
+			message := fmt.Sprintf("Pi Docker agent directory: the harness container did not answer within %g s (a fresh harness-docker generation may still be starting, or Docker is busy); retry", layerTimeout.Seconds())
+			return adapter.ClassifyError(errors.New(message), adapter.ErrHarnessContainerTimeout)
 		}
-		return fmt.Errorf("Pi Docker agent directory: %s: %w", adapter.SanitizeStderr(string(out)), err)
+		killed := false
+		if errors.As(err, &exit) {
+			if status, ok := exit.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				killed = true
+			} else if exit.ExitCode() == -1 {
+				killed = true
+			}
+		}
+		if reason == "" {
+			wrapped := fmt.Errorf("Pi Docker agent directory: %w", err)
+			if killed {
+				return adapter.ClassifyError(wrapped, adapter.ErrLauncherKilled)
+			}
+			return wrapped
+		}
+		wrapped := fmt.Errorf("Pi Docker agent directory: %s: %w", reason, err)
+		if killed {
+			return adapter.ClassifyError(wrapped, adapter.ErrLauncherKilled)
+		}
+		return wrapped
 	}
 	return nil
 }

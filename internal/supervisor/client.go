@@ -226,6 +226,7 @@ type Client struct {
 	warmEnded            func(agentID, reason string)                           // tests see the real end of a kept warm process here (see noteWarmEnded)
 	processSink          func(turnID string, exit adapter.ExitInfo)             // tests see each turn's exit as it is sent to the server
 	startFailureSent     func()                                                 // tests hold a failed start's goroutine here, after its exit frame went out and before handleDeliver's cleanup (see TestStartFailureReleaseKeepsTheFollowUpsSlot)
+	startRetryBackoff    func()                                                 // tests see entry into a transient start's backoff before the wait (see start_retry.go)
 	commands             *commandRunner                                         // long commands this supervisor runs outside turns (see commands.go)
 	guardPending         map[string]chan protocol.Frame                         // worktree ownership checks asked of the server while holding the worktree lock
 	commandSink          func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server

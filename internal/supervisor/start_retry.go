@@ -37,13 +37,14 @@ var (
 var startRetryText = regexp.MustCompile(`(?i)(docker is not running|harness is not started)`)
 
 // startFailureTransient says a failed start's error is one of the transient launcher states: the Docker daemon
-// down (the error markDockerDownStart wraps, which exists only for a containerized delivery), or the launcher's
-// own transient message in the error's text.
+// down (the error markDockerDownStart wraps, which exists only for a containerized delivery), the typed container
+// timeout (adapter.ErrHarnessContainerTimeout, retried at most once), or the launcher's own transient message in
+// the error's text.
 func startFailureTransient(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, adapter.ErrDockerUnavailable) {
+	if errors.Is(err, adapter.ErrDockerUnavailable) || errors.Is(err, adapter.ErrHarnessContainerTimeout) {
 		return true
 	}
 	return startRetryText.MatchString(err.Error())
@@ -59,8 +60,18 @@ func startFailureTransient(err error) bool {
 // start is settled.
 func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Delivery, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
 	turn, err := c.startTurn(ctx, spec, sink, cred)
-	if err == nil || errors.Is(err, errStoppedWhileWaiting) || !startFailureTransient(c.markDockerDownStart(delivery, err)) {
+	if err == nil || errors.Is(err, errStoppedWhileWaiting) {
 		return turn, err
+	}
+	err = c.markDockerDownStart(delivery, err)
+	if !startFailureTransient(err) {
+		return turn, err
+	}
+	// A container-layer timeout is retried once only: the first attempt plus one retry. The first attempt's
+	// own layer deadline does not consume startRetryLimit, so the window cannot bound this cause by itself.
+	timeoutRetried := false
+	if errors.Is(err, adapter.ErrHarnessContainerTimeout) {
+		timeoutRetried = true // the timeout bought the one retry this loop will now make
 	}
 	until := time.Now().Add(startRetryLimit)
 	log.Printf("agent %s turn %s: the harness start failed with a transient state (%s); the start is retried for up to %v",
@@ -69,6 +80,9 @@ func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Deliver
 	for {
 		if !time.Now().Before(until) {
 			return nil, err
+		}
+		if c.startRetryBackoff != nil {
+			c.startRetryBackoff()
 		}
 		stopped, gone := c.startRetryWait(ctx, delivery.AgentID, pause)
 		if stopped {
@@ -87,6 +101,12 @@ func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Deliver
 		err = c.markDockerDownStart(delivery, err)
 		if !startFailureTransient(err) {
 			return nil, err // the retry found a different, definite failure: it counts at once
+		}
+		if errors.Is(err, adapter.ErrHarnessContainerTimeout) {
+			if timeoutRetried {
+				return nil, err // the retry-once cap for this cause: at most two starts
+			}
+			timeoutRetried = true
 		}
 		if pause *= 2; pause > startRetryMax {
 			pause = startRetryMax

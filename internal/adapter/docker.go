@@ -144,6 +144,36 @@ func AppendForwardEnv(env []string, names ...string) []string {
 // markDockerDownStart); the sentinel lives here, in the adapter package, beside the launcher concepts it names.
 var ErrDockerUnavailable = errors.New("Docker daemon unavailable")
 
+// ErrHarnessContainerTimeout means the harness layer command (the private Pi agent directory in a container, run
+// outside a turn) did not answer within the adapter's layer budget. It is a transient environment condition, not a
+// defect: the supervisor retries this start once and only then reports it. The sentinel is wrapped at the producer
+// (internal/adapter/pi/layer.go, layerAgentDir) and matched by error kind.
+var ErrHarnessContainerTimeout = errors.New("harness container timed out")
+
+// ErrLauncherKilled means the harness launcher command ended on a signal rather than exiting on its own. The
+// supervisor records it as its own start-failure category, by error kind; a parent cancellation or deadline is
+// never classified as this (the layer checks the parent context first).
+var ErrLauncherKilled = errors.New("harness launcher was killed")
+
+// classified pairs an error with a sentinel kind so errors.Is(err, kind) matches while the error's own message
+// and cause chain stay unchanged. Producers use ClassifyError for a condition they already know at the boundary;
+// the reporting path classifies by the kind, never by matching message text.
+type classified struct {
+	err  error
+	kind error
+}
+
+func (e *classified) Error() string   { return e.err.Error() }
+func (e *classified) Unwrap() []error { return []error{e.err, e.kind} }
+
+// ClassifyError tags err with kind for errors.Is without changing err's message or its wrapped chain.
+func ClassifyError(err, kind error) error {
+	if err == nil || kind == nil || errors.Is(err, kind) {
+		return err
+	}
+	return &classified{err: err, kind: kind}
+}
+
 // DockerFeatureReport is the launcher's one cached probe answer. CodexHome is
 // present only when the launcher can read the running container's CODEX_HOME.
 type DockerFeatureReport struct {
