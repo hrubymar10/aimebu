@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
@@ -292,9 +293,15 @@ func (tx *Tx) settleDeliveryFailure(itemID, projectID, roomID, agentID, turnID s
 
 const answerAutoSettleActor = "system (auto-settled)"
 
+// answerAutoSettleCollapseWindow bounds how fresh a handover notice may be for the auto-settle to rewrite it in place: past it, the lead
+// may already act on the first line, so both lines stay.
+const answerAutoSettleCollapseWindow = time.Minute
+
 // notifyAutoSettledDeliveryFailure tells the manager a card was routed to that the held answer finally arrived, but only while the card is
 // still with that manager (lead_due_at set), the manager is healthy, and its room is open. The wake path mirrors handRecoveryToLead: one
-// system notice in the manager's room and a queued worker_recovery note pointing at it.
+// system notice in the manager's room and a queued worker_recovery note pointing at it. When the handover notice is fresh and nobody has
+// read past it, the notice is rewritten in place instead of a second one being written a few seconds later, so the lead wakes once, to one
+// line that already says why the answer was held; the handover's own note is the one wake.
 func (tx *Tx) notifyAutoSettledDeliveryFailure(itemID, projectID, roomID, agentID string) error {
 	var leadID string
 	var leadDue bool
@@ -316,13 +323,110 @@ func (tx *Tx) notifyAutoSettledDeliveryFailure(itemID, projectID, roomID, agentI
 	if err != nil || leadRoom == "" {
 		return err
 	}
-	body := fmt.Sprintf("The held answer from agent @%s in room #%s was delivered; its delivery failure settled automatically. Item ID: %s.", agentID, roomID, itemID)
+	body := fmt.Sprintf("The held answer from agent @%s in room #%s was delivered; its delivery failure settled automatically.", agentID, roomID)
+	if reason := tx.autoSettleReason(itemID); reason != "" {
+		body += fmt.Sprintf(" Reason: %s.", recoveryEvidence(reason))
+	}
+	body += fmt.Sprintf(" Item ID: %s.", itemID)
+	noticeID, collapsible, err := tx.collapsibleHeldNotice(itemID, leadRoom)
+	if err != nil {
+		return err
+	}
+	if collapsible {
+		// The handover's wake note already points at this notice, so the rewrite is what the wake shows; a second note would repeat the
+		// wake the contract collapses away (and collide with the note UNIQUE(agent_id,message_id)).
+		return tx.rewriteHeldNotice(noticeID, projectID, leadRoom, body)
+	}
 	message, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
 	if err != nil {
 		return err
 	}
 	_, err = tx.InsertNote(Note{AgentID: leadID, MessageID: message.ID, RoomID: leadRoom, WakeReason: "worker_recovery"})
 	return err
+}
+
+// collapsibleHeldNotice finds the lead-room notice the card's handover to the lead wrote (the recovery_handed_to_lead event names it) and
+// says whether the auto-settle may rewrite it in place: only while the handover's wake note is still queued (a dispatched or delivered note
+// may already be in the lead's context), the notice is younger than the collapse window, and no person has read past it, so a rewrite can
+// never hide a line somebody has already seen.
+func (tx *Tx) collapsibleHeldNotice(itemID, leadRoom string) (string, bool, error) {
+	var noticeID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.message_id'),'') FROM event
+		WHERE kind='recovery_handed_to_lead' AND json_extract(payload_json,'$.inbox_item_id')=? ORDER BY seq DESC LIMIT 1`, itemID).Scan(&noticeID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && noticeID == "" {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var createdAt string
+	var seq int64
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT created_at,seq FROM message WHERE id=? AND room_id=? AND author_kind='system'`, noticeID, leadRoom).Scan(&createdAt, &seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	created, err := time.Parse(timestampLayout, createdAt)
+	if err != nil || time.Since(created) > answerAutoSettleCollapseWindow {
+		return "", false, nil
+	}
+	var queued int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM note WHERE message_id=? AND room_id=? AND wake_reason='worker_recovery' AND state='queued')`, noticeID, leadRoom).Scan(&queued); err != nil {
+		return "", false, err
+	}
+	if queued == 0 {
+		return "", false, nil
+	}
+	var readPast bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_read_cursor WHERE room_id=? AND last_read_seq>=?)`, leadRoom, seq).Scan(&readPast); err != nil {
+		return "", false, err
+	}
+	if readPast {
+		return "", false, nil
+	}
+	return noticeID, true, nil
+}
+
+// rewriteHeldNotice edits a system notice in place (the idle-notice precedent): the body becomes the settled line, edited_at is stamped,
+// and message_updated tells the open chat pages to redraw the row.
+func (tx *Tx) rewriteHeldNotice(noticeID, projectID, roomID, body string) error {
+	if _, err := tx.Exec(`UPDATE message SET body=?,edited_at=? WHERE id=? AND room_id=? AND author_kind='system'`, body, timestamp(), noticeID, roomID); err != nil {
+		return err
+	}
+	_, err := tx.AppendEvent(Event{Kind: "message_updated", ProjectID: projectID, RoomID: roomID,
+		PayloadJSON: payloadJSON(map[string]string{"message_id": noticeID})})
+	return err
+}
+
+// autoSettleReason reads the held answer's canonical reason the way ListLeadRecoveries does: the card's own receipt first, then the latest
+// correction receipt. detail and error_class always come from the same chosen receipt row, so the canonical form never pairs one receipt's
+// detail with another's class.
+func (tx *Tx) autoSettleReason(itemID string) string {
+	var turnID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(turn_id,'') FROM inbox_item WHERE id=?`, itemID).Scan(&turnID); err != nil || turnID == "" {
+		return ""
+	}
+	var detail, class string
+	row := func(query string, args ...any) error {
+		return tx.tx.QueryRowContext(tx.ctx, query, args...).Scan(&detail, &class)
+	}
+	err := row(`SELECT COALESCE(json_extract(r.result_json,'$.error'),''),COALESCE(json_extract(r.result_json,'$.error_class'),'')
+		FROM receipt r WHERE r.turn_id=? AND r.answer_rev=0 AND COALESCE(json_extract(r.result_json,'$.error'),'')!=''`, turnID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = row(`SELECT COALESCE(json_extract(r.result_json,'$.error'),''),COALESCE(json_extract(r.result_json,'$.error_class'),'')
+			FROM turn child JOIN receipt r ON r.turn_id=child.id
+			WHERE child.parent_turn_id=? AND child.mode='correction' AND COALESCE(json_extract(r.result_json,'$.error'),'')!=''
+			ORDER BY r.answer_rev DESC LIMIT 1`, turnID)
+	}
+	if err != nil || detail == "" {
+		return ""
+	}
+	if class == "" {
+		class = answer.LegacyErrorClass(detail)
+	}
+	return answer.CanonicalHeldReason(detail, class)
 }
 
 // deliveryFailureSettled says whether a committed reply settles one open delivery-failure card: the card's own turn, the card's room, or a

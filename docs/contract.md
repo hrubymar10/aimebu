@@ -2138,8 +2138,16 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   the card is still assigned to a healthy manager in an open lead room
   (`lead_due_at` set and the same healthy predicate as recovery placement), it
   gets one system notice and one queued `worker_recovery` note naming the
-  worker and item; an escalated card, a blocked or revoked manager, or a
-  closed lead room settles silently. A late manager decision then reports
+  worker and item. When the card settles within a minute of that notice and no
+  person has read past it yet, the notice is rewritten in place instead of a
+  second one being written: it comes to say the held answer was delivered and
+  the failure settled automatically, with the held reason, and the wake note
+  points at the rewritten line — the lead still wakes once, to one line, not
+  two a few seconds apart. A notice a person has already read past, or one
+  older than the minute, keeps both lines as before. A notice whose handover
+  wake note the lead has already received keeps both lines as well. An
+  escalated card, a blocked or revoked manager, or a closed lead room settles
+  silently. A late manager decision then reports
   `already resolved by system (auto-settled) (choice dismiss)`. The lead's
   recovery line for a held answer says whether a held-reply resend note or a
   correction note did not settle it.

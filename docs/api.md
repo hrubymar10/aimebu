@@ -1053,7 +1053,17 @@ and `actor` the author agent id; replaying or racing the settlement writes
 nothing and does not bump the revision twice. While the card is still with its
 manager (`lead_due_at` set), that manager passes the healthy predicate and its
 lead room is open, it receives one system notice and one queued
-`worker_recovery` note naming the worker and item; an escalated card, a
+`worker_recovery` note naming the worker and item. When the card settles within
+a minute of that notice and no person has read past it yet, the notice is
+rewritten in place instead of a second one being written: it comes to say the
+held answer was delivered and the failure settled automatically, with the held
+reason, and the wake note points at the rewritten line — the lead still wakes
+once, to one line, not two a few seconds apart. A notice a person has already
+read past, or one older than the minute, keeps both lines as before. A notice
+whose handover wake note the lead has already received keeps both lines as
+well. The rewrite covers the room line, its popup preview and the sidebar
+preview; an operating-system notification already shown from the original
+`message_created` is not updated or retracted. An escalated card, a
 blocked or revoked manager or a closed lead room settles silently, and a late
 manager decision still reports `already resolved by system (auto-settled)
 (choice dismiss)`. An invalid optional decoration (`proposed_answers`, `open_questions`, `visual_plan`, `appendix_pages`, or an `ask` with attention controls) never holds an answer: it is dropped and the receipt carries a warning naming the field and the rule. A malformed final answer never reaches people first, a lead's included (a lead with nobody above it is told the same way and gets the card and room notice only if its resend is held too). The author gets
@@ -1490,7 +1500,7 @@ refresh on `ready`, so historical inbox items do not trigger a chime or
 browser notification, and the open room is brought up to date where it is
 rather than opened again.
 `message_created` carries `message_id`, `author_kind`, `author_id` and `targets` (the ids of the members the message addresses, an empty list when none), so a client can decide whether the message is worth a sound or a notification, by the room's `notify` level and `muted_until`, without fetching it.
-`message_updated` carries `message_id` when an idle-worker system notice is updated in place. The message keeps its id, number and sequence; the room message read returns its new `body` and `edited_at`, and clients refresh the existing line without a new-message notification.
+`message_updated` carries `message_id` when a system notice is updated in place: an idle-worker notice, or a delivery-failure handover notice the auto-settle rewrites while it is still fresh and unread (the room line, its popup preview and the sidebar preview refresh; an already-shown operating-system notification is not updated or retracted). The message keeps its id, number and sequence; the room message read returns its new `body` and `edited_at`, and clients refresh the existing line without a new-message notification.
 If that refresh fails, reconnect replays from the last processed `seq`
 until a snapshot succeeds. After a disconnect it resumes from the last
 processed `seq`.

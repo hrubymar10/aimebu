@@ -4321,6 +4321,11 @@ async function main() {
     await page.close();
   }
 
+  // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) must also refresh
+  // the project's rooms, because the rewrite can change the room's last line the sidebar previews (the held-notice collapse rewrites a system
+  // message this way).
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) \{\s*await chat\.syncInPlace\(\);\s*\/\/ An in-place rewrite can change the room's last line, which the sidebar previews: refresh the project's room list too\.\s*if \(event\.project_id\) await sidebar\.refreshProject\(event\.project_id\);/, 'app.js still refreshes the sidebar project on a message_updated of the open room');
+
   assert.deepEqual(errors, []);
   await browser.close(); server.close();
   console.log('chat page: ok');

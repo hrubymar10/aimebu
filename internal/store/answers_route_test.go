@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // nextNormalTurn ends the fixture's turn and starts another normal one for the same agent, optionally woken by the note of a held reply.
@@ -497,8 +498,8 @@ func autoSettleLeadCounts(t *testing.T, s *Store, leadID, roomID string) (notice
 	return notices, notes
 }
 
-// A delivered reply settles the held card once even when two writers race and when the settlement is replayed; the healthy lead gets one
-// notice and one worker_recovery note naming the worker and item.
+// A delivered reply settles the held card once even when two writers race and when the settlement is replayed; the healthy lead keeps the
+// single handover wake, whose notice the fresh collapse rewrote in place to name the worker and item.
 func TestDeliveryFailedAutoSettleConcurrentAndReplay(t *testing.T) {
 	t.Parallel()
 	s, f, _, lead := workerRecoveryFixture(t)
@@ -541,8 +542,8 @@ func TestDeliveryFailedAutoSettleConcurrentAndReplay(t *testing.T) {
 		t.Fatalf("event agent=%q payload=%s", agentID, payload)
 	}
 	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
-	if notices != 1 || notes != 2 {
-		t.Fatalf("notices=%d notes=%d, want one auto-settle notice and the handover plus wake note", notices, notes)
+	if notices != 1 || notes != 1 {
+		t.Fatalf("notices=%d notes=%d, want the collapsed notice and the handover wake only", notices, notes)
 	}
 	var noteMessage, noteRoom, noteBody string
 	if err := s.db.QueryRow(`SELECT n.message_id,n.room_id,m.body FROM note n JOIN message m ON m.id=n.message_id
@@ -655,5 +656,297 @@ func TestDeliveryFailedAutoSettleClosedLeadRoomStaysSilent(t *testing.T) {
 	}
 	if state != "resolved" || by != "system (auto-settled)" {
 		t.Fatalf("state=%q resolved_by=%q", state, by)
+	}
+}
+
+// collapseLeadNotice reads the lead-room notice the card's handover wrote, through the recovery_handed_to_lead event that names it.
+func collapseLeadNotice(t *testing.T, s *Store, itemID string) (messageID, roomID, body, createdAt string, seq int64) {
+	t.Helper()
+	if err := s.db.QueryRow(`SELECT COALESCE(json_extract(payload_json,'$.message_id'),'') FROM event
+		WHERE kind='recovery_handed_to_lead' AND json_extract(payload_json,'$.inbox_item_id')=? ORDER BY seq DESC LIMIT 1`, itemID).Scan(&messageID); err != nil || messageID == "" {
+		t.Fatalf("handover event message_id=%q err=%v", messageID, err)
+	}
+	if err := s.db.QueryRow(`SELECT room_id,body,created_at,seq FROM message WHERE id=?`, messageID).Scan(&roomID, &body, &createdAt, &seq); err != nil {
+		t.Fatal(err)
+	}
+	return messageID, roomID, body, createdAt, seq
+}
+
+// A card that settles within a minute of its handover notice, before anybody has read past that notice, rewrites the notice in place instead
+// of adding a second line seconds later: one message carries the settled text with the held reason, and the wake note points at it.
+func TestDeliveryFailedAutoSettleCollapsesFreshUnreadNotice(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, noticeRoom, before, _, _ := collapseLeadNotice(t, s, itemID)
+	if noticeRoom != roomID {
+		t.Fatalf("notice room=%q card room=%q", noticeRoom, roomID)
+	}
+	var systemBefore int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system'`, roomID).Scan(&systemBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_collapse", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, noticeID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "settled automatically") || !strings.Contains(body, "Reason: ") || !strings.Contains(body, itemID) {
+		t.Fatalf("rewritten notice body=%q", body)
+	}
+	if strings.Contains(body, "could not be delivered") || body == before {
+		t.Fatalf("rewritten notice keeps the handover text: %q", body)
+	}
+	var systemAfter int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system'`, roomID).Scan(&systemAfter); err != nil {
+		t.Fatal(err)
+	}
+	if systemAfter != systemBefore {
+		t.Fatalf("collapse wrote a second notice: system messages %d -> %d", systemBefore, systemAfter)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 1 || notes != 1 {
+		t.Fatalf("notices=%d notes=%d, want the rewritten line and the handover wake only", notices, notes)
+	}
+	var noteMessage string
+	if err := s.db.QueryRow(`SELECT message_id FROM note WHERE agent_id=? AND wake_reason='worker_recovery' ORDER BY id DESC LIMIT 1`, lead.ID).Scan(&noteMessage); err != nil {
+		t.Fatal(err)
+	}
+	if noteMessage != noticeID {
+		t.Fatalf("settle wake note points at %q, want the rewritten notice %q", noteMessage, noticeID)
+	}
+	var state, by string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &by); err != nil {
+		t.Fatal(err)
+	}
+	if state != "resolved" || by != "system (auto-settled)" {
+		t.Fatalf("state=%q resolved_by=%q", state, by)
+	}
+}
+
+// A notice older than the collapse window keeps both lines: the handover text stays as it was and the settled notice is a separate message.
+func TestDeliveryFailedAutoSettleKeepsBothNoticesWhenTheFirstIsOld(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, _, before, _, _ := collapseLeadNotice(t, s, itemID)
+	old := time.Now().UTC().Add(-5 * time.Minute).Format(timestampLayout)
+	if _, err := s.db.Exec(`UPDATE message SET created_at=? WHERE id=?`, old, noticeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_late", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, noticeID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != before {
+		t.Fatalf("old handover notice was rewritten: %q", body)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 1 || notes != 2 {
+		t.Fatalf("late settle notices=%d notes=%d, want the separate settled notice and both notes", notices, notes)
+	}
+}
+
+// A person that has already read past the handover notice keeps both lines too: the rewrite must never hide a line somebody has seen.
+func TestDeliveryFailedAutoSettleKeepsBothNoticesWhenAPersonReadPast(t *testing.T) {
+	t.Parallel()
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, _, before, _, seq := collapseLeadNotice(t, s, itemID)
+	if _, err := s.db.Exec(`INSERT INTO room_read_cursor(user_id,room_id,last_read_seq) VALUES(?,?,?)
+		ON CONFLICT(user_id,room_id) DO UPDATE SET last_read_seq=excluded.last_read_seq`, owner, roomID, seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_read", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, noticeID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != before {
+		t.Fatalf("read-past handover notice was rewritten: %q", body)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 1 || notes != 2 {
+		t.Fatalf("read-past settle notices=%d notes=%d, want the separate settled notice and both notes", notices, notes)
+	}
+}
+
+// A handover wake note the lead has already been handed (no longer queued) keeps both lines too: the collapse may only rewrite while the note
+// is still waiting to wake the lead, never after its turn has taken it in.
+func TestDeliveryFailedAutoSettleKeepsBothNoticesWhenTheWakeNoteIsDispatched(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, _, before, _, _ := collapseLeadNotice(t, s, itemID)
+	if _, err := s.db.Exec(`UPDATE note SET state='dispatched' WHERE agent_id=? AND message_id=? AND wake_reason='worker_recovery'`, lead.ID, noticeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_dispatched", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, noticeID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != before {
+		t.Fatalf("dispatched-note handover notice was rewritten: %q", body)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 1 || notes != 2 {
+		t.Fatalf("dispatched-note settle notices=%d notes=%d, want the separate settled notice and both notes", notices, notes)
+	}
+}
+
+// The collapse window's edge is exclusive beyond it: a notice a second inside the window still collapses, a notice a second past it keeps both lines.
+func TestDeliveryFailedAutoSettleCollapseWindowBoundary(t *testing.T) {
+	t.Parallel()
+	s, f, _, _ := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, _, _, _, _ := collapseLeadNotice(t, s, itemID)
+	inside := time.Now().UTC().Add(-answerAutoSettleCollapseWindow + time.Second).Format(timestampLayout)
+	if _, err := s.db.Exec(`UPDATE message SET created_at=? WHERE id=?`, inside, noticeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, ok, err := tx.collapsibleHeldNotice(itemID, roomID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("a notice a second inside the %v collapse window must still collapse", answerAutoSettleCollapseWindow)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outside := time.Now().UTC().Add(-answerAutoSettleCollapseWindow - time.Second).Format(timestampLayout)
+	if _, err := s.db.Exec(`UPDATE message SET created_at=? WHERE id=?`, outside, noticeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, ok, err := tx.collapsibleHeldNotice(itemID, roomID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return fmt.Errorf("a notice a second past the %v collapse window must keep both lines", answerAutoSettleCollapseWindow)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A person that has read everything before the notice but not the notice itself (the cursor stops one seq short of it) still lets the collapse rewrite it.
+func TestDeliveryFailedAutoSettleCollapsesWhenTheCursorStopsJustShort(t *testing.T) {
+	t.Parallel()
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, _, _, _, seq := collapseLeadNotice(t, s, itemID)
+	if _, err := s.db.Exec(`INSERT INTO room_read_cursor(user_id,room_id,last_read_seq) VALUES(?,?,?)
+		ON CONFLICT(user_id,room_id) DO UPDATE SET last_read_seq=excluded.last_read_seq`, owner, roomID, seq-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_short", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, noticeID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "settled automatically") || body == "" {
+		t.Fatalf("a cursor one seq short of the notice blocked the rewrite: %q", body)
+	}
+	notices, notes := autoSettleLeadCounts(t, s, lead.ID, roomID)
+	if notices != 1 || notes != 1 {
+		t.Fatalf("notices=%d notes=%d, want the rewritten line and the handover wake only", notices, notes)
+	}
+}
+
+// The rewrite reaches the read path the way the idle notice's does: a message_updated event names the notice, and the page's catch-up read
+// (ListMessagesAfter from just before the notice) returns the settled body.
+func TestDeliveryFailedAutoSettleRewriteReachesTheReadPath(t *testing.T) {
+	t.Parallel()
+	s, f, _, _ := workerRecoveryFixture(t)
+	ctx := context.Background()
+	itemID, roomID := raiseWorkerLeadCard(t, s, f)
+	noticeID, _, _, _, seq := collapseLeadNotice(t, s, itemID)
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_event", roomID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var updated int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='message_updated' AND room_id=? AND json_extract(payload_json,'$.message_id')=?`, roomID, noticeID).Scan(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated != 1 {
+		t.Fatalf("message_updated events for the rewritten notice=%d, want 1", updated)
+	}
+	messages, err := s.ListMessagesAfter(ctx, roomID, seq-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) == 0 || messages[len(messages)-1].ID != noticeID || !strings.Contains(messages[len(messages)-1].Body, "settled automatically") {
+		t.Fatalf("read path after the rewrite returned %+v, want the settled notice last", messages)
+	}
+}
+
+// The auto-settle reason takes detail and error_class from the same receipt row: a legacy own receipt that stored a class but no error must
+// not lend its class to the correction receipt's detail (the old single-query form paired rows), so the reason follows the correction row's own classification.
+func TestDeliveryFailedAutoSettleReasonTakesDetailAndClassFromOneRow(t *testing.T) {
+	t.Parallel()
+	s, f, _, _ := workerRecoveryFixture(t)
+	itemID, _ := raiseWorkerLeadCard(t, s, f)
+	var cardTurn string
+	if err := s.db.QueryRow(`SELECT turn_id FROM inbox_item WHERE id=?`, itemID).Scan(&cardTurn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE receipt SET result_json='{"error_class":"json_decode"}' WHERE turn_id=? AND answer_rev=0`, cardTurn); err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.RecordTurn(context.Background(), Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, ParentTurnID: cardTurn, Attempt: f.turn.Attempt + 1, Mode: "correction", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES(?,?,0,'d0',?,?)`,
+		"rcp_auto_reason", child.ID, `{"error":"custom parser refused the answer","error_class":"semantic"}`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	noticeID, _, before, _, _ := collapseLeadNotice(t, s, itemID)
+	if err := s.Tx(context.Background(), func(tx *Tx) error {
+		return tx.resolveDeliveryFailures(f.agent.ID, "trn_auto_reason", f.room.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, noticeID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body == before || !strings.Contains(body, "Reason: custom parser refused the answer.") {
+		t.Fatalf("settled notice body=%q, want the correction row's own detail and class in the reason", body)
 	}
 }
