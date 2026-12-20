@@ -1322,10 +1322,11 @@ func (c *Client) warmTurnEnded(turn adapter.Turn, exit adapter.ExitInfo) (kept b
 		}
 		if claimErr != nil {
 			// The server confirms a kept process (its cap); one that cannot be asked is ended, which is right: an unconfirmed process would
-			// outlive what the server counts. During an outage that is expected and only logged; a server that answered and refused is a warning.
+			// outlive what the server counts. A claim that went unanswered (no connection, dropped meanwhile, or its wait ran out) is only
+			// logged until the machine has three unconfirmed ends within an hour; a server that answered and refused is a warning at once.
 			kerr := fmt.Errorf("agent %s: its warm process is not kept: %w", entry.agentID, claimErr)
-			if c.serverUnreachable() {
-				c.reportLocal(kerr)
+			if c.warmClaimUnconfirmed(claimErr) {
+				c.warmUnkeptEnded(kerr)
 			} else {
 				c.degraded("a warm process is not kept", kerr)
 			}
@@ -1479,6 +1480,40 @@ func (c *Client) warmEndedByItself(agentID string, err error) {
 		return
 	}
 	c.degraded("an idle warm process ended by itself", err)
+}
+
+// warmClaimUnconfirmed says whether a failed warm claim left the keep unconfirmed: the supervisor had no connection, the connection dropped
+// meanwhile, or the server did not answer in time. A server that answered and refused the count is not one of these.
+func (c *Client) warmClaimUnconfirmed(err error) bool {
+	return c.serverUnreachable() || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errUnconfirmed) || errors.Is(err, errMachineDisconnected)
+}
+
+// warmUnkeptWindow is how far back an unconfirmed end of a warm process on this machine still counts against it.
+const warmUnkeptWindow = time.Hour
+
+// warmUnkeptEnded reports a warm process ended because the server did not confirm it may be kept. On one machine a single unconfirmed end is
+// expected during an outage and only logged; from the third within the hour it is a warning under its own fixed phrase (and its own
+// once-a-day report), because warm processes on that machine repeatedly failing to stay up is a failure to triage. It is per machine, not per
+// agent: one supervisor runs a machine's processes, and an outage or a slow server hits all of its agents alike.
+func (c *Client) warmUnkeptEnded(err error) {
+	now := time.Now()
+	if c.warmEndClock != nil {
+		now = c.warmEndClock()
+	}
+	c.warmUnkeptMu.Lock()
+	recent := c.warmUnkept[:0]
+	for _, at := range c.warmUnkept {
+		if now.Sub(at) < warmUnkeptWindow {
+			recent = append(recent, at)
+		}
+	}
+	c.warmUnkept = append(recent, now)
+	count := len(c.warmUnkept)
+	c.warmUnkeptMu.Unlock()
+	if count >= 3 {
+		telemetry.WarnCause(context.Background(), "supervisor", "a warm process is not kept repeatedly within an hour")
+	}
+	c.reportLocal(err)
 }
 
 // WarmState is what Health and the agent card need to say about warm processes.

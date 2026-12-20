@@ -205,7 +205,9 @@ type Client struct {
 	warmReportMu         sync.Mutex    // build and send warm reports in sequence, including turn-end reports
 	warmEndsMu           sync.Mutex
 	warmEnds             map[string][]time.Time // when each agent's idle warm process last ended by itself, to escalate repeats within the hour
-	warmEndClock         func() time.Time       // tests set it; nil means time.Now
+	warmUnkeptMu         sync.Mutex
+	warmUnkept           []time.Time      // when a warm process on this machine last ended unconfirmed, to escalate repeats within the hour
+	warmEndClock         func() time.Time // tests set it; nil means time.Now
 	kaMu                 sync.Mutex
 	ka                   map[string]*keepAliveEntry               // each agent's cache keep-alive (see keepalive.go)
 	kaPause              keepAlivePause                           // what the server says to hold pings back for

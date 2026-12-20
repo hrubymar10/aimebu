@@ -807,6 +807,10 @@ func (c *Client) keepAliveScopeCall(ctx context.Context, agentID, gen string, on
 
 // sendForAck sends a frame that the server answers by its ReqID (a scope, a warm claim) and waits for the answer: an error when it cannot be sent, the
 // server does not answer within keepAliveScopeWait, or the context ends. The caller sets everything but the ReqID.
+// errUnconfirmed is a request that waited out its answer window: the server may or may not have applied it, so callers that tolerate an
+// unreachable server treat it like a dropped connection rather than a refusal.
+var errUnconfirmed = errors.New("the server did not confirm it")
+
 func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame) error {
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
@@ -827,7 +831,7 @@ func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame) error {
 	case err := <-acked:
 		return err
 	case <-time.After(keepAliveScopeWait):
-		return errors.New("the server did not confirm it")
+		return errUnconfirmed
 	case <-ctx.Done():
 		return ctx.Err()
 	}

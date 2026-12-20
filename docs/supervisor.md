@@ -1482,7 +1482,10 @@ before it keeps a process: when a turn ends and its process would go idle it sen
 processes it has running, warm and pings, including that one) and keeps the process only once the server answers
 `warm_claim_ack`; with the socket down, no answer within 5 s, a stale connection, or a count the server could not
 save (it answers only after the count is in the database, and memory is never ahead of what was saved), the process
-is ended instead and the next turn runs cold. The agent's slot is not locked while the answer is waited for (a stop
+is ended instead and the next turn runs cold. An end because the answer was not confirmed (no connection, a dropped
+connection, or no answer within 5 s) is only logged for the first two within an hour on that machine; from the third
+within an hour on the machine it is a warning under `a warm process is not kept repeatedly within an hour` (its own
+once-a-day report), while a claim the server answered and refused is reported as a warning at once. The agent's slot is not locked while the answer is waited for (a stop
 or a spawn on the loop that reads the server's frames needs it): the process stays the slot's busy one meanwhile,
 and whether to keep it is decided again after the answer. A ping does the same with its scope-on frame (which raises the server's count to at
 least 1, saved before it is answered, and is answered before the ping's process exists; one that cannot be saved

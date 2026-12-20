@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/getsentry/sentry-go"
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
@@ -2569,6 +2572,161 @@ func TestWarmNotKeptDuringServerOutageIsOnlyLogged(t *testing.T) {
 	}
 	if h.c.warmLive.Load() != 0 {
 		t.Fatal("a process the server could not confirm was kept")
+	}
+}
+
+// drainMachineConn returns a live machine websocket whose server only reads frames: serverUnreachable is false and sends succeed, while no answer
+// to any request is invented. Cleanup is registered before the harness is made, so the harness shuts down before the connection closes.
+func drainMachineConn(t *testing.T) *websocket.Conn {
+	t.Helper()
+	accepted := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		close(accepted)
+		for {
+			if _, _, err := conn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}))
+	conn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		srv.Close()
+		t.Fatal(err)
+	}
+	<-accepted
+	t.Cleanup(func() {
+		conn.CloseNow()
+		srv.Close()
+	})
+	return conn
+}
+
+// A warm claim that went unanswered on a live connection (its wait ran out, the confirmation did not arrive in time, or the connection dropped
+// meanwhile) ends the process and is only logged, like the same failure with no connection at all. A server that answered and refused the
+// claim is still reported as a warning at once.
+func TestWarmClaimUnansweredOnALiveConnectionIsOnlyLogged(t *testing.T) {
+	for name, claimErr := range map[string]error{
+		"claim wait ran out":           context.DeadlineExceeded,
+		"confirmation ran out":         errUnconfirmed,
+		"connection dropped meanwhile": errMachineDisconnected,
+	} {
+		t.Run(name, func(t *testing.T) {
+			telemetry.ResetCaptured()
+			transport := startReporting(t)
+			conn := drainMachineConn(t) // a live connection: the failure is the missing answer, not an absent socket
+			h := newWarmHarness(t)
+			h.c.mu.Lock()
+			h.c.currentConn = conn
+			h.c.mu.Unlock()
+			h.c.warmClaim = func(context.Context, uint64, int) error { return claimErr }
+			h.spawn("agt_a")
+			h.run("agt_a", nil)
+			if h.idle("agt_a") || h.c.warmLive.Load() != 0 {
+				t.Fatalf("a process the server did not confirm was kept: idle=%v live=%d", h.idle("agt_a"), h.c.warmLive.Load())
+			}
+			telemetry.Current().Flush(time.Second)
+			if got := transport.sent(); len(got) != 0 {
+				t.Fatalf("an unconfirmed warm claim on a live connection was reported: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRefusedWarmClaimIsReportedAsAWarning(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := startReporting(t)
+	conn := drainMachineConn(t)
+	h := newWarmHarness(t)
+	h.c.mu.Lock()
+	h.c.currentConn = conn
+	h.c.mu.Unlock()
+	h.c.warmClaim = func(context.Context, uint64, int) error { return errors.New("the server refused the warm count") }
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	telemetry.Current().Flush(time.Second)
+	got := transport.sent()
+	if len(got) != 1 || got[0].Level != sentry.LevelWarning || got[0].Exception[0].Value != "a warm process is not kept" {
+		t.Fatalf("a refused warm claim is one warning: %+v", got)
+	}
+}
+
+// Unconfirmed warm ends escalate per machine, not per agent: two agents whose processes did not stay warm push the machine to three within an hour,
+// which is a warning under its own phrase. Within the window further ends are only logged, and after an hour without one the count starts again.
+func TestWarmUnkeptEndsEscalatePerMachineWithinAnHour(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := startReporting(t)
+	conn := drainMachineConn(t)
+	h := newWarmHarness(t)
+	base := time.Unix(1700000000, 0)
+	clock := base
+	h.c.warmEndClock = func() time.Time { return clock }
+	h.c.mu.Lock()
+	h.c.currentConn = conn
+	h.c.mu.Unlock()
+	h.c.warmClaim = func(context.Context, uint64, int) error { return context.DeadlineExceeded }
+	h.spawn("agt_a")
+	h.spawn("agt_b")
+	events := func() []*sentry.Event {
+		t.Helper()
+		telemetry.Current().Flush(time.Second)
+		return transport.sent()
+	}
+	clear := func() {
+		transport.mu.Lock()
+		transport.events = nil
+		transport.mu.Unlock()
+	}
+	end := func(agent string) { h.run(agent, nil) }
+	end("agt_a")
+	if got := events(); len(got) != 0 {
+		t.Fatalf("the first unconfirmed end is only logged: %+v", got)
+	}
+	telemetry.ResetCaptured()
+	clock = base.Add(time.Minute)
+	end("agt_b")
+	if got := events(); len(got) != 0 {
+		t.Fatalf("the second end on the machine is only logged, even from another agent: %+v", got)
+	}
+	telemetry.ResetCaptured()
+	clock = base.Add(2 * time.Minute)
+	end("agt_a")
+	got := events()
+	if len(got) != 1 || got[0].Level != sentry.LevelWarning || got[0].Exception[0].Value != "a warm process is not kept repeatedly within an hour" || got[0].Tags["area"] != "supervisor" {
+		t.Fatalf("the third unconfirmed end on the machine is one warning: %+v", got)
+	}
+	clear()
+	telemetry.ResetCaptured()
+	clock = base.Add(time.Hour + 3*time.Minute)
+	end("agt_b")
+	if got := events(); len(got) != 0 {
+		t.Fatalf("after an hour the count starts again: %+v", got)
+	}
+	clear()
+	telemetry.ResetCaptured()
+	clock = base.Add(time.Hour + 4*time.Minute)
+	end("agt_a")
+	if got := events(); len(got) != 0 {
+		t.Fatalf("the second end of the new hour is only logged: %+v", got)
+	}
+	telemetry.ResetCaptured()
+	clock = base.Add(time.Hour + 5*time.Minute)
+	end("agt_b")
+	got = events()
+	if len(got) != 1 || got[0].Level != sentry.LevelWarning || got[0].Exception[0].Value != "a warm process is not kept repeatedly within an hour" {
+		t.Fatalf("the third end of the new hour warns again: %+v", got)
+	}
+	found := false
+	for _, err := range h.errs {
+		if strings.Contains(err.Error(), "its warm process is not kept") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the local log keeps each unconfirmed end: %v", h.errs)
 	}
 }
 
