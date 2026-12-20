@@ -101,7 +101,10 @@ func (s *Server) settingsConfigGet(w http.ResponseWriter, r *http.Request) {
 			if source == appconfig.SourceEnv {
 				if fileValue, set := appconfig.FileValue(setting.Env); set {
 					if setting.Kind == appconfig.KindBool {
-						fileValue = appconfig.CanonicalBool(setting.Env, fileValue)
+						// The file's own value, spelled from the file's TOML bool,
+						// not by the environment's rule: with `usages = false` in the
+						// file and AIMEBU_USAGES=false outside it the two disagree.
+						fileValue = appconfig.CanonicalFileBool(setting.Env, fileValue)
 					}
 					if setting.Secret {
 						fileValue = appconfig.MaskValue(fileValue)

@@ -430,6 +430,32 @@ func TestCanonicalBoolSpellsEveryRule(t *testing.T) {
 	}
 }
 
+// CanonicalFileBool spells the file's own TOML bool, never the environment's
+// rule: with `usages = false` in the file and AIMEBU_USAGES=false outside it
+// the ne0 rule reads the env as enabled while the file stays false, and with
+// `debug_pprof = true` and AIMEBU_DEBUG_PPROF=0 the eq1 rule reads the env as
+// disabled while the file stays true.
+func TestCanonicalFileBoolSpellsTheFileValue(t *testing.T) {
+	t.Setenv("AIMEBU_USAGES", "false")
+	if got := CanonicalFileBool("AIMEBU_USAGES", "0"); got != "false" {
+		t.Fatalf("ne0 env false, file 0: %q, want false", got)
+	}
+	if got := CanonicalFileBool("AIMEBU_USAGES", "1"); got != "true" {
+		t.Fatalf("ne0 env false, file 1: %q, want true", got)
+	}
+	t.Setenv("AIMEBU_DEBUG_PPROF", "0")
+	if got := CanonicalFileBool("AIMEBU_DEBUG_PPROF", "1"); got != "true" {
+		t.Fatalf("eq1 env 0, file 1: %q, want true", got)
+	}
+	if got := CanonicalFileBool("AIMEBU_DEBUG_PPROF", "0"); got != "false" {
+		t.Fatalf("eq1 env 0, file 0: %q, want false", got)
+	}
+	// A non-bool value comes back unchanged.
+	if got := CanonicalFileBool("AIMEBU_PORT", "9998"); got != "9998" {
+		t.Fatalf("non-bool passthrough: %q", got)
+	}
+}
+
 // A number the web PUTs must survive the round trip through the file: a
 // spelling Go's ParseFloat or Atoi accepts but TOML does not (a non-finite
 // float, a hexadecimal mantissa, a leading zero in an integer) would leave

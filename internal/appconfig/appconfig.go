@@ -424,17 +424,33 @@ func lookup(env string) (string, bool) {
 	return "", false
 }
 
-// CanonicalBool renders a bool setting's raw source spelling as the
-// canonical "true"/"false" the web and `help env` show: an environment
+// CanonicalBool spells the effective value of a bool setting as the
+// canonical "true"/"false" the web and `help env` show: the environment
 // value parses by the setting's rule (only "1" enables, anything but "0"
 // enables, or any non-empty value enables), a file value is the TOML bool
-// the file holds, and nothing set answers the documented default. A value
-// that is not a registered bool comes back unchanged.
+// the file holds, and nothing set answers the documented default. The value
+// argument passes through only for a setting that is not a registered bool;
+// the spelling always follows the source the resolver picked, so a caller
+// holding a raw value from one source must not feed it here. For the file's
+// own value use CanonicalFileBool, which never consults the environment.
 func CanonicalBool(env, value string) string {
 	if s, ok := byEnv[env]; !ok || s.Kind != KindBool {
 		return value
 	}
 	return boolText(Bool(env))
+}
+
+// CanonicalFileBool spells a bool setting's file value as the canonical
+// "true"/"false" from the file's own TOML spelling (the "1"/"0" FileValue
+// renders), whatever the environment says. The envKey argument is the
+// setting's registry key name, used only to find the registered kind; the
+// process environment is never read. A key that is not a registered bool
+// passes its value through unchanged.
+func CanonicalFileBool(envKey, value string) string {
+	if s, ok := byEnv[envKey]; !ok || s.Kind != KindBool {
+		return value
+	}
+	return boolText(value == "1")
 }
 
 // Bool answers a registered bool setting: the environment value parses by the

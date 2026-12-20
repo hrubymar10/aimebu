@@ -278,7 +278,10 @@ func TestSettingsConfigGetAndPutSurviveAFileThatDoesNotParse(t *testing.T) {
 // canonicalized in value and file_value, so the checkbox shows the truth.
 func TestSettingsConfigGetCanonicalizesBoolValues(t *testing.T) {
 	t.Cleanup(func() { _ = appconfig.Load() })
-	writeConfigFile(t, "[server]\nport = 9998\n")
+	// The file sets two bools the environment then overrides with spellings
+	// the rules read the other way: the view must show the file's own TOML
+	// bool in `file_value` and the environment's effective bool in `value`.
+	writeConfigFile(t, "[server]\nport = 9998\nusages = false\ndebug_pprof = true\n")
 	// ne0 with the raw env spelling "false": the setting is ENABLED, and the
 	// view must say so with "true", not echo "false".
 	t.Setenv("AIMEBU_USAGES", "false")
@@ -318,12 +321,17 @@ func TestSettingsConfigGetCanonicalizesBoolValues(t *testing.T) {
 	if got := row["server.usages"]; got == nil || got.Value != "true" || got.Source != "env" {
 		t.Fatalf("ne0 with env false: %+v, want value true from env", got)
 	}
+	if fv := row["server.usages"].FileValue; fv == nil {
+		t.Fatalf("ne0 with env false: file_value missing, want the file's own false")
+	} else if *fv != "false" {
+		t.Fatalf("ne0 with env false: file_value %q, want the file's own false", *fv)
+	}
 	if got := row["server.port"]; got == nil || got.Value != "9998" {
 		t.Fatalf("server.port untouched: %+v", got)
 	}
-	// eq1 with the raw env spelling "1": value true; the file sets a bool too,
-	// so file_value shows the file's canonical spelling.
-	t.Setenv("AIMEBU_DEBUG_PPROF", "1")
+	// eq1 with the raw env spelling "0": the setting is DISABLED, while the
+	// file's own true stays visible in file_value.
+	t.Setenv("AIMEBU_DEBUG_PPROF", "0")
 	resp = f.request(http.MethodGet, "/api/settings/config", nil, false)
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -356,8 +364,13 @@ func TestSettingsConfigGetCanonicalizesBoolValues(t *testing.T) {
 			row[setting.Key] = s
 		}
 	}
-	if got := row["server.debug_pprof"]; got == nil || got.Value != "true" || got.Source != "env" {
-		t.Fatalf("eq1 with env 1: %+v, want value true from env", got)
+	if got := row["server.debug_pprof"]; got == nil || got.Value != "false" || got.Source != "env" {
+		t.Fatalf("eq1 with env 0: %+v, want value false from env", got)
+	}
+	if fv := row["server.debug_pprof"].FileValue; fv == nil {
+		t.Fatalf("eq1 with env 0: file_value missing, want the file's own true")
+	} else if *fv != "true" {
+		t.Fatalf("eq1 with env 0: file_value %q, want the file's own true", *fv)
 	}
 	if got := row["server.embedded_supervisor"]; got == nil || got.Value != "true" {
 		t.Fatalf("the default-on bool: %+v, want true", got)
