@@ -1063,8 +1063,8 @@ reason, and the wake note points at the rewritten line — the lead still wakes
 once, to one line, not two a few seconds apart. A notice a person has already
 read past, or one older than the minute, keeps both lines as before. A notice
 whose handover wake note the lead has already received keeps both lines as
-well. The rewrite covers the room line, its popup preview and the sidebar
-preview; an operating-system notification already shown from the original
+well. The rewrite covers the room line and its popup preview; an
+operating-system notification already shown from the original
 `message_created` is not updated or retracted. An escalated card, a
 blocked or revoked manager or a closed lead room settles silently, and a late
 manager decision still reports `already resolved by system (auto-settled)
@@ -1502,7 +1502,7 @@ refresh on `ready`, so historical inbox items do not trigger a chime or
 browser notification, and the open room is brought up to date where it is
 rather than opened again.
 `message_created` carries `message_id`, `author_kind`, `author_id` and `targets` (the ids of the members the message addresses, an empty list when none), so a client can decide whether the message is worth a sound or a notification, by the room's `notify` level and `muted_until`, without fetching it.
-`message_updated` carries `message_id` when a system notice is updated in place: an idle-worker notice, or a delivery-failure handover notice the auto-settle rewrites while it is still fresh and unread (the room line, its popup preview and the sidebar preview refresh; an already-shown operating-system notification is not updated or retracted). The message keeps its id, number and sequence; the room message read returns its new `body` and `edited_at`, and clients refresh the existing line without a new-message notification.
+`message_updated` carries `message_id` when a system notice is updated in place: an idle-worker notice, or a delivery-failure handover notice the auto-settle rewrites while it is still fresh and unread (the room line and its popup preview refresh; the sidebar preview is untouched, because it shows the room's last non-system message and an in-place rewrite never changes that; an already-shown operating-system notification is not updated or retracted). The message keeps its id, number and sequence; the room message read returns its new `body` and `edited_at`, and clients refresh the existing line without a new-message notification.
 If that refresh fails, reconnect replays from the last processed `seq`
 until a snapshot succeeds. After a disconnect it resumes from the last
 processed `seq`.
