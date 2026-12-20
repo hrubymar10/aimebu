@@ -614,6 +614,9 @@ func diskVolumeForPath(volumes []diskVolumeSummary, machineID, path string) (dis
 	if canonicalPath == "" {
 		return diskVolumeSummary{}, false
 	}
+	// The longest matching mount decides: a path inside a nested mount belongs
+	// to that mount, not to whatever volume the summary list named first.
+	best, bestLen, found := diskVolumeSummary{}, -1, false
 	for _, volume := range volumes {
 		if machineID != "" && volume.MachineID != "" && volume.MachineID != machineID {
 			continue
@@ -623,18 +626,18 @@ func diskVolumeForPath(volumes []diskVolumeSummary, machineID, path string) (dis
 			if canonicalRoot == "" {
 				continue
 			}
+			var matches bool
 			if canonicalRoot == string(filepath.Separator) {
-				if canonicalPath == canonicalRoot {
-					return volume, true
-				}
-				continue
+				matches = canonicalPath == canonicalRoot
+			} else {
+				matches = canonicalPath == canonicalRoot || strings.HasPrefix(canonicalPath, canonicalRoot+string(filepath.Separator))
 			}
-			if canonicalPath == canonicalRoot || strings.HasPrefix(canonicalPath, canonicalRoot+string(filepath.Separator)) {
-				return volume, true
+			if matches && len(canonicalRoot) > bestLen {
+				best, bestLen, found = volume, len(canonicalRoot), true
 			}
 		}
 	}
-	return diskVolumeSummary{}, false
+	return best, found
 }
 
 func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {

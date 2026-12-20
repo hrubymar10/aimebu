@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,39 @@ func recordDiskWatch(t *testing.T, f *fixture, volume, root string, free, total 
 	f.srv.diskMu.Lock()
 	f.srv.diskCache = nil
 	f.srv.diskMu.Unlock()
+}
+
+// A path inside a nested mount belongs to the longest matching mount, not to
+// whatever volume the summary list names first: the root volume and a mount
+// under it both cover /data/project, and /data/project's worktree counts for
+// the mount it sits in. Volumes are matched by their own roots, whatever
+// path spelling the caller passes.
+func TestDiskVolumeForPathPrefersTheLongestMount(t *testing.T) {
+	parent := t.TempDir()
+	mountRoot := filepath.Join(parent, "data")
+	if err := os.MkdirAll(mountRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := diskVolumeSummary{MachineID: "mch_a", Volume: parent, Label: "Root", Roots: []string{parent}}
+	mount := diskVolumeSummary{MachineID: "mch_a", Volume: mountRoot, Label: "Data", Roots: []string{mountRoot}}
+	other := diskVolumeSummary{MachineID: "mch_b", Volume: mountRoot, Label: "Other box", Roots: []string{mountRoot}}
+	volumes := []diskVolumeSummary{root, mount, other}
+	if volume, ok := diskVolumeForPath(volumes, "mch_a", filepath.Join(mountRoot, "project", ".aimebu", "worktrees", "w1")); !ok || volume.Volume != mountRoot {
+		t.Fatalf("nested mount = %+v ok=%v, want the %s mount", volume, ok, mountRoot)
+	}
+	outside := filepath.Join(parent, "etc")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if volume, ok := diskVolumeForPath(volumes, "mch_a", outside); !ok || volume.Volume != parent {
+		t.Fatalf("root mount = %+v ok=%v, want the %s volume", volume, ok, parent)
+	}
+	if volume, ok := diskVolumeForPath(volumes, "mch_b", mountRoot); !ok || volume.MachineID != "mch_b" {
+		t.Fatalf("machine filter = %+v ok=%v, want the other box's mount", volume, ok)
+	}
+	if _, ok := diskVolumeForPath(volumes, "mch_c", mountRoot); ok {
+		t.Fatal("a machine without volumes matched one")
+	}
 }
 
 func TestDiskReportPerVolumeSummaryAndWarnings(t *testing.T) {
