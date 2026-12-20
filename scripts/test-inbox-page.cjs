@@ -303,6 +303,84 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'dismiss' || call[0] === 'answer').map(call => call[0])), ['dismiss']);
       await page.close();
     }
+    // A send the store refuses (the item is already pending) answers false, never undefined: the controls treat only
+    // true as sent, so a refused send makes no second request, re-enables the controls under the fallback copy and, for
+    // Open Questions, keeps the dialog open with the draft instead of closing it as if the answers were sent.
+    {
+      const page = await mount({ held: ['answer'] });
+      // A second controls instance for the same item over the same store: the chat's option click in the real app.
+      await page.evaluate(async () => {
+        const { AnswerControls } = await import('/js/components/answer-controls.js');
+        const { html, render } = await import('/js/ui.js');
+        const host = document.createElement('div'); host.id = 'stray-controls'; document.body.append(host);
+        render(html`<${AnswerControls} item=${window.__items[0]} submit=${value => window.__inbox.store.answer(window.__items[0], value)} freeAnswer />`, host);
+      });
+      await waitList(page);
+      await page.$eval('[data-inbox-id=q1] .answer-controls .proposed-answer-btn:not(.answer-free-open)', node => node.click());
+      await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'answer').length === 1);
+      assert.equal(await page.evaluate(() => [...window.__inbox.store.pending.peek()].includes('q1')), true, 'the held answer keeps the item pending');
+      assert.equal(await page.evaluate(() => window.__inbox.store.answer(window.__items[0], 'Option B')), false, 'a refused send answers false');
+      assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'answer').length), 1, 'a refused send makes no second request');
+      await page.$eval('#stray-controls .proposed-answer-btn:not(.answer-free-open)', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#stray-controls .answer-error')?.textContent === 'Could not send answer');
+      assert.equal(await page.evaluate(() => document.querySelector('#stray-controls .proposed-answer-btn:not(.answer-free-open)').disabled), false, 'the refused send re-enables the controls that sent it');
+      assert.equal(await page.evaluate(() => [...window.__inbox.store.pending.peek()].includes('q1')), true, 'the first answer stays pending through a refused send');
+      // The first request rejects: its own controls re-enable with the failure, the refused one stays enabled.
+      await page.evaluate(() => { window.__fail.answer = 'No'; window.__release('answer'); });
+      await page.waitForFunction(() => document.querySelector('#inbox-error')?.textContent === 'No');
+      assert.equal(await page.$eval('[data-inbox-id=q1] .answer-controls .proposed-answer-btn:not(.answer-free-open)', node => node.disabled), false, 'the failed first answer re-enables its controls too');
+      await page.close();
+    }
+    // The same refusal through Open Questions keeps the dialog open with the draft: the refused send answers false, so
+    // the review step shows the fallback copy and keeps every answer instead of closing as if the answers were sent.
+    {
+      const oq = { ...base, id: 'oq1', kind: 'question', question: 'Two questions', open_questions: [{ question: 'Database?', options: ['postgres', 'sqlite'] }, { question: 'Cache?', options: ['redis', 'memcached'] }] };
+      const page = await mount({ list: [oq], held: ['answer'] });
+      await page.evaluate(async () => {
+        const { AnswerControls } = await import('/js/components/answer-controls.js');
+        const { html, render } = await import('/js/ui.js');
+        const host = document.createElement('div'); host.id = 'stray-oq'; document.body.append(host);
+        render(html`<${AnswerControls} item=${window.__items[0]} submit=${value => window.__inbox.store.answer(window.__items[0], value)} />`, host);
+      });
+      await waitList(page);
+      // The first answer is held straight through the store, so the item is pending before the dialog sends.
+      await page.evaluate(() => { window.__inbox.store.answer(window.__items[0], 'x'); });
+      await page.waitForFunction(() => [...window.__inbox.store.pending.peek()].includes('oq1'));
+      await page.$eval('#stray-oq .open-questions-open', node => node.click());
+      await page.waitForSelector('.open-questions-dialog');
+      await page.evaluate(() => document.querySelectorAll('.open-questions-dialog fieldset')[0].querySelector('label input').click());
+      await page.evaluate(() => document.querySelectorAll('.open-questions-dialog fieldset')[1].querySelector('label input').click());
+      await page.waitForFunction(() => !document.querySelector('.open-questions-dialog .open-questions-send').hidden);
+      await page.$eval('.open-questions-dialog .open-questions-send', node => node.click());
+      await page.waitForFunction(() => document.querySelector('.open-questions-dialog .answer-error')?.textContent === 'Could not send answers');
+      assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'answer').length), 1, 'the refused Open Questions send makes no request');
+      assert.equal(await page.evaluate(() => !!document.querySelector('.open-questions-dialog')), true, 'the dialog stays open');
+      const review = await page.$$eval('.open-questions-dialog .open-questions-review li', nodes => nodes.map(node => node.textContent));
+      assert.equal(review.length === 2 && review[0].includes('Database?') && review[0].includes('postgres') && review[1].includes('Cache?') && review[1].includes('redis'), true, 'the draft is kept');
+      await page.close();
+    }
+    // A successful dismissal releases the item's pending flag and its cached idempotency key before the refresh, so a
+    // held or failed refresh leaves neither a locked row nor a stale key behind (the failed answer cached the key).
+    {
+      const page = await mount({ held: ['answer', 'dismiss', 'list'] });
+      await page.evaluate(() => window.__release('list'));
+      await waitList(page);
+      await page.$eval('[data-inbox-id=q1] .answer-controls .proposed-answer-btn:not(.answer-free-open)', node => node.click());
+      await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'answer').length === 1);
+      await page.evaluate(() => { window.__fail.answer = 'No'; window.__release('answer'); });
+      await page.waitForFunction(() => document.querySelector('#inbox-error')?.textContent === 'No');
+      assert.equal(await page.evaluate(() => window.__inbox.store.keys.size), 1, 'the failed answer cached its idempotency key');
+      await page.$eval('[data-inbox-id=q1] .inbox-dismiss', node => node.click());
+      await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'dismiss').length === 1);
+      assert.equal(await page.evaluate(() => [...window.__inbox.store.pending.peek()].includes('q1')), true, 'the held dismissal keeps the item pending');
+      await page.evaluate(() => window.__release('dismiss'));
+      await page.waitForFunction(() => ![...window.__inbox.store.pending.peek()].includes('q1'));
+      assert.equal(await page.evaluate(() => !!document.querySelector('[data-inbox-id=q1]')), true, 'the refresh is still held and the row is still there');
+      assert.equal(await page.evaluate(() => window.__inbox.store.keys.size), 0, 'the cached key went with the dismissal');
+      await page.evaluate(() => window.__release('list'));
+      await page.waitForFunction(() => !document.querySelector('[data-inbox-id=q1]'));
+      await page.close();
+    }
     // The raw record is behind a switch; "View in room" jumps; "Open Usages" opens it.
     {
       const page = await mount();

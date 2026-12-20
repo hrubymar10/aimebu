@@ -72,7 +72,9 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
   const send = async value => {
     if (!value || pending || !submit) return;
     setPending(true);
-    try { if (await submit(value) === false) throw new Error('Could not send answer'); }
+    // Only a sent answer counts: a refusal (false, or a silent undefined from an early exit) clears the local pending
+    // and keeps the draft under the fallback copy.
+    try { if (await submit(value) !== true) throw new Error('Could not send answer'); }
     catch (failure) { setPending(false); setError(failure.message || 'Could not send answer'); }
   };
   const values = item.proposed_answers || (item.open_questions?.length ? [] : item.options || []);
@@ -273,7 +275,8 @@ function OpenQuestions({ item, submit, composer, canCompose, onChange, onClose }
     }
     setPending(true);
     try {
-      if (await submit(text) === false) throw new Error('Could not send answers');
+      // Only a sent answer counts: a refusal clears the local pending and keeps the draft under the fallback copy.
+      if (await submit(text) !== true) throw new Error('Could not send answers');
       clearAnswers(item);
       dialog.current.close();
     } catch (failure) { setPending(false); setError(failure.message || 'Could not send answers'); }

@@ -147,16 +147,19 @@ export class InboxStore {
   }
 
   async answer(item, value) {
-    if (!this.alive || !value) return undefined;
+    // Every refusal below answers false, never undefined: the controls treat only true as sent, so a refused send
+    // clears their local pending and keeps the draft instead of leaving them locked (the already-pending guard stays).
+    if (!this.alive || !value) return false;
     this.setError('');
-    if (this.pending.peek().has(item.id)) return undefined;
+    if (this.pending.peek().has(item.id)) return false;
     this.setPending(item.id, true);
     const key = this.attempt(item.id, value), generation = this.generation;
     try { await this.source.answer(item.id, value, key, item.rev); }
     catch (failure) { if (this.owns(generation)) { this.setError(failure.message); this.setPending(item.id, false); } return false; }
     if (!this.owns(generation)) return false;
     this.keys.delete(item.id);
-    await this.refresh();
+    // A failed post-mutation refresh must not leave the item pending: the release runs whichever way the refresh ends.
+    try { await this.refresh(); } finally { this.setPending(item.id, false); }
     return true;
   }
 
@@ -187,7 +190,9 @@ export class InboxStore {
     const generation = this.generation;
     try { await this.source.dismiss(item.id, item.rev); }
     catch (failure) { if (this.owns(generation)) { this.setError(failure.message); this.setPending(item.id, false); } return; }
-    if (this.owns(generation)) await this.refresh();
+    // The dismissal is done: release the item's pending flag and its cached idempotency key (a stale key of a failed
+    // answer must not survive the item) before the refresh, so a failed or lost refresh cannot leave the row locked.
+    if (this.owns(generation)) { this.setPending(item.id, false); this.keys.delete(item.id); await this.refresh(); }
   }
 
   async dismissResolved() {

@@ -66,9 +66,13 @@ The first answer wins. Another person's answer is refused with
 
 ## 5. Withdrawal
 
-A withdrawn question greys its options out with "Withdrawn" (and the reason),
-and its card leaves the Inbox. When a person's reply was in fact the decision,
-the agent withdraws the question with `withdraw_ask`; the agent prompt says so.
+A withdrawn question greys its options out with "Withdrawn" (and the reason).
+A dismissed or system-withdrawn question with structured choices, in an open
+room whose agent exists, stays in `GET /api/inbox` and keeps its answer
+controls in the chat, like a replaced ask; an author `withdraw_ask` and a
+withdrawn explicit ask are final and leave the Inbox. When a person's reply was
+in fact the decision, the agent withdraws the question with `withdraw_ask`; the
+agent prompt says so.
 
 ## 6. A replacing question
 
