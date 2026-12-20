@@ -856,14 +856,20 @@ func (tx *Tx) ownedDispatcherRounds(messageID string) ([]string, error) {
 
 // recordDispatcherCommit persists a new assignment round atomically with its message and updates older rounds this
 // dispatcher message explicitly advances or supersedes. Ordinary messages never create a round.
-func (tx *Tx) recordDispatcherCommit(turn answerTurn, item answer.Message, message Message) error {
+func (tx *Tx) recordDispatcherCommit(meta *answerMeta, turn answerTurn, item answer.Message, message Message) error {
 	var roleKey string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, turn.agentID).Scan(&roleKey)
-	if errors.Is(err, sql.ErrNoRows) {
+	if meta != nil {
+		author, err := meta.agent(tx, turn.agentID)
+		if err != nil {
+			return err
+		}
+		roleKey = author.roleKey
+	} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, turn.agentID).Scan(&roleKey); !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
+			return err
+		}
+	} else {
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 	if roleKey != "dispatcher" {
 		return nil
@@ -874,7 +880,13 @@ func (tx *Tx) recordDispatcherCommit(turn answerTurn, item answer.Message, messa
 			return err
 		}
 		var projectID string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
+		if meta != nil {
+			room, err := meta.room(tx, message.RoomID)
+			if err != nil {
+				return err
+			}
+			projectID = room.projectID
+		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO dispatcher_round(assignment_message_id,project_id,room_id,dispatcher_id,expected_json,created_at)
@@ -1177,7 +1189,7 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 	if item.NeedsAttention {
 		targetMessage.NeedsAttention = true
 	}
-	_, targets, _, err := tx.resolveMessageTargets(targetMessage)
+	_, targets, _, err := tx.resolveMessageTargets(nil, targetMessage)
 	if err != nil {
 		return "", err
 	}

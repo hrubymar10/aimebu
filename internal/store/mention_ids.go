@@ -156,16 +156,12 @@ type roomAgentNameContext struct {
 	members                []roomRecipient
 }
 
-func (tx *Tx) roomAgentNames(roomID string) (roomAgentNameContext, error) {
-	members, err := tx.roomRecipients(roomID)
+func (tx *Tx) roomAgentNames(meta *answerMeta, roomID string) (roomAgentNameContext, error) {
+	room, err := meta.room(tx, roomID)
 	if err != nil {
 		return roomAgentNameContext{}, err
 	}
-	var projectID, projectName string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.id,p.name FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`, roomID).Scan(&projectID, &projectName); err != nil {
-		return roomAgentNameContext{}, err
-	}
-	return roomAgentNameContext{projectID: projectID, projectName: projectName, members: members}, nil
+	return roomAgentNameContext{projectID: room.projectID, projectName: room.projectName, members: room.members}, nil
 }
 
 // liveAgentsByName indexes the room's live (not revoked) agents by lower slug,
@@ -289,11 +285,11 @@ func splitDuplicateSuffix(token string) (string, int, bool) {
 // storeMentionsByID rewrites the agent and person mentions of a message body
 // to member IDs before the message is stored. It returns whether the body
 // changed.
-func (tx *Tx) storeMentionsByID(message *Message) (bool, error) {
+func (tx *Tx) storeMentionsByID(meta *answerMeta, message *Message) (bool, error) {
 	if message.AuthorKind == "system" || message.Body == "" {
 		return false, nil
 	}
-	names, err := tx.roomAgentNames(message.RoomID)
+	names, err := tx.roomAgentNames(meta, message.RoomID)
 	if err != nil {
 		return false, err
 	}

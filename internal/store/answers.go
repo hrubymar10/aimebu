@@ -199,7 +199,7 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 			if reason == "" {
 				receipt.Result = "committed"
 				input.Phases.Mark(PhaseCallbackValidate)
-				if err := tx.commitAnswerMessages(parent, input, &receipt, dropped); err != nil {
+				if err := tx.commitAnswerMessages(newAnswerMeta(), parent, input, &receipt, dropped); err != nil {
 					return err
 				}
 				input.Phases.Mark(PhaseCommitMessages)

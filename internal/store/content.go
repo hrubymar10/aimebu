@@ -672,6 +672,14 @@ func (s *Store) InsertMessage(ctx context.Context, message Message) (Message, er
 }
 
 func (tx *Tx) InsertMessage(message Message) (Message, error) {
+	return tx.insertMessage(nil, message)
+}
+
+// insertMessage is InsertMessage with, when meta is not nil, the room and
+// author metadata the per-message commit path repeats read from the answer
+// commit's cache (lazily per distinct room and agent, on this transaction's
+// connection). The checks and the writes are the same either way.
+func (tx *Tx) insertMessage(meta *answerMeta, message Message) (Message, error) {
 	if message.Routine && message.AuthorKind != "system" {
 		return Message{}, ErrForbidden
 	}
@@ -689,7 +697,7 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	// Mentions are stored by agent ID: every live prose mention that names exactly one agent of the room is rewritten to
 	// @agt_<id> before addressing is resolved (which accepts a full member ID as a token), so the mention keeps addressing
 	// the same agent when its name is later freed and reused. Readers get the display form back.
-	if _, err := tx.storeMentionsByID(&message); err != nil {
+	if _, err := tx.storeMentionsByID(meta, &message); err != nil {
 		return Message{}, err
 	}
 	// Rooms are referenced by id: a person's typed `#<title>` that names exactly one room they can see is resolved to the
@@ -697,7 +705,7 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	if _, err := tx.storeRoomRefsByID(&message); err != nil {
 		return Message{}, err
 	}
-	targets, wake, guard, err := tx.resolveMessageTargets(message)
+	targets, wake, guard, err := tx.resolveMessageTargets(meta, message)
 	if err != nil {
 		return Message{}, err
 	}
@@ -725,7 +733,13 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	}
 	message.CreatedAt = timestamp()
 	if message.AuthorKind == "agent" && message.AuthorHarness == "" && message.AuthorModel == "" {
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,model FROM agent WHERE id=?`, message.AuthorID).
+		if meta != nil {
+			author, err := meta.agent(tx, message.AuthorID)
+			if err != nil {
+				return Message{}, err
+			}
+			message.AuthorHarness, message.AuthorModel = author.tool, author.model
+		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,model FROM agent WHERE id=?`, message.AuthorID).
 			Scan(&message.AuthorHarness, &message.AuthorModel); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Message{}, err
 		}
@@ -756,7 +770,13 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	}
 	if message.AuthorKind == "agent" {
 		var role, flowKey string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,p.team_flow_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, message.AuthorID).Scan(&role, &flowKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if meta != nil {
+			author, err := meta.agent(tx, message.AuthorID)
+			if err != nil {
+				return Message{}, err
+			}
+			role, flowKey = author.roleKey, author.teamFlowKey
+		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,p.team_flow_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, message.AuthorID).Scan(&role, &flowKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Message{}, err
 		}
 		refs := extractMessageRefs([]string{message.Body}, nil, 100)
@@ -798,7 +818,13 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 		}
 	}
 	var projectID, roomKind, roomLifecycle string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,lifecycle FROM room WHERE id = ?`,
+	if meta != nil {
+		room, err := meta.room(tx, message.RoomID)
+		if err != nil {
+			return Message{}, err
+		}
+		projectID, roomKind, roomLifecycle = room.projectID, room.roomKind, room.roomLifecycle
+	} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,lifecycle FROM room WHERE id = ?`,
 		message.RoomID).Scan(&projectID, &roomKind, &roomLifecycle); err != nil {
 		return Message{}, err
 	}
@@ -832,7 +858,7 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 			return Message{}, err
 		}
 	}
-	if err := tx.queueMessageWakes(message, wake, projectID, roomKind, roomLifecycle); err != nil {
+	if err := tx.queueMessageWakes(meta, message, wake, projectID, roomKind, roomLifecycle); err != nil {
 		return Message{}, err
 	}
 	if guard != nil {

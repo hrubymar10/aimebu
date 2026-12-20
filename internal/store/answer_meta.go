@@ -1,0 +1,128 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+)
+
+// roomMeta is one room's metadata inside one transaction: the reads the
+// multi-message commit paths repeat for every message today. The members and
+// the room row are read on the transaction's own connection, so a cached
+// value can never diverge from what the same transaction would re-read: the
+// answer commit writes turn, outbox, message, note, event, attachment, inbox
+// and receipt rows only, and none of the tables the metadata reads (room,
+// room_member, agent, project, role).
+type roomMeta struct {
+	members                 []roomRecipient
+	projectID, projectName  string
+	roomKind, roomLifecycle string
+}
+
+// agentMeta is one agent's metadata inside one transaction: the author reads
+// the per-message commit path repeats for every message of one author, plus
+// the project the note writer checks per woken agent, plus the role's
+// lead capability the silent-message check reads.
+type agentMeta struct {
+	found                bool // the agent row exists; its absence is an error for notes
+	tool, model          string
+	roleKey, teamFlowKey string
+	projectID            string
+	capIsLead            bool // the role's cap_is_lead; false when the agent or its role is missing, like the COALESCE the direct read used
+}
+
+// answerMeta caches roomMeta and agentMeta for one answer's commit, lazily
+// per distinct room and agent, on the transaction's own connection. A nil
+// *answerMeta caches nothing: every read runs its query, which is what the
+// single-message paths and every caller outside the answer commit do.
+type answerMeta struct {
+	rooms  map[string]*roomMeta
+	agents map[string]*agentMeta
+}
+
+func newAnswerMeta() *answerMeta {
+	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}}
+}
+
+// room returns the room's cached metadata, loading it on the transaction's
+// connection the first time the room is named. A nil cache loads every time.
+func (m *answerMeta) room(tx *Tx, roomID string) (*roomMeta, error) {
+	if m == nil {
+		return loadRoomMeta(tx, roomID)
+	}
+	if cached, ok := m.rooms[roomID]; ok {
+		return cached, nil
+	}
+	meta, err := loadRoomMeta(tx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	m.rooms[roomID] = meta
+	return meta, nil
+}
+
+// loadRoomMeta reads one room's members, row and project name on the
+// transaction's connection: the same three reads the per-message path runs,
+// once instead of per message.
+func loadRoomMeta(tx *Tx, roomID string) (*roomMeta, error) {
+	members, err := roomRecipientsFrom(tx.tx.QueryContext, tx.ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	meta := &roomMeta{members: members}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,lifecycle FROM room WHERE id=?`, roomID).
+		Scan(&meta.projectID, &meta.roomKind, &meta.roomLifecycle); err != nil {
+		return nil, err
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.id,p.name FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`, roomID).
+		Scan(&meta.projectID, &meta.projectName); err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+// agent returns the agent's cached metadata, loading it the first time the
+// agent is named. A nil cache loads every time.
+func (m *answerMeta) agent(tx *Tx, agentID string) (*agentMeta, error) {
+	if m == nil {
+		return loadAgentMeta(tx, agentID)
+	}
+	if cached, ok := m.agents[agentID]; ok {
+		return cached, nil
+	}
+	meta, err := loadAgentMeta(tx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	m.agents[agentID] = meta
+	return meta, nil
+}
+
+// loadAgentMeta reads one agent's harness and model, its role and team-flow
+// key with its project, on the transaction's connection. A missing agent row
+// leaves found unset, exactly like the ErrNoRows the per-message reads
+// swallow; the note writer, which must not swallow it, checks found. An agent
+// row whose role or project join misses keeps found set and falls back to the
+// agent's own project read, the one the note writer runs.
+func loadAgentMeta(tx *Tx, agentID string) (*agentMeta, error) {
+	meta := &agentMeta{}
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,model FROM agent WHERE id=?`, agentID).Scan(&meta.tool, &meta.model)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	meta.found = err == nil
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,p.team_flow_key,p.id,r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, agentID).
+		Scan(&meta.roleKey, &meta.teamFlowKey, &meta.projectID, &meta.capIsLead)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		meta.roleKey, meta.teamFlowKey, meta.projectID = "", "", ""
+		if !meta.found {
+			return meta, nil
+		}
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, agentID).Scan(&meta.projectID); err != nil {
+			return nil, err
+		}
+	}
+	return meta, nil
+}

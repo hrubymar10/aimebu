@@ -188,18 +188,46 @@ func (s *Store) NoteForAgentMessage(ctx context.Context, agentID, messageID stri
 }
 
 func (tx *Tx) InsertNote(note Note) (Note, error) {
+	return tx.insertNote(nil, note, "")
+}
+
+// insertNote is InsertNote with, when meta is not nil, the room project and
+// the agent's project read from the answer commit's cache and, when
+// knownMessageRoom is not empty, the message's own room taken from the
+// message the caller just wrote. The checks are the same either way: a note
+// still refuses a message from another room and an agent its room does not
+// serve.
+func (tx *Tx) insertNote(meta *answerMeta, note Note, knownMessageRoom string) (Note, error) {
 	var messageRoom, roomProject, agentProject string
-	if err := tx.tx.QueryRowContext(tx.ctx,
+	if knownMessageRoom != "" {
+		messageRoom = knownMessageRoom
+	} else if err := tx.tx.QueryRowContext(tx.ctx,
 		`SELECT room_id FROM message WHERE id=?`, note.MessageID).Scan(&messageRoom); err != nil {
 		return Note{}, err
 	}
-	if err := tx.tx.QueryRowContext(tx.ctx,
-		`SELECT project_id FROM room WHERE id=?`, note.RoomID).Scan(&roomProject); err != nil {
-		return Note{}, err
-	}
-	if err := tx.tx.QueryRowContext(tx.ctx,
-		`SELECT project_id FROM agent WHERE id=?`, note.AgentID).Scan(&agentProject); err != nil {
-		return Note{}, err
+	if meta != nil {
+		room, err := meta.room(tx, note.RoomID)
+		if err != nil {
+			return Note{}, err
+		}
+		roomProject = room.projectID
+		agent, err := meta.agent(tx, note.AgentID)
+		if err != nil {
+			return Note{}, err
+		}
+		if !agent.found {
+			return Note{}, sql.ErrNoRows
+		}
+		agentProject = agent.projectID
+	} else {
+		if err := tx.tx.QueryRowContext(tx.ctx,
+			`SELECT project_id FROM room WHERE id=?`, note.RoomID).Scan(&roomProject); err != nil {
+			return Note{}, err
+		}
+		if err := tx.tx.QueryRowContext(tx.ctx,
+			`SELECT project_id FROM agent WHERE id=?`, note.AgentID).Scan(&agentProject); err != nil {
+			return Note{}, err
+		}
 	}
 	if messageRoom != note.RoomID || !roomServesAgent(roomProject, agentProject) {
 		return Note{}, fmt.Errorf("%w: note message or agent differs from room", ErrScopeMismatch)

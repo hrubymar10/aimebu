@@ -106,15 +106,12 @@ func roomUserRows(query func(context.Context, string, ...any) (*sql.Rows, error)
 
 // resolveMessageTargets freezes addressing at insertion time. Targets are
 // member IDs, so later role changes or room joins cannot rewrite a message.
-func (tx *Tx) resolveMessageTargets(message Message) ([]string, map[string]string, *LoopGuard, error) {
-	members, err := tx.roomRecipients(message.RoomID)
+func (tx *Tx) resolveMessageTargets(meta *answerMeta, message Message) ([]string, map[string]string, *LoopGuard, error) {
+	room, err := meta.room(tx, message.RoomID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var projectID, projectName string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.id,p.name FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`, message.RoomID).Scan(&projectID, &projectName); err != nil {
-		return nil, nil, nil, err
-	}
+	members, projectID, projectName := room.members, room.projectID, room.projectName
 	byID := make(map[string]roomRecipient, len(members))
 	for _, member := range members {
 		byID[member.id] = member
@@ -220,9 +217,14 @@ func (tx *Tx) resolveMessageTargets(message Message) ([]string, map[string]strin
 		}
 	}
 	if message.AuthorKind == "agent" || message.AuthorKind == "user" {
-		var kind string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind FROM room WHERE id=?`, message.RoomID).Scan(&kind); err != nil {
-			return nil, nil, nil, err
+		// The room's kind is part of the room metadata the answer commit already
+		// loaded once for this room; only a caller without the cache (the
+		// single-message dispatcher-stall path) reads the row again.
+		kind := room.roomKind
+		if meta == nil {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind FROM room WHERE id=?`, message.RoomID).Scan(&kind); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 		// A chat between agents addresses nobody by being private: people in it are reached by name, like in a room.
 		if kind == "dm" && projectID != AgentDMProjectID {
@@ -652,11 +654,12 @@ func (tx *Tx) loopGuardAnnounced(roomID string) (bool, error) {
 	return found == 1, err
 }
 
-func (tx *Tx) queueMessageWakes(message Message, targets map[string]string, projectID, roomKind, lifecycle string) error {
-	members, err := tx.roomRecipients(message.RoomID)
+func (tx *Tx) queueMessageWakes(meta *answerMeta, message Message, targets map[string]string, projectID, roomKind, lifecycle string) error {
+	room, err := meta.room(tx, message.RoomID)
 	if err != nil {
 		return err
 	}
+	members := room.members
 	// An agent's message in a chat between agents wakes the other one only while the chat is under its hourly turn limit; a person's always does.
 	agentChatFull, capped := false, false
 	if projectID == AgentDMProjectID && message.AuthorKind == "agent" {
@@ -740,7 +743,7 @@ func (tx *Tx) queueMessageWakes(message Message, targets map[string]string, proj
 			}
 			continue
 		}
-		if _, err := tx.InsertNote(Note{AgentID: member.id, MessageID: message.ID, RoomID: message.RoomID, WakeReason: reason}); err != nil {
+		if _, err := tx.insertNote(meta, Note{AgentID: member.id, MessageID: message.ID, RoomID: message.RoomID, WakeReason: reason}, message.RoomID); err != nil {
 			return err
 		}
 	}

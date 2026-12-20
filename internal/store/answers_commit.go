@@ -83,7 +83,7 @@ func (tx *Tx) defaultReplyTarget(turn answerTurn, input AnswerInput) (string, er
 	return messageID, nil
 }
 
-func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *AnswerReceipt, dropped []droppedMessage) error {
+func (tx *Tx) commitAnswerMessages(meta *answerMeta, turn answerTurn, input AnswerInput, receipt *AnswerReceipt, dropped []droppedMessage) error {
 	defaultTo, err := tx.defaultReplyTarget(turn, input)
 	if err != nil {
 		return err
@@ -138,7 +138,7 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 			}
 			askJSON = string(data)
 		}
-		message, err := tx.InsertMessage(Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID,
+		message, err := tx.insertMessage(meta, Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID,
 			Body: item.Body, ReplyTo: item.ReplyTo, AskJSON: askJSON, SourceOutID: outID, Handoff: item.Handoff, Outcome: handoffOutcome(item),
 			NeedsAttention: item.NeedsAttention, ProposedAnswersJSON: jsonList(item.ProposedAnswers), OpenQuestionsJSON: jsonList(item.OpenQuestions),
 			VisualPlanJSON: rawList(item.VisualPlan), AppendixPagesJSON: rawList(item.AppendixPages)})
@@ -146,29 +146,29 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 			return err
 		}
 		receipt.MessageIDs = append(receipt.MessageIDs, message.ID)
-		if err := tx.recordDispatcherCommit(turn, item, message); err != nil {
+		if err := tx.recordDispatcherCommit(meta, turn, item, message); err != nil {
 			return err
 		}
 		forwarded := 0
 		if !item.Force {
-			if forwarded, err = tx.forwardMissingMentions(message); err != nil {
+			if forwarded, err = tx.forwardMissingMentions(meta, message); err != nil {
 				return err
 			}
 		}
-		ambiguous, err := tx.ambiguousMentions(message)
+		ambiguous, err := tx.ambiguousMentions(meta, message)
 		if err != nil {
 			return err
 		}
 		if len(ambiguous) > 0 {
 			ambiguities = append(ambiguities, fmt.Sprintf("#%d: %s", message.No, strings.Join(ambiguous, "; ")))
 		}
-		missed, err := tx.missedMentionWarnings(message, item.Force)
+		missed, err := tx.missedMentionWarnings(meta, message, item.Force)
 		if err != nil {
 			return err
 		}
 		missedWarnings = append(missedWarnings, missed...)
 		if forwarded == 0 && len(ambiguous) == 0 && len(missed) == 0 {
-			silent, err := tx.messageWokeNobody(turn, message)
+			silent, err := tx.messageWokeNobody(meta, turn, message)
 			if err != nil {
 				return err
 			}
@@ -177,16 +177,16 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 			}
 		}
 		if defaulted {
-			if err := tx.recordReplyDefault(turn, message); err != nil {
+			if err := tx.recordReplyDefault(meta, turn, message); err != nil {
 				return err
 			}
 		}
-		members, err := tx.roomRecipients(item.Room)
+		room, err := meta.room(tx, item.Room)
 		if err != nil {
 			return err
 		}
-		known := make(map[string]bool, len(members))
-		for _, member := range members {
+		known := make(map[string]bool, len(room.members))
+		for _, member := range room.members {
 			known[strings.ToLower(member.slug)] = true
 		}
 		if warning := legacyPrefixWarning(item.Body, known); warning != "" {
@@ -198,11 +198,11 @@ func (tx *Tx) commitAnswerMessages(turn answerTurn, input AnswerInput, receipt *
 			}
 		}
 		if item.Ask != nil {
-			if err := tx.askInbox(turn, message, item.Ask); err != nil {
+			if err := tx.askInbox(meta, turn, message, item.Ask); err != nil {
 				return err
 			}
 		} else if item.NeedsAttention || len(item.ProposedAnswers) > 0 || len(item.OpenQuestions) > 0 {
-			if err := tx.attentionInbox(turn, message, item); err != nil {
+			if err := tx.attentionInbox(meta, turn, message, item); err != nil {
 				return err
 			}
 		}
@@ -227,18 +227,16 @@ const ambiguousNotePrefix = "Your mention addressed nobody: "
 // ambiguousMentions lists the live @tokens of a committed agent message that two or more agents of its room answer to. Such a token addresses
 // none of them, whatever else the message reaches (a reply, a person in the room, another mention), so the sender is told at once which full
 // IDs would name each one. An agent that shares its name only with people is not ambiguous: it and the people are all addressed.
-func (tx *Tx) ambiguousMentions(message Message) ([]string, error) {
-	var projectID, projectName string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.id,p.name FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`, message.RoomID).Scan(&projectID, &projectName); err != nil {
-		return nil, err
-	}
-	if projectID == AgentDMProjectID { // a chat between agents reads no mentions
-		return nil, nil
-	}
-	members, err := tx.roomRecipients(message.RoomID)
+func (tx *Tx) ambiguousMentions(meta *answerMeta, message Message) ([]string, error) {
+	room, err := meta.room(tx, message.RoomID)
 	if err != nil {
 		return nil, err
 	}
+	projectID, projectName := room.projectID, room.projectName
+	if projectID == AgentDMProjectID { // a chat between agents reads no mentions
+		return nil, nil
+	}
+	members := room.members
 	var trace []MentionTrace
 	resolveMentions(message.Body, message.AuthorID, members, projectID, projectName, &trace)
 	var out []string
@@ -288,18 +286,16 @@ type missedMentionWarning struct {
 // missedMentionWarnings lists the live same-project agents a committed message named in ordinary prose that are not
 // members of its room and received nothing. With force, every such agent counts because no pointer was forwarded; without
 // force only an agent with no shared room to forward into counts, because forwardMissingMentions already woke the rest.
-func (tx *Tx) missedMentionWarnings(message Message, force bool) ([]missedMentionWarning, error) {
-	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
-		return nil, err
-	}
-	if projectID == AgentDMProjectID { // a chat between agents reads no mentions
-		return nil, nil
-	}
-	members, err := tx.roomRecipients(message.RoomID)
+func (tx *Tx) missedMentionWarnings(meta *answerMeta, message Message, force bool) ([]missedMentionWarning, error) {
+	room, err := meta.room(tx, message.RoomID)
 	if err != nil {
 		return nil, err
 	}
+	projectID := room.projectID
+	if projectID == AgentDMProjectID { // a chat between agents reads no mentions
+		return nil, nil
+	}
+	members := room.members
 	present := map[string]bool{}
 	liveRoles := map[string]bool{}
 	for _, member := range members {
@@ -403,25 +399,61 @@ const noWakeNotePrefix = "Your message woke nobody: "
 // message in a turn a person in that room woke (it is said to them), and an unaddressed message the broadcast limit stopped. Nor a lead's
 // message, nor any message in a room with a person in it (an explicit human member, or the home room): people read their rooms without being
 // woken, so a lead's status line to them is not lost. The note is for rooms of agents alone, where nobody will ever read it.
-func (tx *Tx) messageWokeNobody(turn answerTurn, message Message) (bool, error) {
+func (tx *Tx) messageWokeNobody(meta *answerMeta, turn answerTurn, message Message) (bool, error) {
 	if message.ReplyTo != "" || asksAPerson(message) {
 		return false, nil
 	}
 	if t := strings.TrimSpace(message.TargetsJSON); t != "" && t != "[]" && t != "null" {
 		return false, nil
 	}
-	var kind string
+	if meta == nil {
+		// The callers outside the answer commit keep the one composite read.
+		var kind string
+		var notes int
+		var human, lead bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.kind,(SELECT COUNT(*) FROM note WHERE message_id=?),
+			EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=r.id AND m.member_kind='user' AND m.left_at IS NULL),
+			COALESCE((SELECT ro.cap_is_lead FROM agent a JOIN role ro ON ro.id=a.role_id WHERE a.id=?),0)
+			FROM room r WHERE r.id=?`, message.ID, message.AuthorID, message.RoomID).Scan(&kind, &notes, &human, &lead); err != nil {
+			return false, err
+		}
+		if kind == "dm" || kind == "home" || human || lead || notes > 0 {
+			return false, nil
+		}
+		return tx.messageWokeNobodyTail(message)
+	}
+	// With the cache, only the note count stays per message: its value is the
+	// message itself. The room kind, the room's explicit human membership and
+	// the author's lead capability are room and agent metadata the cache
+	// already holds.
 	var notes int
-	var human, lead bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.kind,(SELECT COUNT(*) FROM note WHERE message_id=?),
-		EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=r.id AND m.member_kind='user' AND m.left_at IS NULL),
-		COALESCE((SELECT ro.cap_is_lead FROM agent a JOIN role ro ON ro.id=a.role_id WHERE a.id=?),0)
-		FROM room r WHERE r.id=?`, message.ID, message.AuthorID, message.RoomID).Scan(&kind, &notes, &human, &lead); err != nil {
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM note WHERE message_id=?`, message.ID).Scan(&notes); err != nil {
 		return false, err
 	}
-	if kind == "dm" || kind == "home" || human || lead || notes > 0 {
+	room, err := meta.room(tx, message.RoomID)
+	if err != nil {
+		return false, err
+	}
+	author, err := meta.agent(tx, message.AuthorID)
+	if err != nil {
+		return false, err
+	}
+	var human bool
+	for _, member := range room.members {
+		if member.kind == "user" && !member.implicit {
+			human = true
+			break
+		}
+	}
+	if room.roomKind == "dm" || room.roomKind == "home" || human || author.capIsLead || notes > 0 {
 		return false, nil
 	}
+	return tx.messageWokeNobodyTail(message)
+}
+
+// messageWokeNobodyTail is the per-message part every path shares: whether
+// the turn was woken by a person in this room, and the reply-wake guard.
+func (tx *Tx) messageWokeNobodyTail(message Message) (bool, error) {
 	if answersPerson, err := tx.turnHasPersonNote(message.SourceOutID, message.RoomID); err != nil || answersPerson {
 		return false, err
 	}
@@ -458,11 +490,12 @@ func (tx *Tx) noWakeNote(turn answerTurn, numbers []int64) error {
 // author and each absent addressee. The grant exposes only this message,
 // never the rest of its room, and the targeted note wakes its recipient.
 // It reports how many pointers it posted.
-func (tx *Tx) forwardMissingMentions(message Message) (int, error) {
-	var projectID, kind string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind FROM room WHERE id=?`, message.RoomID).Scan(&projectID, &kind); err != nil {
+func (tx *Tx) forwardMissingMentions(meta *answerMeta, message Message) (int, error) {
+	room, err := meta.room(tx, message.RoomID)
+	if err != nil {
 		return 0, err
 	}
+	projectID, kind := room.projectID, room.roomKind
 	if kind == "dm" {
 		return 0, nil
 	}
@@ -488,9 +521,11 @@ func (tx *Tx) forwardMissingMentions(message Message) (int, error) {
 		}
 		seen[recipientID] = true
 		var member bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`,
-			message.RoomID, recipientID).Scan(&member); err != nil {
-			return 0, err
+		for _, candidate := range room.members {
+			if candidate.kind == "agent" && candidate.id == recipientID {
+				member = true
+				break
+			}
 		}
 		if member {
 			continue
@@ -534,14 +569,27 @@ func nullableList[T any](items []T, encoded []byte) any {
 	return string(encoded)
 }
 
+// agentProject is an agent's project through the answer's metadata cache: one read per distinct agent instead of one per committed message. A
+// missing agent row keeps the not-found error the direct query returned.
+func agentProject(meta *answerMeta, tx *Tx, agentID string) (string, error) {
+	agent, err := meta.agent(tx, agentID)
+	if err != nil {
+		return "", err
+	}
+	if !agent.found {
+		return "", sql.ErrNoRows
+	}
+	return agent.projectID, nil
+}
+
 // attentionInbox writes the Inbox row for an agent's attention card (needs_attention without a structured ask, with or without proposed
 // answers or open questions). An agent whose manager would take its ask hands the card to the same manager (handCardToManager): the item
 // is hidden from the people's Inbox by lead_due_at, carries no attention mark, so an escalated card is an ordinary question item listed
 // in the people's Inbox in any room, and the manager is woken with the handover note. An agent with no manager keeps its card with the
 // people, marked attention as before.
-func (tx *Tx) attentionInbox(turn answerTurn, message Message, item answer.Message) error {
-	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
+func (tx *Tx) attentionInbox(meta *answerMeta, turn answerTurn, message Message, item answer.Message) error {
+	projectID, err := agentProject(meta, tx, turn.agentID)
+	if err != nil {
 		return err
 	}
 	route, err := tx.workerAskManager(projectID, message.RoomID, turn.agentID)
@@ -557,7 +605,7 @@ func (tx *Tx) attentionInbox(turn answerTurn, message Message, item answer.Messa
 		Attention       bool                  `json:"attention"`
 	}{Text: message.Body, Options: item.ProposedAnswers, FreeText: true,
 		ProposedAnswers: item.ProposedAnswers, OpenQuestions: item.OpenQuestions, Attention: route.ID == ""}
-	itemID, err := tx.insertAnswerItem(turn, message, "question", options, route.ID == "")
+	itemID, err := tx.insertAnswerItem(meta, turn, message, "question", options, route.ID == "")
 	if err != nil || route.ID == "" {
 		return err
 	}
@@ -622,13 +670,13 @@ func (tx *Tx) recordNonCommittedOutbox(turn answerTurn, input AnswerInput, recei
 	return nil
 }
 
-func (tx *Tx) askInbox(turn answerTurn, message Message, ask *answer.Ask) error {
-	itemID, err := tx.insertAnswerItem(turn, message, ask.Kind, ask, false)
+func (tx *Tx) askInbox(meta *answerMeta, turn answerTurn, message Message, ask *answer.Ask) error {
+	itemID, err := tx.insertAnswerItem(meta, turn, message, ask.Kind, ask, false)
 	if err != nil {
 		return err
 	}
-	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
+	projectID, err := agentProject(meta, tx, turn.agentID)
+	if err != nil {
 		return err
 	}
 	route, err := tx.workerAskManager(projectID, message.RoomID, turn.agentID)
@@ -648,10 +696,10 @@ func (tx *Tx) askInbox(turn answerTurn, message Message, ask *answer.Ask) error 
 // insertAnswerItem writes the Inbox row for an agent-raised card. created says whether the ordinary inbox_item_created event rides the
 // insert: a card routing hands to a manager (an ask, or an attention card) must not raise it, so its caller appends the event itself only
 // when nobody took the item, and handCardToManager raises the handover note and event instead.
-func (tx *Tx) insertAnswerItem(turn answerTurn, message Message, kind string, payload any, created bool) (string, error) {
+func (tx *Tx) insertAnswerItem(meta *answerMeta, turn answerTurn, message Message, kind string, payload any, created bool) (string, error) {
 	// The item belongs to the asking agent's project, whatever room it asked in: a chat between agents has no members of its own to see it.
-	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
+	projectID, err := agentProject(meta, tx, turn.agentID)
+	if err != nil {
 		return "", err
 	}
 	id, err := newID("inb")
@@ -674,12 +722,12 @@ func (tx *Tx) insertAnswerItem(turn answerTurn, message Message, kind string, pa
 }
 
 // recordReplyDefault notes in the turn's events that the server, not the agent, chose this message's reply_to.
-func (tx *Tx) recordReplyDefault(turn answerTurn, message Message) error {
-	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
+func (tx *Tx) recordReplyDefault(meta *answerMeta, turn answerTurn, message Message) error {
+	projectID, err := agentProject(meta, tx, turn.agentID)
+	if err != nil {
 		return err
 	}
-	_, err := tx.AppendEvent(Event{Kind: "reply_defaulted", ProjectID: projectID, RoomID: message.RoomID, AgentID: turn.agentID, TurnID: turn.id,
+	_, err = tx.AppendEvent(Event{Kind: "reply_defaulted", ProjectID: projectID, RoomID: message.RoomID, AgentID: turn.agentID, TurnID: turn.id,
 		PayloadJSON: payloadJSON(map[string]string{"message_id": message.ID, "reply_to": message.ReplyTo})})
 	return err
 }
