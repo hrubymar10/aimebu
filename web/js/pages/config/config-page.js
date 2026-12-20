@@ -90,6 +90,7 @@ export function ConfigPage({ onDirty = () => {} }) {
   const barOn = dirty || !!(message.status || message.error) || restart.length > 0;
   return html`<${SettingsGroup} label="Config file">
     ${!view && html`<p class="settings-intro">Loading…</p>`}
+    ${view && view.load_error && html`<p class="settings-intro error" id="config-load-error" role="alert">The config file does not parse: ${view.load_error}. The rows below show the last values the server could read from it; saving is refused until the file is fixed.</p>`}
     ${view && html`<p class="settings-intro" id="config-summary">Each value comes from the environment, then this file, then its default. ${sources.map(([source, text]) => html`<button type="button" key=${source} class=${`config-filter config-badge-${source}`} aria-pressed=${filter === source} onClick=${() => setFilter(filter === source ? '' : source)}>${text}</button>`)}</p>`}
     ${view && view.tables.flatMap(table => {
       // The rows sit directly in the group (each row's parent is the .settings-group element, what the ui audit and the h3 style both

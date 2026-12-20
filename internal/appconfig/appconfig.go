@@ -11,6 +11,7 @@
 package appconfig
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -262,16 +263,29 @@ var (
 
 // Load reads <config root>/config.toml and swaps it in as the file source. A
 // missing file clears the file source; a malformed one returns an error that
-// names the file, line and key, and leaves the previous state in place. Load
-// is called at every process entry (server, supervisor, CLI); an accessor
-// that runs before any Load falls back to a lazy load, so a test or a code
-// path that skips the entry point still resolves the file.
+// names the file, line and key, and keeps the last state a successful Load
+// read, so the server goes on answering from the file as it last was while
+// the file is broken. Load is called at every process entry (server,
+// supervisor, CLI); an accessor that runs before any Load falls back to a
+// lazy load, so a test or a code path that skips the entry point still
+// resolves the file.
 func Load() error {
 	st, err := read()
 	mu.Lock()
 	defer mu.Unlock()
 	if err != nil && !os.IsNotExist(err) {
-		loaded, loadErr = nil, err
+		loadErr = err
+		// The last good state survives only while it belongs to the same
+		// file: the failure that keeps it is a hand edit of the file the
+		// state was read from. A failure in another config root says
+		// nothing about that state — building on it would answer one root
+		// with another's values, so it is dropped and the accessors answer
+		// as if there were no file.
+		if st == nil {
+			if path, pathErr := Path(); pathErr != nil || loaded == nil || loaded.path != path {
+				loaded = nil
+			}
+		}
 		return err
 	}
 	loaded, loadErr = st, nil
@@ -285,10 +299,29 @@ func LoadError() error {
 	return loadErr
 }
 
+// LoadErrorText returns the last load failure in its sanitized form: one
+// line that names the file, its line and column, the key and the parser's
+// reason, without quoting the file's contents — the text the web shows. An
+// empty string means the last Load did not fail.
+func LoadErrorText() string {
+	mu.RLock()
+	defer mu.RUnlock()
+	if loadErr == nil {
+		return ""
+	}
+	var failure *loadFailure
+	if errors.As(loadErr, &failure) {
+		return failure.sanitized
+	}
+	return loadErr.Error()
+}
+
 // current returns the loaded state, loading lazily on the first accessor use
-// when the process entry has not run Load yet. A load error keeps the state
-// nil: the accessors then answer as if there were no file, which matches the
-// pre-file behavior, while LoadError still names the problem.
+// when the process entry has not run Load yet. A load error keeps the last
+// state a successful Load read (the file as it last was), or nil when no
+// load has succeeded yet: the accessors then answer as if there were no
+// file, which matches the pre-file behavior, while LoadError still names
+// the problem.
 func current() *state {
 	lazy.Do(func() { _ = Load() })
 	mu.RLock()

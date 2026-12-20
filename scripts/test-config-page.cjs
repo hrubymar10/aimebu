@@ -86,6 +86,22 @@ async function main() {
     const after = fs.readFileSync(configPath, 'utf8');
     assert.ok(after.includes('debug_pprof = true'), after);
     assert.ok((await page.$eval('#config-status', node => node.textContent)).includes('Restart the server'), 'the answer marks the restart');
+    // A file that stops parsing does not take the page down and cannot be saved over: the save is refused at the entry with the
+    // sanitized load error (file, line, key, reason — never the file's contents), and the broken file is left as it is.
+    const broken = '[server]\nport = 9998\nhunter2-secret-marker = [[[\n';
+    fs.writeFileSync(configPath, broken);
+    await page.$eval('#config-update-remote', (node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, 'upstream2');
+    await page.evaluate(() => document.querySelector('#config-save').click());
+    await page.waitForFunction(() => (document.querySelector('#config-error')?.textContent || '').includes('does not parse'));
+    const refusal = await page.$eval('#config-error', node => node.textContent);
+    assert.ok(refusal.includes('line'), `the refusal names the line: ${refusal}`);
+    assert.ok(!refusal.includes('hunter2-secret-marker'), "the refusal does not quote the file's contents");
+    assert.equal(fs.readFileSync(configPath, 'utf8'), broken, 'the refused save left the broken file as it is');
+    // Fixing the file unblocks the save: the PUT goes through and regenerates the file.
+    fs.writeFileSync(configPath, '[server]\nport = 9998\n');
+    await page.evaluate(() => document.querySelector('#config-save').click());
+    await page.waitForFunction(() => (document.querySelector('#config-status')?.textContent || '').includes('Saved'));
+    assert.ok(fs.readFileSync(configPath, 'utf8').includes('remote = "upstream2"'), 'the save after the fix wrote the file');
   } finally {
     await server.stop();
   }

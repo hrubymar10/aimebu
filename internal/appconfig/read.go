@@ -72,10 +72,40 @@ type fileConfig struct {
 	} `toml:"client"`
 }
 
-// read loads and validates the config file. A missing file is reported with
-// os.IsNotExist so Load can treat it as "no file source"; every other error
-// names the file and, where TOML can say so, the line and key.
+// loadFailure is a read failure that carries two forms: the full error for
+// the server's log, and a sanitized one-line text for the web — the file,
+// its line and column, the key, and the parser's own reason, never the
+// multi-line snippet that quotes the file's contents.
+type loadFailure struct {
+	err       error
+	sanitized string
+}
+
+func (e *loadFailure) Error() string { return e.err.Error() }
+func (e *loadFailure) Unwrap() error { return e.err }
+
+// read loads and validates the config file, with every failure wrapped so
+// both forms travel together. A missing file passes through unwrapped: Load
+// answers it with os.IsNotExist and treats it as "no file source" (os
+// IsNotExist does not see through wrappers). Every other failure becomes a
+// loadFailure — a decode error carries its sanitized line; a stat or read
+// error's own text is already safe for the web.
 func read() (*state, error) {
+	st, err := readFile()
+	if err == nil {
+		return st, nil
+	}
+	if os.IsNotExist(err) {
+		return nil, err
+	}
+	var failure *loadFailure
+	if errors.As(err, &failure) {
+		return nil, failure
+	}
+	return nil, &loadFailure{err: err, sanitized: err.Error()}
+}
+
+func readFile() (*state, error) {
 	path, err := Path()
 	if err != nil {
 		return nil, err
@@ -154,9 +184,28 @@ func decodeError(path string, err error, data []byte) error {
 				}
 			}
 		}
-		return fmt.Errorf("%s: %s", path, message)
+		full := fmt.Errorf("%s: %s", path, message)
+		return &loadFailure{err: full, sanitized: sanitizeDecodeError(path, err)}
 	}
-	return fmt.Errorf("%s: %v", path, err)
+	err = fmt.Errorf("%s: %v", path, err)
+	return &loadFailure{err: err, sanitized: err.Error()}
+}
+
+// sanitizeDecodeError reduces a decode error to one line that names the
+// file, its line and column, the key, and the parser's reason — everything
+// the web needs to point at the broken line, without the snippet that
+// quotes the file's contents.
+func sanitizeDecodeError(path string, err error) string {
+	var de *toml.DecodeError
+	if !errors.As(err, &de) {
+		return fmt.Sprintf("%s: %v", path, err)
+	}
+	row, column := de.Position()
+	text := fmt.Sprintf("%s: line %d, column %d", path, row, column)
+	if key := de.Key(); len(key) > 0 {
+		text += ", key " + strings.Join(key, ".")
+	}
+	return text + ": " + de.Error()
 }
 
 // renderValue turns a decoded TOML value into the env-comparable string the

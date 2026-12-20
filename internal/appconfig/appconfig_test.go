@@ -251,6 +251,108 @@ func TestControlCharacterRefusedAtPutAndNamedAtLoad(t *testing.T) {
 	}
 }
 
+// A file that stops parsing must not take the last good state down with it:
+// Load keeps the values it last read while the file is broken, so the server
+// keeps answering from the file as it last was, and the failure the web
+// shows is the sanitized line — file, line and column, key, parser's
+// reason — never the snippet that quotes the file's contents. Fixing the
+// file clears the failure and swaps the state in.
+func TestLoadKeepsTheLastGoodFileWhenANewOneDoesNotParse(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[server]\nport = 9998\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := FileValues()["server.port"]; got != "9998" {
+		t.Fatalf("the file's value: got %q", got)
+	}
+	// A malformed file the reader stored a secret-looking line into: the
+	// sanitized error must not quote it back to the web.
+	broken := "[server]\nport = 9998\nhunter2-secret-marker = [[[\n"
+	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err == nil {
+		t.Fatal("the broken file loaded")
+	}
+	if got := FileValues()["server.port"]; got != "9998" {
+		t.Fatalf("the last good values are gone after a failed load: got %q", got)
+	}
+	text := LoadErrorText()
+	if text == "" {
+		t.Fatal("LoadErrorText is empty after a failed load")
+	}
+	for _, want := range []string{"config.toml", "line"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the sanitized load error misses %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "hunter2-secret-marker") {
+		t.Fatalf("the sanitized load error quotes the file's contents: %s", text)
+	}
+	if len(strings.Split(text, "\n")) != 1 {
+		t.Fatalf("the sanitized load error is not one line: %q", text)
+	}
+	// A wrong-typed value names its key and its line.
+	if err := os.WriteFile(path, []byte("[server]\nport = \"text\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err == nil {
+		t.Fatal("the wrong-typed file loaded")
+	}
+	text = LoadErrorText()
+	if !strings.Contains(text, "key server.port") || !strings.Contains(text, "line 2") {
+		t.Fatalf("the sanitized load error does not name the key and the line: %s", text)
+	}
+	// Fixing the file clears the failure and swaps the state in.
+	if err := os.WriteFile(path, []byte("[server]\nport = 9997\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil {
+		t.Fatalf("the fixed file: %v", err)
+	}
+	if LoadErrorText() != "" {
+		t.Fatalf("the failure survived a good load: %q", LoadErrorText())
+	}
+	if got := FileValues()["server.port"]; got != "9997" {
+		t.Fatalf("the fixed file's value: got %q", got)
+	}
+}
+
+// The last good state of one config root must not answer for another: a
+// load failure in a different config root drops the kept state, so a
+// renderer built on FileValues never writes one root's values into
+// another's file.
+func TestLoadDoesNotKeepAnotherRootsLastGoodFile(t *testing.T) {
+	good := t.TempDir()
+	broken := t.TempDir()
+	path := filepath.Join(good, "config.toml")
+	if err := os.WriteFile(path, []byte("[server]\nport = 9998\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIMEBU_CONFIG_DIR", good)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := FileValues()["server.port"]; got != "9998" {
+		t.Fatalf("the good root's value: got %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(broken, "config.toml"), []byte("[server]\nport = \"not a number\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIMEBU_CONFIG_DIR", broken)
+	if err := Load(); err == nil {
+		t.Fatal("the broken root loaded")
+	}
+	if got := FileValues()["server.port"]; got != "" {
+		t.Fatalf("the other root's last good value leaked: got %q", got)
+	}
+}
+
 // A number the web PUTs must survive the round trip through the file: a
 // spelling Go's ParseFloat or Atoi accepts but TOML does not (a non-finite
 // float, a hexadecimal mantissa, a leading zero in an integer) would leave

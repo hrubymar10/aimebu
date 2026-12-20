@@ -185,6 +185,93 @@ func TestSettingsConfigPutRefusesNumbersTheFileCannotParse(t *testing.T) {
 	}
 }
 
+// A config.toml that does not parse must not take the page down or invite a
+// wiping save: the GET still answers 200 with the last values the server
+// could read and a sanitized load_error, and the PUT is refused at the
+// entry — a save built on the file's own values, of which a broken file
+// yields none, would write a file holding only the PUT's rows.
+func TestSettingsConfigGetAndPutSurviveAFileThatDoesNotParse(t *testing.T) {
+	dir := writeConfigFile(t, "[server]\nport = 9998\n")
+	f := newFixture(t)
+	resp := f.request(http.MethodGet, "/api/settings/config", nil, true)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("the first GET: %d", resp.StatusCode)
+	}
+	// Break the file with contents a sanitized error must not quote back.
+	broken := []byte("[server]\nport = 9998\nhunter2-secret-marker = [[[\n")
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.request(http.MethodGet, "/api/settings/config", nil, true)
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("a broken file is still a 200: %d", resp.StatusCode)
+	}
+	var view struct {
+		LoadError string `json:"load_error"`
+		Tables    []struct {
+			Settings []struct {
+				Key    string `json:"key"`
+				Value  string `json:"value"`
+				Source string `json:"source"`
+			} `json:"settings"`
+		} `json:"tables"`
+	}
+	if err := json.Unmarshal(body, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.LoadError == "" {
+		t.Fatal("the GET does not carry load_error for a broken file")
+	}
+	if strings.Contains(view.LoadError, "hunter2-secret-marker") {
+		t.Fatalf("load_error quotes the file's contents: %s", view.LoadError)
+	}
+	var port *struct {
+		Value  string `json:"value"`
+		Source string `json:"source"`
+	}
+	for _, table := range view.Tables {
+		for _, setting := range table.Settings {
+			if setting.Key == "server.port" {
+				s := struct {
+					Value  string `json:"value"`
+					Source string `json:"source"`
+				}{setting.Value, setting.Source}
+				port = &s
+			}
+		}
+	}
+	if port == nil || port.Value != "9998" || port.Source != "file" {
+		t.Fatalf("the last good rows are gone: %+v", port)
+	}
+	// The PUT is refused at the entry and changes nothing.
+	resp = f.request(http.MethodPut, "/api/settings/config", map[string]any{"values": map[string]string{"supervisor.stuck_minutes": "45"}}, true)
+	putBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("a PUT while the file does not parse: %d: %s", resp.StatusCode, putBody)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(broken) {
+		t.Fatalf("the refused PUT changed the broken file: %q", after)
+	}
+	// Fixing the file unblocks the save.
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[server]\nport = 9998\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.request(http.MethodPut, "/api/settings/config", map[string]any{"values": map[string]string{"supervisor.stuck_minutes": "45"}}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("a PUT after the file is fixed: %d", resp.StatusCode)
+	}
+}
+
 func TestSettingsConfigPutNeedsTheOwnerPasswordForSensitiveKeys(t *testing.T) {
 	dir := writeConfigFile(t, "")
 	f := newFixture(t)

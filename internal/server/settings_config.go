@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"sort"
@@ -41,9 +42,14 @@ type configTableView struct {
 }
 
 type configView struct {
-	FilePath string            `json:"file_path"`
-	FileSet  bool              `json:"file_set"`
-	Tables   []configTableView `json:"tables"`
+	FilePath string `json:"file_path"`
+	FileSet  bool   `json:"file_set"`
+	// LoadError is set when the file does not parse: one sanitized line
+	// naming the file, its line and column, the key and the parser's
+	// reason, never quoting the file's contents. The rows then show the
+	// last values the server could read from the file.
+	LoadError string            `json:"load_error,omitempty"`
+	Tables    []configTableView `json:"tables"`
 }
 
 // GET /api/settings/config: owner or admin. Secrets are masked wherever they
@@ -55,7 +61,10 @@ func (s *Server) settingsConfigGet(w http.ResponseWriter, r *http.Request) {
 	// Re-read the file so an answer reflects the current one, not a state an
 	// earlier load cached (the server reads the file once at its start, and
 	// the PUT refreshes; the doctor and `config init` run in other processes).
-	_ = appconfig.Load()
+	// A file that does not parse still answers 200: the rows carry the last
+	// values the server could read from it, and load_error says why the file
+	// is out. The full error goes to the log; the web gets the sanitized
+	// line only.
 	path, err := appconfig.Path()
 	if err != nil {
 		fail(w, err)
@@ -63,6 +72,10 @@ func (s *Server) settingsConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	_, statErr := os.Stat(path)
 	view := configView{FilePath: path, FileSet: statErr == nil, Tables: []configTableView{}}
+	if err := appconfig.Load(); err != nil {
+		log.Printf("config file does not parse: %v", err)
+		view.LoadError = appconfig.LoadErrorText()
+	}
 	for _, table := range appconfig.Tables() {
 		row := configTableView{Table: table, Settings: []configSettingView{}}
 		for _, setting := range appconfig.Registry() {
@@ -114,6 +127,15 @@ func (s *Server) settingsConfigPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Values) == 0 {
 		apiError(w, 400, "invalid_request", "values is empty")
+		return
+	}
+	// A file that does not parse is refused at the entry: the save builds on
+	// the file's own values, and a save built on nothing would write a file
+	// holding only the PUT's rows — every other value lost. Nothing is
+	// touched until the file reads back.
+	if err := appconfig.Load(); err != nil {
+		log.Printf("config save refused, the file does not parse: %v", err)
+		apiError(w, 400, "invalid_request", "the config file does not parse; fix it before saving ("+appconfig.LoadErrorText()+")")
 		return
 	}
 
