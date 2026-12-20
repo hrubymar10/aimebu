@@ -55,6 +55,11 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const [worker, setWorker] = useState(null), [reviewer, setReviewer] = useState(null);
   // null: not asked for yet; '' is a name the person cleared (the server then picks one).
   const [names, setNames] = useState({}), [nameBusy, setNameBusy] = useState({}), [nameErrors, setNameErrors] = useState({}), nameRequests = useRef({});
+  // The freshest names for code that runs after an await (the suggestion chain below): a render
+  // closure can be a step behind the answers that have already been applied.
+  const namesRef = useRef(names);
+  namesRef.current = names;
+  const nameInFlight = useRef({});
   const [settings, setSettings] = useState({ worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: true });
   const [preview, setPreview] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [plan, setPlan] = useState(null), [changes, setChanges] = useState({}), [recommended, setRecommended] = useState([]);
@@ -162,18 +167,37 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const reuse = roleStatus === 'new' && !setupMode ? entryOf(roleKey)?.agents?.[0] : null;
   // A free name from the server (the same pool as Spawn), asked for when a new agent's step first opens and again by the dice. Nothing is
   // reserved, so a name taken meanwhile is refused when the team is created. A late answer for a replaced request or another project is dropped.
-  const suggestName = async (role, exclude) => {
-    const id = flow.projectID, roomID = flow.roomID, turn = generation.current, ticket = nameRequests.current[role] = (nameRequests.current[role] || 0) + 1;
-    if (!roomID) return;
-    setNameBusy(old => ({ ...old, [role]: true }));
-    try {
-      const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`);
-      if (turn === generation.current && flow.projectID === id && ticket === nameRequests.current[role] && answer.name) { setNames(old => ({ ...old, [role]: answer.name })); setNameErrors(old => ({ ...old, [role]: '' })); }
-    } catch (failure) { if (turn === generation.current && ticket === nameRequests.current[role]) setNameErrors(old => ({ ...old, [role]: `Could not get a name: ${failure.message}` })); }
-    finally { if (turn === generation.current && ticket === nameRequests.current[role]) setNameBusy(old => ({ ...old, [role]: false })); }
+  const suggestName = (role, exclude) => {
+    const promise = (async () => {
+      const id = flow.projectID, roomID = flow.roomID, turn = generation.current, ticket = nameRequests.current[role] = (nameRequests.current[role] || 0) + 1;
+      if (!roomID) return;
+      setNameBusy(old => ({ ...old, [role]: true }));
+      try {
+        const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`);
+        if (turn === generation.current && flow.projectID === id && ticket === nameRequests.current[role] && answer.name) { setNames(old => ({ ...old, [role]: answer.name })); setNameErrors(old => ({ ...old, [role]: '' })); }
+      } catch (failure) { if (turn === generation.current && ticket === nameRequests.current[role]) setNameErrors(old => ({ ...old, [role]: `Could not get a name: ${failure.message}` })); }
+      finally { if (turn === generation.current && ticket === nameRequests.current[role]) setNameBusy(old => ({ ...old, [role]: false })); }
+    })();
+    nameInFlight.current[role] = promise;
+    return promise;
   };
   const typeName = (role, value) => { nameRequests.current[role] = (nameRequests.current[role] || 0) + 1; setNames(old => ({ ...old, [role]: value })); setNameErrors(old => ({ ...old, [role]: '' })); setNameBusy(old => ({ ...old, [role]: false })); };
-  useEffect(() => { if (needsTarget && !reuse && choices && names[roleKey] == null) void suggestName(roleKey, roleKey === 'leader' ? '' : names.leader || ''); }, [roleKey, needsTarget, choices]);
+  // A role that is new asks for a free name when its step first opens and again by the dice. A
+  // non-leader role waits for the leader's own suggestion to settle first: the steps' effects can
+  // flush in one batch under load, and asking before the leader's answer has been applied sends no
+  // exclude, so two roles could be suggested the same name.
+  useEffect(() => {
+    if (needsTarget && !reuse && choices && names[roleKey] == null) {
+      if (roleKey === 'leader') { void suggestName('leader', ''); return undefined; }
+      const role = roleKey;
+      let live = true;
+      void Promise.resolve(nameInFlight.current.leader).then(() => {
+        if (live && namesRef.current[role] == null) void suggestName(role, namesRef.current.leader || '');
+      });
+      return () => { live = false; };
+    }
+    return undefined;
+  }, [roleKey, needsTarget, choices]);
   const options = choices?.options || [];
   const setters = { leader: setLeader, dispatcher: setDispatcher, advisor: setAdvisor };
   const candidatesOf = role => (needsTarget && roleKey === role && !reuse && legacy[role]) || [];

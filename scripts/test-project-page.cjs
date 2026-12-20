@@ -1576,6 +1576,13 @@ async function main() {
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
       const page = await mount({ auto });
+      // Under load the leader and dispatcher steps' effects can flush in one batch, so the dispatcher's
+      // step used to ask for a name before the leader's suggestion had settled and both roles were
+      // suggested the same name. Delaying the name answers makes that ordering deterministic here.
+      await page.evaluate(() => {
+        const inner = window.fetch;
+        window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 250)) : inner(input, options);
+      });
       await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
