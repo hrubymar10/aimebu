@@ -769,6 +769,27 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
   .machine-disk-control { width: 100%; }
 }
 
+/* A machine card's scope editor ("Projects & availability"): the same 13px padding and surface as the disk thresholds card and the
+   machine card, every checkbox row (All projects, the project rows, Disabled) like the harness card's .machine-harness-enabled,
+   and the description right under its own control. On a phone the description drops below the Disabled row and the project list
+   indents under "All projects". */
+.machine-scope-editor { gap: var(--space-3); padding: 13px; background: var(--bg-secondary); }
+.machine-scope-editor .machine-scope-option { display: flex; align-items: center; gap: 7px; margin: 0; font-size: var(--font-md); font-weight: 400; }
+.machine-scope-editor .machine-scope-option input { margin: 0; }
+.machine-scope-editor > .machine-scope-projects { display: grid; gap: var(--space-3); margin: 0; padding: 0 0 0 var(--space-6); }
+.machine-scope-editor > .machine-scope-projects[hidden] { display: none; }
+.machine-scope-editor > .machine-scope-disabled-block { display: grid; gap: var(--space-1); }
+.machine-scope-editor > .machine-scope-disabled-block > .settings-desc { margin: 0; }
+.machine-scope-editor > .machine-scope-save { align-self: flex-end; }
+@media (max-width: 700px) {
+  .machine-scope-editor > .machine-scope-disabled-block { grid-template-columns: auto 1fr; column-gap: var(--space-4); align-items: center; }
+  .machine-scope-editor > .machine-scope-disabled-block > .settings-desc { grid-column: 1 / -1; }
+}
+
+/* The section toggles are separators, not buttons: the full-width top edge stays square in every theme, so the high-contrast
+   border colour cannot read the row as a rounded button. */
+.machine-section-toggle { border-radius: 0; }
+
 /* A remote machine's supervisor instances under its card: one row each, with the write-off icon at the end of an instance that is not connected. */
 .machine-instances { list-style: none; margin: var(--space-3) 0 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--border); display: grid; gap: var(--space-2); }
 .machine-instance { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-5); }

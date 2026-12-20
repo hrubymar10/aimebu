@@ -366,6 +366,114 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#machines-error').textContent.includes('iris (Beta)'));
       await page.close();
     }
+    // The scope editor is styled like the other editors on the page (disk thresholds): its option rows share the settings font,
+    // keep a fixed checkbox-label gap and the group's inner padding, the project list indents under "All projects", the
+    // "Disabled" description sits under its own checkbox and only the host draws that block, and Save keeps its natural width.
+    {
+      const page = await mount({ auto: { [MACHINES]: { machines: [{ ...host, disabled: false }] }, 'GET /api/users': { projects: [{ id: 'p1', name: 'Alpha' }] } } });
+      await cards(page);
+      await page.$eval('.machine-scope-edit', el => el.click());
+      await page.waitForSelector('.machine-scope-editor');
+      // The class hooks exist before anything is measured: without them the styling rules below have nothing to attach to.
+      const hooks = await page.evaluate(() => {
+        const group = document.querySelector('.machine-scope-editor');
+        return {
+          allRow: !!group.querySelector(':scope > .machine-scope-option'),
+          list: !!group.querySelector(':scope > .machine-scope-projects'),
+          projectRow: !!group.querySelector('.machine-scope-projects > .machine-scope-option'),
+          disabledRow: !!group.querySelector('.machine-scope-disabled-block .machine-scope-option'),
+        };
+      });
+      assert.equal(hooks.allRow, true, 'the All projects row carries the machine-scope-option hook');
+      assert.equal(hooks.list, true, 'the project list carries the machine-scope-projects hook');
+      assert.equal(hooks.projectRow, true, 'each project row carries the machine-scope-option hook');
+      assert.equal(hooks.disabledRow, true, 'the Disabled row carries the machine-scope-option hook');
+      // The project list starts hidden under "All projects" (its default): uncheck it so the list is laid out and measurable.
+      await page.$eval('.machine-scope-all', el => { if (el.checked) el.click(); });
+      await page.waitForFunction(() => {
+        const list = document.querySelector('.machine-scope-projects');
+        return !!list && !list.hidden;
+      });
+      await settle(page);
+      const scope = await page.evaluate(() => {
+        const bodySize = getComputedStyle(document.body).fontSize;
+        const group = document.querySelector('.machine-scope-editor');
+        const rowInfo = row => {
+          const style = getComputedStyle(row);
+          const box = row.querySelector('input[type=checkbox]');
+          const text = row.childNodes[row.childNodes.length - 1];
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return {
+            fontSize: style.fontSize,
+            fontWeight: style.fontWeight,
+            display: style.display,
+            alignItems: style.alignItems,
+            gap: parseFloat(style.columnGap),
+            textLeft: range.getBoundingClientRect().left,
+            boxRight: box.getBoundingClientRect().right,
+            left: row.getBoundingClientRect().left,
+          };
+        };
+        const groupStyle = getComputedStyle(group), groupBox = group.getBoundingClientRect();
+        const projects = group.querySelector('.machine-scope-projects');
+        const allLabel = document.querySelector('.machine-scope-all').closest('.machine-scope-option').getBoundingClientRect();
+        const disabled = document.querySelector('.machine-scope-disabled');
+        const disabledBlock = disabled.closest('.machine-scope-disabled-block');
+        const desc = disabledBlock.querySelector('.settings-desc');
+        const descBox = desc.getBoundingClientRect(), labelBox = disabled.closest('.machine-scope-option').getBoundingClientRect();
+        const save = group.querySelector('.machine-scope-save');
+        const contentWidth = groupBox.width - parseFloat(groupStyle.paddingLeft) - parseFloat(groupStyle.paddingRight) - parseFloat(groupStyle.borderLeftWidth) - parseFloat(groupStyle.borderRightWidth);
+        return {
+          bodySize,
+          all: rowInfo(group.querySelector(':scope > .machine-scope-option')),
+          project: rowInfo(projects.querySelector(':scope > .machine-scope-option')),
+          padding: [groupStyle.paddingTop, groupStyle.paddingRight, groupStyle.paddingBottom, groupStyle.paddingLeft].map(parseFloat),
+          background: groupStyle.backgroundColor,
+          projectsPaddingLeft: parseFloat(getComputedStyle(projects).paddingLeft),
+          allLabelLeft: allLabel.left,
+          disabledHidden: getComputedStyle(disabledBlock).display === 'none',
+          labelBottom: labelBox.bottom,
+          descTop: descBox.top,
+          saveWidth: save.getBoundingClientRect().width,
+          contentWidth,
+        };
+      });
+      assert.equal(scope.bodySize, '14px', 'the machine card draws its body text at 14px here');
+      for (const [name, row] of [['All projects row', scope.all], ['project row', scope.project]]) {
+        assert.equal(row.fontSize, '12px', `the ${name} takes the settings font size (got ${row.fontSize})`);
+        assert.equal(row.fontWeight, '400', `the ${name} is not bolder than the card text`);
+        assert.equal(row.display, 'flex', `the ${name} lays the box and the text out as one row`);
+        assert.equal(row.alignItems, 'center', `the ${name} aligns the box and the text on one line`);
+        assert.equal(row.gap, 7, `the ${name} keeps the 7px gap the harness card uses`);
+        assert.ok(row.textLeft >= row.boxRight + 6, `the ${name} box does not touch its label (box right ${row.boxRight}, text left ${row.textLeft})`);
+      }
+      assert.ok(scope.padding.every(value => value > 0), `the group has inner padding (${scope.padding.join(', ')})`);
+      assert.equal(scope.padding[0], 13, 'the group is padded like the machine card');
+      assert.notEqual(scope.background, 'rgba(0, 0, 0, 0)', 'the group carries the editors\' surface');
+      assert.equal(scope.projectsPaddingLeft, 12, 'the project list indents under "All projects"');
+      assert.ok(scope.project.left >= scope.allLabelLeft + 6, `the project list indents past the "All projects" label (list ${scope.project.left}, all ${scope.allLabelLeft})`);
+      assert.equal(scope.disabledHidden, false, 'the host keeps its Disabled block');
+      assert.ok(scope.descTop >= scope.labelBottom, 'the Disabled description sits under its own checkbox, not under the group');
+      assert.ok(scope.saveWidth < scope.contentWidth * 0.6, `the save button is not full width (${scope.saveWidth} of ${scope.contentWidth})`);
+      // A non-host machine has no Disabled control and no description at all.
+      const remote = await mount({ auto: { [MACHINES]: { machines: [away] }, 'GET /api/users': { projects: [{ id: 'p1', name: 'Alpha' }] } } });
+      await cards(remote);
+      await remote.$eval('.machine-scope-edit', el => el.click());
+      await remote.waitForSelector('.machine-scope-editor');
+      assert.equal(await remote.$eval('.machine-scope-editor', editor => !!editor.querySelector('.machine-scope-disabled')), false, 'a non-host machine draws no Disabled control');
+      assert.equal(await remote.$eval('.machine-scope-editor', editor => editor.textContent.includes('Disabled stops the local supervisor')), false, 'a non-host machine draws no Disabled description');
+      // The section toggle reads as a separator in every theme: a square top edge, no sides, no bottom.
+      const remoteToggle = await remote.$eval('.machine-section-toggle.machine-scope-edit', toggle => {
+        const style = getComputedStyle(toggle);
+        return { radius: style.borderRadius, top: style.borderTopStyle, right: style.borderRightStyle, bottom: style.borderBottomStyle, left: style.borderLeftStyle };
+      });
+      assert.equal(remoteToggle.radius, '0px', 'the section toggle keeps no rounded button border in any theme');
+      assert.equal(remoteToggle.top, 'solid', 'the section toggle keeps its top separator');
+      assert.deepEqual([remoteToggle.right, remoteToggle.bottom, remoteToggle.left], ['none', 'none', 'none'], 'the section toggle has no side or bottom edge to round');
+      await remote.close();
+      await page.close();
+    }
     // A connected older supervisor is labelled on its machine and only its
     // older instance; the badge gives both builds and the manual update step.
     {
