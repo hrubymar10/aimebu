@@ -3,8 +3,68 @@
 // the chat's highlighter applies, without the links — a room the reader may
 // see becomes `#<title>`, one the entity carries without a name
 // `#private-room`, and an id no entity names (unknown or deleted, including a
-// body that carries no entities at all) `#unknown-room`.
+// body that carries no entities at all) `#unknown-room`. Only live prose
+// counts: a `#` glued to a preceding word character or URL fragment
+// (`foo#room_x`, `page#room_x`) is part of that word, and a token inside
+// inline code (`#room_x`) or a fenced code block stays literal — the same
+// guard and code skipping the chat's renderer applies.
 const TOKEN = /#(room_[a-z0-9]+)/gi;
+
+// The characters that glue a `#` to what precedes it: a word character, or
+// the punctuation of a URL fragment, an entity escape or another reference.
+const GLUE = /[\w&=/#]/;
+
+// blanksCode returns source with every inline code span and fenced code
+// block replaced by spaces of the same length, so a token match found in the
+// blanked text maps back onto the span of source it hides. An unclosed fence
+// is shown as typed, so its opening line stays prose, as the chat renders it.
+function blanksCode(source) {
+  const lines = source.split('\n');
+  const masked = [];
+  let i = 0;
+  while (i < lines.length) {
+    const open = lines[i].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
+      let close = i + 1;
+      while (close < lines.length) {
+        const end = lines[close].match(/^ {0,3}(`+|~+)[ \t]*$/);
+        if (end && end[1][0] === open[1][0] && end[1].length >= open[1].length) break;
+        close++;
+      }
+      if (close < lines.length) {
+        for (let j = i; j <= close; j++) masked.push(' '.repeat(lines[j].length));
+        i = close + 1;
+        continue;
+      }
+    }
+    masked.push(blanksInlineCode(lines[i]));
+    i++;
+  }
+  return masked.join('\n');
+}
+
+// blanksInlineCode blanks a line's inline code spans: a backtick run hides
+// itself and the text up to the matching same-length run, as the chat's
+// inline parser reads it; an unpaired run and the prose around the spans
+// stay as they are.
+function blanksInlineCode(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '`') {
+      const run = line.slice(i).match(/^`+/)[0];
+      const end = line.indexOf(run, i + run.length);
+      if (end >= 0) {
+        out += ' '.repeat(end + run.length - i);
+        i = end + run.length;
+        continue;
+      }
+    }
+    out += line[i];
+    i++;
+  }
+  return out;
+}
 
 // The pieces of a text that carries room tokens, each token split out so a
 // caller renders them its own way: a named room becomes its `#<title>` with
@@ -21,10 +81,12 @@ export function roomRefSegments(body, entities, ordinals) {
   const list = Array.isArray(entities) ? entities : [];
   const source = String(body || '');
   if (!source.includes('#')) return null;
+  const masked = blanksCode(source);
   const segments = [];
   let last = 0;
   TOKEN.lastIndex = 0;
-  for (let match; (match = TOKEN.exec(source)) !== null;) {
+  for (let match; (match = TOKEN.exec(masked)) !== null;) {
+    if (match.index > 0 && GLUE.test(source[match.index - 1])) continue;
     const entity = list.find(item => item?.kind === 'room' && String(item.id || '').toLowerCase() === match[1].toLowerCase());
     if (match.index > last) segments.push({ text: source.slice(last, match.index) });
     if (entity?.name) {

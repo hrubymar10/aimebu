@@ -172,7 +172,8 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
 }
 { // The snippet's room references read the way the chat draws them: a room the reader may see by its title, one they may not as
   // #private-room, an unknown id as #unknown-room — also when the body carries no entities at all, unknown-only — and a
-  // snippet without references comes back as it was.
+  // snippet without references comes back as it was. Only live prose counts: a `#` glued to a word or URL fragment, a token
+  // in inline code and one in a fenced code block stay literal.
   const { roomRefsText } = setup().api;
   const entities = [{ id: 'room_seen', name: 'Second room', kind: 'room' }, { id: 'room_hidden', kind: 'room' }];
   assert.equal(roomRefsText('see #room_seen and #room_hidden and #room_gone', entities), 'see #Second room and #private-room and #unknown-room');
@@ -181,6 +182,12 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   assert.equal(roomRefsText('see #room_gone', undefined), 'see #unknown-room', 'no entities renders an unknown id as #unknown-room');
   assert.equal(roomRefsText('see #room_gone', []), 'see #unknown-room', 'an empty entity list renders an unknown id as #unknown-room');
   assert.equal(roomRefsText('plain words, no reference', undefined), 'plain words, no reference', 'no entities and no token leaves the body as it is');
+  assert.equal(roomRefsText('foo#room_seen and page/#room_seen', entities), 'foo#room_seen and page/#room_seen', 'a # glued to a word or a URL fragment stays literal');
+  assert.equal(roomRefsText('(#room_seen) and `#room_seen` stay or go', entities), '(#Second room) and `#room_seen` stay or go', 'a bracketed reference converts and one in inline code stays literal');
+  assert.equal(roomRefsText('````\n#room_seen\n````\nbut #room_seen shows', entities), '````\n#room_seen\n````\nbut #Second room shows', 'a reference in a fenced code block stays literal');
+  assert.equal(roomRefsText('text with `ticks` and #room_seen', entities), 'text with `ticks` and #Second room', 'a closed inline span leaves the rest live');
+  assert.equal(roomRefsText('~~~\n#room_seen\n~~~', entities), '~~~\n#room_seen\n~~~', 'a tilde fence stays literal too');
+  assert.equal(roomRefsText('```js\n#room_seen\n```\n#room_gone', entities), '```js\n#room_seen\n```\n#unknown-room', 'an info fence hides only its own block');
 }
 { // The text of a message in the desktop note is the person's choice, off by default; a failed read falls back to the plain note.
   const off = setup(); assert.equal(off.notifier.showText, false);
