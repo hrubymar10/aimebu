@@ -284,7 +284,7 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	advised.GrantRoles = []string{"leader"}
 	advised.RoleTextOverrides = map[string]string{
 		"leader":  councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nConsult the advisor in advice before writing a plan for a non-trivial task, making a consequential decision about behavior, data, spend, or irreversible operations, after two failed attempts at the same problem, and before handing a large change to the human. Each consult must state the goal, current state, options considered, a concrete question, and relevant message IDs. Decide cosmetic and routine matters yourself. Report the advisor's input to the human only when it changed the plan. Ask for a review of the final handoff only when needed. General is the shared project room; keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + compactLeadGuidance,
-		"advisor": advisorRoleBody + "\n\n" + roleSafety + "\n\n" + roleCommunication,
+		"advisor": advisorRoleBodyFor(advised) + "\n\n" + roleSafety + "\n\n" + roleCommunication,
 	}
 	combined := TeamFlowTemplate{Key: "leader-advisor-dispatcher", Label: "Leader, advisor and dispatcher", Description: "The leader writes specs and consults an advisor; the dispatcher runs workers and reviews.", Recommendation: "Recommended for large projects that also want a stronger model's judgment on plans and decisions."}
 	combined.Rooms = []FlowRoom{{Key: "home", Title: "Home", Kind: "home"}, {Key: "routing", Title: "routing", Kind: "task", Restricted: true}, {Key: "advice", Title: "advice", Kind: "task", Restricted: true}, {Key: "general", Title: "general", Kind: "task"}}
@@ -297,7 +297,7 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	combined.GrantRoles = []string{"leader", "dispatcher"}
 	combined.RoleTextOverrides = map[string]string{
 		"leader":     "You are the project leader. Talk with the human and write specifications with goal, acceptance criteria, constraints, base, priority, and the team: how many workers and whether a reviewer is needed. Hand each specification to the dispatcher in routing. Do not spawn or manage workers and reviewers. Dispatchers escalate blockers and decisions to you in routing; report the outcome to the human in the home room. Consult the advisor in advice before writing a plan for a non-trivial task, making a consequential decision about behavior, data, spend, or irreversible operations, after two failed attempts at the same problem, and before handing a large change to the human. Each consult must state the goal, current state, options considered, a concrete question, and relevant message IDs. Decide cosmetic and routine matters yourself. Report the advisor's input to the human only when it changed the plan. Ask for a review of the final handoff only when needed. Only you may consult the advisor; dispatchers and workers cannot. General is the shared room for project announcements and coordination; specs go through routing and task work stays in task rooms.\n\n" + leadSafety + "\n\n" + roleCommunication + "\n\n" + researcherRuleLead + "\n\n" + compactLeadGuidance,
-		"advisor":    advisorRoleBody + " Only the leader consults you; dispatchers and workers cannot, and you stay out of routing, general and task rooms." + "\n\n" + roleSafety + "\n\n" + roleCommunication,
+		"advisor":    advisorRoleBodyFor(combined) + " Only the leader consults you; dispatchers and workers cannot, and you stay out of routing, general and task rooms." + "\n\n" + roleSafety + "\n\n" + roleCommunication,
 		"dispatcher": routed.RoleTextOverrides["dispatcher"],
 	}
 	return []TeamFlowTemplate{base, routed, advised, combined, custom}
@@ -524,6 +524,23 @@ func flowJoinRule(t TeamFlowTemplate, roomKind string) (FlowJoinRule, bool) {
 		return flowJoinRule(t, "task")
 	}
 	return FlowJoinRule{}, false
+}
+
+// flowAdvisorInGeneral reports whether a template's join rules admit the
+// advisor to general. Texts that name general for the advisor follow this
+// rule, not the presence of a dispatcher role.
+func flowAdvisorInGeneral(t TeamFlowTemplate) bool {
+	rule, ok := flowJoinRule(t, "general")
+	return ok && flowAllows(rule.AllowedRoles, "advisor")
+}
+
+// advisorRoleBodyFor keeps the advisor's wake clause aligned with the
+// template's join rules: general appears only when the advisor may join it.
+func advisorRoleBodyFor(t TeamFlowTemplate) string {
+	if flowAdvisorInGeneral(t) {
+		return advisorRoleBody
+	}
+	return strings.Replace(advisorRoleBody, advisorWakeGeneral, advisorWakeAdviceOnly, 1)
 }
 
 func (tx *Tx) flowJoinAllowed(projectID, roomKind, role string) (bool, error) {

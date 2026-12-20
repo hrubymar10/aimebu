@@ -442,3 +442,41 @@ func TestCombinedFlowDispatcherFailoverToLead(t *testing.T) {
 		t.Fatalf("failover event missing: %d %v", events, err)
 	}
 }
+
+func TestAdvisorTextsKeepGeneralOnlyWhereJoined(t *testing.T) {
+	const wakeGeneral = "Wake and answer when someone addresses you in advice, general, or home, or when a human sends you a direct message."
+	const wakeAdviceOnly = "Wake and answer when someone addresses you in advice or home, or when a human sends you a direct message."
+	var advised, combined TeamFlowTemplate
+	for _, template := range TeamFlowTemplates() {
+		switch template.Key {
+		case "leader-advisor":
+			advised = template
+		case "leader-advisor-dispatcher":
+			combined = template
+		}
+	}
+	t.Run("leader-advisor advisor wake clause", func(t *testing.T) {
+		body := advised.RoleTextOverrides["advisor"]
+		if !strings.HasPrefix(body, "You are the project advisor. "+wakeGeneral+" ") || body != advisorRoleBody+"\n\n"+roleSafety+"\n\n"+roleCommunication {
+			t.Fatalf("leader-advisor advisor role body: %q", body)
+		}
+	})
+	t.Run("leader-advisor-dispatcher advisor wake clause", func(t *testing.T) {
+		body := combined.RoleTextOverrides["advisor"]
+		if !strings.HasPrefix(body, "You are the project advisor. "+wakeAdviceOnly+" ") || strings.Contains(body, wakeGeneral) {
+			t.Fatalf("leader-advisor-dispatcher advisor wake clause: %q", body)
+		}
+	})
+	for _, tc := range []struct{ name, flowKey, want string }{
+		{"leader-advisor advisor notice", "leader-advisor", "The team flow changed from leader-workers to leader-advisor for your advisor role. Report to the leader in advice. Use advice and general for consultation."},
+		{"leader-advisor-dispatcher advisor notice", "leader-advisor-dispatcher", "The team flow changed from leader-workers to leader-advisor-dispatcher for your advisor role. Report to the leader in advice. Use advice for consultation."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notice := flowMigrationNotice("leader-workers", tc.flowKey, "advisor", false, true)
+			head := strings.SplitN(notice, "\n\n", 2)[0]
+			if head != tc.want {
+				t.Fatalf("notice head = %q, want %q", head, tc.want)
+			}
+		})
+	}
+}

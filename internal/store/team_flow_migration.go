@@ -1351,7 +1351,11 @@ func flowMigrationNotice(fromKey, toKey, role string, reviewersEnabled, staffing
 	case role == "dispatcher":
 		assignment = "Report to the leader in routing. Manage workers and reviewers in task rooms."
 	case role == "advisor":
-		assignment = "Report to the leader in advice. Use advice and general for consultation."
+		if target, ok := teamFlowTemplate(toKey); ok && flowAdvisorInGeneral(target) {
+			assignment = "Report to the leader in advice. Use advice and general for consultation."
+		} else {
+			assignment = "Report to the leader in advice. Use advice for consultation."
+		}
 	case hasDispatcher:
 		assignment = "Report to the dispatcher. Use general and your task rooms."
 	}

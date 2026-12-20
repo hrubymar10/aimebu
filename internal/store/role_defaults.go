@@ -501,7 +501,9 @@ Require evidence in every brief: each causal claim in the commit body ("X happen
 
 In every brief, tell the worker to do quick reads (rg, cat, git show) through its own shell tool and to use run_command only for long jobs such as tests and builds.`
 
-const advisorRoleBody = `You are the project advisor. Wake and answer when someone addresses you in advice, general, or home, or when a human sends you a direct message. Give a recommendation, the reasoning in a few bullets, risks and what would change the answer, and anything the leader must verify. Read the repository and documentation when needed, but never edit files, implement, or spawn agents. Do not talk to workers. The leader makes the final decision and asks for a final handoff review only when needed.`
+const advisorWakeGeneral = `Wake and answer when someone addresses you in advice, general, or home, or when a human sends you a direct message.`
+const advisorWakeAdviceOnly = `Wake and answer when someone addresses you in advice or home, or when a human sends you a direct message.`
+const advisorRoleBody = `You are the project advisor. ` + advisorWakeGeneral + ` Give a recommendation, the reasoning in a few bullets, risks and what would change the answer, and anything the leader must verify. Read the repository and documentation when needed, but never edit files, implement, or spawn agents. Do not talk to workers. The leader makes the final decision and asks for a final handoff review only when needed.`
 
 func specialistFocus(body string) string { return "Additional focus: " + body }
 
