@@ -137,7 +137,7 @@ func expectNoIdleNotice(t *testing.T, s *Store, worker Agent) {
 // idleSpawner makes the lead the worker's spawner, the common case the notice serves.
 func idleSpawner(t *testing.T, s *Store, worker, spawner Agent) {
 	t.Helper()
-	if _, err := s.db.Exec(`UPDATE agent SET created_by=? WHERE id=?`, spawner.ID, worker.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE agent SET created_by=?,assigner_agent_id=? WHERE id=?`, spawner.ID, spawner.ID, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -918,7 +918,7 @@ func TestIdleWorkerWatchesCustomRoles(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_integrator','integrator','Integrator','integrate','integrator')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE agent SET role_id='role_integrator',created_by=? WHERE id=?`, lead.ID, one.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE agent SET role_id='role_integrator',created_by=?,assigner_agent_id=? WHERE id=?`, lead.ID, lead.ID, one.ID); err != nil {
 		t.Fatal(err)
 	}
 	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)

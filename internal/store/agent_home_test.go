@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -123,12 +124,18 @@ func TestSpawnHomesDispatcherToRoutingRoom(t *testing.T) {
 	if got := homeRoomOfAgent(t, s, disp.ID); got != routing {
 		t.Fatalf("dispatcher homed in %q, want the routing room %q", got, routing)
 	}
+	// A routing room holds only its own dispatcher: a second dispatcher cannot
+	// be seated in the first one's room, and a spawn without a free routing
+	// room leaves the home empty rather than sharing.
+	if _, err := spawnAsOwner(s, routing, actor, "dispatcher", "k-disp2"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("spawn second dispatcher into occupied routing = %v, want forbidden", err)
+	}
 	disp2, err := spawnAsOwner(s, task.ID, actor, "dispatcher", "k-disp2")
 	if err != nil {
-		t.Fatalf("spawn second dispatcher into a task room: %v", err)
+		t.Fatalf("spawn dispatcher into task without free routing: %v", err)
 	}
-	if got := homeRoomOfAgent(t, s, disp2.ID); got == routing {
-		t.Fatalf("second dispatcher homed in %q, want not the first dispatcher's routing room", got)
+	if got := homeRoomOfAgent(t, s, disp2.ID); got != "" {
+		t.Fatalf("second dispatcher homed in %q, want no shared routing room", got)
 	}
 	var member int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, routing, disp2.ID).Scan(&member); err != nil {

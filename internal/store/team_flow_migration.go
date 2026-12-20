@@ -295,7 +295,7 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 			}
 		}
 		out.Conflicts = conflicts
-		if countLiveFlowAgents(byRole["leader"]) > 1 || countLiveFlowAgents(byRole["dispatcher"]) > 1 || countLiveFlowAgents(byRole["advisor"]) > 1 {
+		if countLiveFlowAgents(byRole["leader"]) > 1 || countLiveFlowAgents(byRole["dispatcher"]) > DispatcherLimit || countLiveFlowAgents(byRole["advisor"]) > 1 {
 			return ErrTeamFlowMigration
 		}
 		for role, config := range in.RoleDefaults {

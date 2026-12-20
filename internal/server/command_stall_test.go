@@ -264,7 +264,7 @@ func TestCommandStallOfAGoneOwnerReachesItsManager(t *testing.T) {
 	worker, key := f.createToolAgentNamed(t, "role_worker_default", "stallgone")
 	manager, _ := f.createToolAgentNamed(t, "role_leader_default", "stalllead")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
-		_, err := tx.Exec(`UPDATE agent SET created_by=? WHERE id=?`, manager.ID, worker.ID)
+		_, err := tx.Exec(`UPDATE agent SET created_by=?,assigner_agent_id=? WHERE id=?`, manager.ID, manager.ID, worker.ID)
 		return err
 	}); err != nil {
 		t.Fatal(err)

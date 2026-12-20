@@ -23,6 +23,7 @@ type dispatcherTrackFixture struct {
 	leadWorker             string
 	roomA, roomB, leadRoom string
 	routeA, routeB         string
+	checkoutID             string
 }
 
 func mustRoleID(t *testing.T, s *Store, key string) string {
@@ -41,11 +42,16 @@ func newDispatcherTrackFixture(t *testing.T, s *Store) dispatcherTrackFixture {
 	if _, err := s.db.Exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, project.ID); err != nil {
 		t.Fatal(err)
 	}
-	checkout := filepath.Join(t.TempDir(), "checkout")
-	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host) VALUES ('mch_d','host','hash',1,1)`); err != nil {
+	// The checkout sits under the project folder so a resume passes the
+	// boundary check instead of opening a boundary approval.
+	checkout := filepath.Join(project.Folder, "checkout-"+project.ID)
+	// One fixture runs per store in a few tests, so the machine row is shared
+	// (one host row per database) and the checkout is unique per project.
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO machine(id,name,key_hash,approved,is_host) VALUES ('mch_d','host','hash',1,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_d',?,'mch_d',?)`, project.ID, checkout); err != nil {
+	checkoutID := "chk_" + project.ID
+	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES (?,?,'mch_d',?)`, checkoutID, project.ID, checkout); err != nil {
 		t.Fatal(err)
 	}
 	keys := map[string]string{}
@@ -56,7 +62,7 @@ func newDispatcherTrackFixture(t *testing.T, s *Store) dispatcherTrackFixture {
 		t.Helper()
 		card, err := s.CreateAgent(ctx, Agent{
 			Slug: slug, ProjectID: project.ID, RoleID: keys[roleKey], Tool: "pi", Variant: "native",
-			Model: "test", Provider: "test", MachineID: "mch_d", CheckoutID: "chk_d",
+			Model: "test", Provider: "test", MachineID: "mch_d", CheckoutID: checkoutID,
 			KeyHash: "hash_" + slug, CreatedBy: createdBy,
 		})
 		if err != nil {
@@ -73,7 +79,7 @@ func newDispatcherTrackFixture(t *testing.T, s *Store) dispatcherTrackFixture {
 		}
 		return card.ID
 	}
-	f := dispatcherTrackFixture{s: s, ctx: ctx, projectID: project.ID, homeID: home.ID, ownerUser: "usr_test"}
+	f := dispatcherTrackFixture{s: s, ctx: ctx, projectID: project.ID, homeID: home.ID, ownerUser: "usr_test", checkoutID: checkoutID}
 	f.lead = createAgent("lead", "leader", "usr_test", home.ID)
 	f.dispA = createAgent("dispa", "dispatcher", f.lead, home.ID)
 	f.dispB = createAgent("dispb", "dispatcher", f.lead, home.ID)
@@ -101,7 +107,7 @@ func newDispatcherTrackFixture(t *testing.T, s *Store) dispatcherTrackFixture {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.db.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES (?, 'agent', ?, ?),(?, 'agent', ?, ?)`,
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO room_member(room_id,member_kind,member_id,joined_at) VALUES (?, 'agent', ?, ?),(?, 'agent', ?, ?)`,
 		f.routeA, f.lead, timestamp(), f.routeB, f.lead, timestamp()); err != nil {
 		t.Fatal(err)
 	}

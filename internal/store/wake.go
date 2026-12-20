@@ -130,7 +130,11 @@ func (tx *Tx) resolveMessageTargets(meta *answerMeta, message Message) ([]string
 		sort.Strings(ids)
 		return ids, peers, nil, nil
 	}
-	targets := resolveMentionTargets(message.Body, message.AuthorID, members, projectID, projectName)
+	mctx, err := tx.mentionContextForRoom(message.RoomID, projectID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	targets := resolveMentionsCtx(message.Body, message.AuthorID, members, projectID, projectName, mctx, nil)
 	add := func(member roomRecipient, reason string) {
 		if member.id == message.AuthorID {
 			return
@@ -147,18 +151,56 @@ func (tx *Tx) resolveMessageTargets(meta *answerMeta, message Message) ([]string
 	// one agent to another wakes the parent's author as well, behind a hop
 	// guard: after ReplyWakeHops automatic replies in a row with no person's
 	// message between them, the next reply still threads but wakes nobody.
-	// A handoff wakes the room's lead. A room with no lead (a task room in the leader-dispatcher flow: the leader is not in it) hands off to the
-	// flow's coordinator instead, the member the flow lets manage agents (the dispatcher), which is who briefed the worker. Resolved before the
-	// reply, so a handoff that also replies to the coordinator is woken as a handoff and never stopped by the reply guard.
+	// A handoff wakes the room's durable owner (assigner_agent_id; a NULL owner
+	// belongs to the project lead); a dispatcher owner wakes only that
+	// dispatcher, never another dispatcher or the flow at large. Resolved before
+	// the reply, so a handoff that also replies to the owner is woken as a
+	// handoff and never stopped by the reply guard. An owner that is not a member
+	// of the room is not woken here; InsertMessage routes the handoff notice to
+	// the lead's home room with a link to the source room.
 	handedOff := false
 	if message.Handoff && (message.AuthorKind == "agent" || message.AuthorKind == "user") {
-		for _, member := range members {
-			if member.kind == "agent" && member.lead && member.id != message.AuthorID {
-				add(member, "handoff")
+		owner, err := ownerOfRoom(tx.ctx, tx.tx, message.RoomID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		targetID := owner
+		if targetID != "" {
+			ok, err := tx.healthyManager(targetID, true)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if !ok {
+				leadID, err := tx.healthyLeadForFailover(projectID, message.AuthorID)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				targetID = leadID
+			}
+		}
+		if targetID != "" && targetID != message.AuthorID {
+			for _, member := range members {
+				if member.kind == "agent" && member.id == targetID {
+					add(member, "handoff")
+					handedOff = true
+					break
+				}
+			}
+		}
+		if !handedOff && targetID != "" {
+			// The owner cannot be woken in this room (it is not a member, or
+			// it is not a healthy manager and the lead is not a member either):
+			// InsertMessage routes the handoff notice to the lead's home room
+			// with a link, so this is not an unaddressed broadcast.
+			leadID, err := tx.healthyLeadForFailover(projectID, message.AuthorID)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if leadID != "" {
 				handedOff = true
 			}
 		}
-		if !handedOff {
+		if !handedOff && targetID == "" {
 			coordinators, err := tx.roomFlowCoordinators(message.RoomID)
 			if err != nil {
 				return nil, nil, nil, err
@@ -167,6 +209,7 @@ func (tx *Tx) resolveMessageTargets(meta *answerMeta, message Message) ([]string
 				if coordinators[member.id] && member.id != message.AuthorID {
 					add(member, "handoff")
 					handedOff = true
+					break
 				}
 			}
 		}
@@ -331,11 +374,19 @@ func resolveMentionTargets(body, authorID string, members []roomRecipient, proje
 	return resolveMentions(body, authorID, members, projectID, projectName, nil)
 }
 
-// resolveMentions is the one resolver. When trace is non-nil it records, for
+// resolveMentions is resolveMentionsCtx without room ownership context, kept
+// for callers and tests that resolve a body against a member list only.
+func resolveMentions(body, authorID string, members []roomRecipient, projectID, projectName string, trace *[]MentionTrace) map[string]string {
+	return resolveMentionsCtx(body, authorID, members, projectID, projectName, mentionContext{}, trace)
+}
+
+// resolveMentionsCtx is the one resolver. When trace is non-nil it records, for
 // each distinct live token, how the token was read and who it reached; the
 // debug inspector uses that to explain an invisible miss. The trace is
-// observation only: addressing is identical with or without it.
-func resolveMentions(body, authorID string, members []roomRecipient, projectID, projectName string, trace *[]MentionTrace) map[string]string {
+// observation only: addressing is identical with or without it. With more
+// than one active dispatcher, @dispatcher names the room owner in a task or
+// routing room and is ambiguous elsewhere.
+func resolveMentionsCtx(body, authorID string, members []roomRecipient, projectID, projectName string, mctx mentionContext, trace *[]MentionTrace) map[string]string {
 	byLowerID := make(map[string]roomRecipient, len(members))
 	bySlug := map[string][]roomRecipient{}
 	// Revoked agents no longer hold their slug: they must not hide the live
@@ -486,6 +537,13 @@ func resolveMentions(body, authorID string, members []roomRecipient, projectID, 
 				record(token, "slug", "addressed", fmt.Sprintf("the agent with the slug %q and the people with that login share the name, so all of them are addressed; write @%s@%s to address only the agent", token, token, projectName), matches)
 			} else if len(matches) > 1 {
 				record(token, "slug", "ambiguous", fmt.Sprintf("%d room members share the slug %q, so nobody is addressed; write the full form such as @%s@%s to address one", len(matches), token, token, projectName), matches)
+			} else if strings.EqualFold(token, "dispatcher") && mctx.dispatcherCount > 1 {
+				if target, ok, ambiguous := mctx.dispatcherRoleTarget(members); ok {
+					add(target, "role")
+					record(token, "role", "addressed", fmt.Sprintf("more than one dispatcher is active; in this %s room @dispatcher names the room owner @%s", mctx.roomKind, target.id), []roomRecipient{target})
+				} else {
+					record(token, "role", "ambiguous", fmt.Sprintf("more than one dispatcher is active and this room's @dispatcher does not name one; write the full ID of the dispatcher you mean: %s", dispatcherAmbiguityList(ambiguous)), ambiguous)
+				}
 			} else {
 				roleHit := false
 				var reached []roomRecipient

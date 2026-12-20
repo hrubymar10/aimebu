@@ -869,7 +869,11 @@ func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryN
 			if !ok {
 				return nil, nil, 0, fmt.Errorf("missing original body for message %s", note.MessageID)
 			}
-			for id, reason := range resolveMentionTargets(body, note.From, recipients, projectID, projectName) {
+			mctx, merr := tx.mentionContextForRoom(roomID, projectID)
+			if merr != nil {
+				return nil, nil, 0, merr
+			}
+			for id, reason := range resolveMentionsCtx(body, note.From, recipients, projectID, projectName, mctx, nil) {
 				if mentionReasonStrength(reason) > mentionReasonStrength(mentioned[id]) {
 					mentioned[id] = reason
 				}

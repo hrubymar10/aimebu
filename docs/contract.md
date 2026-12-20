@@ -153,7 +153,10 @@ Projects, rooms, people
   dm_key? UNIQUE, lifecycle[open|closing|closed], gate[open|paused],
   gate_rev, control_desired[active|paused|stopped], lifecycle_rev, title,
   summary?, created_by, created_at, closed_at?, team_flow_room_key,
-  restricted 0|1, purpose[task|research|general]) — `purpose` (migration 126) is
+  restricted 0|1, purpose[task|research|general], assigner_agent_id? (migration 209)) — `assigner_agent_id` is the durable owner of a task
+  or routing room (NULL is owned by the project's lead); routing rooms belong
+  to their dispatcher, migration 209 backfilled existing task rooms and routing
+  rooms, and closing a routing room clears it. `purpose` (migration 126) is
   what a task room is for and is set when it is created (`create_room`'s optional
   `purpose` defaults to `task`; a team flow's general, routing and advice rooms and a
   project's first `general` room are `general`); it is never inferred from members
@@ -201,8 +204,16 @@ Projects, rooms, people
   agent reads and viewer access; project owners and operators can read it for
   oversight without room membership. Private chats still require human room
   membership. For agents, restricted history and uncited message reads require membership;
-  the dispatcher flow marks `routing` restricted. The dispatcher is a
-  singleton spawn-capable role without lead capability. A flow's spawn
+  the dispatcher flow marks routing rooms (`routing` and every `routing-<name>`)
+  restricted. The dispatcher is a spawn-capable role without lead capability;
+  its cardinality is flow policy (`multi`), and a project has at most 8
+  non-revoked dispatchers (the ninth answers 409 `dispatcher_limit`). Each
+  dispatcher owns one track: its routing room (`routing` or `routing-<name>`,
+  owned by the dispatcher whose `assigner_agent_id` it is) and the task rooms,
+  agents, schedules and open items whose durable owner is that dispatcher. A
+  routing room admits only its owner dispatcher and the project lead (plus
+  people); another dispatcher is never auto-joined to it, workers and reviewers
+  never auto-join routing, and all dispatchers may share `general`. A flow's spawn
   rules grant its task-room and agent-management authority. In the dispatcher
   flow the leader spawns only the dispatcher and researchers, and the
   dispatcher spawns workers, reviewers and researchers; the leader may also
@@ -214,25 +225,34 @@ Projects, rooms, people
   researcher may join
   `general` (where the leader reads its report) and task rooms, never home or
   `routing`. Team setup puts
-  the dispatcher in routing and the keyed `general`, the project-wide room shared with
+  the dispatcher in its routing room and the keyed `general`, the project-wide room shared with
   the leader for announcements and coordination. It joins task rooms it
   creates or explicitly joins, never home. Its `create_room` places the task
   under the project's home room, as in every flow (a `parent_id` is ignored); it
-  need not be a member of home. The dispatcher manages what it
-  starts: it may create, list and delete schedules in rooms it belongs to,
-  `dm_agent` agents of its own project it manages (subject to the shared-room refusal below), close task rooms it belongs
-  to or created, and stop the agents in them. Any flow coordinator, the
-  leader included, may also stop an agent it spawned or whose home room it
-  created even when the current flow's spawn rules exclude that role, so
+  need not be a member of home. A dispatcher manages its own track: it may
+  create, list and delete schedules in rooms it belongs to,
+  `dm_agent` agents of its own project it manages (subject to the shared-room
+  refusal below), close task rooms whose durable owner is itself, and stop the
+  agents whose durable owner is itself. A non-lead agent acts only on rooms and
+  agents whose durable owner (`assigner_agent_id`, NULL owned by the lead) is
+  itself; a cross-track target answers 403 `forbidden`, while a lead keeps
+  project-wide reach. The lead, and a dispatcher for an agent still on its own
+  track, may also stop an agent it spawned or whose home room it created even
+  when the current flow's spawn rules exclude that role, so
   rooms and workers a leader started before a switch to this flow stay its to
-  close and stop. A flow coordinator may close any open task room directly under
-  the home room or a flow's `general` room, member or not, so rooms made before a
-  switch need no dispatcher membership; so may the project lead, which the flow's
-  join rules keep out of task rooms and which is not joined. Acting on such a
-  room (closing it, or a `spawn_agent` that succeeds into it) also joins the
-  dispatcher to it, so it can brief there; a refused spawn joins nothing, and an
-  existing membership, quiet or not, is left as it is. No agent can close the home room or a flow's
-  `general`, `routing` or `advice` room (409 `home_room` / `flow_room`). A
+  close and stop. A lead may close any open task room directly under the home
+  room or a flow's `general` room, member or not; a dispatcher may do so only
+  for a room its track owns. Acting on a room (closing it, or a `spawn_agent`
+  that succeeds into it) also joins its owner dispatcher to it when needed, so
+  it can brief there; a refused spawn joins nothing, and an existing membership,
+  quiet or not, is left as it is. No agent can close the home room or a flow's
+  `general` or `advice` room (409 `home_room` / `flow_room`). A routing room is
+  closed only through the dispatcher pair transaction: it becomes `closed` with
+  its history kept, never removed, its owned task rooms, agents and open items
+  fail over to the lead, and it records a `dispatcher_pair_closed` audit event
+  and a notice; closing the last dispatcher of a flow that requires one is
+  refused with 409 `last_dispatcher` ("add another dispatcher or change the
+  flow"). A
   `spawn_agent` with tool and model but no variant is refused with "add variant
   (e.g. docker)". An agent-initiated spawn (`POST /api/agent/agents`, the
   `spawn_agent` tool) may not pick a harness outside the role's configured
@@ -716,10 +736,13 @@ Roles, agents
   most five ancestors, and a role other roles extend cannot be deleted. A built-in
   global role (id `*_default`) can be reset to its shipped definition by the host
   owner or an admin; reset clears the body override.
-  Capability and cardinality changes are rejected while live agents use the
+  Capability changes are rejected while live agents use the
   row; `cap_*` changes require the host owner or an admin (roles are
   global, and for a global scope the capability flag is not consulted: any
-  global role edit already needs the owner or an admin).
+  global role edit already needs the owner or an admin). The built-in
+  dispatcher role's cardinality is flow policy (`multi`) and a write that
+  changes it answers 400 `invalid_request`; the fixed bound is 8 non-revoked
+  dispatchers per project.
   `spawn_defaults_json` stores at most 32 ordered `{launcher_id,model}` pairs
   listed by detected harness models when saved; an entry Auto-decide wrote
   carries `recommended: true` until a person saves the pool again. Empty means
@@ -813,11 +836,19 @@ Roles, agents
   desired[active|not_accepting|stopped], desired_rev,
   observed[idle|in_turn|interrupting|stopped|lost], generation,
   launch_path (default empty), removed_slug (default empty, migration 93),
-  stopped_at? (migration 137), created_by, created_at) — **one role per agent**: one agent cannot hold
+  stopped_at? (migration 137), assigner_agent_id? (migration 209), created_by,
+  created_at) — `assigner_agent_id` is the agent's durable track owner (NULL is
+  owned by the project's lead; migration 209 backfilled it, a failover moves it
+  to the lead, and a resumed dispatcher never takes ownership back). **one role per agent**: one agent cannot hold
   different roles in different rooms; `@role` resolves to room members whose
-  agent role matches; `home_room_id` follows the seat: whenever a lead or
+  agent role matches, except that with more than one active dispatcher the bare
+  `@dispatcher` names the room's owner dispatcher in a task or routing room and
+  is held as ambiguous in `general` or any other room with no single dispatcher
+  owner (the refusal lists the dispatcher ids; an id or slug addresses one
+  explicitly); with one active dispatcher the role token keeps its ordinary
+  meaning. `home_room_id` follows the seat: whenever a lead or
   dispatcher is seated in its role's flow room, that room becomes its home —
-  the project home room for a lead and the flow's routing room for a
+  the project home room for a lead and its own routing room for a
   dispatcher, replacing a task-room home or none, never another flow room. A
   worker's home comes from its first non-DM agent join; a database upgrade
   applied the same rule to existing seats. It limits room bulk control to
@@ -918,7 +949,8 @@ Roles, agents
 On Claude SessionStart with source compact, a session-scoped hook calls the
 agent's authenticated reorientation tool. It returns current identity, open
 room IDs and titles; for a lead, handbook Current state and Open backlog; up
-to ten recent messages each from joined home and routing rooms; open command
+to ten recent messages each from the agent's joined home room and its own
+routing room (a routing room admits only its owner dispatcher and the lead); open command
 jobs; and the agent's open questions and approvals — explicit asks and
 attention cards alike — each with its card message's number, room and age.
 The server records quoted room content as a turn read before returning it.
@@ -1247,7 +1279,9 @@ Execution
   switch, scope_control, control (agent lead tool), room_create, room_close,
   schedule_create, inbox_answer, recovery_decision, dm_agent (a private
   message to an agent, named by agent ID or `slug@project`: a lead to an agent of its own project or the lead of another
-  project, the dispatcher to an agent of its project it manages, any other agent to its own project's lead or dispatcher;
+  project, the dispatcher to an agent of its project it manages (its durable owner),
+  any other agent to its own project's lead or its durable owner dispatcher (or
+  the sole live dispatcher when the project has exactly one);
   `dm_agent` from an agent to another agent of its own project with which it shares an open non-DM room (home, task or general) is refused with 409 `shared_room_exists`. The error names those rooms (id and title) and tells the caller to post there. `force:true` bypasses it. A chat that already exists between the two still receives a forced message. Cross-project lead chats are unaffected;
   the name resolves only among projects the people behind the
   turn may reach, `not_found` is answered only for a reachable project, and a note from an agent of another project carries its agent ID), dm_human (an agent's private message to a person of
@@ -1276,8 +1310,8 @@ Inbox, usage, events, settings
   automatically retrying again in the same window. If it repeats within three
   minutes, that item explains that the automatic retry failed again within
   three minutes.
-  A worker recovery is assigned to whoever manages the worker when `worker_recovery_to_lead` is on: the agent that spawned it (a lead, or a role that can spawn, such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. While `lead_due_at` is set it is hidden from the people's Inbox and cannot be decided by a person; a `worker_recovery` note wakes that manager. It may list and decide its project's assigned recoveries (`list_recoveries`, `resolve_recovery`), and it may still decide an open one the sweep has already handed to the people's Inbox: that take-back resolves the item, closes the Inbox card, and the room notice names the manager that decided it, until a person resolves the item first. The periodic dispatcher sweep clears `lead_due_at` after the configured interval or when the manager becomes unavailable, and emits `inbox_item_created` so the ordinary human card and notification appear — except that each sweep tick that finds an infrastructure failure on the manager's own turns that the item has not been credited with yet (a turn that never started, a resource retry or continuation, or a process exit the harness reported as a failed start) stretches the wait by the configured interval again instead of escalating, at most four stretches per item, so a manager failing on resources keeps the decision but cannot hold the item for ever. A lead's own recovery goes directly to people. A worker paused by the loop budget (60 turns woken by another agent's message in one room within ten minutes) raises the same kind of item — choices Continue and Abandon, no `turn_id`, reason `turn_budget` — and is routed to its manager the same way, except in the project's home room, where it stays with people. Only a wake caused by another agent's message counts toward that budget: a finished `run_command`, a scheduled or any other system note, and a person's message never do. The people's Inbox may offer a bulk Retry over the open recovery cards a person can decide; each card is decided on its own through the same decision endpoint, with its own revision and idempotency key, after one confirmation names the agents whose work would run again. Agent cards and health flags expose the current ownership without guessing: an open recovery or delivery-failed item with people is `recovery_state=people` and carries the exact `recovery_inbox_id`; one still with a manager is `manager`, with `recovery_manager_id` and `recovery_manager_slug`; a `recovery_block` that has no open recovery or delivery-failed item, no pending or running diagnostic or continuation turn, and no provider-limit hold stays `orphaned` until the block is repaired, and its health entry carries `recovery_orphaned` (a block that still has any of those holds is not orphaned even when no open item carries it). Held and recovery health flags carry `owner` (`people` or `manager`), `inbox_id` only for the exact item with people, and `manager_id`/`manager_slug` when with a manager.
-  An agent's ask (a question or approval raised through `ask`, kinds `question` and `approval`) from a non-lead agent is routed to whoever manages it when `worker_recovery_to_lead` is on: the agent that spawned it (a lead, or a role that can spawn, such as a flow's dispatcher) while it is active and healthy. Unlike a recovery there is no fallback to an arbitrary project lead: an agent spawned by a person, and a lead's own ask, go to people as today. While `lead_due_at` is set the ask is hidden from the people's Inbox and a person's answer route answers 409 `with_manager`; a `worker_ask` note wakes that manager in a room they share (the ask's room when the manager is seated there, else the project's home room). The manager answers or escalates it with `answer_ask`; the periodic dispatcher sweep escalates it after `worker_recovery_escalate_minutes`, or at once when the manager becomes unavailable, and emits `inbox_item_created` so the ordinary human card and notification appear. People still see the ask in its room while it waits: its card says it waits for the manager and when it escalates, with its answer controls unavailable.
+  A worker recovery is assigned to whoever manages the worker when `worker_recovery_to_lead` is on: its durable owner (`assigner_agent_id`, NULL owned by the project's lead) while that owner is an active healthy manager able to lead or spawn, otherwise an active project lead. While `lead_due_at` is set it is hidden from the people's Inbox and cannot be decided by a person; a `worker_recovery` note wakes that manager. It may list and decide its project's assigned recoveries (`list_recoveries`, `resolve_recovery`), and it may still decide an open one the sweep has already handed to the people's Inbox: that take-back resolves the item, closes the Inbox card, and the room notice names the manager that decided it, until a person resolves the item first. The periodic dispatcher sweep clears `lead_due_at` after the configured interval or when the manager becomes unavailable, and emits `inbox_item_created` so the ordinary human card and notification appear — except that each sweep tick that finds an infrastructure failure on the manager's own turns that the item has not been credited with yet (a turn that never started, a resource retry or continuation, or a process exit the harness reported as a failed start) stretches the wait by the configured interval again instead of escalating, at most four stretches per item, so a manager failing on resources keeps the decision but cannot hold the item for ever. A lead's own recovery goes directly to people. A worker paused by the loop budget (60 turns woken by another agent's message in one room within ten minutes) raises the same kind of item — choices Continue and Abandon, no `turn_id`, reason `turn_budget` — and is routed to its manager the same way, except in the project's home room, where it stays with people. Only a wake caused by another agent's message counts toward that budget: a finished `run_command`, a scheduled or any other system note, and a person's message never do. The people's Inbox may offer a bulk Retry over the open recovery cards a person can decide; each card is decided on its own through the same decision endpoint, with its own revision and idempotency key, after one confirmation names the agents whose work would run again. Agent cards and health flags expose the current ownership without guessing: an open recovery or delivery-failed item with people is `recovery_state=people` and carries the exact `recovery_inbox_id`; one still with a manager is `manager`, with `recovery_manager_id` and `recovery_manager_slug`; a `recovery_block` that has no open recovery or delivery-failed item, no pending or running diagnostic or continuation turn, and no provider-limit hold stays `orphaned` until the block is repaired, and its health entry carries `recovery_orphaned` (a block that still has any of those holds is not orphaned even when no open item carries it). Held and recovery health flags carry `owner` (`people` or `manager`), `inbox_id` only for the exact item with people, and `manager_id`/`manager_slug` when with a manager.
+  An agent's ask (a question or approval raised through `ask`, kinds `question` and `approval`) from a non-lead agent is routed to whoever manages it when `worker_recovery_to_lead` is on: its durable owner (`assigner_agent_id`) while that owner is an active healthy manager able to lead or spawn, otherwise the project's healthy active lead. An agent a person spawned, which has no durable owner, and a lead's own ask go to people as today. While `lead_due_at` is set the ask is hidden from the people's Inbox and a person's answer route answers 409 `with_manager`; a `worker_ask` note wakes that manager in a room they share (the ask's room when the manager is seated there, else the project's home room). The manager answers or escalates it with `answer_ask`; the periodic dispatcher sweep escalates it after `worker_recovery_escalate_minutes`, or at once when the manager becomes unavailable, and emits `inbox_item_created` so the ordinary human card and notification appear. People still see the ask in its room while it waits: its card says it waits for the manager and when it escalates, with its answer controls unavailable.
   An agent's attention card (a message with `needs_attention`, `proposed_answers` or `open_questions` and no `ask`) of the same non-lead agent is handed to the same manager the same way: while `lead_due_at` is set the card is hidden from the people's Inbox and carries no `attention` mark, a `worker_ask` note wakes that manager, `answer_ask` answers or escalates it, the sweep escalates it as for an ask, and once escalated it is an ordinary open question item listed in the people's Inbox in any room; an agent with no manager keeps its card with the people as before.
   A `pool_change` item (requester `system`, `requester_id` `pool:<project>`, in the
   project's home room, at most one open per project) lists the agents a pool
@@ -1527,8 +1561,8 @@ Inbox, usage, events, settings
   result and what you expected." The `selfCorrectCodes` list in
   `internal/agenttools/mcp.go` defines the exclusions.
 - **`agent_output`** (`GET /api/agent/agents/{id}/output?turns=1..10`) is for
-  an active lead (any non-lead agent of its project) or the flow's coordinator
-  (an agent it may manage under the `stop_agent` rule); others get 403, and
+  an active lead (any non-lead agent of its project) or a dispatcher whose
+  durable `assigner_agent_id` owns the target agent; others get 403, and
   another project's agent gets 404. It returns the latest turns of the agent's
   conversation log, at most 32 KiB, marked `untrusted`. A turn the caller may
   not read under the `room_history` rule becomes one `withheld` line. The rooms
@@ -1877,31 +1911,39 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   **Person switch and resume notice:** a person's successful switch of an
   agent's harness, variant or model, or resume, writes a system line in that
   agent's room naming the person, the agent, and old and new values. The same
-  transaction notes each other active lead and, in the leader-dispatcher flow,
-  each active dispatcher (reason `agent_changed`) in an open room where that
-  recipient is seated: the agent's room when possible, else the recipient's
-  home or oldest open project room. The changed agent is never noted. A change
+  transaction notes each other active lead and the agent's durable owner
+  dispatcher when that dispatcher is active and healthy, else the sole live
+  dispatcher (reason `agent_changed`) in an open room where that recipient is
+  seated: the agent's room when possible, else the recipient's home or oldest
+  open project room. The changed agent is never noted. A change
   note waits one minute before dispatch; for one recipient and agent, changes
   during that minute extend its message, leaving one wake for the burst.
   **Stop notice:** a stop by a person (the agent control route with
   `desired:stopped`, one agent) of a worker that is not a lead notes the
-  project's other active lead (reason `worker_stopped`, a system message in the
-  lead's room: the worker's room when the lead is seated there, else the home
-  room) when the worker had a normal turn started after its last message; event
+  project's active lead (the worker's durable owner when it is a lead, else an
+  active lead; reason `worker_stopped`, a system message in the lead's room:
+  the worker's room when the lead is seated there, else the home room) when the
+  worker had a normal turn started after its last message; event
   `agent_stopped_to_lead` names the worker, its last turn, `lead_id` and
   `message_id`. The line names the person who stopped the worker as
   `A person (<login>)`; an agent-initiated stop that notes another agent uses
-  the stopping agent's name. In the leader-dispatcher flow the same stop also copies the
-  message and output note to the active dispatcher in an open room it is
-  seated in; event `agent_stopped_to_dispatcher` names `dispatcher_id` and
-  `message_id`. `stop_agent` by the lead itself, a machine's stop of all its agents
+  the stopping agent's name. In the leader-dispatcher flow the same stop also
+  copies the message and output note to the worker's durable owner dispatcher
+  when it is active and healthy, else the sole live dispatcher, in an open room
+  it is seated in; event `agent_stopped_to_dispatcher` names `dispatcher_id`
+  and `message_id`. `stop_agent` by the lead itself, a machine's stop of all its agents
   and every system stop (archive, room close, team-flow, scope control) give
   no stop note to that lead, and neither does a worker with no fresh turn or a
   closed lead room. The system line of a `stop_agent` stop is unchanged.
   **Dispatcher stall notice:** a dispatcher may declare an assignment's expected replies with
   `expects_replies` (§4.4); its message ID is the round key and the declaration is stored in
   `dispatcher_round` atomically with the message (migration 206; historical messages create none, so a
-  deployment raises no historical alerts). A bounded sweep beside the idle-worker checks re-checks a rotating
+  deployment raises no historical alerts). Expected responders must belong to
+  the declaring dispatcher's track, and the generic `@dispatcher` token counts
+  as a reply to a round only when the room's owner is that dispatcher or it is
+  the project's sole active dispatcher; an explicit id or slug always addresses
+  one dispatcher. When a dispatcher fails over, its open rounds are superseded
+  in the same transaction with a summary notice to the lead. A bounded sweep beside the idle-worker checks re-checks a rotating
   keyset batch of the open rounds in its own transaction — the cursor rotates through the whole open set across
   sweeps, so coverage is fair and no round starves behind the same oldest window — and alerts only when every
   expected responder has at least one committed reply to the assignment (linked by explicit `reply_to` or by its
@@ -1943,18 +1985,20 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   committed message authored by the agent with a non-empty `outcome` or a `handoff` wake note). Overlapping assignments in a room stay independent unless a
   later one is explicitly linked or supersedes the older one by this same-room rule; a reply counts only
   for its own assignment.
-  **Idle-worker notice:** an agent spawned by another agent that is neither a
-  lead nor a flow coordinator, whose latest settled normal turn ended with no
-  handoff or only a partial handoff (a committed handoff message whose outcome
+  **Idle-worker notice:** an agent that has a durable owner (an agent another
+  agent spawned, or one a failover handed to the lead) and is neither a lead nor
+  a flow coordinator,
+  whose latest settled normal turn ended with no handoff or only a partial
+  handoff (a committed handoff message whose outcome
   is `partial`; outcome `done` or `failed`, and a handoff from before outcomes
   — one with no outcome that drew a `handoff` wake note — end the work), with
   no command job of its own queued or running, no open ask to a person (no
   open `question` or `approval` inbox item of its own) and no queued note for
   it, and that has then stayed idle for `worker_idle_notice_minutes` (project
-  setting, default 20, 1–1440), gets its manager — the agent that spawned it
-  (a lead, or a role that can spawn, such as a flow's dispatcher) while it is
-  active and healthy (not stopped, not lost — a spawner mid-turn still gets
-  the notice), otherwise an active project lead — one system line, "worker
+  setting, default 20, 1–1440), gets its manager — its durable owner while that
+  owner is an active healthy manager able to lead or spawn (not stopped, not
+  lost — a manager mid-turn still gets the notice), otherwise an active project
+  lead — one system line, "worker
   @<agent> managed by @<manager> idle since HH:MMZ with no handoff, last
   message #N" (HH:MMZ in UTC; #N is the worker's last message in the room of
   its last turn, and the #N clause is dropped when the agent never posted
@@ -1983,9 +2027,9 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   idle, one whose last turn has not settled, an agent a person spawned, a
   worker whose last-turn room and home room are both closing or closed, and a
   worker whose project or last-turn room sits behind a paused gate give none.
-  Closing a task room stops every active worker whose task room it is and posts a system note in it: 'stopped because the room closed; resume with `resume_agent`'. A deliberate stop raises no recovery. Reactions never stop an agent. `resume_agent(agent_id, reason?)` lets the active lead or flow dispatcher reactivate a stopped worker in its task room while that room is open, closing, or closed (resuming cancels the closure and reopens the room in the same call, recording who reopened it and why in the room history: `room_close_cancelled` while closing, `room_reopened` once closed), restoring room membership and retaining its worktree and harness session; it rejects cross-project and removed-agent targets.
+  Closing a task room stops every active worker whose task room it is and posts a system note in it: 'stopped because the room closed; resume with `resume_agent`'. A deliberate stop raises no recovery. Reactions never stop an agent. `resume_agent(agent_id, reason?)` lets the active lead or the worker's durable owner dispatcher reactivate a stopped worker in its task room while that room is open, closing, or closed (resuming cancels the closure and reopens the room in the same call, recording who reopened it and why in the room history: `room_close_cancelled` while closing, `room_reopened` once closed), restoring room membership and retaining its worktree and harness session; it rejects cross-project and removed-agent targets.
   When the agent's folder needs a boundary approval, `resume_agent` returns `status: "pending_approval"` with the approval id; `agent_resumed` is emitted only once the agent is activated.
-  `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A stale `lifecycle_rev` returns 409 `stale_rev` with the room's current `lifecycle_rev` in the body, so the caller can retry without listing rooms; `list_rooms` takes an optional `room_id` that narrows the answer to that one room (still only a room the caller is a member of; an unknown or foreign id answers an empty list), so one room's `lifecycle_rev` can be read without the whole list. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent, and a stopped lead or dispatcher cannot be resumed, so the room stays open; a worker's home room in a task room stays closable. A task room has no child rooms, so `cascade` closes only the room itself. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.
+  `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A stale `lifecycle_rev` returns 409 `stale_rev` with the room's current `lifecycle_rev` in the body, so the caller can retry without listing rooms; `list_rooms` takes an optional `room_id` that narrows the answer to that one room (still only a room the caller is a member of; an unknown or foreign id answers an empty list), so one room's `lifecycle_rev` can be read without the whole list. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent; a stopped lead cannot be resumed, and a dispatcher resumes only while its track stays open (a closed track answers 409 `track_closed`), so the room stays open. A routing room closes through its pair transaction instead, and a worker's home room in a task room stays closable. A task room has no child rooms, so `cascade` closes only the room itself. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.
   **Worker output on a notice:** a delivered `silent_turn`, `worker_recovery` or
   `worker_stopped` note names the stopping person's login or the stopping agent and carries `worker_output` `{untrusted, agent_id, turn_id, text?,
   truncated?, withheld?}`: the end of that turn's conversation records (at most
@@ -3454,7 +3498,7 @@ CLI takes that same lock before opening the database to snapshot it.
   agent_shared_notes[], task_notes[]},
   control_changes?, recovery_evidence?, correction_error?}, desired_rev,
   allowed_tools?, agent:{id, tool, variant, model, provider},
-  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In the dispatcher flow, the leader's role body names the live routing room title and ID. `quiet_hours` is present only when a
+  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In the dispatcher flow, the leader's role body names each live routing room's title and ID (one line per open routing room). `quiet_hours` is present only when a
   saved row of the agent's machine is active at the dispatch instant:
   `{active:true, schedule, until, core_limit}`, evaluated from the machine's
   SAVED rows by the same rules `scripts/test-lock.sh` applies (a window
@@ -3692,7 +3736,8 @@ CC/Codex, prompt-only on pi):
 - `expects_replies` is dispatcher-only: on an assignment message it lists the distinct,
   current, non-self agent IDs expected to reply, and each must actually be addressed by that message
   in its room (a live mention, role/group target, reply or handoff; an unaddressed broadcast or an
-  absent/revoked/stopped/self recipient rejects the answer as invalid). A project lead cannot be a recipient:
+  absent/revoked/stopped/self recipient rejects the answer as invalid). Each expected responder must
+  belong to the declaring dispatcher's track. A project lead cannot be a recipient:
   validation refuses `expects_replies` naming a lead, so a READY or report to the lead opens no round. A dispatcher turn's schema
   (Claude's native schema, the `submit_answer` MCP tool, and prompted schemas) requires the key on
   every message and sets it to `null` on messages that assign no work; a worker turn's schema omits
@@ -3701,12 +3746,14 @@ CC/Codex, prompt-only on pi):
   message, mention-only or not, creates no round. The dispatcher's shipped role text and prompt tell
   it to set the field and to act after all expected replies arrive (§3.3 Dispatcher stall notice);
   migration 206 updates only an unedited stored dispatcher body and leaves owner-edited text unchanged.
-- `handoff:true` = task-result handoff: it wakes the room's lead (reason
-  `handoff`). A room with no lead member (a task room in the
-  leader-dispatcher flow) hands off to the flow's coordinator instead, the
-  member the flow lets manage agents (the dispatcher), also with reason
-  `handoff`. A handoff that reaches neither is read as if it were not one, so
-  an unaddressed one is a broadcast. `reconciliation` only in diagnostic turns.
+- `handoff:true` = task-result handoff: it wakes the room's durable owner
+  (reason `handoff`); a room with no owner is owned by the lead. A task room
+  whose owner is a dispatcher wakes that dispatcher, not another dispatcher or
+  the flow coordinator at large. When the owner cannot be woken because it is
+  not a member of the room or is not a healthy manager, the handoff notice is
+  written in the lead's home room with a link to the source room. A handoff
+  that reaches nobody is read as if it were not one, so an unaddressed one is a
+  broadcast. `reconciliation` only in diagnostic turns.
 - `outcome` (enum `done|failed|partial`) is required on `handoff:true`: `done`
   = the task is complete and verified, `partial` = some of it is done and the
   body names the rest, `failed` = the task could not be done and the body says
@@ -3895,7 +3942,8 @@ CC/Codex, prompt-only on pi):
    blocker separate from `desired`) → if capability
    `readonly_verified` for (tool, variant): diagnostic turn
    (`mode=diagnostic`, shell/network/MCP/write disabled) producing
-   `reconciliation`; then `recovery` item (lead first for a worker when enabled) — unless
+   `reconciliation`; then `recovery` item (the worker's manager — its durable owner
+  or the project's active lead — first when enabled) — unless
    `auto_resume_after_clean_diagnostic` is on **and** status=clean **and**
    readonly_verified (store policy + actor in `turn.policy_json`).
    If not readonly_verified → straight to the recovery item. A launch or turn
@@ -3943,10 +3991,11 @@ Computed in the message-insert transaction; every decision → note or
   (`message_not_woken` reason `auto_member`), only when addressed by name,
   role, group tag, reply or handoff;
 - AI message → resolved targets (mentions, addressed role), the human peer in
-  a DM; `handoff` → the lead, or with no lead in the room the flow's
-  coordinator (the dispatcher). An AI message that names nobody and answers
+  a DM; `handoff` → the room's durable owner (`assigner_agent_id`; a task room
+  with no owner belongs to the lead, and a room whose owner is a dispatcher
+  wakes that dispatcher rather than every dispatcher). An AI message that names nobody and answers
   nothing (no live `@mention` token of any kind, no `reply_to`, no `handoff`
-  that reached a lead or coordinator,
+  that reached the room's durable owner or the lead,
   not in a private chat with a person, not `OnlyTargets`) is a **broadcast**: it
   wakes every other AI agent in the room as an FYI (reason `broadcast`; the
   sender is never woken; a lead whose membership is `auto` is skipped with
@@ -4001,8 +4050,8 @@ Computed in the message-insert transaction; every decision → note or
   the output has grown and stalled again, and each report it sends posts one
   note. The report changes no job state, and a report that crosses the job's
   end on the wire notes nothing. An owner that is stopped or has left the room
-  hands the note to its manager (the agent that spawned it, else an active
-  project lead) in a seat that reaches them; a closed room, or a manager with
+  hands the note to its manager (its durable owner while active and healthy,
+  else an active project lead) in a seat that reaches them; a closed room, or a manager with
   no seat, gets no note: the event records `not_woken`;
 - a background job's answer between turns (`background_job_ended`, §4.1) →
   its agent, reason `background_job`, with the system message "a background
@@ -4130,19 +4179,22 @@ room-name reference ever did.
 Adapter-listed (tool, variant, model, provider) with provider pinned; actor
 authorised (owner/operator, or an agent whose role has `cap_can_spawn`);
 `max_live_agents` counts live workers and reviewers, excluding the
-template's core roles (leader for A, leader and dispatcher for B).
+template's core roles (leader for A, leader and every dispatcher for B).
 `live_agents` and `live_slots_left` in the `usage_left` result count only
 metered agents (workers and reviewers), excluding the flow's core roles
-(lead, dispatcher), as `max_live_agents` does. Custom projects exclude
+(lead, all dispatchers), as `max_live_agents` does. Custom projects exclude
 singleton roles with lead capability; multi-instance lead roles use worker
-slots. The spawn rate still counts every new agent; depth cap and singleton
-role cardinality also apply.
+slots. The spawn rate still counts every new agent; depth cap, singleton role
+cardinality and the fixed bound of 8 non-revoked dispatchers also apply.
 
-An ACTIVE project lead or dispatcher may add an existing agent to an open task
-room of the same project with `add_agent_to_room(room_id, agent_id)` (agent
-tool route `POST /api/agent/rooms/{room_id}/agents`, body `{agent_id}`). The
-target must exist in the project, must not be stopped or revoked, and its
-role must be allowed to join that room by the current team flow. The operation
+An ACTIVE project lead or a dispatcher that owns the room may add an existing
+agent of the same project to an open task room with
+`add_agent_to_room(room_id, agent_id)` (agent tool route
+`POST /api/agent/rooms/{room_id}/agents`, body `{agent_id}`). A non-lead actor
+must own both the room and the target agent (`assigner_agent_id`); a dispatcher
+cannot move another track's agent into its room (403 `forbidden`). The target
+must exist in the project, must not be stopped or revoked, and its role must be
+allowed to join that room by the current team flow. The operation
 validates and joins in one transaction through the ordinary room membership
 path. It returns `{agent: <agent card>, joined: true}` for a new membership,
 emits the ordinary member-join event, and adds one system line to the room:
@@ -4152,7 +4204,7 @@ event or notice. An explicit join of a flow-automatic member turns it into
 ordinary membership while still returning `joined: false` without another
 event or notice. Joining does not wake the target; a later addressed message
 can wake it as usual. The tool cannot add anyone to a project home room or
-a private chat. A caller that is not an ACTIVE lead or
+a private chat. A caller that is not an ACTIVE lead or the room's owner
 dispatcher receives 403 `forbidden`; an unknown or other-project room or
 agent receives 404 `room_not_found` or `agent_not_found`, respectively. A
 non-task room receives 409 `invalid_kind`; a closing or closed task room

@@ -227,7 +227,7 @@ type builtinRole struct {
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherStallRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherStallRoleBody, Cardinality: "multi", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: etiquetteWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},

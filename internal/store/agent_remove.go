@@ -59,6 +59,25 @@ func (s *Store) RemoveAgent(ctx context.Context, id, actorID string) (AgentRemov
 		if !agent.Stopped() {
 			return ErrAgentNotStopped
 		}
+		// Removing a dispatcher is closing its pair: the last dispatcher of a
+		// flow that requires one is refused with the remedy, and any other
+		// fails over its track and closes its routing room (history kept).
+		var roleKey string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, id).Scan(&roleKey); err != nil {
+			return err
+		}
+		if roleKey == "dispatcher" {
+			blocked, err := tx.lastDispatcherBlocked(id)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return &LastDispatcherError{}
+			}
+			if _, err := tx.closeDispatcherPairLocked(id, actorID, true); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT room_id FROM room_member WHERE member_kind='agent' AND member_id=? AND left_at IS NULL ORDER BY room_id`, id)
 		if err != nil {
 			return err

@@ -651,10 +651,28 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 	addressed := false
 	judged := map[string]bool{}
 	absentMatched := map[string]bool{}
+	mctx, err := tx.mentionContextForRoom(roomID, projectID)
+	if err != nil {
+		return "", "", err
+	}
+	var ambiguousDispatchers []roomRecipient
 	for _, token := range proseMentions(body) {
 		// A token may also be a person's login. Only a found agent claims it;
 		// an absent agent leaves it for the person scan below.
 		if groupTag(token) != "" {
+			continue
+		}
+		if strings.EqualFold(token, "dispatcher") && mctx.dispatcherCount > 1 {
+			judged[token] = true
+			members, merr := tx.roomRecipients(roomID)
+			if merr != nil {
+				return "", "", merr
+			}
+			if _, ok, ambiguous := mctx.dispatcherRoleTarget(members); ok {
+				addressed = true
+			} else {
+				ambiguousDispatchers = ambiguous
+			}
 			continue
 		}
 		var id, slug string
@@ -846,6 +864,9 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 				outsidePeople = append(outsidePeople, token)
 			}
 		}
+	}
+	if len(ambiguousDispatchers) > 0 {
+		return fmt.Sprintf("@dispatcher is ambiguous here (%d dispatchers are active and this room has no single dispatcher owner); write the full ID of the dispatcher you mean: %s", len(ambiguousDispatchers), dispatcherAmbiguityList(ambiguousDispatchers)), "", nil
 	}
 	if len(unresolved) > 0 {
 		candidates, err := tx.mentionCandidates(roomID)
@@ -1461,7 +1482,11 @@ func (tx *Tx) agentOnlyReply(authorID string, messages []answer.Message) (bool, 
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT name FROM project WHERE id=?`, project).Scan(&projectName); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		for id := range resolveMentionTargets(message.Body, authorID, members, project, projectName) {
+		mctx, err := tx.mentionContextForRoom(message.Room, project)
+		if err != nil {
+			return false, err
+		}
+		for id := range resolveMentionsCtx(message.Body, authorID, members, project, projectName, mctx, nil) {
 			for _, m := range members {
 				if m.id != id {
 					continue

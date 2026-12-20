@@ -237,8 +237,12 @@ func (tx *Tx) ambiguousMentions(meta *answerMeta, message Message) ([]string, er
 		return nil, nil
 	}
 	members := room.members
+	mctx, err := tx.mentionContextForRoom(message.RoomID, projectID)
+	if err != nil {
+		return nil, err
+	}
 	var trace []MentionTrace
-	resolveMentions(message.Body, message.AuthorID, members, projectID, projectName, &trace)
+	resolveMentionsCtx(message.Body, message.AuthorID, members, projectID, projectName, mctx, &trace)
 	var out []string
 	for _, entry := range trace {
 		if entry.Outcome != "ambiguous" {
@@ -249,6 +253,10 @@ func (tx *Tx) ambiguousMentions(meta *answerMeta, message Message) ([]string, er
 			if person.Kind == "agent" {
 				forms = append(forms, "@"+person.ID)
 			}
+		}
+		if strings.EqualFold(entry.Token, "dispatcher") && mctx.dispatcherCount > 1 {
+			out = append(out, fmt.Sprintf("@dispatcher is ambiguous here (%d dispatchers are active and this room has no single dispatcher owner); write the full ID of the dispatcher you mean: %s", len(forms), strings.Join(forms, " or ")))
+			continue
 		}
 		out = append(out, fmt.Sprintf("@%s is ambiguous (%d agents in the room share the slug); write the full ID of the one you mean: %s", entry.Token, len(forms), strings.Join(forms, " or ")))
 	}

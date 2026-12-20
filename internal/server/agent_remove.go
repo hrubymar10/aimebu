@@ -31,6 +31,15 @@ func (s *Server) agentRemove(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "agent_not_stopped", "stop "+info.Slug+" first: only a stopped agent can be removed")
 		return
 	}
+	// The last-dispatcher check runs before the worktree is retired (F3): a
+	// refused removal must leave the folder, branch and track untouched.
+	if blocked, err := s.Store.DispatcherLastBlocked(r.Context(), id); err != nil {
+		fail(w, err)
+		return
+	} else if blocked {
+		apiError(w, 409, "last_dispatcher", "this is the last dispatcher: add another dispatcher or change the flow before removing it")
+		return
+	}
 	removedTree := map[string]any{}
 	if own, found, err := s.Store.AgentWorktreeOf(r.Context(), id); err != nil {
 		fail(w, err)
@@ -71,6 +80,9 @@ func (s *Server) agentRemove(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, store.ErrAgentNotStopped):
 		apiError(w, 409, "agent_not_stopped", "stop "+info.Slug+" first: only a stopped agent can be removed")
+		return
+	case errors.Is(err, store.ErrLastDispatcher):
+		apiError(w, 409, "last_dispatcher", "this is the last dispatcher: add another dispatcher or change the flow before removing it")
 		return
 	case errors.Is(err, sql.ErrNoRows):
 		apiError(w, 404, "not_found", "this agent is gone or was removed already")

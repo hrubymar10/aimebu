@@ -1,0 +1,1148 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// DispatcherLimit is the fixed safety bound on non-revoked dispatchers in one
+// project. It is policy, not an editable role cardinality.
+const DispatcherLimit = 8
+
+// ErrDispatcherLimit refuses creating a dispatcher beyond DispatcherLimit in
+// the same transaction that would create it.
+var ErrDispatcherLimit = errors.New("dispatcher_limit")
+
+// DispatcherLimitError carries the count and the fixed bound.
+type DispatcherLimitError struct {
+	Count int
+	Limit int
+}
+
+func (e *DispatcherLimitError) Error() string {
+	return fmt.Sprintf("a project can have at most %d dispatchers; this project already has %d", e.Limit, e.Count)
+}
+
+func (e *DispatcherLimitError) Is(target error) bool { return target == ErrDispatcherLimit }
+
+// ErrLastDispatcher refuses closing or removing the only dispatcher of a
+// project while its flow still requires a dispatcher.
+var ErrLastDispatcher = errors.New("last_dispatcher")
+
+// LastDispatcherError names the required remedy.
+type LastDispatcherError struct{}
+
+func (e *LastDispatcherError) Error() string {
+	return "this is the last dispatcher: add another dispatcher or change the flow before closing this track or removing it"
+}
+
+func (e *LastDispatcherError) Is(target error) bool { return target == ErrLastDispatcher }
+
+func dispatcherCountQ(ctx context.Context, q rowQuerier, projectID, excludeID string) (int, error) {
+	var count int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.project_id=? AND a.id<>? AND r.role_key='dispatcher' AND a.revoked_at IS NULL`, projectID, excludeID).Scan(&count)
+	return count, err
+}
+
+func activeDispatcherRowsQ(ctx context.Context, q rowQuerier, projectID string) ([]roomRecipient, error) {
+	rows, err := q.QueryContext(ctx, `SELECT a.id,a.slug,r.role_key,r.cap_is_lead,a.revoked_at IS NOT NULL,a.project_id,p.name,a.created_at,a.desired
+		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
+		WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL AND a.desired='active'
+		ORDER BY a.id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []roomRecipient
+	for rows.Next() {
+		var item roomRecipient
+		item.kind = "agent"
+		if err := rows.Scan(&item.id, &item.slug, &item.role, &item.lead, &item.revoked, &item.projectID, &item.projectName, &item.createdAt, &item.desired); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// dispatcherCreationAllowed enforces the fixed bound of non-revoked
+// dispatchers in the same transaction as the creation.
+func (tx *Tx) dispatcherCreationAllowed(projectID string) error {
+	if projectID == "" || projectID == AgentDMProjectID {
+		return nil
+	}
+	var system int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT system FROM project WHERE id=?`, projectID).Scan(&system); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if system == 1 {
+		return nil
+	}
+	count, err := dispatcherCountQ(tx.ctx, tx.tx, projectID, "")
+	if err != nil {
+		return err
+	}
+	if count >= DispatcherLimit {
+		return &DispatcherLimitError{Count: count, Limit: DispatcherLimit}
+	}
+	return nil
+}
+
+// mentionContext carries the room facts the mention resolver needs to scope a
+// generic @dispatcher token when several dispatchers are active.
+type mentionContext struct {
+	roomID          string
+	projectID       string
+	roomKind        string
+	roomOwner       string
+	dispatcherCount int
+	dispatchers     []roomRecipient
+}
+
+func mentionContextForRoomQ(ctx context.Context, q rowQuerier, roomID, projectID string) (mentionContext, error) {
+	mctx := mentionContext{roomID: roomID, projectID: projectID}
+	var kind, key, title, purpose string
+	err := q.QueryRowContext(ctx, `SELECT kind,COALESCE(team_flow_room_key,''),title,COALESCE(purpose,'') FROM room WHERE id=?`, roomID).Scan(&kind, &key, &title, &purpose)
+	if err == nil {
+		mctx.roomKind = flowRoomKind(kind, key, title, purpose)
+		if owner, oerr := ownerOfRoom(ctx, q, roomID); oerr == nil {
+			mctx.roomOwner = owner
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return mctx, err
+	}
+	dispatchers, err := activeDispatcherRowsQ(ctx, q, projectID)
+	if err != nil {
+		return mctx, err
+	}
+	mctx.dispatchers = dispatchers
+	mctx.dispatcherCount = len(dispatchers)
+	return mctx, nil
+}
+
+func (tx *Tx) mentionContextForRoom(roomID, projectID string) (mentionContext, error) {
+	return mentionContextForRoomQ(tx.ctx, tx.tx, roomID, projectID)
+}
+
+// dispatcherRoleTarget returns the single dispatcher a role token addresses
+// in this room when more than one dispatcher is active. In a task or routing
+// room that is the room's owner when it is an active dispatcher; elsewhere the
+// token is ambiguous and names nobody.
+func (c mentionContext) dispatcherRoleTarget(members []roomRecipient) (member roomRecipient, found bool, ambiguous []roomRecipient) {
+	if c.dispatcherCount <= 1 {
+		return roomRecipient{}, false, nil
+	}
+	active := map[string]bool{}
+	for _, d := range c.dispatchers {
+		active[strings.ToLower(d.id)] = true
+	}
+	if (c.roomKind == "task" || c.roomKind == "routing") && c.roomOwner != "" && active[strings.ToLower(c.roomOwner)] {
+		for _, m := range members {
+			if m.kind == "agent" && !m.revoked && strings.EqualFold(m.id, c.roomOwner) && strings.EqualFold(m.role, "dispatcher") {
+				return m, true, nil
+			}
+		}
+	}
+	out := make([]roomRecipient, 0, len(c.dispatchers))
+	for _, d := range c.dispatchers {
+		out = append(out, d)
+	}
+	return roomRecipient{}, false, out
+}
+
+func dispatcherAmbiguityList(dispatchers []roomRecipient) string {
+	forms := make([]string, 0, len(dispatchers))
+	for _, d := range dispatchers {
+		forms = append(forms, "@"+d.id)
+	}
+	return strings.Join(forms, ", ")
+}
+
+// flowRequiresDispatcher reports whether the project's current flow keeps a
+// dispatcher as a core role, so removing its last dispatcher must first change
+// the flow.
+func (tx *Tx) flowRequiresDispatcher(projectID string) (bool, error) {
+	var flowKey string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey)
+	if err != nil {
+		return false, err
+	}
+	if flowKey == "leader-dispatcher" {
+		return true, nil
+	}
+	if flowKey == "" || flowKey == "custom" {
+		return false, nil
+	}
+	t, ok := teamFlowTemplate(flowKey)
+	return ok && flowAllows(t.CoreRoles, "dispatcher"), nil
+}
+
+// lastDispatcherBlocked reports whether removing dispatcherID would leave the
+// project with no dispatcher while its flow requires one.
+func (tx *Tx) lastDispatcherBlocked(dispatcherID string) (bool, error) {
+	var projectID, roleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.revoked_at IS NULL`, dispatcherID).Scan(&projectID, &roleKey); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if roleKey != "dispatcher" {
+		return false, nil
+	}
+	count, err := dispatcherCountQ(tx.ctx, tx.tx, projectID, dispatcherID)
+	if err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return false, nil
+	}
+	return tx.flowRequiresDispatcher(projectID)
+}
+
+// healthyLeadForFailover chooses an active healthy project lead, else any
+// non-revoked lead, never by creation order.
+func (tx *Tx) healthyLeadForFailover(projectID, exclude string) (string, error) {
+	var id string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.project_id=? AND a.id<>? AND (r.cap_is_lead=1 OR r.role_key='leader') AND a.revoked_at IS NULL
+		ORDER BY CASE WHEN a.desired='active' AND a.recovery_block=0 THEN 0 ELSE 1 END,a.id LIMIT 1`, projectID, exclude).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// leadNoticeRoom chooses an open room the lead is in, preferring its home
+// room, then the project home, then general, never an owned task room it
+// cannot read.
+func (tx *Tx) leadNoticeRoom(projectID, leadID string) (string, error) {
+	if leadID != "" {
+		var home string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(a.home_room_id,'') FROM agent a JOIN room r ON r.id=a.home_room_id
+			WHERE a.id=? AND r.lifecycle='open'`, leadID).Scan(&home); err == nil && home != "" {
+			return home, nil
+		}
+	}
+	var id string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' AND lifecycle='open' ORDER BY created_at,id LIMIT 1`, projectID).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT r.id FROM room r JOIN room_member m ON m.room_id=r.id AND m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL
+		WHERE r.project_id=? AND r.lifecycle='open' ORDER BY CASE WHEN r.team_flow_room_key='general' THEN 0 ELSE 1 END,r.created_at,r.id LIMIT 1`, leadID, projectID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// DispatcherFailover is the durable outcome of one dispatcher failover: what
+// moved to the lead, what rounds were superseded, and the audit records.
+type DispatcherFailover struct {
+	FailedOver       bool     `json:"failed_over"`
+	DispatcherID     string   `json:"dispatcher_id"`
+	ProjectID        string   `json:"project_id"`
+	LeadID           string   `json:"lead_id,omitempty"`
+	NoticeRoomID     string   `json:"notice_room_id,omitempty"`
+	MovedRoomIDs     []string `json:"moved_room_ids,omitempty"`
+	MovedAgentIDs    []string `json:"moved_agent_ids,omitempty"`
+	ReassignedItems  []string `json:"reassigned_item_ids,omitempty"`
+	SupersededRounds []string `json:"superseded_round_ids,omitempty"`
+	NoticeMessageID  string   `json:"notice_message_id,omitempty"`
+	EventID          string   `json:"event_id,omitempty"`
+	Marker           string   `json:"marker,omitempty"`
+}
+
+func (tx *Tx) failoverMarkerSeen(dispatcherID, marker string) (bool, error) {
+	var seen int
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE kind='dispatcher_failover' AND json_extract(payload_json,'$.dispatcher_id')=? AND json_extract(payload_json,'$.marker')=?)`, dispatcherID, marker).Scan(&seen)
+	return seen == 1, err
+}
+
+// failoverDispatcherLocked moves a dispatcher's owned task rooms, agents and
+// open recovery/ask items to the project's lead, supersedes its open stall
+// rounds with a summary notice, and records the failover marker. It is pure
+// database work inside the caller's transaction and idempotent by marker.
+func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (DispatcherFailover, error) {
+	out := DispatcherFailover{DispatcherID: dispatcherID, Marker: marker}
+	var projectID, roleKey, desired, observed string
+	var generation int
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.role_key,a.desired,a.observed,a.generation FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&projectID, &roleKey, &desired, &observed, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	out.ProjectID = projectID
+	if roleKey != "dispatcher" || projectID == AgentDMProjectID {
+		return out, nil
+	}
+	if marker == "" {
+		if desired == "stopped" {
+			var rev int64
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired_rev FROM agent WHERE id=?`, dispatcherID).Scan(&rev); err != nil {
+				return out, err
+			}
+			marker = fmt.Sprintf("stop:%d", rev)
+		} else {
+			marker = fmt.Sprintf("state:%s:%s:%d", desired, observed, generation)
+		}
+		out.Marker = marker
+	}
+	seen, err := tx.failoverMarkerSeen(dispatcherID, marker)
+	if err != nil {
+		return out, err
+	}
+	if seen {
+		return out, nil
+	}
+	leadID, err := tx.healthyLeadForFailover(projectID, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	out.LeadID = leadID
+	var leadAssigner any = nil
+	if leadID != "" {
+		leadAssigner = leadID
+	}
+	// Task rooms belong to the track and move to the lead; the routing room is
+	// the pair's own room and stays with its dispatcher (open until the pair is
+	// closed) so a later delete still finds exactly that track's room.
+	roomRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND kind='task'
+		AND NOT (`+routingRoomKeySQL("team_flow_room_key")+` OR LOWER(title) LIKE 'routing-%') ORDER BY id`, projectID, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	var failoverRoutingRoom string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND (`+routingRoomKeySQL("team_flow_room_key")+` OR LOWER(title) LIKE 'routing-%') ORDER BY id LIMIT 1`, projectID, dispatcherID).Scan(&failoverRoutingRoom); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
+	}
+	var roomIDs []string
+	for roomRows.Next() {
+		var id string
+		if err := roomRows.Scan(&id); err != nil {
+			roomRows.Close()
+			return out, err
+		}
+		roomIDs = append(roomIDs, id)
+	}
+	err = roomRows.Err()
+	roomRows.Close()
+	if err != nil {
+		return out, err
+	}
+	for _, id := range roomIDs {
+		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND assigner_agent_id=?`, leadAssigner, id, dispatcherID); err != nil {
+			return out, err
+		}
+		out.MovedRoomIDs = append(out.MovedRoomIDs, id)
+	}
+	agentRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM agent WHERE project_id=? AND assigner_agent_id=? AND id<>? ORDER BY id`, projectID, dispatcherID, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	var agentIDs []string
+	for agentRows.Next() {
+		var id string
+		if err := agentRows.Scan(&id); err != nil {
+			agentRows.Close()
+			return out, err
+		}
+		agentIDs = append(agentIDs, id)
+	}
+	err = agentRows.Err()
+	agentRows.Close()
+	if err != nil {
+		return out, err
+	}
+	for _, id := range agentIDs {
+		if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=? AND assigner_agent_id=?`, leadAssigner, id, dispatcherID); err != nil {
+			return out, err
+		}
+		out.MovedAgentIDs = append(out.MovedAgentIDs, id)
+	}
+	// Every open recovery, delivery-failed or ask item held by the dispatcher
+	// moves to the lead; without a lead the card goes to the people.
+	itemRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM inbox_item WHERE project_id=? AND state='open' AND recovery_lead_id=? ORDER BY id`, projectID, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	var itemIDs []string
+	for itemRows.Next() {
+		var id string
+		if err := itemRows.Scan(&id); err != nil {
+			itemRows.Close()
+			return out, err
+		}
+		itemIDs = append(itemIDs, id)
+	}
+	err = itemRows.Err()
+	itemRows.Close()
+	if err != nil {
+		return out, err
+	}
+	for _, id := range itemIDs {
+		if leadID != "" {
+			if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE id=? AND state='open'`, leadID, id); err != nil {
+				return out, err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=NULL,lead_due_at=NULL,rev=rev+1 WHERE id=? AND state='open'`, id); err != nil {
+				return out, err
+			}
+		}
+		out.ReassignedItems = append(out.ReassignedItems, id)
+	}
+	// With no owned work, no open items and no open rounds there is nothing to
+	// fail over and no marker/notice is written: a pair close that already
+	// failed over must not duplicate its notice when the stop hook runs.
+	if len(out.MovedRoomIDs) == 0 && len(out.MovedAgentIDs) == 0 && len(out.ReassignedItems) == 0 {
+		// Count open rounds first; an idle dispatcher with only a routing room
+		// has no round work either.
+		var openRounds int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM dispatcher_round WHERE dispatcher_id=? AND superseded_at IS NULL AND canceled_at IS NULL`, dispatcherID).Scan(&openRounds); err != nil {
+			return out, err
+		}
+		if openRounds == 0 {
+			// A dispatcher stop still records the failover marker so the
+			// sweep is idempotent, but only a notice when something moved.
+			event, err := tx.AppendEvent(Event{Kind: "dispatcher_failover", ProjectID: projectID, AgentID: dispatcherID,
+				PayloadJSON: payloadJSON(map[string]string{"dispatcher_id": dispatcherID, "lead_id": leadID, "trigger": trigger, "marker": marker, "empty": "1"})})
+			if err != nil {
+				return out, err
+			}
+			out.EventID = event.ID
+			out.FailedOver = true
+			return out, nil
+		}
+	}
+	// Open stall rounds are superseded with one summary notice; the dead
+	// dispatcher can never answer them and the sweep must not alert later.
+	roundRows, err := tx.tx.QueryContext(tx.ctx, `SELECT assignment_message_id FROM dispatcher_round WHERE dispatcher_id=? AND superseded_at IS NULL AND canceled_at IS NULL ORDER BY assignment_message_id`, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	var roundIDs []string
+	for roundRows.Next() {
+		var id string
+		if err := roundRows.Scan(&id); err != nil {
+			roundRows.Close()
+			return out, err
+		}
+		roundIDs = append(roundIDs, id)
+	}
+	err = roundRows.Err()
+	roundRows.Close()
+	if err != nil {
+		return out, err
+	}
+	if len(roundIDs) > 0 {
+		if _, err := tx.Exec(`UPDATE dispatcher_round SET superseded_at=? WHERE dispatcher_id=? AND superseded_at IS NULL AND canceled_at IS NULL`, timestamp(), dispatcherID); err != nil {
+			return out, err
+		}
+		out.SupersededRounds = roundIDs
+	}
+	// One self-contained summary notice in a room the lead can read, with a
+	// link to the routing room when one exists.
+	noticeRoom, err := tx.leadNoticeRoom(projectID, leadID)
+	if err != nil {
+		return out, err
+	}
+	if noticeRoom != "" {
+		routingRoom := failoverRoutingRoom
+		summary := "Dispatcher failed over to the lead"
+		body := fmt.Sprintf("Dispatcher @%s (%s) is unavailable (%s); its track, %d task room(s), %d agent(s), %d open item(s) and %d stall round(s) moved to the lead.",
+			dispatcherID, trigger, trigger, len(out.MovedRoomIDs), len(out.MovedAgentIDs), len(out.ReassignedItems), len(out.SupersededRounds))
+		if len(out.ReassignedItems) > 0 {
+			body += " Open items: " + strings.Join(out.ReassignedItems, ", ") + "."
+		}
+		message := Message{RoomID: noticeRoom, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{}}
+		if routingRoom != "" {
+			message.SummaryLink = "/#" + routingRoom
+		}
+		notice, err := tx.InsertMessage(message)
+		if err != nil {
+			return out, err
+		}
+		out.NoticeRoomID, out.NoticeMessageID = noticeRoom, notice.ID
+		if leadID != "" && leadID != dispatcherID {
+			if _, err := tx.InsertNote(Note{AgentID: leadID, MessageID: notice.ID, RoomID: noticeRoom, WakeReason: "dispatcher_failover"}); err != nil {
+				return out, err
+			}
+		}
+	}
+	event, err := tx.AppendEvent(Event{Kind: "dispatcher_failover", ProjectID: projectID, RoomID: out.NoticeRoomID, AgentID: dispatcherID,
+		PayloadJSON: payloadJSON(map[string]string{
+			"dispatcher_id":     dispatcherID,
+			"lead_id":           leadID,
+			"trigger":           trigger,
+			"marker":            marker,
+			"notice_room_id":    out.NoticeRoomID,
+			"notice_message_id": out.NoticeMessageID,
+		})})
+	if err != nil {
+		return out, err
+	}
+	out.EventID = event.ID
+	out.FailedOver = true
+	return out, nil
+}
+
+// FailoverDispatcherOnTransition is called inside state transitions that make
+// a dispatcher unavailable (stop and observed lost).
+func (tx *Tx) FailoverDispatcherOnTransition(dispatcherID, trigger string) (DispatcherFailover, error) {
+	out, err := tx.failoverDispatcherLocked(dispatcherID, trigger, "")
+	if err != nil {
+		return out, err
+	}
+	if out.FailedOver && out.Marker != "" {
+		// failoverDispatcherLocked already wrote the event; refresh Marker in out.
+	}
+	return out, err
+}
+
+// SweepDispatcherFailovers is the idempotent periodic safety net: a stopped,
+// lost or revoked dispatcher that still owns a room, agent, open item or open
+// stall round is failed over once.
+func (s *Store) SweepDispatcherFailovers(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.id FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE r.role_key='dispatcher' AND (a.desired='stopped' OR a.observed='lost' OR a.revoked_at IS NOT NULL)
+		AND (EXISTS(SELECT 1 FROM room ro WHERE ro.assigner_agent_id=a.id AND NOT (`+routingRoomKeySQL("ro.team_flow_room_key")+` OR LOWER(ro.title) LIKE 'routing-%'))
+			OR EXISTS(SELECT 1 FROM agent ag WHERE ag.assigner_agent_id=a.id)
+			OR EXISTS(SELECT 1 FROM inbox_item i WHERE i.state='open' AND i.recovery_lead_id=a.id)
+			OR EXISTS(SELECT 1 FROM dispatcher_round dr WHERE dr.dispatcher_id=a.id AND dr.superseded_at IS NULL AND dr.canceled_at IS NULL))
+		ORDER BY a.id`)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			_, err := tx.failoverDispatcherLocked(id, "sweep", "")
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DispatcherPairClose is the result of closing one dispatcher pair.
+type DispatcherPairClose struct {
+	DispatcherID    string             `json:"dispatcher_id"`
+	ProjectID       string             `json:"project_id"`
+	RoutingRoomID   string             `json:"routing_room_id,omitempty"`
+	Room            Room               `json:"room"`
+	Failover        DispatcherFailover `json:"failover"`
+	Controls        []AgentCard        `json:"-"`
+	NoticeMessageID string             `json:"notice_message_id,omitempty"`
+	EventID         string             `json:"event_id,omitempty"`
+}
+
+func (tx *Tx) routingRoomsForDispatcher(dispatcherID string) ([]string, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.id FROM room r JOIN agent a ON a.id=? AND a.project_id=r.project_id
+		WHERE `+routingRoomKeySQL("r.team_flow_room_key")+` AND r.lifecycle<>'closed'
+		AND (r.assigner_agent_id=a.id OR a.home_room_id=r.id
+			OR EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=r.id AND m.member_kind='agent' AND m.member_id=a.id AND m.left_at IS NULL))
+		ORDER BY r.id`, dispatcherID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// finalizeRoutingRoomClosedTx turns a routing room that just entered closing
+// into closed at once: the pair close has stopped its dispatcher and failed
+// over its work, so no grace is needed. History is kept and the room is never
+// removed.
+func (tx *Tx) finalizeRoutingRoomClosedTx(roomID, projectID string) error {
+	var lifecycle string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, roomID).Scan(&lifecycle); err != nil {
+		return err
+	}
+	if lifecycle == "closed" {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE outbox SET state='held',held_reason='room_closed' WHERE room_id=? AND state IN ('proposed','validated')`, roomID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE room SET lifecycle='closed',lifecycle_rev=lifecycle_rev+1,closed_at=? WHERE id=?`, timestamp(), roomID); err != nil {
+		return err
+	}
+	if err := tx.settleRoomInbox(roomID); err != nil {
+		return err
+	}
+	_, err := tx.AppendEvent(Event{Kind: "room_closed", ProjectID: projectID, RoomID: roomID, PayloadJSON: payloadJSON(map[string]string{"room_id": roomID})})
+	return err
+}
+
+// DispatcherLastBlocked reports whether removing this dispatcher is refused
+// because it is the last dispatcher and the flow still requires one. The
+// server calls it before retiring a worktree.
+func (s *Store) DispatcherLastBlocked(ctx context.Context, dispatcherID string) (bool, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return false, err
+	}
+	var blocked bool
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		blocked, err = tx.lastDispatcherBlocked(dispatcherID)
+		return err
+	})
+	return blocked, err
+}
+
+// closeDispatcherPairLocked closes one dispatcher's pair in the caller's
+// transaction: fail over owned task rooms/workers/items, close the routing
+// room (history kept, never RemoveRoom), stop the dispatcher when needed and
+// record the audit event and notice. The routing room is closed inside this
+// same transaction and its history is kept. When skipPermission is true the
+// caller already authorized the actor (DELETE's owner check).
+func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermission bool) (DispatcherPairClose, error) {
+	out := DispatcherPairClose{DispatcherID: dispatcherID, Failover: DispatcherFailover{DispatcherID: dispatcherID}}
+	var projectID, slug, roleKey, desired, observed string
+	var revoked bool
+	var rev int64
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.slug,r.role_key,a.desired,a.observed,a.revoked_at IS NOT NULL,a.desired_rev
+		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&projectID, &slug, &roleKey, &desired, &observed, &revoked, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, sql.ErrNoRows
+	}
+	if err != nil {
+		return out, err
+	}
+	out.ProjectID = projectID
+	if roleKey != "dispatcher" {
+		return out, ErrForbidden
+	}
+	if !skipPermission {
+		var actorIsAgent int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE id=? AND project_id=?)`, actor, projectID).Scan(&actorIsAgent); err != nil {
+			return out, err
+		}
+		if actorIsAgent == 1 {
+			if actor != dispatcherID {
+				if err := tx.agentMayManage(actor, "agent", dispatcherID, "close"); err != nil {
+					return out, err
+				}
+			}
+		} else {
+			if err := tx.roomLifecyclePermission(projectID, actor); err != nil {
+				return out, err
+			}
+		}
+	}
+	blocked, err := tx.lastDispatcherBlocked(dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	if blocked && !revoked {
+		return out, &LastDispatcherError{}
+	}
+	// The stop transition below calls failover for the stopped state; using
+	// the same marker here (the revision the stop will write) keeps the pair
+	// close at one failover event and one notice, never a second empty one.
+	// A dispatcher already stopped has already used stop:<rev>.
+	marker := ""
+	if desired != "stopped" {
+		marker = fmt.Sprintf("stop:%d", rev+1)
+	}
+	failover, err := tx.failoverDispatcherLocked(dispatcherID, "pair_close", marker)
+	if err != nil {
+		return out, err
+	}
+	out.Failover = failover
+	// Stop the dispatcher if it is still active/paused: its track is closing.
+	if desired != "stopped" {
+		actorKind := "user"
+		var isAgent int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE id=?)`, actor).Scan(&isAgent); err != nil {
+			return out, err
+		}
+		if isAgent == 1 {
+			actorKind = "agent"
+		}
+		if _, err := tx.setAgentDesired(dispatcherID, actorKind, actor, "stopped", rev, false, false); err != nil {
+			return out, err
+		}
+	}
+	routingIDs, err := tx.routingRoomsForDispatcher(dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	for _, roomID := range routingIDs {
+		if out.RoutingRoomID == "" {
+			out.RoutingRoomID = roomID
+		}
+		var lifecycle string
+		var roomRev int64
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle,lifecycle_rev FROM room WHERE id=?`, roomID).Scan(&lifecycle, &roomRev); err != nil {
+			return out, err
+		}
+		if lifecycle == "open" {
+			controls, err := tx.beginRoomCloseWithPermission(roomID, actor, roomRev, false, false)
+			if err != nil {
+				return out, err
+			}
+			out.Controls = append(out.Controls, controls...)
+			if err := tx.finalizeRoutingRoomClosedTx(roomID, projectID); err != nil {
+				return out, err
+			}
+		} else if lifecycle == "closing" {
+			if err := tx.finalizeRoutingRoomClosedTx(roomID, projectID); err != nil {
+				return out, err
+			}
+		}
+		if out.RoutingRoomID == roomID {
+			// Release the owner's home so it is not stranded on a closed room.
+			if _, err := tx.Exec(`UPDATE agent SET home_room_id=NULL WHERE id=? AND home_room_id=?`, dispatcherID, roomID); err != nil {
+				return out, err
+			}
+			if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=NULL WHERE id=?`, roomID); err != nil {
+				return out, err
+			}
+		}
+	}
+	// Audit notice in the lead's room.
+	leadID, err := tx.healthyLeadForFailover(projectID, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	noticeRoom, err := tx.leadNoticeRoom(projectID, leadID)
+	if err != nil {
+		return out, err
+	}
+	if noticeRoom != "" {
+		body := fmt.Sprintf("Dispatcher @%s and its track closed (%s). Its task rooms, workers and open items failed over to the lead; the routing room history is kept.", dispatcherID, actor)
+		msg := Message{RoomID: noticeRoom, AuthorKind: "system", AuthorID: "system", Body: body, Summary: "Dispatcher track closed", OnlyTargets: []string{}}
+		if out.RoutingRoomID != "" {
+			msg.SummaryLink = "/#" + out.RoutingRoomID
+		}
+		notice, err := tx.InsertMessage(msg)
+		if err != nil {
+			return out, err
+		}
+		out.NoticeMessageID = notice.ID
+		if leadID != "" {
+			if _, err := tx.InsertNote(Note{AgentID: leadID, MessageID: notice.ID, RoomID: noticeRoom, WakeReason: "dispatcher_pair_closed"}); err != nil {
+				return out, err
+			}
+		}
+	}
+	event, err := tx.AppendEvent(Event{Kind: "dispatcher_pair_closed", ProjectID: projectID, RoomID: out.RoutingRoomID, AgentID: dispatcherID,
+		PayloadJSON: payloadJSON(map[string]string{
+			"dispatcher_id":     dispatcherID,
+			"routing_room_id":   out.RoutingRoomID,
+			"lead_id":           leadID,
+			"actor":             actor,
+			"notice_message_id": out.NoticeMessageID,
+		})})
+	if err != nil {
+		return out, err
+	}
+	out.EventID = event.ID
+	return out, nil
+}
+
+// CloseDispatcherPair closes one dispatcher pair by its dispatcher id, in one
+// transaction, and advances the closed routing room to closed. It is the one
+// pair operation used by the person close route, the lead close tool and
+// DELETE of the agent.
+func (s *Store) CloseDispatcherPair(ctx context.Context, dispatcherID, actor string) error {
+	_, err := s.CloseDispatcherPairDetailed(ctx, dispatcherID, actor)
+	return err
+}
+
+// CloseDispatcherPairDetailed is CloseDispatcherPair returning the updated
+// room, controls and audit details for HTTP/tool responses.
+func (s *Store) CloseDispatcherPairDetailed(ctx context.Context, dispatcherID, actor string) (DispatcherPairClose, error) {
+	var out DispatcherPairClose
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		out, err = tx.closeDispatcherPairLocked(dispatcherID, actor, false)
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	if out.RoutingRoomID != "" {
+		room, err := s.RoomByID(ctx, out.RoutingRoomID)
+		if err != nil {
+			return out, err
+		}
+		out.Room = room
+	}
+	return out, nil
+}
+
+// CloseDispatcherPairForRoom closes the pair of the routing room's owner in
+// one transaction; a routing room without a dispatcher owner is closed
+// immediately with its history kept (never removed).
+func (s *Store) CloseDispatcherPairForRoom(ctx context.Context, roomID, actor string, rev int64) (DispatcherPairClose, error) {
+	var out DispatcherPairClose
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		out, err = tx.closeDispatcherPairForRoomLocked(roomID, actor, rev)
+		if err != nil {
+			return err
+		}
+		if out.RoutingRoomID != "" {
+			room, err := tx.roomByID(out.RoutingRoomID)
+			if err != nil {
+				return err
+			}
+			out.Room = room
+		}
+		return nil
+	})
+	return out, err
+}
+
+// routeHandoffToLeadRoom records a handoff from a task room whose owner is
+// unavailable or not a member (the lead is kept out of task rooms) in the
+// lead's home room, with a link to the source room.
+func (tx *Tx) routeHandoffToLeadRoom(roomID, authorID string) error {
+	var kind, lifecycle string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,lifecycle FROM room WHERE id=?`, roomID).Scan(&kind, &lifecycle); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if kind != "task" || lifecycle != "open" {
+		return nil
+	}
+	var projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, roomID).Scan(&projectID); err != nil {
+		return err
+	}
+	if projectID == AgentDMProjectID {
+		return nil
+	}
+	owner, err := ownerOfRoom(tx.ctx, tx.tx, roomID)
+	if err != nil {
+		return err
+	}
+	leadID, err := tx.healthyLeadForFailover(projectID, "")
+	if err != nil {
+		return err
+	}
+	if owner == "" || owner == authorID {
+		owner = leadID
+	}
+	if owner == "" {
+		return nil
+	}
+	ok, err := tx.healthyManager(owner, true)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		owner = leadID
+	}
+	if owner == "" || owner == authorID {
+		return nil
+	}
+	var member int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, owner).Scan(&member); err != nil {
+		return err
+	}
+	if member > 0 {
+		return nil
+	}
+	dest, err := tx.leadNoticeRoom(projectID, owner)
+	if err != nil || dest == "" || dest == roomID {
+		return err
+	}
+	notice, err := tx.InsertMessage(Message{RoomID: dest, AuthorKind: "system", AuthorID: "system",
+		Body:    fmt.Sprintf("@%s handed off in #%s; its owner @%s is not in that room.", authorID, roomID, owner),
+		Summary: "Handoff from a task room with no live owner", SummaryLink: "/#" + roomID, OnlyTargets: []string{}})
+	if err != nil {
+		return err
+	}
+	_, err = tx.InsertNote(Note{AgentID: owner, MessageID: notice.ID, RoomID: dest, WakeReason: "handoff"})
+	return err
+}
+
+// resumeDispatcherTrackOpen refuses resuming a dispatcher whose track room is
+// closed (or removed): its pair was closed explicitly and resume must not
+// revive it. A stop without a pair close leaves the track open (ownership may
+// have moved to the lead), so resume is allowed and never retakes ownership.
+func (tx *Tx) resumeDispatcherTrackOpen(agentID string) error {
+	var roleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, agentID).Scan(&roleKey); err != nil {
+		return err
+	}
+	if roleKey != "dispatcher" {
+		return nil
+	}
+	var total int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=(SELECT project_id FROM agent WHERE id=?) AND assigner_agent_id=? AND `+routingRoomKeySQL("team_flow_room_key")+` AND lifecycle='open'`, agentID, agentID).Scan(&total); err != nil {
+		return err
+	}
+	if total > 0 {
+		return nil
+	}
+	var closed int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT CASE WHEN EXISTS(
+		SELECT 1 FROM event WHERE kind='dispatcher_pair_closed' AND json_extract(payload_json,'$.dispatcher_id')=?
+	) THEN 1 ELSE 0 END`, agentID).Scan(&closed); err != nil {
+		return err
+	}
+	if closed > 0 {
+		return ErrTrackClosed
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=(SELECT project_id FROM agent WHERE id=?) AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("team_flow_room_key")+` AND lifecycle='closed' AND EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=room.id AND m.member_kind='agent' AND m.member_id=?)`, agentID, agentID).Scan(&closed); err != nil {
+		return err
+	}
+	if closed > 0 {
+		return ErrTrackClosed
+	}
+	return nil
+}
+
+// ErrTrackClosed refuses resuming a dispatcher whose track was closed.
+var ErrTrackClosed = errors.New("track_closed")
+
+// ErrRoutingRoomExists refuses creating a second open routing room with the
+// same routing-<name> key in one project.
+var ErrRoutingRoomExists = errors.New("routing_room_exists")
+
+// routingRoomKeyFromTitle recognizes the hard routing prefix routing-<name>
+// with a slug-like suffix.
+func routingRoomKeyFromTitle(title string) (string, bool) {
+	t := strings.ToLower(strings.TrimSpace(title))
+	if !strings.HasPrefix(t, routingRoomKeyPrefix) || len(t) > len(routingRoomKeyPrefix)+32 {
+		return "", false
+	}
+	suffix := strings.TrimPrefix(t, routingRoomKeyPrefix)
+	if suffix == "" || suffix[0] == '-' || suffix[len(suffix)-1] == '-' {
+		return "", false
+	}
+	for _, r := range suffix {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return "", false
+		}
+	}
+	return t, true
+}
+
+// seatNewDispatcherForSpawn seats a new dispatcher in an existing routing room
+// that no other dispatcher owns or occupies: an explicit routing room the spawn
+// names first, else the project's sole unowned routing room. It never guesses
+// among several unowned rooms and never shares another dispatcher's room; it
+// returns "" when no room can be seated.
+func (tx *Tx) seatNewDispatcherForSpawn(projectID, dispatcherID, preferredRoomID string) (string, error) {
+	type candidate struct {
+		id, key, title, purpose string
+		assigner                sql.NullString
+	}
+	read := func(query string, args ...any) ([]candidate, error) {
+		rows, err := tx.tx.QueryContext(tx.ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []candidate
+		for rows.Next() {
+			var c candidate
+			if err := rows.Scan(&c.id, &c.key, &c.title, &c.purpose, &c.assigner); err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+		return out, rows.Err()
+	}
+	rooms, err := read(`SELECT id,COALESCE(team_flow_room_key,''),title,purpose,assigner_agent_id FROM room
+		WHERE project_id=? AND lifecycle='open' AND kind='task' AND (`+routingRoomKeySQL("team_flow_room_key")+` OR LOWER(title) LIKE 'routing-%')
+		ORDER BY CASE WHEN `+routingRoomKeySQL("team_flow_room_key")+` THEN 0 ELSE 1 END,id`, projectID)
+	if err != nil {
+		return "", err
+	}
+	claim := func(id string) (string, error) {
+		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND (assigner_agent_id IS NULL OR assigner_agent_id=?)`, dispatcherID, id, dispatcherID); err != nil {
+			return "", err
+		}
+		if err := tx.AddMember(id, "agent", dispatcherID); err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	free := func(c candidate) (bool, error) {
+		if c.assigner.Valid && c.assigner.String != dispatcherID {
+			return false, nil
+		}
+		var other int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member m JOIN agent a ON a.id=m.member_id JOIN role r ON r.id=a.role_id
+			WHERE m.room_id=? AND m.member_kind='agent' AND m.left_at IS NULL AND a.revoked_at IS NULL AND r.role_key='dispatcher' AND a.id<>?`, c.id, dispatcherID).Scan(&other); err != nil {
+			return false, err
+		}
+		return other == 0, nil
+	}
+	if preferredRoomID != "" {
+		for _, c := range rooms {
+			if c.id == preferredRoomID {
+				ok, err := free(c)
+				if err != nil {
+					return "", err
+				}
+				if ok {
+					return claim(c.id)
+				}
+				break
+			}
+		}
+	}
+	var freeRooms []candidate
+	unowned := 0
+	for _, c := range rooms {
+		ok, err := free(c)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			continue
+		}
+		freeRooms = append(freeRooms, c)
+		if !c.assigner.Valid || c.assigner.String == "" {
+			unowned++
+		}
+	}
+	if unowned != 1 {
+		// No explicit routing room and no sole unowned one: never guess among
+		// several; a dispatcher never shares another's routing room.
+		return "", nil
+	}
+	return claim(freeRooms[0].id)
+}
+
+// routingRoomKeyFromRoom returns the canonical routing key of a room (stored
+// key or hard title prefix).
+func routingRoomKeyFromRoom(kind, key, title, purpose string) string {
+	if flowRoomKind(kind, key, title, purpose) != "routing" {
+		return ""
+	}
+	if k, ok := routingRoomKeyFromTitle(key); ok {
+		return k
+	}
+	if k, ok := routingRoomKeyFromTitle(title); ok {
+		return k
+	}
+	if key != "" {
+		return strings.ToLower(key)
+	}
+	return routingRoomKey
+}
+
+// closeDispatcherPairForRoomLocked resolves the routing room's owner
+// dispatcher and closes that pair inside the caller's transaction.
+func (tx *Tx) closeDispatcherPairForRoomLocked(roomID, actor string, rev int64) (DispatcherPairClose, error) {
+	var projectID, kind, key, title, purpose, lifecycle string
+	var owner sql.NullString
+	var currentRev int64
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,COALESCE(team_flow_room_key,''),title,COALESCE(purpose,''),assigner_agent_id,lifecycle,lifecycle_rev FROM room WHERE id=?`, roomID).
+		Scan(&projectID, &kind, &key, &title, &purpose, &owner, &lifecycle, &currentRev); err != nil {
+		return DispatcherPairClose{}, err
+	}
+	if flowRoomKind(kind, key, title, purpose) != "routing" {
+		return DispatcherPairClose{}, ErrFlowRoom
+	}
+	if err := tx.roomClosePermission(projectID, roomID, kind, actor); err != nil {
+		return DispatcherPairClose{}, err
+	}
+	if rev != currentRev {
+		return DispatcherPairClose{}, &StaleRoomRevError{Rev: currentRev}
+	}
+	dispatcherID := ""
+	if owner.Valid && owner.String != "" {
+		var isDispatcher int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL)`, owner.String).Scan(&isDispatcher); err != nil {
+			return DispatcherPairClose{}, err
+		}
+		if isDispatcher == 1 {
+			dispatcherID = owner.String
+		}
+	}
+	if dispatcherID == "" {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.room_id=? AND m.left_at IS NULL
+			WHERE r.role_key='dispatcher' AND a.revoked_at IS NULL ORDER BY a.id LIMIT 1`, roomID).Scan(&dispatcherID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return DispatcherPairClose{}, err
+		}
+	}
+	out := DispatcherPairClose{ProjectID: projectID, DispatcherID: dispatcherID, RoutingRoomID: roomID}
+	if dispatcherID == "" {
+		// An unowned routing room has no pair to fail over; it still closes
+		// with its history kept.
+		if lifecycle == "open" {
+			settled, err := tx.beginRoomCloseWithPermission(roomID, actor, currentRev, false, false)
+			if err != nil {
+				return DispatcherPairClose{}, err
+			}
+			out.Controls = append(out.Controls, settled...)
+			if err := tx.finalizeRoutingRoomClosedTx(roomID, projectID); err != nil {
+				return DispatcherPairClose{}, err
+			}
+		}
+		return out, nil
+	}
+	closed, err := tx.closeDispatcherPairLocked(dispatcherID, actor, true)
+	if err != nil {
+		return DispatcherPairClose{}, err
+	}
+	return closed, nil
+}
+
+// RoomCloseHomeSlugs lists active lead or dispatcher slugs whose home is the
+// room and whose resume a close would refuse (the person close route guard).
+func (s *Store) RoomCloseHomeSlugs(ctx context.Context, room Room) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT a.slug FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.home_room_id=? AND a.project_id=? AND a.revoked_at IS NULL AND a.desired<>'stopped'
+		AND r.role_key IN ('leader','dispatcher') ORDER BY a.slug`, room.ID, room.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var slugs []string
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			return nil, err
+		}
+		slugs = append(slugs, slug)
+	}
+	return slugs, rows.Err()
+}

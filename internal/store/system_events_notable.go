@@ -25,6 +25,7 @@ var notableKinds = []string{
 	"native_session_reset", "user_admin_changed", "user_deactivated",
 	"agent_context_cleared", "agent_context_compacted",
 	"room_close_blocked", "machine_revoked", "supervisor_journal_stuck", "disk_space_low",
+	"dispatcher_failover", "dispatcher_pair_closed",
 }
 
 // payloadCondition is one test on a payload field. A field that is not there counts as "" unless Present is set, which makes its absence a failure.

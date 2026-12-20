@@ -368,6 +368,8 @@ func (tx *Tx) flowAutoJoin(projectID, role string, lead bool, roomKind, roomKey 
 		return lead, nil
 	}
 	if key == "leader-dispatcher" && role == "dispatcher" {
+		// All dispatchers may share general; a routing room admits only the
+		// dispatcher that owns it (autoJoinRoutingAllowed checks the owner).
 		return roomKind == "routing" || isRoutingRoomKey(roomKey) || roomKey == "general", nil
 	}
 	if key == "leader-advisor" {
@@ -469,6 +471,11 @@ func flowRoomKind(kind, key, title, purpose string) string {
 	}
 	if isRoutingRoomKey(key) {
 		return "routing"
+	}
+	if kind == "task" {
+		if _, ok := routingRoomKeyFromTitle(title); ok {
+			return "routing"
+		}
 	}
 	if key == "advice" {
 		return "advice"

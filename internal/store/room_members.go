@@ -155,7 +155,7 @@ func (s *Store) RoomMembersOf(ctx context.Context, room Room) (RoomMembers, erro
 		FROM role r JOIN project p ON p.id=? LEFT JOIN agent h ON h.id=(SELECT a.id FROM agent a JOIN role ar ON ar.id=a.role_id
 			WHERE a.project_id=? AND ar.role_key=r.role_key AND a.revoked_at IS NULL AND (a.desired!='stopped' OR a.observed!='stopped')
 			ORDER BY a.created_at,a.id LIMIT 1)
-		WHERE r.cardinality='singleton' AND r.deleted_at IS NULL
+		WHERE (r.cardinality='singleton' OR r.role_key='dispatcher') AND r.deleted_at IS NULL
 		ORDER BY r.label,r.role_key`, roomID, projectID, projectID)
 	if err != nil {
 		return RoomMembers{}, err
@@ -169,8 +169,10 @@ func (s *Store) RoomMembersOf(ctx context.Context, room Room) (RoomMembers, erro
 		if err := rows.Scan(&singleton.RoleKey, &singleton.Label, &singleton.Emoji, &holderID, &holderSlug, &flowKey, &inRoom); err != nil {
 			return RoomMembers{}, err
 		}
-		if core, builtIn := coreByFlow[flowKey]; builtIn && !core[singleton.RoleKey] && !holderID.Valid {
-			continue
+		if core, builtIn := coreByFlow[flowKey]; builtIn {
+			if !core[singleton.RoleKey] && !holderID.Valid {
+				continue
+			}
 		}
 		if holderID.Valid {
 			singleton.HeldBy = &RoomSingletonHolder{AgentID: holderID.String, Slug: holderSlug.String, InThisRoom: inRoom}

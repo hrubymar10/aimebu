@@ -352,7 +352,7 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 // targets the dispatcher (not a broadcast or group tag). Thread root, reactions, held messages and messages after
 // other turns are never enough.
 func (tx *Tx) dispatcherRoundReplies(round dispatcherRound) (map[string][]dispatcherReplyRef, error) {
-	tokens, err := tx.dispatcherRoundTokens(round.dispatcherID)
+	tokens, err := tx.dispatcherRoundTokens(round.dispatcherID, round.roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -750,18 +750,40 @@ func (tx *Tx) turnConsumedRoundReplies(sourceOutID, replyTo string, seeds map[st
 	return seeded && len(rounds) <= 1, nil
 }
 
-// dispatcherRoundTokens lists the tokens that address a round's dispatcher in live prose: its agent ID, slug and role key.
-func (tx *Tx) dispatcherRoundTokens(dispatcherID string) (map[string]bool, error) {
+// dispatcherRoundTokens lists the tokens that address a round's dispatcher in live prose: its agent ID and slug, plus its role key
+// only when it is the project's only dispatcher or the owner of the round's room (so a multi-dispatcher project's generic
+// @dispatcher in a track room still names that track's dispatcher and never another track's).
+func (tx *Tx) dispatcherRoundTokens(dispatcherID, roomID string) (map[string]bool, error) {
 	tokens := map[string]bool{strings.ToLower(dispatcherID): true}
-	var slug, roleKey string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.slug,r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&slug, &roleKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var slug, roleKey, projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.slug,r.role_key,a.project_id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&slug, &roleKey, &projectID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if slug != "" {
 		tokens[strings.ToLower(slug)] = true
 	}
 	if roleKey != "" {
-		tokens[strings.ToLower(roleKey)] = true
+		// The bare role token is a round token only while exactly one
+		// dispatcher is active in the project, or in a room this dispatcher
+		// owns; with several active dispatchers it is ambiguous elsewhere.
+		var count int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent a JOIN role r ON r.id=a.role_id
+			WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL AND a.desired='active'`, projectID).Scan(&count); err != nil {
+			return nil, err
+		}
+		allowRole := count <= 1
+		if !allowRole && roomID != "" {
+			owner, err := ownerOfRoom(tx.ctx, tx.tx, roomID)
+			if err != nil {
+				return nil, err
+			}
+			allowRole = strings.EqualFold(owner, dispatcherID)
+		}
+		// With several dispatchers the bare role token names only the room's
+		// owner dispatcher; elsewhere it is ambiguous and matches no round.
+		if allowRole {
+			tokens[strings.ToLower(roleKey)] = true
+		}
 	}
 	return tokens, nil
 }
@@ -844,7 +866,7 @@ func (tx *Tx) ownedDispatcherRounds(messageID string) ([]string, error) {
 	if !expectedMember {
 		return nil, nil
 	}
-	tokens, err := tx.dispatcherRoundTokens(dispatcherID)
+	tokens, err := tx.dispatcherRoundTokens(dispatcherID, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -1149,6 +1171,23 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 	if roleKey != "dispatcher" {
 		return fmt.Sprintf("message %d: expects_replies is only allowed on a dispatcher's assignment message", index), nil
 	}
+	// Assignments are track-scoped: a dispatcher may not open a round in a
+	// room owned by another dispatcher. The owner check re-reads the room in
+	// this transaction so a handoff between validation and commit cannot let
+	// the round land on another dispatcher's track.
+	roomOwner, err := ownerOfRoom(tx.ctx, tx.tx, item.Room)
+	if err != nil {
+		return "", err
+	}
+	if roomOwner != "" && !strings.EqualFold(roomOwner, turn.agentID) {
+		var ownerRole string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, roomOwner).Scan(&ownerRole); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if ownerRole == "dispatcher" {
+			return fmt.Sprintf("message %d: expects_replies is not allowed in a room owned by another dispatcher's track (%s)", index, answer.SafeToken(roomOwner)), nil
+		}
+	}
 	seen := make(map[string]bool, len(item.ExpectsReplies))
 	for _, id := range item.ExpectsReplies {
 		if id == "" || strings.TrimSpace(id) != id {
@@ -1178,6 +1217,21 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 		}
 		if isLead == 1 {
 			return fmt.Sprintf("message %d: expects_replies cannot name the project lead %s; report to the lead instead", index, answer.SafeToken(id)), nil
+		}
+		// A round is track-scoped: a dispatcher may not open a round expecting
+		// a worker another dispatcher's track owns, even in a shared room.
+		owner, err := ownerOfAgent(tx.ctx, tx.tx, id)
+		if err != nil {
+			return "", err
+		}
+		if owner != "" && !strings.EqualFold(owner, turn.agentID) {
+			var ownerRole string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, owner).Scan(&ownerRole); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if ownerRole == "dispatcher" {
+				return fmt.Sprintf("message %d: expects_replies recipient %s is not in this dispatcher's track", index, answer.SafeToken(id)), nil
+			}
 		}
 	}
 	targetMessage := Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID, Body: item.Body, ReplyTo: item.ReplyTo, Handoff: item.Handoff}

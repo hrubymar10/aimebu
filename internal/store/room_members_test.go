@@ -232,6 +232,9 @@ func TestRoomMembersShowsOnlySingletonsUsedByBuiltInFlow(t *testing.T) {
 			if err := rows.Close(); err != nil {
 				t.Fatal(err)
 			}
+			// A custom flow still shows the dispatcher seat; its cardinality is flow policy now.
+			want = append(want, "dispatcher")
+			sort.Strings(want)
 		} else {
 			sort.Strings(want)
 		}

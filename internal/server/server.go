@@ -1769,6 +1769,8 @@ func (s *Server) rooms(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 400, "depth_exceeded", "room depth exceeded")
 		} else if errors.Is(err, store.ErrInvalidTransition) {
 			apiError(w, 409, "room_closed", "parent room is closing or closed")
+		} else if errors.Is(err, store.ErrRoutingRoomExists) {
+			apiError(w, 409, "routing_room_exists", "this project already has an open routing room with that name")
 		} else {
 			fail(w, err)
 		}

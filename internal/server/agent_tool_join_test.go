@@ -42,6 +42,12 @@ func TestAgentToolAddsExistingAgentToTaskRoomOnceWithoutWake(t *testing.T) {
 	}
 	dispatcher, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "joindispatcher")
 	secondTarget, _ := f.createToolAgentNamed(t, "role_reviewer_default", "joinreviewer")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET created_by=?,assigner_agent_id=? WHERE id=?`, dispatcher.ID, dispatcher.ID, secondTarget.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	secondRoom, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "second review", CreatedBy: dispatcher.ID})
 	if err != nil {
 		t.Fatal(err)

@@ -633,7 +633,11 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 	if err != nil {
 		return AgentCard{}, err
 	}
-	if cardinality == "singleton" && desired != "stopped" {
+	if roleKey == "dispatcher" && roleKey != oldRoleKey {
+		if err := tx.dispatcherCreationAllowed(projectID); err != nil {
+			return AgentCard{}, err
+		}
+	} else if cardinality == "singleton" && desired != "stopped" {
 		var occupied int
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent WHERE project_id=? AND role_id=? AND id<>? AND revoked_at IS NULL AND (desired!='stopped' OR observed!='stopped')`, projectID, newRoleID, agentID).Scan(&occupied); err != nil {
 			return AgentCard{}, err

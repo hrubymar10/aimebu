@@ -607,6 +607,9 @@ func (d *Dispatcher) Run(ctx context.Context, fallback time.Duration, caller fun
 				if err := d.Server.Store.SweepWorkerAsks(ctx); err != nil && ctx.Err() == nil {
 					onError(err)
 				}
+				if err := d.Server.Store.SweepDispatcherFailovers(ctx); err != nil && ctx.Err() == nil {
+					onError(err)
+				}
 				if err := d.Server.Store.SettleOrphanedInbox(ctx); err != nil && ctx.Err() == nil {
 					onError(err)
 				}

@@ -252,6 +252,8 @@ func toolRoomError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "you must belong to the parent or task room, or have created the task room")
+	case errors.Is(err, store.ErrLastDispatcher):
+		apiError(w, 409, "last_dispatcher", err.Error())
 	case errors.As(err, new(*store.LeadHomeRoomError)):
 		var leadHome *store.LeadHomeRoomError
 		errors.As(err, &leadHome)

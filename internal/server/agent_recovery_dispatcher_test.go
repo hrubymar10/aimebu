@@ -25,6 +25,9 @@ func TestAgentRecoveryToolLetsTheAssignedDispatcherContinue(t *testing.T) {
 	worker, workerKey := f.createToolAgentNamed(t, "role_worker_default", "budgetworker")
 	itemID := "inb_turn_budget_tool"
 	err = f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE agent SET created_by=?,assigner_agent_id=? WHERE id=?`, dispatcher.ID, dispatcher.ID, worker.ID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,lead_due_at,recovery_lead_id,created_at)
 			VALUES (?,?,?,?,'agent',?,'recovery',?,'2099-01-01T00:00:00.000000000Z',?,?)`,
 			itemID, f.project.ID, f.room.ID, worker.ID, worker.ID,

@@ -28,14 +28,14 @@ type managerRoute struct {
 }
 
 // workerAskManager is the ask-side twin of workerRecoveryLead: the manager is
-// the asker's durable owner (assigner_agent_id; NULL resolves to the project's
-// lead) while it is an active healthy manager able to lead or spawn, otherwise
-// the project's healthy active lead fallback, through resolveManagerOwner. A
-// lead's own ask stays with the people, and worker_recovery_to_lead off leaves
-// every ask with the people. An attention card of the same agent is handed
-// over by the same test (messageForPersonSQL in read_cursor.go repeats these
-// conditions so the person's label appears exactly when no manager takes the
-// card).
+// the asker's durable owner (assigner_agent_id) while it is an active healthy
+// manager able to lead or spawn, otherwise the project's healthy active lead
+// fallback, through resolveDurableManagerOwner. An agent a person spawned has
+// no durable owner and its ask stays with the people, as does a lead's own ask;
+// worker_recovery_to_lead off leaves every ask with the people. An attention
+// card of the same agent is handed over by the same test (messageForPersonSQL
+// in read_cursor.go repeats these conditions so the person's label appears
+// exactly when no manager takes the card).
 func (tx *Tx) workerAskManager(projectID, roomID, askerID string) (managerRoute, error) {
 	var askerIsLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, askerID).Scan(&askerIsLead); err != nil {
@@ -52,7 +52,7 @@ func (tx *Tx) workerAskManager(projectID, roomID, askerID string) (managerRoute,
 	if !enabled {
 		return managerRoute{}, nil
 	}
-	managerID, err := tx.resolveManagerOwner(projectID, askerID, false)
+	managerID, err := tx.resolveDurableManagerOwner(projectID, askerID, false)
 	if err != nil {
 		return managerRoute{}, err
 	}

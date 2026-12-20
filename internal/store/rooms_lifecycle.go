@@ -337,9 +337,42 @@ func (tx *Tx) noticeScheduleStopped(projectID string, item stoppedSchedule) erro
 
 func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool) (Room, []AgentCard, error) {
 	var wasOpen bool
-	var kind, flowKey, projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open',kind,team_flow_room_key,project_id FROM room WHERE id=?`, id).Scan(&wasOpen, &kind, &flowKey, &projectID); err != nil {
+	var kind, flowKey, projectID, title, purpose string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open',kind,team_flow_room_key,project_id,title,COALESCE(purpose,'') FROM room WHERE id=?`, id).Scan(&wasOpen, &kind, &flowKey, &projectID, &title, &purpose); err != nil {
 		return Room{}, nil, err
+	}
+	if kind == "home" {
+		// The home-room guard comes after the permission check, so a caller with no right to the room learns nothing about it.
+		if err := tx.roomClosePermission(projectID, id, kind, actor); err != nil {
+			return Room{}, nil, err
+		}
+		return Room{}, nil, ErrHomeRoom
+	}
+	if flowRoomKind(kind, flowKey, title, purpose) == "routing" {
+		// Closing a routing room closes its dispatcher pair in one transaction
+		// (F3): ownership, open items and stall rounds fail over, the room is
+		// closed with its history kept and the durable audit/notice written.
+		closed, err := tx.closeDispatcherPairForRoomLocked(id, actor, rev)
+		if err != nil {
+			return Room{}, nil, err
+		}
+		var room Room
+		var parent, dm, closedAt sql.NullString
+		var memory sql.NullBool
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT r.id,r.project_id,r.parent_id,r.depth,r.kind,r.dm_key,r.title,r.created_by,r.lifecycle,r.gate,r.lifecycle_rev,r.closed_at,r.purpose,r.team_flow_room_key,r.restricted,r.memory_enabled,
+			`+roomMemberCountSQL+`,
+			(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id),(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id AND m.author_kind!='system')
+			FROM room r WHERE r.id=?`, id).
+			Scan(&room.ID, &room.ProjectID, &parent, &room.Depth, &room.Kind, &dm, &room.Title, &room.CreatedBy, &room.Lifecycle, &room.Gate, &room.LifecycleRev, &closedAt,
+				&room.Purpose, &room.TeamFlowRoomKey, &room.Restricted, &memory, &room.MemberCount, &room.MessageCount, &room.UserMessageCount)
+		if err != nil {
+			return Room{}, nil, err
+		}
+		room.ParentID, room.DMKey, room.ClosedAt = parent.String, dm.String, closedAt.String
+		if memory.Valid {
+			room.MemoryEnabled = &memory.Bool
+		}
+		return room, closed.Controls, nil
 	}
 	// The home and flow-room guards come after the permission check, so a caller with no right to the room learns nothing about it.
 	if err := tx.roomClosePermission(projectID, id, kind, actor); err != nil {
@@ -705,14 +738,19 @@ func (s *Store) AdvanceRoomClosures(ctx context.Context, grace time.Duration) ([
 
 func (s *Store) ReopenRoom(ctx context.Context, id, actor string, rev int64) (Room, error) {
 	err := s.Tx(ctx, func(tx *Tx) error {
-		var projectID, kind, lifecycle string
+		var projectID, kind, lifecycle, key, title, purpose string
 		var parentID sql.NullString
 		var currentRev int64
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,parent_id,kind,lifecycle,lifecycle_rev FROM room WHERE id=?`, id).Scan(&projectID, &parentID, &kind, &lifecycle, &currentRev); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,parent_id,kind,lifecycle,lifecycle_rev,COALESCE(team_flow_room_key,''),title,COALESCE(purpose,'') FROM room WHERE id=?`, id).Scan(&projectID, &parentID, &kind, &lifecycle, &currentRev, &key, &title, &purpose); err != nil {
 			return err
 		}
 		if err := tx.roomClosePermission(projectID, id, kind, actor); err != nil {
 			return err
+		}
+		if flowRoomKind(kind, key, title, purpose) == "routing" {
+			// A closed routing room is a closed dispatcher pair: reopening it
+			// would revive a track whose dispatcher resume is refused.
+			return ErrTrackClosed
 		}
 		if rev != currentRev {
 			return &StaleRoomRevError{Rev: currentRev}

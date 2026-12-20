@@ -311,8 +311,20 @@ func (tx *Tx) loseOpenTurn(item openTurnItem, machineID string, journalChanged b
 		if _, err := tx.Exec(`UPDATE note SET state='unknown' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state IN ('queued','dispatched','in_turn')`, item.id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE agent SET recovery_block=1,observed=CASE WHEN observed='in_turn' AND EXISTS(SELECT 1 FROM turn other WHERE other.agent_id=agent.id AND other.id<>? AND other.exec IN ('pending','running')) THEN observed ELSE 'lost' END WHERE id=?`, item.id, item.agentID); err != nil {
+		var lost bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `UPDATE agent SET recovery_block=1,observed=CASE WHEN observed='in_turn' AND EXISTS(SELECT 1 FROM turn other WHERE other.agent_id=agent.id AND other.id<>? AND other.exec IN ('pending','running')) THEN observed ELSE 'lost' END WHERE id=? RETURNING observed='lost'`, item.id, item.agentID).Scan(&lost); err != nil {
 			return err
+		}
+		if lost {
+			var roleKey string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, item.agentID).Scan(&roleKey); err != nil {
+				return err
+			}
+			if roleKey == "dispatcher" {
+				if _, err := tx.failoverDispatcherLocked(item.agentID, "lost", ""); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "turn_lost", ProjectID: item.projectID, RoomID: item.roomID, AgentID: item.agentID, TurnID: item.id}); err != nil {

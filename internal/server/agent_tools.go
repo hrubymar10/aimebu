@@ -684,6 +684,8 @@ func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusConflict, "room_closing_by_person", "a person closed this room; ask them in your home room to reopen it, or spawn a new worker")
 		} else if errors.Is(err, store.ErrRoomClosingActorUnknown) {
 			apiError(w, http.StatusConflict, "room_closing_actor_unknown", "room closure has no recorded actor; ask a person to reopen the room")
+		} else if errors.Is(err, store.ErrTrackClosed) {
+			apiError(w, http.StatusConflict, "track_closed", "this dispatcher's track was closed; it cannot be resumed")
 		} else if errors.Is(err, sql.ErrNoRows) {
 			apiError(w, http.StatusNotFound, "not_found", "agent not found")
 		} else {

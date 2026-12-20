@@ -48,14 +48,18 @@ func dmRemovalAllowed(ctx context.Context, q singleRowQuerier, roomID, actor str
 func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 	var files []string
 	err := s.Tx(ctx, func(tx *Tx) error {
-		var kind, lifecycle, projectID string
+		var kind, lifecycle, projectID, key, title, purpose string
 		var restricted bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,lifecycle,project_id,restricted FROM room WHERE id=?`, id).Scan(&kind, &lifecycle, &projectID, &restricted); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,lifecycle,project_id,restricted,COALESCE(team_flow_room_key,''),title,COALESCE(purpose,'') FROM room WHERE id=?`, id).Scan(&kind, &lifecycle, &projectID, &restricted, &key, &title, &purpose); err != nil {
 			return err
 		}
 		switch {
 		case kind == "home":
 			return ErrHomeRoom
+		case flowRoomKind(kind, key, title, purpose) == "routing":
+			// A routing room is closed as part of its dispatcher pair and its
+			// history is kept; it is never RemoveRoom'd.
+			return ErrFlowRoom
 		case lifecycle != "closed":
 			return ErrRoomNotClosed
 		}

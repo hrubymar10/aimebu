@@ -27,12 +27,23 @@ func projectLeadID(ctx context.Context, q rowQuerier, projectID, exclude string)
 	return id, err
 }
 
-// ownerOfAgent returns the durable owner of an agent: its stored
-// assigner_agent_id when set, otherwise the project's lead (NULL is owned by
-// the lead). It never consults created_by, the flow key, or dispatcher age.
+// storedAgentOwner returns an agent's stored assigner_agent_id as it is: empty
+// when a person spawned the agent (or the backfill could not pick an owner).
+// Management reach still treats NULL as lead-owned through ownerOfAgent, while
+// ask/idle routing requires an explicit durable owner.
+func storedAgentOwner(ctx context.Context, q rowQuerier, agentID string) (projectID, owner string, err error) {
+	err = q.QueryRowContext(ctx, `SELECT project_id,COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, agentID).Scan(&projectID, &owner)
+	return projectID, owner, err
+}
+
+// ownerOfAgent returns the durable owner of an agent for management reach: its
+// stored assigner_agent_id when set, otherwise the project's lead (NULL is
+// owned by the lead). It never consults created_by, the flow key, or dispatcher
+// age. Ask and idle routing read storedAgentOwner instead: a person-spawned
+// agent has no durable owner.
 func ownerOfAgent(ctx context.Context, q rowQuerier, agentID string) (string, error) {
-	var projectID, owner string
-	if err := q.QueryRowContext(ctx, `SELECT project_id,COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, agentID).Scan(&projectID, &owner); err != nil {
+	projectID, owner, err := storedAgentOwner(ctx, q, agentID)
+	if err != nil {
 		return "", err
 	}
 	if owner != "" {
@@ -175,17 +186,44 @@ func (tx *Tx) healthyManager(agentID string, checkObserved bool) (bool, error) {
 }
 
 // resolveManagerOwner returns the durable owner of a worker when it is a
-// healthy manager, otherwise the project's healthy active lead (failover).
+// healthy manager, otherwise the project's healthy active lead (failover); a
+// NULL stored owner falls through to the healthy active lead. Recovery uses
+// this; ask and idle routing use resolveDurableManagerOwner, where a person-
+// spawned agent with no durable owner gets no manager.
 // For the idle and stop paths observed stopped/lost also disqualifies the
 // owner, per checkObserved.
 func (tx *Tx) resolveManagerOwner(projectID, workerID string, checkObserved bool) (string, error) {
-	owner, err := ownerOfAgent(tx.ctx, tx.tx, workerID)
+	_, owner, err := storedAgentOwner(tx.ctx, tx.tx, workerID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
 		return "", err
 	}
+	return tx.resolveManagerOwnerFrom(projectID, workerID, owner, checkObserved)
+}
+
+// resolveDurableManagerOwner is resolveManagerOwner for ask and idle routing: an
+// agent with no stored durable owner (a person spawned it, or the backfill left
+// it ambiguous) has no manager and gets no handover or idle notice, even when
+// the project has an active lead. An agent another agent spawned, or one a
+// failover handed to the lead, has an explicit durable owner and falls back to
+// the project's healthy active lead when that owner is unavailable.
+func (tx *Tx) resolveDurableManagerOwner(projectID, workerID string, checkObserved bool) (string, error) {
+	_, owner, err := storedAgentOwner(tx.ctx, tx.tx, workerID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	if owner == "" {
+		return "", nil
+	}
+	return tx.resolveManagerOwnerFrom(projectID, workerID, owner, checkObserved)
+}
+
+func (tx *Tx) resolveManagerOwnerFrom(projectID, workerID, owner string, checkObserved bool) (string, error) {
 	if owner != "" && owner != workerID {
 		ok, err := tx.healthyManager(owner, checkObserved)
 		if err != nil {
@@ -203,7 +241,7 @@ func (tx *Tx) resolveManagerOwner(projectID, workerID string, checkObserved bool
 		query += ` AND a.observed NOT IN ('stopped','lost')`
 	}
 	query += ` ORDER BY a.id LIMIT 1`
-	err = tx.tx.QueryRowContext(tx.ctx, query, projectID, workerID).Scan(&leadID)
+	err := tx.tx.QueryRowContext(tx.ctx, query, projectID, workerID).Scan(&leadID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -216,10 +254,10 @@ func (tx *Tx) backfillCandidateIDs(projectID string) (map[string]bool, map[strin
 }
 
 // inferAgentOwner chooses the assigner_agent_id for a newly created agent: an
-// agent creator owns it directly; a person-created agent goes to the project's
-// sole dispatcher when there is exactly one, else its sole lead, else stays
-// NULL (owned by the lead). Dispatchers created by a person are owned by the
-// creating/sole lead; leads and advisors stay NULL.
+// agent creator owns it directly (the lead when a dispatcher is created by the
+// lead, that dispatcher when it spawns a worker); a person-created agent has no
+// durable owner and stays NULL, so its asks go to people and no idle notice
+// fires. Leads and advisors stay NULL.
 func (tx *Tx) inferAgentOwner(projectID, createdBy, roleKey string, isLead bool) (string, error) {
 	var system int
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT system FROM project WHERE id=?`, projectID).Scan(&system); err != nil {
@@ -239,28 +277,6 @@ func (tx *Tx) inferAgentOwner(projectID, createdBy, roleKey string, isLead bool)
 		}
 		if isAgent == 1 {
 			return createdBy, nil
-		}
-	}
-	dispatchers, leads, err := tx.backfillCandidateIDs(projectID)
-	if err != nil {
-		return "", err
-	}
-	if roleKey == "dispatcher" {
-		if len(leads) == 1 {
-			for id := range leads {
-				return id, nil
-			}
-		}
-		return "", nil
-	}
-	if len(dispatchers) == 1 {
-		for id := range dispatchers {
-			return id, nil
-		}
-	}
-	if len(leads) == 1 {
-		for id := range leads {
-			return id, nil
 		}
 	}
 	return "", nil

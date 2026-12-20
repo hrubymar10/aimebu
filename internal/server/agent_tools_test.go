@@ -1482,7 +1482,7 @@ func TestAgentToolStopNoticesTheLeadUnlessTheLeadStopped(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "stoplead")
-	_, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "stopdispatcher")
+	dispatcher, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "stopdispatcher")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		_, err := tx.Exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, f.project.ID)
 		return err
@@ -1514,6 +1514,14 @@ func TestAgentToolStopNoticesTheLeadUnlessTheLeadStopped(t *testing.T) {
 		return n
 	}
 	one := worker("stopworker")
+	// A worker the dispatcher owns (a person-created worker now keeps no durable
+	// owner, so its stops belong to the lead): the dispatcher may stop it.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=?`, dispatcher.ID, one.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if got := stoppedNotes(); got != 0 {
 		t.Fatalf("a stop nobody made yet left %d notes", got)
 	}

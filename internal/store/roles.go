@@ -166,6 +166,11 @@ func (s *Store) ManageRole(ctx context.Context, actorID string, r RoleDefinition
 			if r.Key != old.Key {
 				return ErrInvalidTransition
 			}
+			// The dispatcher count is flow policy and the fixed safety bound,
+			// never editable role text: keep its cardinality canonical.
+			if old.Key == "dispatcher" && r.Cardinality != old.Cardinality {
+				return ErrInvalidTransition
+			}
 			if r.Lead != old.Lead || r.CanSpawn != old.CanSpawn || r.Writer != old.Writer {
 				if err := tx.authorizeDefinitionActor("", actorID, true); err != nil {
 					return err

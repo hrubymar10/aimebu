@@ -63,7 +63,11 @@ func (s *Store) messageAddressingTrace(ctx context.Context, messageID, roomID, a
 	for _, member := range members {
 		names[member.id] = member.slug
 	}
-	targets := resolveMentions(body, authorID, members, projectID, projectName, &trace.Mentions)
+	mctx, err := mentionContextForRoomQ(ctx, s.db, roomID, projectID)
+	if err != nil {
+		return trace, err
+	}
+	targets := resolveMentionsCtx(body, authorID, members, projectID, projectName, mctx, &trace.Mentions)
 	for id := range targets {
 		trace.Now = append(trace.Now, id)
 	}

@@ -129,6 +129,10 @@ func (tx *Tx) noteOutputSources(notes []protocol.DeliveryNote, reasons []string)
 			kind, key = "recovery_handed_to_lead", "$.message_id"
 		case "worker_stopped":
 			kind, key = workerStoppedEvent, "$.message_id"
+		case "dispatcher_failover":
+			kind, key = "dispatcher_failover", "$.notice_message_id"
+		case "dispatcher_pair_closed":
+			kind, key = "dispatcher_pair_closed", "$.notice_message_id"
 		default:
 			continue
 		}

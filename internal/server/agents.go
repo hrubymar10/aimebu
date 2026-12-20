@@ -1654,6 +1654,12 @@ func spawnError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "home_is_lead_only", "this project's home room accepts only lead roles; spawn other agents into a task room such as general, or turn off Home room: lead only in the project settings")
 	case errors.Is(err, store.ErrRoleOccupied):
 		apiError(w, 409, "role_occupied", "project already has an active agent in this singleton role")
+	case errors.Is(err, store.ErrDispatcherLimit):
+		apiError(w, 409, "dispatcher_limit", err.Error())
+	case errors.Is(err, store.ErrLastDispatcher):
+		apiError(w, 409, "last_dispatcher", err.Error())
+	case errors.Is(err, store.ErrTrackClosed):
+		apiError(w, 409, "track_closed", "this dispatcher's track was closed; it cannot be resumed")
 	case errors.Is(err, store.ErrIdleAgentExists):
 		apiError(w, 409, "idle_agent_exists", err.Error())
 	case errors.Is(err, store.ErrSpawnLimit):

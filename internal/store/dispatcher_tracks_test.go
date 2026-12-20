@@ -93,7 +93,7 @@ func TestMigration212BackfillsDispatcherOwnership(t *testing.T) {
 	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m212.sqlite"), 208)
 	defer db.Close()
 	seedDispatcherBackfill(t, db)
-	if err := migrateUpTo(context.Background(), db, 209); err != nil {
+	if err := migrateUpTo(context.Background(), db, 213); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []struct{ table, id, owner string }{
@@ -132,10 +132,54 @@ func TestMigration212BackfillsDispatcherOwnership(t *testing.T) {
 			t.Errorf("%s %s owner = %q (valid=%v), want %q", want.table, want.id, got.String, got.Valid, want.owner)
 		}
 	}
-	// The dispatcher role remains a singleton until the flow policy slice changes it.
+	// The dispatcher role's cardinality is flow policy: the flow-policy slice
+	// makes it multi (bounded by the fixed safety bound, not singleton).
 	var cardinality string
-	if err := db.QueryRow(`SELECT cardinality FROM role WHERE role_key='dispatcher' AND project_id IS NULL`).Scan(&cardinality); err != nil || cardinality != "singleton" {
-		t.Errorf("dispatcher cardinality = %q, %v; want singleton", cardinality, err)
+	if err := db.QueryRow(`SELECT cardinality FROM role WHERE role_key='dispatcher' AND project_id IS NULL`).Scan(&cardinality); err != nil || cardinality != "multi" {
+		t.Errorf("dispatcher cardinality = %q, %v; want multi", cardinality, err)
+	}
+}
+
+// Migration 213 flips the built-in dispatcher role to multi cardinality only,
+// leaves a project's own dispatcher role alone and replays harmlessly.
+func TestMigration213DispatcherCardinalityReplay(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m213.sqlite"), 212)
+	defer db.Close()
+	var cardinality string
+	if err := db.QueryRow(`SELECT cardinality FROM role WHERE id='role_dispatcher_default'`).Scan(&cardinality); err != nil {
+		t.Fatal(err)
+	}
+	if cardinality != "singleton" {
+		t.Fatalf("dispatcher cardinality at 212 = %q, want singleton", cardinality)
+	}
+	if _, err := db.Exec(`INSERT INTO project(id,name,folder,created_at) VALUES ('prj_custom','custom','/tmp/custom','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO role(id,key,project_id,role_key,label,emoji,body,extends,cardinality,cap_is_lead,cap_can_spawn,cap_singleton_writer)
+		VALUES ('role_custom_dispatcher','dispatcher@prj_custom','prj_custom','dispatcher','Custom','x','','', 'singleton',0,0,0)`); err != nil {
+		t.Fatalf("insert project dispatcher role: %v", err)
+	}
+	if err := migrateUpTo(context.Background(), db, 213); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT cardinality FROM role WHERE id='role_dispatcher_default'`).Scan(&cardinality); err != nil || cardinality != "multi" {
+		t.Fatalf("dispatcher cardinality after 213 = %q, %v; want multi", cardinality, err)
+	}
+	if err := db.QueryRow(`SELECT cardinality FROM role WHERE id='role_custom_dispatcher'`).Scan(&cardinality); err != nil || cardinality != "singleton" {
+		t.Fatalf("project dispatcher role cardinality = %q, %v; want singleton", cardinality, err)
+	}
+	if _, err := db.Exec(`DELETE FROM schema_version WHERE version=213`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateUpTo(context.Background(), db, 213); err != nil {
+		t.Fatalf("migration 213 replay: %v", err)
+	}
+	if err := db.QueryRow(`SELECT cardinality FROM role WHERE id='role_dispatcher_default'`).Scan(&cardinality); err != nil || cardinality != "multi" {
+		t.Fatalf("dispatcher cardinality after replay = %q, %v; want multi", cardinality, err)
+	}
+	if err := db.QueryRow(`SELECT cardinality FROM role WHERE id='role_custom_dispatcher'`).Scan(&cardinality); err != nil || cardinality != "singleton" {
+		t.Fatalf("project dispatcher role cardinality after replay = %q, %v; want singleton", cardinality, err)
 	}
 }
 
@@ -190,7 +234,7 @@ func TestMigration212BackfillAmbiguityAndStoppedDispatchers(t *testing.T) {
 	var logOutput bytes.Buffer
 	oldOutput := log.Writer()
 	log.SetOutput(&logOutput)
-	err := migrateUpTo(context.Background(), db, 209)
+	err := migrateUpTo(context.Background(), db, 212)
 	log.SetOutput(oldOutput)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +285,7 @@ func TestMigration212BackfillAmbiguityAndStoppedDispatchers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := migrateUpTo(context.Background(), db, 209); err != nil {
+	if err := migrateUpTo(context.Background(), db, 212); err != nil {
 		t.Fatalf("replay migration 212: %v", err)
 	}
 	var again sql.NullString
@@ -468,8 +512,8 @@ func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDB.Close()
-	if version != 212 {
-		t.Fatalf("migrated copy version = %d, want 212", version)
+	if version != 213 {
+		t.Fatalf("migrated copy version = %d, want 213", version)
 	}
 	after := parityRecipients(t, post)
 	want := map[string]parityRecipientSet{

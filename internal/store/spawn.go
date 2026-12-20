@@ -379,7 +379,11 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 			return AgentCard{}, ErrHomeLeadOnly
 		}
 	}
-	if cardinality == "singleton" {
+	if in.RoleKey == "dispatcher" {
+		if err := tx.dispatcherCreationAllowed(projectID); err != nil {
+			return AgentCard{}, err
+		}
+	} else if cardinality == "singleton" {
 		var occupied int
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent a JOIN role r ON r.id=a.role_id
 			WHERE a.project_id=? AND r.role_key=? AND a.revoked_at IS NULL
@@ -487,32 +491,16 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	// seating sets it, and a project without the room yet leaves the home to the first seat. A lead's home follows the same rule from
 	// its join into the project home room (joinLeadToProjectRooms, below); no own home logic here.
 	if in.RoleKey == "dispatcher" {
-		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,COALESCE(assigner_agent_id,'') FROM room WHERE project_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND lifecycle='open' ORDER BY id`, projectID)
-		if err != nil {
+		preferred := ""
+		var inKey, inTitle, inPurpose, inKind string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,COALESCE(team_flow_room_key,''),title,COALESCE(purpose,'') FROM room WHERE id=?`, in.RoomID).Scan(&inKind, &inKey, &inTitle, &inPurpose); err != nil {
 			return AgentCard{}, err
 		}
-		var unownedIDs []string
-		for rows.Next() {
-			var id, owner string
-			if err := rows.Scan(&id, &owner); err != nil {
-				rows.Close()
-				return AgentCard{}, err
-			}
-			if owner == "" {
-				unownedIDs = append(unownedIDs, id)
-			}
+		if flowRoomKind(inKind, inKey, inTitle, inPurpose) == "routing" {
+			preferred = in.RoomID
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+		if _, err := tx.seatNewDispatcherForSpawn(projectID, agent.ID, preferred); err != nil {
 			return AgentCard{}, err
-		}
-		rows.Close()
-		// A new dispatcher claims the sole unowned open routing room, never a
-		// routing room another dispatcher already owns.
-		if len(unownedIDs) == 1 {
-			if err := tx.AddMember(unownedIDs[0], "agent", agent.ID); err != nil {
-				return AgentCard{}, err
-			}
 		}
 	}
 	allowed, err := tx.boundaryAllowed(projectID, agent.ID, in.MachineID, in.Path)
@@ -1152,7 +1140,18 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 		if roleDeleted {
 			return AgentCard{}, ErrInvalidTransition
 		}
-		if roleCardinality == "singleton" {
+		if roleKey == "dispatcher" {
+			if err := tx.resumeDispatcherTrackOpen(id); err != nil {
+				return AgentCard{}, err
+			}
+			count, err := dispatcherCountQ(tx.ctx, tx.tx, projectID, id)
+			if err != nil {
+				return AgentCard{}, err
+			}
+			if count >= DispatcherLimit {
+				return AgentCard{}, &DispatcherLimitError{Count: count, Limit: DispatcherLimit}
+			}
+		} else if roleCardinality == "singleton" {
 			var occupied int
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent other JOIN role r ON r.id=other.role_id
 				WHERE other.project_id=? AND other.id<>? AND r.role_key=? AND other.revoked_at IS NULL
@@ -1375,6 +1374,17 @@ func (tx *Tx) stopAgentLifecycle(id, actorID, switchState string, confirmStopped
 	// Its chats with other agents are archived with it.
 	if err := tx.archiveStoppedAgentChats(id); err != nil {
 		return "", err
+	}
+	// A stopped dispatcher fails over its track in the same transaction as the
+	// stop transition so no worker or open item is left owned by a dead agent.
+	var stoppedRole string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, id).Scan(&stoppedRole); err != nil {
+		return "", err
+	}
+	if stoppedRole == "dispatcher" {
+		if _, err := tx.failoverDispatcherLocked(id, "stop", ""); err != nil {
+			return "", err
+		}
 	}
 	return observed, nil
 }

@@ -270,15 +270,58 @@ func (tx *Tx) CreateRoom(room Room) (Room, error) {
 	if room.Purpose == "" || room.Kind != "task" {
 		room.Purpose = RoomPurposeTask // only a task room has another purpose
 	}
-	assigner, err := tx.inferTaskRoomOwner(room.ProjectID, room.CreatedBy, room.Kind, room.Purpose, room.Title)
-	if err != nil {
-		return Room{}, err
+	if room.Kind == "task" {
+		key := strings.ToLower(strings.TrimSpace(room.TeamFlowRoomKey))
+		if key == "" {
+			if k, ok := routingRoomKeyFromTitle(room.Title); ok {
+				key = k
+			}
+		}
+		routingKey := false
+		if key == routingRoomKey {
+			routingKey = true
+		} else if _, ok := routingRoomKeyFromTitle(key); ok {
+			routingKey = true
+		}
+		if routingKey {
+			room.TeamFlowRoomKey = key
+			room.Restricted = true
+			var exists int
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle<>'closed')`, room.ProjectID, key).Scan(&exists); err != nil {
+				return Room{}, err
+			}
+			if exists != 0 {
+				return Room{}, ErrRoutingRoomExists
+			}
+		}
+	}
+	// A routing-<slug> room belongs to the dispatcher whose slug names it when
+	// that dispatcher exists; otherwise the ordinary task-room owner rule runs.
+	var assigner string
+	if strings.HasPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix) {
+		suffix := strings.TrimPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix)
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+			WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL AND lower(a.slug)=?
+			ORDER BY CASE WHEN a.desired='active' THEN 0 ELSE 1 END,a.id LIMIT 1`, room.ProjectID, suffix).Scan(&assigner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Room{}, err
+		}
+	}
+	if assigner == "" {
+		var err error
+		assigner, err = tx.inferTaskRoomOwner(room.ProjectID, room.CreatedBy, room.Kind, room.Purpose, room.Title)
+		if err != nil {
+			return Room{}, err
+		}
+	}
+	if room.TeamFlowRoomKey != "" && routingRoomKeyFromRoom("task", room.TeamFlowRoomKey, room.Title, "") != "" {
+		room.Purpose = RoomPurposeGeneral
 	}
 	_, err = tx.Exec(`INSERT INTO room
-		(id, project_id, parent_id, depth, kind, dm_key, title, created_by, created_at, purpose, assigner_agent_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, room.ID, room.ProjectID,
+		(id, project_id, parent_id, depth, kind, dm_key, title, created_by, created_at, purpose, assigner_agent_id, team_flow_room_key, restricted)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, room.ID, room.ProjectID,
 		nullable(room.ParentID), room.Depth, room.Kind, nullable(room.DMKey),
-		room.Title, room.CreatedBy, timestamp(), room.Purpose, nullableString(assigner))
+		room.Title, room.CreatedBy, timestamp(), room.Purpose, nullableString(assigner), room.TeamFlowRoomKey, room.Restricted)
 	if err != nil {
 		return Room{}, err
 	}
@@ -573,20 +616,32 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 				}
 			}
 		}
-		if roomKind != "dm" && flowKey != "" && flowKey != "custom" {
-			var agentProjectID, key, title, role, purpose string
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.team_flow_room_key,r.title,ro.role_key,r.purpose FROM room r JOIN agent a ON a.id=? JOIN role ro ON ro.id=a.role_id WHERE r.id=?`, memberID, roomID).Scan(&agentProjectID, &key, &title, &role, &purpose); err != nil {
+		if roomKind != "dm" {
+			var key, title, purpose string
+			var agentProjectID, role sql.NullString
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.team_flow_room_key,r.title,ro.role_key,r.purpose FROM room r LEFT JOIN agent a ON a.id=? LEFT JOIN role ro ON ro.id=a.role_id WHERE r.id=?`, memberID, roomID).Scan(&agentProjectID, &key, &title, &role, &purpose); err != nil {
 				return err
 			}
-			if projectID != agentProjectID {
-				return ErrForbidden
+			if !agentProjectID.Valid {
+				// A bare member id without an agent row keeps the plain membership insert used by fixtures.
+				if err := tx.setFlowRoomHome(roomID, memberID); err != nil {
+					return err
+				}
+				goto insertMember
 			}
-			allowed, err := tx.flowJoinAllowed(projectID, flowRoomKind(roomKind, key, title, purpose), role)
-			if err != nil {
-				return err
+			if projectID != agentProjectID.String {
+				// Cross-project membership is an ordinary legacy row; the
+				// flow and track rules only bind agents of this project.
+				goto insertMember
 			}
-			if !allowed {
-				return &TeamFlowRuleError{Detail: flowJoinRefusalDetail(flowKey, flowRoomKind(roomKind, key, title, purpose), role)}
+			if flowKey != "" && flowKey != "custom" {
+				allowed, err := tx.flowJoinAllowed(projectID, flowRoomKind(roomKind, key, title, purpose), role.String)
+				if err != nil {
+					return err
+				}
+				if !allowed {
+					return &TeamFlowRuleError{Detail: flowJoinRefusalDetail(flowKey, flowRoomKind(roomKind, key, title, purpose), role.String)}
+				}
 			}
 		}
 		if routingDenied {
@@ -600,6 +655,7 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 			return err
 		}
 	}
+insertMember:
 	var already, wasAuto int
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(MAX(auto),0) FROM room_member WHERE room_id=? AND member_kind=? AND member_id=? AND left_at IS NULL`, roomID, kind, memberID).Scan(&already, &wasAuto); err != nil {
 		return err
@@ -977,6 +1033,11 @@ func (tx *Tx) insertMessage(meta *answerMeta, message Message) (Message, error) 
 		}
 		if _, err := tx.InsertMessage(Message{RoomID: message.RoomID, AuthorKind: "system", AuthorID: "system",
 			Body: fmt.Sprintf("Agents stopped answering each other after %d automatic replies and broadcasts in a row. A message from a person starts the conversation again.", guard.Hops)}); err != nil {
+			return Message{}, err
+		}
+	}
+	if message.Handoff && (message.AuthorKind == "agent" || message.AuthorKind == "user") {
+		if err := tx.routeHandoffToLeadRoom(message.RoomID, message.AuthorID); err != nil {
 			return Message{}, err
 		}
 	}

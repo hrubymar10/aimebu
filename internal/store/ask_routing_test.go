@@ -16,7 +16,7 @@ func askFixture(t *testing.T) (*Store, executionFixture, string, Agent) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE agent SET created_by=? WHERE id=?`, lead.ID, f.agent.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE agent SET created_by=?,assigner_agent_id=? WHERE id=?`, lead.ID, lead.ID, f.agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if joined, err := s.AgentInRoom(context.Background(), lead.ID, f.room.ID); err != nil {

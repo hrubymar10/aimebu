@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -27,6 +28,37 @@ func (s *Server) closeRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	if !readJSON(w, r, &req) {
 		return
+	}
+	if roomKindIsRouting(room) {
+		// A routing room closes its dispatcher pair in one transaction (F3);
+		// the last dispatcher refusal names the remedy before anything changes.
+		closed, err := s.Store.CloseDispatcherPairForRoom(r.Context(), roomID, userID(r), req.LifecycleRev)
+		if err != nil {
+			roomLifecycleError(w, err)
+			return
+		}
+		s.sendRoomControls(r.Context(), closed.Controls)
+		writeJSON(w, http.StatusAccepted, closed.Room)
+		return
+	}
+	if room.TeamFlowRoomKey != "" && room.Kind != "home" {
+		roomLifecycleError(w, store.ErrFlowRoom)
+		return
+	}
+	// The person close route keeps the same lead_home_room guard as the room
+	// close tool: an active lead or dispatcher whose home this is cannot be
+	// resumed after the room closes. Routing rooms already went through their
+	// pair close above.
+	if room.Kind != "dm" {
+		rows, err := s.Store.RoomCloseHomeSlugs(r.Context(), room)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if len(rows) > 0 {
+			roomLifecycleError(w, &store.LeadHomeRoomError{Slugs: rows})
+			return
+		}
 	}
 	room, controls, err := s.Store.BeginRoomClose(r.Context(), roomID, userID(r), req.LifecycleRev, req.Cascade)
 	if err != nil {
@@ -76,7 +108,17 @@ func roomLifecycleError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrHomeRoom):
 		apiError(w, 409, "home_room", "project home room cannot be closed")
 	case errors.Is(err, store.ErrFlowRoom):
-		apiError(w, 409, "flow_room", "the team flow's general, routing and advice rooms cannot be closed")
+		apiError(w, 409, "flow_room", "the team flow's general and advice rooms cannot be closed; a routing room closes through its dispatcher pair")
+	case errors.Is(err, store.ErrLastDispatcher):
+		apiError(w, 409, "last_dispatcher", err.Error())
+	case errors.Is(err, store.ErrRoutingRoomExists):
+		apiError(w, 409, "routing_room_exists", "this project already has an open routing room with that name")
+	case errors.As(err, new(*store.LeadHomeRoomError)):
+		var leadHome *store.LeadHomeRoomError
+		_ = errors.As(err, &leadHome)
+		apiError(w, 409, "lead_home_room", leadHome.Error())
+	case errors.Is(err, store.ErrTrackClosed):
+		apiError(w, 409, "track_closed", "this dispatcher's track was closed; it cannot be resumed")
 	case errors.Is(err, store.ErrOpenChildren):
 		apiError(w, 409, "open_children", "close child rooms first or confirm cascade")
 	case errors.Is(err, store.ErrStaleRev):
@@ -188,6 +230,12 @@ func (s *Server) removeRoom(w http.ResponseWriter, r *http.Request) {
 		s.roomRemoveError(w, r.Context(), room, store.ErrHomeRoom)
 		return
 	}
+	if roomKindIsRouting(room) || room.TeamFlowRoomKey != "" {
+		// Flow rooms are closed or paired through their own paths, never
+		// removed as ordinary task rooms; routing history is always kept.
+		s.roomRemoveError(w, r.Context(), room, store.ErrFlowRoom)
+		return
+	}
 	room, err = s.archiveRoomForDeletion(r.Context(), room, userID(r))
 	if err != nil {
 		s.roomRemoveError(w, r.Context(), room, err)
@@ -221,9 +269,23 @@ func (s *Server) roomRemoveError(w http.ResponseWriter, ctx context.Context, roo
 		apiError(w, 409, "has_children", "remove the child rooms first")
 	case errors.Is(err, store.ErrRoomNotRemovable):
 		apiError(w, 409, "room_not_removable", "rooms with a live worktree cannot be removed")
+	case errors.Is(err, store.ErrFlowRoom):
+		apiError(w, 409, "flow_room", "a flow room is closed with its team flow and its history is kept; it cannot be removed")
 	case errors.Is(err, store.ErrStaleRev), errors.Is(err, store.ErrInvalidTransition):
 		roomLifecycleError(w, err)
 	default:
 		fail(w, err)
 	}
+}
+
+// roomTitleIsRouting recognizes the hard routing prefix in a room title.
+func roomTitleIsRouting(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	return t == "routing" || strings.HasPrefix(t, "routing-")
+}
+
+// roomKindIsRouting says whether a room is a routing room: its key is routing
+// or routing-*, or its title carries the hard routing prefix.
+func roomKindIsRouting(room store.Room) bool {
+	return room.TeamFlowRoomKey == "routing" || strings.HasPrefix(room.TeamFlowRoomKey, "routing-") || roomTitleIsRouting(room.Title)
 }
