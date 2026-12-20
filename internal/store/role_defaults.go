@@ -248,6 +248,13 @@ const dispatcherRoleBody = `Take specifications from the leader in routing. Crea
 // frozen as migrations 204-215 left it.
 const dispatcherTrackRoleIntro = `Take specifications from the leader in your own routing room. Work only in your own track. Create task rooms, spawn and brief workers and reviewers, run review, gate, and fix rounds. Report to the leader in your own routing room only: done <what, SHA, how verified>; blocked <why>; or needs decision <question>. Do not send routine worker traffic to the home room.`
 
+// dispatcherTrackLeaderRule is the leader's runtime track rule in the dispatcher-flow overrides: the leader decides how
+// many tracks the project runs and opens or closes them with the track tools. dispatcherMultiTrackRule is the matching
+// dispatcher rule: the leader opens and closes tracks, and a closed track's dispatcher is stopped.
+const dispatcherTrackLeaderRule = `Decide how many dispatcher tracks the project runs, from 1 to 8. Open another track with open_dispatcher_track only for a parallel, independent workstream, or when a dispatcher is near its context limit or its worker quota; close a track with close_dispatcher_track, naming the track that takes over its rooms, when its workstream is done or the track sits idle. One track is the default; never close the last one.`
+
+const dispatcherMultiTrackRule = `The project may run several dispatcher tracks, which the leader opens and closes. Keep to your own track's rooms and workers; when the leader closes your track, its rooms move to another track and you are stopped.`
+
 // spawnApprovalRules are the model-approval sentences (A10-2): an agent spawns
 // from the role's default pool, and a harness or model outside it needs a
 // person's message cited as approved_by.

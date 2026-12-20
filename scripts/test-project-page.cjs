@@ -1591,6 +1591,7 @@ async function main() {
       assert.deepEqual(await cardLegends(), ['Dispatcher'], 'one dispatcher card is just Dispatcher');
       assert.deepEqual(await cardFields('.team-setup-dispatcher-card'), order, 'the first card has name, machine, tool, model and track in that order');
       assert.equal(await cardHint('.team-setup-dispatcher-card'), 'routing for the first dispatcher, routing-<name> for another.');
+      assert.equal(await page.$eval('.team-setup-dispatcher-actions .team-setup-hint', node => node.textContent), 'One dispatcher is usually enough: the leader can open more tracks later.', 'the add-dispatcher row says one track is usually enough');
       assert.equal(await page.$eval('.team-setup-dispatcher-card', card => card.querySelectorAll('fieldset').length), 0, 'the dispatcher card has no nested fieldset');
       assert.equal(await page.$eval('#team-setup-dispatcher-track', input => input.value), 'routing', 'the first dispatcher starts on the routing track');
       assert.deepEqual(await page.$eval('#team-setup-add-dispatcher', button => ({ title: button.title, ariaLabel: button.getAttribute('aria-label'), plus: !!button.querySelector('.icon-mask-plus'), disabled: button.disabled, text: button.textContent })), { title: 'Add dispatcher (up to 8)', ariaLabel: 'Add dispatcher (up to 8)', plus: true, disabled: false, text: '' }, 'Add dispatcher is a plus icon button with a tooltip');

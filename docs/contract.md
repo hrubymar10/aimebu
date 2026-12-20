@@ -218,7 +218,9 @@ Projects, rooms, people
   flows with a dispatcher mark routing rooms (`routing` and every `routing-<name>`)
   restricted, and flows with an advisor mark `advice` restricted. The dispatcher is a spawn-capable role without lead capability;
   its cardinality is flow policy (`multi`), and a project has at most 8
-  non-revoked dispatchers (the ninth answers 409 `dispatcher_limit`). Each
+  dispatchers that are not revoked and are either not stopped or the owner of
+  an open routing room (a stopped dispatcher whose track closed holds no seat);
+  the ninth answers 409 `dispatcher_limit`. Each
   dispatcher owns one track: its routing room (`routing` or `routing-<name>`,
   owned by the dispatcher whose `assigner_agent_id` it is) and the task rooms,
   agents, schedules and open items whose durable owner is that dispatcher. A
@@ -226,8 +228,9 @@ Projects, rooms, people
   people); another dispatcher is never auto-joined to it, workers and reviewers
   never auto-join routing, and all dispatchers may share `general`. A flow's spawn
   rules grant its task-room and agent-management authority. In a flow with a
-  dispatcher the leader spawns only the dispatcher and researchers, and the
-  dispatcher spawns workers, reviewers and researchers; the leader may also
+  dispatcher the leader spawns only dispatchers and researchers and opens and
+  closes dispatcher tracks with `open_dispatcher_track` and
+  `close_dispatcher_track` (below), and the dispatcher spawns workers, reviewers and researchers; the leader may also
   create rooms with purpose research (`create_room`), and other purposes stay
   with the dispatcher; the division of labour
   the role bodies state: the leader spawns its own researchers for research and
@@ -250,7 +253,25 @@ Projects, rooms, people
   the leader for announcements and coordination. It joins task rooms it
   creates or explicitly joins, never home. Its `create_room` places the task
   under the project's home room, as in every flow (a `parent_id` is ignored); it
-  need not be a member of home. A dispatcher manages its own track: it may
+  need not be a member of home.
+
+  At runtime the project lead alone opens and closes tracks.
+
+  `open_dispatcher_track` (`POST /api/agent/dispatcher-tracks`, `{track?, tool?, variant?, model?, provider?, launcher_id?, machine_id?, effort?, reason?, approved_by?}`) creates the restricted routing room under the home room, with no owner until its dispatcher takes the seat, and spawns that dispatcher, from the role's pool or with an explicit choice gated exactly like `spawn_agent`. In the spawn's one transaction the dispatcher becomes the room's owner and home and is seated there and in `general`, and the lead is joined. A track is `routing`, `routing-<name>`, or a bare `<name>` that gets the prefix. An omitted track names `routing` while no routing room of that key is open or closing, and is refused otherwise (400 `track_required`). Existing routing rooms are never renamed. It answers 201 with the agent card, including `routing_room_id` and `track`; a replay with the same key answers the same card. The ninth dispatcher answers 409 `dispatcher_limit`; a key held by a room that is not closed, 409 `routing_room_exists`; a flow without a dispatcher role, 409 `team_flow_rule`; a caller that is not an active lead, 403 `forbidden`.
+
+  `close_dispatcher_track` (`POST /api/agent/dispatcher-tracks/close`, `{track, target, cancel_commands?}`, each a routing key or routing room id of the caller's project) refuses, in this order:
+  - a caller that is not an active lead (403 `forbidden`);
+  - an unknown or foreign track (404 `track_not_found`);
+  - a track without a dispatcher owner (409 `track_unowned`);
+  - a project with no other dispatcher that counts toward the limit (409 `last_dispatcher`);
+  - a bad target: 404 `track_not_found`, 409 `same_track`, or 409 `team_flow_rule` when the target's dispatcher is not active and healthy;
+  - a dispatcher holding another routing room (409 `track_conflict`);
+  - open run_command jobs (409 `agent_has_running_commands`, unless `cancel_commands`);
+  - a move over the target's quota, checked once for every worker that will move (429 `spawn_limit`).
+
+  Then, in one transaction, it moves every open ordinary task room subtree of the track to the target with `reassign_room` semantics. It hands the remaining task rooms, agents, open stall rounds and the open items that stay actionable to the target; items about the dispatcher itself and items in its routing room settle or are withdrawn as on any stop and room close. It then closes the pair: the dispatcher is stopped, the routing room closes with its history kept, and one notice and `dispatcher_pair_closed` name the target. It answers `{dispatcher_id, routing_room_id, target_dispatcher_id, target_routing_room_id, moved_room_ids, moved_agent_ids, moved_item_ids, moved_round_ids, superseded_round_ids}`.
+
+  A dispatcher manages its own track: it may
   create, list and delete schedules in rooms it belongs to,
   `dm_agent` agents of its own project it manages (subject to the shared-room
   refusal below), close task rooms whose durable owner is itself, and stop the
@@ -273,7 +294,8 @@ Projects, rooms, people
   fail over to the lead, and it records a `dispatcher_pair_closed` audit event
   and a notice; closing the last dispatcher of a flow that requires one is
   refused with 409 `last_dispatcher` ("add another dispatcher or change the
-  flow"). A
+  flow"), counting only dispatchers that are not revoked and are either not
+  stopped or the owner of an open routing room. A
   `spawn_agent` with tool and model but no variant is refused with "add variant
   (e.g. docker)". An agent-initiated spawn (`POST /api/agent/agents`, the
   `spawn_agent` tool) may not pick a harness outside the role's configured
@@ -4253,7 +4275,9 @@ metered agents (workers and reviewers), excluding the flow's core roles
 (its leader, dispatchers and advisor), as `max_live_agents` does. Custom projects exclude
 singleton roles with lead capability; multi-instance lead roles use worker
 slots. The spawn rate still counts every new agent; depth cap, singleton role
-cardinality and the fixed bound of 8 non-revoked dispatchers also apply.
+cardinality and the fixed bound of 8 dispatchers that are not revoked and are
+either not stopped or the owner of an open routing room (a stopped dispatcher
+whose track closed holds no seat) also apply.
 `dispatcher_worker_quota` (migration 215; 0–100, 0 unlimited) is checked
 before `max_live_agents`, in the same transaction and with the same live
 predicate and core-role exclusion, but per dispatcher: it counts the live
@@ -4279,6 +4303,9 @@ memberships, open rounds and open inbox items without a second notice. A
 project owner or operator may do the same from the room panel
 (`POST /api/rooms/{room}/reassign`); the room notice names the person or the
 lead who made the move.
+
+`close_dispatcher_track` applies the same move to every open subtree a track
+owns.
 
 An ACTIVE project lead or a dispatcher that owns the room may add an existing
 agent of the same project to an open task room with

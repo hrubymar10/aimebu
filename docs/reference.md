@@ -543,8 +543,9 @@ worker positions; C and D also draw the advisor under the leader with a dashed
 the change preview. Choosing A, B, C, or D starts a wizard for the leader's
 machine, harness, and model, a dispatcher for B or D, an advisor for C or D,
 worker and reviewer defaults when enabled, and project settings. In a
-dispatcher flow the Dispatcher step can add several dispatchers (up to
-eight), each with its own track name: `routing` for the first, or
+dispatcher flow the Dispatcher step starts with one dispatcher, which is
+usually enough (the leader can open and close tracks at runtime), and can add
+several by hand (up to eight), each with its own track name: `routing` for the first, or
 `routing-<name>` for another, with a duplicate track refused; the step shows
 each dispatcher's seat and track, and the migration wizard shows the tracks
 kept and the track rooms the change will create. Each role
@@ -1694,7 +1695,7 @@ with a short echo of the latest human message for local demos. See
 [the supervisor guide](supervisor.md).
 The supervisor also creates a private per-agent config for `aimebu
 agent-tools`, a stdio MCP server with `list_rooms`, `list_agents`,
-`room_history`, `create_room`, `dm_agent`, `dm_human`, `close_room`, `add_agent_to_room`, `reassign_room`, `list_macros`, `list_schedules`, `create_schedule`, `delete_schedule`, `usage_left`, `run_command`, `list_commands`, `command_log`, `cancel_command`, `spawn_agent`, `stop_agent`, `resume_agent`, `agent_output`, `set_role`,
+`room_history`, `create_room`, `dm_agent`, `dm_human`, `close_room`, `add_agent_to_room`, `reassign_room`, `open_dispatcher_track`, `close_dispatcher_track`, `list_macros`, `list_schedules`, `create_schedule`, `delete_schedule`, `usage_left`, `run_command`, `list_commands`, `command_log`, `cancel_command`, `spawn_agent`, `stop_agent`, `resume_agent`, `agent_output`, `set_role`,
 `memory_add`, `memory_list`, `memory_update`, `memory_remove`, `memory_recall`,
 `attachment_get`, `compact_agent`, `message_get` and `react` (`attachment_get` returns an image or small text inline and saves any
 other file up to 10 MB to `.aimebu/attachments/<id>/<name>` in the agent's checkout, for Docker agents through
@@ -1722,7 +1723,9 @@ The lead can move a task room to another dispatcher's track with
 `reassign_room(room_id, dispatcher)`, naming the target dispatcher by agent id
 or slug; the room's ordinary subtree, workers, open rounds and open inbox
 items move with it in one transaction, and a move over the target's
-`dispatcher_worker_quota` is refused with 429 `spawn_limit`.
+`dispatcher_worker_quota` is refused with 429 `spawn_limit`. The lead opens a
+dispatcher track with `open_dispatcher_track` and closes one into another
+track with `close_dispatcher_track`; the last track cannot be closed.
 `resume_agent` restarts a stopped worker in that room with its previous
 worktree and harness session while the room is open, closing or closed.
 Resuming during the closing grace period cancels the closure; once the room

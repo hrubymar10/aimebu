@@ -95,7 +95,7 @@ export function DispatcherCard({ label, prefix, options, value, onChange, withNa
 
 export function DispatcherAddButton({ disabled, onClick }) {
   const label = disabled ? 'Add dispatcher (limit of 8 dispatchers reached)' : 'Add dispatcher (up to 8)';
-  return html`<div class="team-setup-dispatcher-actions"><${IconButton} id="team-setup-add-dispatcher" name="plus" label=${label} disabled=${disabled} onClick=${onClick} /></div>`;
+  return html`<div class="team-setup-dispatcher-actions"><${IconButton} id="team-setup-add-dispatcher" name="plus" label=${label} disabled=${disabled} onClick=${onClick} /><small class="team-setup-hint">One dispatcher is usually enough: the leader can open more tracks later.</small></div>`;
 }
 
 // What happens to a role between the current flow and the chosen one, in the words of the spec.

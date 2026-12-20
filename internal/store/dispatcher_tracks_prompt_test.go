@@ -47,6 +47,11 @@ func TestDispatcherTrackFlowPromptsCoverBothDispatcherFlows(t *testing.T) {
 		leader := flow.RoleTextOverrides["leader"]
 		for _, want := range []string{
 			"Hand each specification to the right track's routing room: one routing room per dispatcher, and a project may have several tracks (routing, routing-<name>).",
+			dispatcherTrackLeaderRule,
+			"open_dispatcher_track",
+			"close_dispatcher_track",
+			"from 1 to 8",
+			"never close the last one",
 			"works only in its own track and escalates",
 			"specs go through the right track's routing room and task work stays in task rooms.",
 		} {
@@ -56,6 +61,7 @@ func TestDispatcherTrackFlowPromptsCoverBothDispatcherFlows(t *testing.T) {
 		}
 		dispatcher := flow.RoleTextOverrides["dispatcher"]
 		for _, want := range []string{
+			dispatcherTrackRoleIntro + " " + dispatcherMultiTrackRule,
 			dispatcherTrackRoleIntro,
 			"ask the leader in your own routing room before spawning a reviewer",
 			"specs go through the right track's routing room and task work stays in task rooms.",
@@ -104,6 +110,7 @@ func TestDispatcherTrackPromptMultiTrackDeliveryNamesEveryRoomAndOwnTrack(t *tes
 		"Hand specifications over in routing-a (" + f.routeA + ").",
 		"Hand specifications over in routing-b (" + f.routeB + ").",
 		"Hand each specification to the right track's routing room: one routing room per dispatcher, and a project may have several tracks (routing, routing-<name>).",
+		dispatcherTrackLeaderRule,
 	} {
 		if !strings.Contains(leadBody, want) {
 			t.Errorf("leader delivery lacks %q:\n%s", want, leadBody)
@@ -119,6 +126,9 @@ func TestDispatcherTrackPromptMultiTrackDeliveryNamesEveryRoomAndOwnTrack(t *tes
 	}
 	if !strings.Contains(aBody, "Take specifications from the leader in your own routing room.") || !strings.Contains(aBody, "Work only in your own track.") {
 		t.Errorf("dispatcher A delivery lacks the own-track wording:\n%s", aBody)
+	}
+	if !strings.Contains(aBody, dispatcherMultiTrackRule) {
+		t.Errorf("dispatcher A delivery lacks the runtime multi-track rule:\n%s", aBody)
 	}
 	if strings.Contains(aBody, "Your routing room is routing-b") || strings.Contains(aBody, f.routeB) {
 		t.Errorf("dispatcher A delivery names dispatcher B's room:\n%s", aBody)
