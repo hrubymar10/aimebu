@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -405,6 +406,8 @@ type diskCategory struct {
 type diskProject struct {
 	ProjectID   string `json:"project_id"`
 	Name        string `json:"name"`
+	Volume      string `json:"volume,omitempty"`
+	Label       string `json:"label,omitempty"`
 	Bytes       int64  `json:"bytes"`
 	Attachments int64  `json:"attachments"`
 	Worktrees   int64  `json:"worktrees"`
@@ -416,6 +419,8 @@ type diskWorktree struct {
 	Agent        string `json:"agent,omitempty"`
 	AgentID      string `json:"agent_id,omitempty"`
 	ProjectID    string `json:"project_id"`
+	Volume       string `json:"volume,omitempty"`
+	Label        string `json:"label,omitempty"`
 	Path         string `json:"path"`
 	Bytes        int64  `json:"bytes"`
 	State        string `json:"state"`
@@ -433,6 +438,24 @@ type diskMachine struct {
 	Error     string `json:"error,omitempty"`
 }
 
+type diskVolumeSummary struct {
+	MachineID        string              `json:"machine_id,omitempty"`
+	MachineName      string              `json:"machine_name,omitempty"`
+	Volume           string              `json:"volume"`
+	Label            string              `json:"label,omitempty"`
+	FreeBytes        int64               `json:"free_bytes"`
+	TotalBytes       int64               `json:"total_bytes"`
+	Roots            []string            `json:"roots,omitempty"`
+	ObservedAt       string              `json:"observed_at,omitempty"`
+	NoticeThreshold  freespace.Threshold `json:"notice_threshold"`
+	RefusalThreshold freespace.Threshold `json:"refusal_threshold"`
+	Notice           bool                `json:"notice"`
+	Refusing         bool                `json:"refusing"`
+	Stale            bool                `json:"stale"`
+	DataRoot         bool                `json:"data_root,omitempty"`
+	Host             bool                `json:"host,omitempty"`
+}
+
 type diskReport struct {
 	GeneratedAt    string                    `json:"generated_at"`
 	TotalBytes     int64                     `json:"total_bytes"`
@@ -442,6 +465,7 @@ type diskReport struct {
 	Orphans        []diskOrphan              `json:"orphans,omitempty"`
 	Machines       []diskMachine             `json:"machines,omitempty"`
 	MachineVolumes []store.MachineDiskVolume `json:"machine_volumes"`
+	Volumes        []diskVolumeSummary       `json:"volumes"`
 	Thresholds     store.DiskSettings        `json:"thresholds"`
 	FreeBytes      int64                     `json:"free_bytes"`
 	VolumeBytes    int64                     `json:"volume_bytes"`
@@ -520,6 +544,99 @@ func (s *Server) remoteAgentLogs(ctx context.Context) ([]diskMachine, error) {
 	return out, nil
 }
 
+func effectiveThresholds(thresholds store.DiskSettings, overrides []store.DiskOverride, machineID, volume string) store.DiskSettings {
+	canonical := freespace.CanonicalVolume(volume)
+	for _, item := range overrides {
+		if item.MachineID == machineID && item.Volume == canonical {
+			return store.DiskSettings{Notice: item.Notice, Refusal: item.Refusal}
+		}
+	}
+	return thresholds
+}
+
+func buildDiskVolumeSummaries(rows []store.MachineDiskVolume, hostUsage freespace.Usage, hasHost bool, hostID, hostName, root string, now time.Time, thresholds store.DiskSettings, overrides []store.DiskOverride) []diskVolumeSummary {
+	out := make([]diskVolumeSummary, 0, len(rows)+1)
+	hostKey := ""
+	if hasHost {
+		hostKey = freespace.CanonicalVolume(hostUsage.Volume)
+	}
+	hostReplaced := false
+	for _, row := range rows {
+		usage := row.Usage()
+		label := row.Label
+		if label == "" {
+			label = freespace.VolumeLabel(row.Volume)
+		}
+		stale := row.Stale
+		effective := effectiveThresholds(thresholds, overrides, row.MachineID, row.Volume)
+		summary := diskVolumeSummary{
+			MachineID: row.MachineID, MachineName: row.MachineName, Volume: row.Volume, Label: label,
+			FreeBytes: row.FreeBytes, TotalBytes: row.TotalBytes, Roots: append([]string(nil), row.Roots...),
+			ObservedAt: row.ObservedAt, Stale: stale, DataRoot: row.DataRoot,
+			NoticeThreshold: effective.Notice, RefusalThreshold: effective.Refusal,
+			Notice: !stale && effective.Notice.AtOrAbove(usage), Refusing: !stale && effective.Refusal.AtOrAbove(usage),
+		}
+		if hasHost && hostID != "" && row.MachineID == hostID && freespace.CanonicalVolume(row.Volume) == hostKey {
+			effective = effectiveThresholds(thresholds, overrides, hostID, hostUsage.Volume)
+			summary = hostDiskVolumeSummary(hostUsage, hostID, hostName, root, now, effective)
+			summary.Roots = append([]string(nil), append(row.Roots, root)...)
+			summary.DataRoot = true
+			hostReplaced = true
+		}
+		out = append(out, summary)
+	}
+	if hasHost && !hostReplaced {
+		effective := effectiveThresholds(thresholds, overrides, hostID, hostUsage.Volume)
+		out = append(out, hostDiskVolumeSummary(hostUsage, hostID, hostName, root, now, effective))
+	}
+	return out
+}
+
+func hostDiskVolumeSummary(usage freespace.Usage, hostID, hostName, root string, now time.Time, thresholds store.DiskSettings) diskVolumeSummary {
+	label := usage.Label
+	if label == "" {
+		label = freespace.VolumeLabel(usage.Volume)
+	}
+	return diskVolumeSummary{
+		MachineID: hostID, MachineName: hostName, Volume: usage.Volume, Label: label,
+		FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes, Roots: []string{root},
+		ObservedAt: now.UTC().Format(time.RFC3339), DataRoot: true, Host: true,
+		NoticeThreshold: thresholds.Notice, RefusalThreshold: thresholds.Refusal,
+		Notice: thresholds.Notice.AtOrAbove(usage), Refusing: thresholds.Refusal.AtOrAbove(usage),
+	}
+}
+
+func diskVolumeForPath(volumes []diskVolumeSummary, machineID, path string) (diskVolumeSummary, bool) {
+	if path == "" {
+		return diskVolumeSummary{}, false
+	}
+	canonicalPath := freespace.CanonicalPath(path)
+	if canonicalPath == "" {
+		return diskVolumeSummary{}, false
+	}
+	for _, volume := range volumes {
+		if machineID != "" && volume.MachineID != "" && volume.MachineID != machineID {
+			continue
+		}
+		for _, root := range volume.Roots {
+			canonicalRoot := freespace.CanonicalPath(root)
+			if canonicalRoot == "" {
+				continue
+			}
+			if canonicalRoot == string(filepath.Separator) {
+				if canonicalPath == canonicalRoot {
+					return volume, true
+				}
+				continue
+			}
+			if canonicalPath == canonicalRoot || strings.HasPrefix(canonicalPath, canonicalRoot+string(filepath.Separator)) {
+				return volume, true
+			}
+		}
+	}
+	return diskVolumeSummary{}, false
+}
+
 func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 	now := time.Now()
 	settings, err := s.Store.CleanupSettings(ctx)
@@ -534,9 +651,25 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	report := &diskReport{GeneratedAt: now.UTC().Format(time.RFC3339), Settings: settings, Thresholds: thresholds,
-		MachineVolumes: machineVolumes, builtAt: now}
+	overrides, err := s.Store.DiskOverrides(ctx)
+	if err != nil {
+		return nil, err
+	}
 	root := s.dataRoot()
+	hostUsage, hostErr := freespace.Statfs(root)
+	hostID, hostName := "", "This server"
+	if host, err := s.Store.HostMachine(ctx); err == nil && host.ID != "" {
+		hostID, hostName = host.ID, host.Name
+	}
+	volumes := buildDiskVolumeSummaries(machineVolumes, hostUsage, hostErr == nil, hostID, hostName, root, now, thresholds, overrides)
+	report := &diskReport{GeneratedAt: now.UTC().Format(time.RFC3339), Settings: settings, Thresholds: thresholds,
+		MachineVolumes: machineVolumes, Volumes: volumes, builtAt: now}
+	for _, volume := range volumes {
+		if !volume.Stale && (volume.Notice || volume.Refusing) {
+			report.LowDisk = true
+			break
+		}
+	}
 	footprint, err := s.Store.DatabaseFootprint(ctx)
 	if err != nil {
 		return nil, err
@@ -585,6 +718,9 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 	orphanAfter := time.Duration(settings.OrphanDays) * 24 * time.Hour
 	for _, f := range facts {
 		item := diskWorktree{RoomID: f.RoomID, Room: f.RoomTitle, Agent: f.AgentSlug, AgentID: f.AgentID, ProjectID: f.ProjectID, Path: f.Path, Bytes: f.SizeBytes, Error: f.Error}
+		if volume, ok := diskVolumeForPath(volumes, f.MachineID, f.Path); ok {
+			item.Volume, item.Label = volume.Volume, volume.Label
+		}
 		if f.AgentSlug != "" {
 			item.Room = f.RoomTitle + " · " + f.AgentSlug // a second writer's worktree is named after the agent as well as its room
 		}
@@ -623,6 +759,19 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 		if p.Name == "" {
 			p.Name = names[id]
 		}
+		if p.Volume == "" {
+			if folders, err := s.Store.ProjectMachineFolders(ctx, id); err == nil {
+				for _, folder := range folders {
+					if folder.Folder == "" {
+						continue
+					}
+					if volume, ok := diskVolumeForPath(volumes, folder.MachineID, folder.Folder); ok {
+						p.Volume, p.Label = volume.Volume, volume.Label
+						break
+					}
+				}
+			}
+		}
 		p.Bytes = p.Attachments + p.Worktrees
 		report.Projects = append(report.Projects, *p)
 	}
@@ -636,10 +785,9 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 		report.Categories = append(report.Categories, c)
 		report.TotalBytes += c.Bytes
 	}
-	if usage, err := freespace.Measure(root); err == nil {
-		report.FreeBytes = usage.FreeBytes
-		report.VolumeBytes = usage.TotalBytes
-		report.LowDisk = thresholds.Notice.AtOrAbove(freespace.Usage{Volume: root, FreeBytes: report.FreeBytes, TotalBytes: report.VolumeBytes})
+	if hostErr == nil {
+		report.FreeBytes = hostUsage.FreeBytes
+		report.VolumeBytes = hostUsage.TotalBytes
 	}
 	if log, err := s.Store.CleanupLog(ctx, 1); err == nil && len(log) > 0 {
 		report.LastCleanup = &log[0]

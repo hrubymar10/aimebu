@@ -129,7 +129,7 @@ function Plan({ disk, plan }) {
 // The rows of the per-project bars. The projects alone rarely add up to the total (the database, sounds and logs belong to none), so the rest is a row of its
 // own, "Other", and the parts then sum to the total shown above. A bar is drawn from 4% of its track, so a tiny share is still visible, and not at all for nothing.
 export function projectRows(report, peak) {
-  const rows = (report.projects || []).map(project => ({ id: project.project_id, name: project.name || project.project_id, bytes: project.bytes,
+  const rows = (report.projects || []).map(project => ({ id: project.project_id, name: project.name || project.project_id, bytes: project.bytes, volume: project.volume || '', label: project.label || '',
     title: `Attachments ${formatBytes(project.attachments)} · Worktrees ${formatBytes(project.worktrees)}`, share: 0 }));
   const rest = (report.total_bytes || 0) - rows.reduce((sum, row) => sum + row.bytes, 0);
   if (rest > 0) rows.push({ id: '', name: 'Other', bytes: rest, title: 'Database, sounds, logs and anything that belongs to no project', share: 0 });
@@ -138,29 +138,60 @@ export function projectRows(report, peak) {
   return rows;
 }
 
+function volumeName(volume) {
+  if (volume.label && volume.label !== volume.volume) return volume.volume ? `${volume.label} (${volume.volume})` : volume.label;
+  return volume.label || volume.volume || '';
+}
+
+function volumeWarnings(report) {
+  return (report.volumes || []).filter(volume => volume.stale || volume.refusing || volume.notice).map(volume => {
+    const name = volume.machine_name || volume.machine_id || 'This server';
+    const reason = volume.stale ? 'stale reading, not used for refusals' : volume.refusing ? 'at or above the refusal level' : 'at or above the notice level';
+    return `${name} · ${volumeName(volume)}: ${formatBytes(volume.free_bytes)} free of ${formatBytes(volume.total_bytes)} — ${reason}.`;
+  });
+}
+
+function groupedRows(rows) {
+  if (!rows.some(row => row.volume)) return [{ key: '', label: '', volume: '', rows }];
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.volume || '';
+    if (!groups.has(key)) groups.set(key, { key, label: row.label || '', volume: row.volume || '', rows: [] });
+    groups.get(key).rows.push(row);
+  }
+  return [...groups.values()];
+}
+
 export function DiskSection({ disk }) {
   const report = disk.report.value, plan = disk.plan.value;
   if (!report) return html`<section class="health-disk" id="health-disk" aria-label="Disk usage" hidden></section>`;
   const peak = Math.max(...(report.projects || []).map(project => project.bytes), 1);
+  const warnings = volumeWarnings(report);
+  const projectList = group => html`<ul class="health-disk-projects" aria-label="Disk used by project">${group.rows.map(row => html`<li data-project=${row.id} data-volume=${row.volume || null} title=${row.title}>
+      <span class="health-disk-name">${row.name}</span><span class="health-disk-bar" style=${`--share:${row.share}%`}></span><span class="health-disk-size">${formatBytes(row.bytes)}</span></li>`)}</ul>`;
+  const worktreeList = group => html`<ul class="health-disk-worktrees">${group.rows.map(tree => html`<li data-state=${tree.state} data-volume=${tree.volume || null} title=${`${tree.path}${tree.last_activity ? ` · last change ${formatDate(tree.last_activity)}` : ''}`}>
+        <span>${tree.room || tree.room_id}</span><span class="health-disk-state" title=${tree.error || ''}>${tree.error || `${STATE_LABELS[tree.state] || tree.state}${tree.dirty_files ? ` (${tree.dirty_files} files)` : ''}`}</span><span class="health-disk-size">${formatBytes(tree.bytes)}</span>${tree.agent_id && html`<button type="button" class="btn health-worktree-remove" disabled=${tree.state === 'active'} title=${tree.state === 'active' ? 'An agent still works here: stop it first' : `Remove the worktree of ${tree.agent}`} onClick=${() => disk.removeAgentWorktree(tree)}>Remove</button>`}</li>`)}</ul>`;
   const last = report.last_cleanup ? `Last cleanup ${formatDateTime(report.last_cleanup.created_at)}: ${report.last_cleanup.reason}` : 'No cleanup has removed anything yet.';
   return html`<section class="health-disk" id="health-disk" aria-label="Disk usage">
     <div class="health-disk-head"><strong>Disk</strong><span class="health-disk-total">${formatBytes(report.total_bytes)}</span><button type="button" class="btn health-disk-clean" title="Show what would be removed from disk; nothing goes until you confirm" onClick=${() => disk.preview()}>Clean up old data</button></div>
-    ${report.low_disk && html`<p class="health-disk-warning">${`Only ${formatBytes(report.free_bytes)} free on this disk.`}</p>`}
+    ${warnings.length ? warnings.map(warning => html`<p class="health-disk-warning health-disk-volume-warning">${warning}</p>`) : report.low_disk && html`<p class="health-disk-warning">${`Only ${formatBytes(report.free_bytes)} free on this disk.`}</p>`}
     ${(report.warnings || []).map(warning => html`<p class="health-disk-warning">${warning}</p>`)}
-    ${report.machine_volumes?.length ? html`<div class="health-disk-volumes" aria-label="Disk space on machines">
+    ${report.volumes?.length ? html`<div class="health-disk-volumes" aria-label="Disk space on machines">
       <h4>Machine volumes</h4>
       ${report.thresholds && html`<p class="health-disk-thresholds">${`${thresholdLabel('Notice', report.thresholds.notice)}; ${thresholdLabel('refuse new work', report.thresholds.refusal)}.`}</p>`}
-      <ul class="health-disk-machine-volumes">${report.machine_volumes.map(volume => html`<li data-machine=${volume.machine_id} data-volume=${volume.volume} data-stale=${volume.stale ? 'true' : null}>
-        <span>${volume.machine_name || volume.machine_id} · ${volume.volume}</span><span class="health-disk-state">${volume.stale ? 'Stale reading, not used for refusals' : volume.notice ? 'Low space' : 'OK'}</span><span class="health-disk-size">${formatBytes(volume.free_bytes)} free of ${formatBytes(volume.total_bytes)}</span></li>`)}</ul>
+      <ul class="health-disk-machine-volumes">${report.volumes.map(volume => html`<li data-machine=${volume.machine_id} data-volume=${volume.volume} data-stale=${volume.stale ? 'true' : null}>
+        <span>${volume.machine_name || volume.machine_id || 'This server'} · ${volumeName(volume)}</span><span class="health-disk-state">${volume.stale ? 'Stale reading, not used for refusals' : volume.refusing ? 'Refuses new work' : volume.notice ? 'Low space' : 'OK'}</span><span class="health-disk-size">${formatBytes(volume.free_bytes)} free of ${formatBytes(volume.total_bytes)}</span>${volume.notice_threshold && volume.refusal_threshold && html`<span class="health-disk-volume-thresholds">${`${thresholdLabel('Notice', volume.notice_threshold)}; ${thresholdLabel('refuse new work', volume.refusal_threshold)}.`}</span>`}</li>`)}</ul>
     </div>` : null}
-    ${report.projects?.length ? html`<ul class="health-disk-projects" aria-label="Disk used by project">${projectRows(report, peak).map(row => html`<li data-project=${row.id} title=${row.title}>
-      <span class="health-disk-name">${row.name}</span><span class="health-disk-bar" style=${`--share:${row.share}%`}></span><span class="health-disk-size">${formatBytes(row.bytes)}</span></li>`)}</ul>` : null}
+    ${report.projects?.length ? groupedRows(projectRows(report, peak)).map(group => group.volume
+      ? html`<div class="health-disk-volume-group" data-volume=${group.volume}><h5>${volumeName(group)}</h5>${projectList(group)}</div>`
+      : projectList(group)) : null}
     <details class="health-disk-details"><summary>Breakdown</summary>
       <ul class="health-disk-kinds">${(report.categories || []).map(category => html`<li><span>${category.label}</span><span class="health-disk-size">${formatBytes(category.bytes)}</span></li>`)}</ul>
       ${report.machines?.length ? html`<h4>Agent logs on other machines</h4><ul class="health-disk-machines" aria-label="Agent logs on other machines">${report.machines.map(machine => html`<li data-machine=${machine.machine_id}><span>${machine.name || machine.machine_id}</span>
         <span class="health-disk-state">${machine.error || `${machine.agent_log_agents || 0} agent${machine.agent_log_agents === 1 ? '' : 's'}`}</span><span class="health-disk-size">${formatBytes(machine.agent_log_bytes)}</span></li>`)}</ul>` : null}
-      ${report.worktrees?.length ? html`<h4>Worktrees</h4><ul class="health-disk-worktrees">${report.worktrees.map(tree => html`<li data-state=${tree.state} title=${`${tree.path}${tree.last_activity ? ` · last change ${formatDate(tree.last_activity)}` : ''}`}>
-        <span>${tree.room || tree.room_id}</span><span class="health-disk-state" title=${tree.error || ''}>${tree.error || `${STATE_LABELS[tree.state] || tree.state}${tree.dirty_files ? ` (${tree.dirty_files} files)` : ''}`}</span><span class="health-disk-size">${formatBytes(tree.bytes)}</span>${tree.agent_id && html`<button type="button" class="btn health-worktree-remove" disabled=${tree.state === 'active'} title=${tree.state === 'active' ? 'An agent still works here: stop it first' : `Remove the worktree of ${tree.agent}`} onClick=${() => disk.removeAgentWorktree(tree)}>Remove</button>`}</li>`)}</ul>` : null}
+      ${report.worktrees?.length ? html`<h4>Worktrees</h4>${groupedRows(report.worktrees).map(group => group.volume
+        ? html`<div class="health-disk-volume-group" data-volume=${group.volume}><h5>${volumeName(group)}</h5>${worktreeList(group)}</div>`
+        : worktreeList(group))}` : null}
       ${report.orphans?.length ? html`<h4>Orphan worktrees</h4><ul class="health-disk-orphans" aria-label="Orphan worktrees">${report.orphans.map(orphan => html`<li data-project=${orphan.project_id} data-machine=${orphan.machine_id} title=${orphan.path}>
         <span>${orphan.name}</span><span class="health-disk-state" title=${orphan.error || ''}>${orphan.error || `${orphan.git_status}${orphan.dirty_files ? ` (${orphan.dirty_files} files)` : ''}${orphan.branch ? ` · ${orphan.branch}` : ''}`}</span><span class="health-disk-size">${formatBytes(orphan.bytes)}</span><button type="button" class="btn health-orphan-remove" title=${`Remove orphan worktree ${orphan.name}`} onClick=${() => disk.removeOrphan(orphan)}>Remove</button></li>`)}</ul>` : null}
       <p class="health-disk-foot">${`${formatBytes(report.free_bytes)} free of ${formatBytes(report.volume_bytes)}. ${last}`}</p>

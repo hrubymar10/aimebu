@@ -241,19 +241,48 @@ async function main() {
       assert.ok(cols.length === 2 && cols.every(c => c[0] === cols[0][0] && c[1] === cols[0][1]), `bar and value columns line up: ${JSON.stringify(cols)}`);
       await page.close();
     }
-    // Machine volumes with the global thresholds are shown, and an old snapshot is called out as stale.
+    // Machine volumes with the effective thresholds are shown, and an old snapshot is called out as stale.
     {
+      const machineVolumes = [
+        { machine_id: 'm1', machine_name: 'Box', volume: '/data', label: 'data', free_bytes: 2 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/repo'], observed_at: '2026-12-16T12:00:00Z', notice: true, stale: false },
+        { machine_id: 'm2', machine_name: 'Old', volume: '/old', label: 'old', free_bytes: 50 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/old'], observed_at: '2026-12-16T11:00:00Z', notice: false, stale: true }];
       const volumes = [
-        { machine_id: 'm1', machine_name: 'Box', volume: '/data', free_bytes: 2 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/repo'], observed_at: '2026-12-16T12:00:00Z', notice: true, stale: false },
-        { machine_id: 'm2', machine_name: 'Old', volume: '/old', free_bytes: 50 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/old'], observed_at: '2026-12-16T11:00:00Z', notice: false, stale: true }];
+        { ...machineVolumes[0], notice_threshold: { unit: 'gib_free', value: 10 }, refusal_threshold: { unit: 'gib_free', value: 3 }, refusing: false },
+        { ...machineVolumes[1], notice_threshold: { unit: 'percent_used', value: 85 }, refusal_threshold: { unit: 'gib_free', value: 3 }, refusing: false }];
       const thresholds = { notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 } };
-      const page = await mount({ auto: answerAll({ 'GET /api/disk': disk({ machine_volumes: volumes, thresholds }) }) });
+      const page = await mount({ auto: answerAll({ 'GET /api/disk': disk({ machine_volumes: machineVolumes, volumes, thresholds }) }) });
       await page.evaluate(() => window.__refreshed);
       await open(page);
       await page.waitForFunction(() => !document.querySelector('#health-disk').hidden);
       assert.equal(await page.$eval('.health-disk-thresholds', el => el.textContent), 'Notice at 85% used; refuse new work under 3.00 GB free.');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.health-disk-machine-volumes li')].map(li => [li.dataset.machine, li.dataset.volume, li.dataset.stale, li.textContent])),
-        [['m1', '/data', null, 'Box · /dataLow space2.00 GB free of 100 GB'], ['m2', '/old', 'true', 'Old · /oldStale reading, not used for refusals50.0 GB free of 100 GB']]);
+        [['m1', '/data', null, 'Box · data (/data)Low space2.00 GB free of 100 GBNotice under 10.0 GB free; refuse new work under 3.00 GB free.'],
+          ['m2', '/old', 'true', 'Old · old (/old)Stale reading, not used for refusals50.0 GB free of 100 GBNotice at 85% used; refuse new work under 3.00 GB free.']], 'each volume row shows its effective levels read-only');
+      assert.equal(await page.$$eval('.health-disk-machine-volumes input, .health-disk-machine-volumes select, .health-disk-machine-volumes button', nodes => nodes.length), 0, 'volume rows have no threshold controls');
+      await page.close();
+    }
+    // Two volumes: one low/refusing and one stale, each warning names machine, label and free/total; project and worktree rows group by volume; legacy fields stay.
+    {
+      const volumes = [
+        { machine_id: 'm1', machine_name: 'Box', volume: '/Volumes/WD500', label: 'WD500', free_bytes: 2 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/Volumes/WD500'], observed_at: '2026-12-16T12:00:00Z', notice: true, refusing: true, stale: false },
+        { machine_id: 'm2', machine_name: 'Old', volume: '/data', label: 'Data', free_bytes: 50 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/data'], observed_at: '2026-12-16T11:00:00Z', notice: false, refusing: false, stale: true }];
+      const report = disk({ total_bytes: 4000, low_disk: true, volumes,
+        projects: [{ project_id: 'p1', name: 'Alpha', bytes: 3000, attachments: 1000, worktrees: 2000, volume: '/Volumes/WD500', label: 'WD500' },
+          { project_id: 'p2', name: 'Beta', bytes: 1000, attachments: 1000, worktrees: 0, volume: '/data', label: 'Data' }],
+        worktrees: [{ room: 'task', room_id: 'r9', state: 'ready', bytes: 2000, path: '/Volumes/WD500/w', volume: '/Volumes/WD500', label: 'WD500' },
+          { room: 'old', room_id: 'r8', state: 'ready', bytes: 1000, path: '/data/w', volume: '/data', label: 'Data' }] });
+      const page = await mount({ auto: answerAll({ 'GET /api/disk': report }) });
+      await page.evaluate(() => window.__refreshed);
+      await open(page);
+      await page.waitForFunction(() => !document.querySelector('#health-disk').hidden);
+      assert.deepEqual(await page.$$eval('.health-disk-volume-warning', nodes => nodes.map(node => node.textContent)),
+        ['Box · WD500 (/Volumes/WD500): 2.00 GB free of 100 GB — at or above the refusal level.',
+          'Old · Data (/data): 50.0 GB free of 100 GB — stale reading, not used for refusals.']);
+      assert.deepEqual(await page.$$eval('.health-disk-projects', lists => lists.map(list => [list.closest('.health-disk-volume-group').dataset.volume, [...list.querySelectorAll('li')].map(li => li.dataset.project)])),
+        [['/Volumes/WD500', ['p1']], ['/data', ['p2']]]);
+      assert.deepEqual(await page.$$eval('.health-disk-worktrees', lists => lists.map(list => [list.closest('.health-disk-volume-group').dataset.volume, [...list.querySelectorAll('li')].map(li => li.dataset.volume)])),
+        [['/Volumes/WD500', ['/Volumes/WD500']], ['/data', ['/data']]]);
+      assert.equal(await page.$eval('.health-disk-foot', el => el.textContent), '5.00 GB free of 100 GB. No cleanup has removed anything yet.');
       await page.close();
     }
     // An agent-specific worktree is listed under its agent and has a Remove button (off while an agent still works in it); a room's own has none.

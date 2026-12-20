@@ -138,23 +138,25 @@ lower `gib_free`); mixed units have no ordering constraint, and an override
 must provide both thresholds. A volume with no override inherits the
 defaults; an override whose volume has stopped reporting is kept and shown
 as not reporting until removed, while revoking a machine removes its
-overrides. The effective pair applies to notices and admission refusal; the
-disk-watch config frame carries each matching volume's notice level so the
-supervisor measures worktrees on the same rising edge, while older
-supervisors use the global notice level and the server remains authoritative.
-The server keeps one stored reading
-per machine and canonical volume with its label, pruning snapshots for volumes
-a machine no longer reports and stale `machine_disk_notice` rows when a volume
-leaves a report; a reported `device` is never persisted or used for path
-matching. On the rising edge over the notice level it posts one
-notice to the home room of every open project with a root on that volume and
-one `disk_space_low` owner event naming the machine, volume label and real
-path (only when the label differs from the path), free and total bytes,
-`device`, `label` and the largest worktrees; the persisted hysteresis bit suppresses
-repeats — including after a supervisor or server restart — until a reading
-drops below the notice level and rises again. `GET /api/disk` shows the
-settings and each machine volume with `notice` and `stale` (a snapshot older
-than 15 minutes is stale; an unparseable or missing reading is unknown).
+overrides. The effective pair applies to notices, admission refusal and
+cleanup warnings; the disk-watch config frame carries each matching
+volume's notice level so the supervisor measures worktrees on the same
+rising edge, while older supervisors use the global notice level and the
+server remains authoritative. The server keeps one stored reading
+per machine and canonical volume with its label, pruning snapshots for
+volumes a machine no longer reports and stale `machine_disk_notice` rows when
+a volume leaves a report; a reported `device` is never persisted or used for
+path matching. On the rising edge over the notice level it posts one notice to
+the home room of every open project with a root on that volume and one
+`disk_space_low` owner event naming the machine, volume label and real path
+(only when the label differs from the path), free and total bytes, the
+reported `device`, `label` and the largest worktrees; the persisted hysteresis
+bit suppresses repeats — including after a supervisor or server restart —
+until a reading drops below the notice level and rises again. `GET /api/disk`
+shows the settings, each machine volume with `notice` and `stale` (a snapshot
+older than 15 minutes is stale; an unparseable or missing reading is unknown),
+and a per-volume summary covering every reported machine volume plus the host
+data-root volume.
 
 At or above the refusal level the server refuses new spawns and new
 `run_command` jobs on that machine when the volume holding the target path or
@@ -1817,10 +1819,9 @@ resuming into a full volume would only repeat the death. A launch that never
 started is offered Retry alone; a turn that died mid-flight keeps Resume, but
 Resume is refused — naming the machine's volume label and path, the free
 space, the used percent and the refusal level — while that volume stays at or above its
-effective refusal setting (the volume's override or the global default,
-3 GiB free unless saved as a `percent_used` or `gib_free` threshold; the
-same setting as the spawn and `run_command` admission, edited on the
-Machines page and through `/api/disk/settings`). A volume whose free space cannot be read, or
+effective refusal setting (the volume's override or the global default, 3 GiB free unless saved as a `percent_used` or
+`gib_free` threshold; the same setting as the spawn and `run_command`
+admission, edited on the Machines page and through `/api/disk/settings`). A volume whose free space cannot be read, or
 whose machine snapshot is stale or missing, does not block the decision.
 
 **Handoff outcome.** A supervisor announces `supports_handoff_outcome` in `hello` because its

@@ -37,6 +37,63 @@ func recordDiskWatch(t *testing.T, f *fixture, volume, root string, free, total 
 	f.srv.diskMu.Unlock()
 }
 
+func TestDiskReportPerVolumeSummaryAndWarnings(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	ctx := context.Background()
+	var remote, stale store.Machine
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "Box", KeyHash: "remote-disk-box", Approved: true})
+		if err != nil {
+			return err
+		}
+		stale, err = tx.CreateMachine(store.Machine{Name: "Old", KeyHash: "remote-disk-old", Approved: true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := f.db.RecordMachineDiskReport(ctx, remote.ID, store.DiskWatchReport{ObservedAt: now.Format(time.RFC3339), Volumes: []store.DiskWatchVolume{
+		{Volume: "/Volumes/WD500", Device: "101", Label: "WD500", FreeBytes: 2 << 30, TotalBytes: 100 << 30, Roots: []string{"/srv/project"}, DataRoot: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordMachineDiskReport(ctx, stale.ID, store.DiskWatchReport{ObservedAt: now.Add(-store.DiskSnapshotMaxAge - time.Minute).Format(time.RFC3339), Volumes: []store.DiskWatchVolume{
+		{Volume: "/data", Device: "202", Label: "Data", FreeBytes: 50 << 30, TotalBytes: 100 << 30},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.diskMu.Lock()
+	f.srv.diskCache = nil
+	f.srv.diskMu.Unlock()
+	resp := f.request("GET", "/api/disk", nil, false)
+	var report diskReport
+	if err := json.NewDecoder(resp.Body).Decode(&report); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("disk: %d %v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+	if !report.LowDisk {
+		t.Fatalf("low_disk not raised by a refusing volume: %+v", report.Volumes)
+	}
+	byMachine := map[string]diskVolumeSummary{}
+	for _, volume := range report.Volumes {
+		byMachine[volume.MachineName] = volume
+	}
+	box, ok := byMachine["Box"]
+	if !ok || box.Volume != "/Volumes/WD500" || box.Label != "WD500" || !box.Notice || !box.Refusing || box.Stale || box.FreeBytes != 2<<30 || box.TotalBytes != 100<<30 {
+		t.Fatalf("Box volume summary = %+v (all %+v)", box, report.Volumes)
+	}
+	old, ok := byMachine["Old"]
+	if !ok || old.Label != "Data" || !old.Stale || old.Notice || old.Refusing {
+		t.Fatalf("stale volume summary = %+v", old)
+	}
+	host, ok := byMachine["test-host"]
+	if !ok || !host.Host || !host.DataRoot || host.FreeBytes != report.FreeBytes || host.TotalBytes != report.VolumeBytes || len(host.Roots) == 0 {
+		t.Fatalf("host summary = %+v; report free=%d volume=%d", host, report.FreeBytes, report.VolumeBytes)
+	}
+}
+
 func TestDiskSettingsAPIDefaultsAndOverride(t *testing.T) {
 	f := newFixture(t)
 	resp := f.request("GET", "/api/disk/settings", nil, false)
@@ -245,6 +302,31 @@ func TestDiskReportUsesPerVolumeOverrideAndAdmission(t *testing.T) {
 	}
 	if err := f.db.DoctorReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_disk_notice WHERE machine_id=? AND volume='/Volumes/B'`, remote.ID).Scan(&noticeRows); err != nil || noticeRows != 0 {
 		t.Fatalf("inherited volume notice rows=%d err=%v, want 0", noticeRows, err)
+	}
+	f.srv.diskMu.Lock()
+	f.srv.diskCache = nil
+	f.srv.diskMu.Unlock()
+	resp := f.request("GET", "/api/disk", nil, false)
+	var report diskReport
+	if err := json.NewDecoder(resp.Body).Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if !report.LowDisk {
+		t.Fatalf("low_disk not raised by the overridden volume")
+	}
+	byVolume := map[string]diskVolumeSummary{}
+	for _, volume := range report.Volumes {
+		if volume.MachineID == remote.ID {
+			byVolume[volume.Volume] = volume
+		}
+	}
+	a, b := byVolume["/Volumes/A"], byVolume["/Volumes/B"]
+	if !a.Notice || !a.Refusing || a.NoticeThreshold.Value != 40 || a.RefusalThreshold.Value != 60 {
+		t.Fatalf("overridden summary = %+v", a)
+	}
+	if b.Notice || b.Refusing || b.NoticeThreshold.Value != 80 || b.RefusalThreshold.Value != 95 {
+		t.Fatalf("inherited summary = %+v", b)
 	}
 }
 
