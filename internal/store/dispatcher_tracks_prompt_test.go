@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -233,6 +234,25 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 	ctx := context.Background()
 	version := dispatcherTrackRoleMigrationVersion(t)
 	oldFingerprint := roleDefaultFingerprint("dispatcher", priorTrackDispatcherRoleBody)
+	const olderArchiveBody = "older archived builtin dispatcher body"
+	readRole := func(t *testing.T, db *sql.DB) (body, fingerprint, base string) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT body,COALESCE(default_body_fingerprint,''),COALESCE(default_body_base,'') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL`).
+			Scan(&body, &fingerprint, &base); err != nil {
+			t.Fatal(err)
+		}
+		return body, fingerprint, base
+	}
+	readArchive := func(t *testing.T, db *sql.DB) (body string, count int) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT body FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT COUNT(*) FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return body, count
+	}
 	for _, tc := range []struct {
 		name   string
 		body   string
@@ -248,22 +268,24 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 				tc.body, oldFingerprint, priorTrackDispatcherRoleBody); err != nil {
 				t.Fatal(err)
 			}
-			if !tc.edited {
-				if _, err := db.Exec(`DELETE FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`); err != nil {
-					t.Fatal(err)
-				}
+			result, err := db.Exec(`UPDATE builtin_role_body_archive SET body=?,archived_at=? WHERE role_id='role_dispatcher_default'`, olderArchiveBody, timestamp())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+				t.Fatalf("seed pre-existing archive row: rows=%d err=%v", rows, err)
 			}
 			if err := migrateUpTo(ctx, db, version); err != nil {
 				t.Fatal(err)
 			}
-			var body, fingerprint, base string
-			if err := db.QueryRow(`SELECT body,COALESCE(default_body_fingerprint,''),COALESCE(default_body_base,'') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL`).
-				Scan(&body, &fingerprint, &base); err != nil {
-				t.Fatal(err)
-			}
+			body, fingerprint, base := readRole(t, db)
 			if tc.edited {
 				if body != tc.body || fingerprint != oldFingerprint || base != priorTrackDispatcherRoleBody {
 					t.Fatalf("edited dispatcher body changed: body=%q fingerprint=%q base=%q", body, fingerprint, base)
+				}
+				archived, count := readArchive(t, db)
+				if archived != olderArchiveBody || count != 1 {
+					t.Fatalf("edited dispatcher migration changed pre-existing archive: body=%q count=%d", archived, count)
 				}
 				roles, err := (&Store{db: db}).ListRoles(ctx)
 				if err != nil {
@@ -277,30 +299,32 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 						t.Fatalf("edited dispatcher role is not flagged changed for the banner: changed=%t default=%q base=%q", role.DefaultBodyChanged, role.DefaultBody, role.DefaultBodyBase)
 					}
 				}
+				if _, err := db.Exec(roleDispatcherTrackMigration()); err != nil {
+					t.Fatalf("edited replay: %v", err)
+				}
+				body, fingerprint, base = readRole(t, db)
+				if body != tc.body || fingerprint != oldFingerprint || base != priorTrackDispatcherRoleBody {
+					t.Fatalf("edited replay changed dispatcher body: body=%q fingerprint=%q base=%q", body, fingerprint, base)
+				}
+				if archived, count := readArchive(t, db); archived != olderArchiveBody || count != 1 {
+					t.Fatalf("edited replay changed archive: body=%q count=%d", archived, count)
+				}
 				return
 			}
 			if body != dispatcherTrackRoleBody {
 				t.Fatalf("unedited dispatcher body after migration = %q, want %q", body, dispatcherTrackRoleBody)
 			}
-			var archived string
-			var archives int
-			if err := db.QueryRow(`SELECT body FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&archived); err != nil || archived != priorTrackDispatcherRoleBody {
-				t.Fatalf("archived dispatcher body=%q err=%v", archived, err)
-			}
-			if err := db.QueryRow(`SELECT COUNT(*) FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&archives); err != nil || archives != 1 {
-				t.Fatalf("archive count=%d err=%v", archives, err)
+			if archived, count := readArchive(t, db); archived != priorTrackDispatcherRoleBody || count != 1 {
+				t.Fatalf("archived dispatcher body=%q count=%d, want replaced prior body", archived, count)
 			}
 			if _, err := db.Exec(roleDispatcherTrackMigration()); err != nil {
 				t.Fatalf("replay: %v", err)
 			}
-			if err := db.QueryRow(`SELECT body FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&archived); err != nil || archived != priorTrackDispatcherRoleBody {
-				t.Fatalf("replay changed archive body=%q err=%v", archived, err)
+			if archived, count := readArchive(t, db); archived != priorTrackDispatcherRoleBody || count != 1 {
+				t.Fatalf("replay changed archive body=%q count=%d", archived, count)
 			}
-			if err := db.QueryRow(`SELECT COUNT(*) FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&archives); err != nil || archives != 1 {
-				t.Fatalf("replay changed archive count=%d err=%v", archives, err)
-			}
-			if err := db.QueryRow(`SELECT body FROM role WHERE id='role_dispatcher_default'`).Scan(&body); err != nil || body != dispatcherTrackRoleBody {
-				t.Fatalf("replay changed dispatcher body=%q err=%v", body, err)
+			if body, _, _ := readRole(t, db); body != dispatcherTrackRoleBody {
+				t.Fatalf("replay changed dispatcher body=%q", body)
 			}
 		})
 	}
