@@ -1090,7 +1090,8 @@ error says the Docker daemon is down, or whose launcher printed `Docker is not
 running` or `Harness is not started`, is started again with a back-off (2 s
 doubling up to 30 s) for up to a minute from the first such failure, since a
 person brings the container back in a few minutes and no restart policy brings
-it up on its own. Only a start before the harness launched is retried; a turn
+it up on its own. The typed container timeout (`adapter.ErrHarnessContainerTimeout`) is transient too, but it is
+retried at most once — two starts in total. Only a start before the harness launched is retried; a turn
 that started is never started again. A stop of the agent, or of the supervisor,
 ends the wait at once, and the turn is reported as the stop's cancel. After the
 window the last error is reported as the definite start failure, and recovery

@@ -114,9 +114,21 @@ telemetry. Child processes started by tests need local endpoint fixtures because
     host is an environment condition of the machine, not a defect: on any failed start of a containerized harness, whatever the tool and whatever
     path the failure came through, the start-failure handler checks the daemon once (`docker info`, a short limit; only when the launcher the agent
     names is a Docker one — its launcher row decides, and the harness row's docker variant is only the default — and never on a successful start),
-    marks the error `adapter.ErrDockerUnavailable` when the daemon does not answer, and the supervisor logs it locally only; a start failure for
-    any other reason, or when the daemon answers or the check itself fails, is still reported. The Docker-down start's exit still records and sends
-    as before, and its reason text now begins `Docker daemon unavailable: ` before the original failure. Each call site names its cause with a **fixed phrase** and only that goes out; the error behind it (a
+    marks the error `adapter.ErrDockerUnavailable` when the daemon does not answer, and the supervisor logs it locally only; that local-only
+    precedence holds over every dispatch path, including `degraded` warnings, and a start failure for any other reason, or when the daemon answers
+    or the check itself fails, is still reported. The Docker-down start's exit still records and sends as before, and its reason text now begins
+    `Docker daemon unavailable: ` before the original failure. Every other harness start failure reports once per category per day under the fixed
+    phrase `harness failed to start: <category>` with the same validated constant (matching the closed `StartFailureCategory` set) as the
+    `cause_category` tag; the exit is computed once, after the Docker-down mark and before reporting, so the classification, the journaled exit and
+    the Process frame share the same evidence, flags and sanitized text. The categories are `docker_unavailable`,
+    `docker_container_timeout`, `docker_harness_not_started`, `docker_worktree_not_mounted`, `harness_image_outdated`, `launcher_killed`,
+    `resource_exhausted`, `disk_full`, `warm_process_unconfirmed`, `keepalive_scope_unconfirmed`, `legacy_session_copy_rejected`,
+    `context_overflow_compaction_failed`, `invalid_turn_spec`, `harness_binary_missing` and `unknown`. Warnings are `resource_exhausted`,
+    `warm_process_unconfirmed`, `docker_harness_not_started`, `docker_container_timeout` and `context_overflow_compaction_failed`; every other
+    category (including `disk_full`, `keepalive_scope_unconfirmed` and `unknown`) is an error. A category is selected only by a typed error kind,
+    existing exit evidence or the shared disk-full detector, never by matching message text: an ambiguous failure is `unknown`, a preflight
+    failure is never `resource_exhausted`, and only a typed missing launcher lookup is `harness_binary_missing` (a plain not-found exit stays
+    `unknown`). No agent id, turn id, path or harness output enters the category, cause or tag; the whole error stays in the local log. Each call site names its cause with a **fixed phrase** and only that goes out; the error behind it (a
     harness's own words, a path, a name) stays in the local log. Two of them are degraded states the supervisor recovers from by itself, so they go out as warnings: a turn that produced no output for its idle
     limit (`AIMEBU_TURN_IDLE` reports `a turn stalled; killing harness`), and an idle warm process that ended by itself — the system recovers by starting a new one on the next turn. A turn killed by the
     wall-clock turn limit (`AIMEBU_TURN_MAX`, `turn exceeded the <duration> turn limit`) is not one of them: the watchdog did its job and the server continues the turn once on its own, so it is
