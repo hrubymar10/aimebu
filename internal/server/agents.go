@@ -68,6 +68,10 @@ type spawnRequest struct {
 	askedModel string
 	// roleApproved is set by the agent tool's spawn route once a person's approve-role message has opened a role the project disabled.
 	roleApproved bool
+	// newRoutingTrack is set only by open_dispatcher_track: the spawn creates
+	// a new routing room under home for this normalized track (possibly empty,
+	// meaning the default routing track) and seats the dispatcher in it.
+	newRoutingTrack *string
 }
 
 const (
@@ -1009,18 +1013,20 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		digestRequest.Model = req.askedModel
 	}
 	requestBytes, _ := json.Marshal(struct {
-		Room    string       `json:"room"`
-		Request spawnRequest `json:"request"`
-	}{room.ID, digestRequest})
+		Room            string       `json:"room"`
+		Request         spawnRequest `json:"request"`
+		NewRoutingTrack *string      `json:"new_routing_track,omitempty"`
+	}{room.ID, digestRequest, digestRequest.newRoutingTrack})
 	digestBytes := sha256.Sum256(requestBytes)
 	digest := hex.EncodeToString(digestBytes[:])
 	// Rows stored before the digest took the model as written hold the resolved slug: either form is the same request.
 	var alternates []string
 	if req.askedModel != "" && req.askedModel != req.Model {
 		oldBytes, _ := json.Marshal(struct {
-			Room    string       `json:"room"`
-			Request spawnRequest `json:"request"`
-		}{room.ID, req})
+			Room            string       `json:"room"`
+			Request         spawnRequest `json:"request"`
+			NewRoutingTrack *string      `json:"new_routing_track,omitempty"`
+		}{room.ID, req, req.newRoutingTrack})
 		oldDigest := sha256.Sum256(oldBytes)
 		alternates = append(alternates, hex.EncodeToString(oldDigest[:]))
 	}
@@ -1047,6 +1053,13 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		}
 		writeJSON(w, 201, card)
 		return
+	}
+	// A new dispatcher track needs a flow with dispatchers; the replay above is already answered, so a keyed retry is never refused here.
+	if req.newRoutingTrack != nil {
+		if err := s.Store.DispatcherTrackFlowRule(r.Context(), room.ProjectID); err != nil {
+			spawnErrorFor(w, err, actorKind)
+			return
+		}
 	}
 	// Before the machine and the role's default pool are resolved: a disabled reviewer role must answer reviewer_agents_disabled, not a
 	// "no configured default pool" refusal that asks for a tool and model an explicit spawn would be refused with anyway.
@@ -1374,7 +1387,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	// an agent-specific worktree is used only for an explicit session copy.
 	spawn := func(where string, own *store.AgentWorktree) (string, bool, error) {
 		return s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: actorKind, ActorID: actorID, Kind: "spawn", Key: key, Digest: digest}, func(tx *store.Tx) (string, error) {
-			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, Reason: req.Reason, KeyHash: keyHash, Effort: req.Effort}
+			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, Reason: req.Reason, KeyHash: keyHash, Effort: req.Effort, NewRoutingTrack: req.newRoutingTrack}
 			if actorKind == "agent" {
 				input.ApprovedBy = req.ApprovedBy
 				input.RoleApproved = req.roleApproved
@@ -1656,6 +1669,12 @@ func spawnError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "role_occupied", "project already has an active agent in this singleton role")
 	case errors.Is(err, store.ErrDispatcherLimit):
 		apiError(w, 409, "dispatcher_limit", err.Error())
+	case errors.Is(err, store.ErrRoutingRoomExists):
+		apiError(w, 409, "routing_room_exists", "this project already has an open or closing routing room with that track name")
+	case errors.Is(err, store.ErrTrackRequired):
+		apiError(w, 400, "track_required", "the default routing track is already taken; name a track as routing-<name>")
+	case errors.Is(err, store.ErrInvalidTrack):
+		apiError(w, 400, "invalid_request", err.Error())
 	case errors.Is(err, store.ErrLastDispatcher):
 		apiError(w, 409, "last_dispatcher", err.Error())
 	case errors.Is(err, store.ErrTrackClosed):

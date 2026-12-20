@@ -108,13 +108,18 @@ type AgentCard struct {
 	AssignerAgentID string `json:"assigner_agent_id,omitempty"`
 	AssignerSlug    string `json:"assigner_slug,omitempty"`
 	RoleKey         string `json:"role_key"`
-	RoleEmoji       string `json:"role_emoji,omitempty"`
-	RoleDeleted     bool   `json:"role_deleted,omitempty"`
-	RoleUpdated     bool   `json:"role_updated,omitempty"`
-	Tool            string `json:"tool"`
-	Variant         string `json:"variant"`
-	LauncherID      string `json:"launcher_id,omitempty"`
-	Model           string `json:"model"`
+	// RoutingRoomID and Track are set only by open_dispatcher_track: the new
+	// routing room the dispatcher was seated in and its track key (routing or
+	// routing-<name>).
+	RoutingRoomID string `json:"routing_room_id,omitempty"`
+	Track         string `json:"track,omitempty"`
+	RoleEmoji     string `json:"role_emoji,omitempty"`
+	RoleDeleted   bool   `json:"role_deleted,omitempty"`
+	RoleUpdated   bool   `json:"role_updated,omitempty"`
+	Tool          string `json:"tool"`
+	Variant       string `json:"variant"`
+	LauncherID    string `json:"launcher_id,omitempty"`
+	Model         string `json:"model"`
 	// ModelUnlisted says the agent's model is no longer on its harness's list: the agent keeps the model it has (it is never switched
 	// silently), and the card says so because the harness may refuse the model on its next turn.
 	ModelUnlisted bool   `json:"model_unlisted,omitempty"`
@@ -218,6 +223,11 @@ type SpawnInput struct {
 	NewRoomTitle  string
 	// NewRoomID, when set with NewRoomTitle, is the ID the new room is created with (see NewRoomID).
 	NewRoomID string
+	// NewRoutingTrack, set only by open_dispatcher_track, names the track of a
+	// new routing room created under home in this transaction; the new
+	// dispatcher's seat claims it. Requires an agent lead actor and RoleKey
+	// dispatcher.
+	NewRoutingTrack *string
 	// ApprovedBy is the message of a person that approved this exact harness and model choice outside the role's default pool. Only an
 	// agent-initiated spawn carries one (the route validates it); a person's own spawn needs no approval and records none.
 	ApprovedBy string
@@ -275,6 +285,21 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	}
 	if err := ValidateEffort(in.PoolEffort); err != nil {
 		return AgentCard{}, err
+	}
+	openedTrack, openedRoutingRoom := "", ""
+	if in.NewRoutingTrack != nil {
+		if in.ActorKind != "agent" {
+			return AgentCard{}, ErrForbidden
+		}
+		if in.RoleKey != "dispatcher" || in.NewRoomTitle != "" || in.NewRoomID != "" {
+			return AgentCard{}, ErrForbidden
+		}
+		room, track, err := tx.openRoutingTrackRoom(in.RoomID, in.ActorID, *in.NewRoutingTrack)
+		if err != nil {
+			return AgentCard{}, err
+		}
+		in.RoomID = room.ID
+		openedTrack, openedRoutingRoom = track, room.ID
 	}
 	if in.NewRoomTitle != "" {
 		actor := in.ActorID
@@ -521,6 +546,12 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		if _, err := tx.seatNewDispatcherForSpawn(projectID, agent.ID, preferred); err != nil {
 			return AgentCard{}, err
 		}
+		if in.NewRoutingTrack != nil {
+			if _, err := tx.AppendEvent(Event{Kind: "dispatcher_track_opened", ProjectID: projectID, RoomID: openedRoutingRoom, AgentID: agent.ID,
+				PayloadJSON: payloadJSON(map[string]string{"dispatcher_id": agent.ID, "routing_room_id": openedRoutingRoom, "track": openedTrack, "actor": in.ActorID})}); err != nil {
+				return AgentCard{}, err
+			}
+		}
 	}
 	allowed, err := tx.boundaryAllowed(projectID, agent.ID, in.MachineID, in.Path)
 	if err != nil {
@@ -616,7 +647,7 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	if _, err = tx.InsertMessage(Message{RoomID: in.RoomID, AuthorKind: "system", AuthorID: "system", Body: notice}); err != nil {
 		return AgentCard{}, err
 	}
-	card := AgentCard{ID: agent.ID, Slug: slug, RoomID: in.RoomID, ProjectID: projectID, RoleKey: in.RoleKey, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, Desired: "active", Observed: "idle", ApprovedBy: in.ApprovedBy, EffortPreference: effort}
+	card := AgentCard{ID: agent.ID, Slug: slug, RoomID: in.RoomID, ProjectID: projectID, RoleKey: in.RoleKey, RoutingRoomID: openedRoutingRoom, Track: openedTrack, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, Desired: "active", Observed: "idle", ApprovedBy: in.ApprovedBy, EffortPreference: effort}
 	// The other card paths (AgentCardsForRoom, AgentCardByID) read
 	// machine.is_host; the spawn card fills it the same way, so the answer and
 	// the room's cards cannot disagree about the same agent.

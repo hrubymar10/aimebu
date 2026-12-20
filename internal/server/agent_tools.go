@@ -434,6 +434,125 @@ type agentResumeRequest struct {
 	Reason string `json:"reason"`
 }
 
+// preparedAgentSpawn is what prepareSpawnForAgent resolved for one agent
+// spawn_agent call: the request after launcher, machine and role-default
+// resolution, with the gate's approval outcome.
+type preparedAgentSpawn struct {
+	req          agentSpawnRequest
+	approvedBy   string
+	roleApproved bool
+	askedModel   string
+}
+
+// prepareSpawnForAgent resolves a spawn_agent call's harness choice and runs
+// the approval gate: launcher_id validation, the keyed-replay lookup, the
+// disabled-role gate, machine resolution, the role's default pool, and the
+// model-approval gate. It is shared by spawn_agent and open_dispatcher_track.
+// A keyed replay (keyKnown) skips every check that could refuse a request the
+// spawn that already happened accepted.
+func (s *Server) prepareSpawnForAgent(w http.ResponseWriter, r *http.Request, room store.Room, caller store.AgentToolIdentity, req *agentSpawnRequest) (preparedAgentSpawn, bool) {
+	if req.LauncherID != "" {
+		launcher, err := s.Store.SpawnDefaultLauncher(r.Context(), req.LauncherID)
+		if err != nil || !launcher.Enabled {
+			apiError(w, http.StatusConflict, "launcher_unavailable", "launcher_id is not an enabled launcher")
+			return preparedAgentSpawn{}, false
+		}
+		alias := launcherAlias(launcher.Name)
+		if req.Tool != "" && req.Tool != launcher.Tool || req.Variant != "" && req.Variant != launcher.Name && req.Variant != alias {
+			apiError(w, http.StatusConflict, "launcher_unavailable", "tool or variant does not match launcher_id")
+			return preparedAgentSpawn{}, false
+		}
+		// The approval must name the launcher's actual tool and variant even when
+		// the caller supplied only launcher_id.
+		req.Tool, req.Variant = launcher.Tool, alias
+	}
+	// A keyed retry is a replay: spawnAgentRequest returns the stored result of the spawn that already happened, so none of the checks below may
+	// refuse it (the model left the harness's list, the role's pool changed, the approval expired). For a known key the model is only resolved
+	// when it still can be, so the digest there can also be taken the way older rows stored it (the resolved slug); the digest is otherwise taken
+	// over the model as written (askedModel).
+	askedModel := req.Model
+	keyKnown := false
+	if key := r.Header.Get("Idempotency-Key"); key != "" && len(key) <= 200 {
+		var err error
+		if keyKnown, err = s.Store.SpawnRequestKeyKnown(r.Context(), "agent", caller.ID, key); err != nil {
+			fail(w, err)
+			return preparedAgentSpawn{}, false
+		}
+	}
+	// The role-approval gate: a role the project has disabled (reviewer agents off) needs a person's approve-role message as approved_by. It
+	// comes before the machine and the pool are resolved, as the plain refusal does; a keyed replay is answered from the stored result.
+	roleApproved := false
+	if !keyKnown && req.RoleKey != "" {
+		disabled, err := s.Store.ReviewerSpawnDisabled(r.Context(), room.ProjectID, req.RoleKey)
+		if err != nil {
+			fail(w, err)
+			return preparedAgentSpawn{}, false
+		}
+		if disabled {
+			if req.ApprovedBy == "" {
+				apiError(w, http.StatusConflict, "reviewer_agents_disabled", roleApprovalDisabledText(req.RoleKey))
+				return preparedAgentSpawn{}, false
+			}
+			if _, err := s.validatedRoleApproval(r.Context(), room.ProjectID, caller.ID, req.ApprovedBy, req.RoleKey); err != nil {
+				standing := ""
+				var refusal *approvalRefusal
+				if errors.As(err, &refusal) {
+					standing = refusal.standing
+				}
+				apiError(w, http.StatusConflict, "reviewer_agents_disabled", err.Error()+": "+roleApprovalRuleText(req.RoleKey, standing))
+				return preparedAgentSpawn{}, false
+			}
+			roleApproved = true
+		}
+	}
+	// A machine given by name becomes its id here, before the model is resolved on it; a keyed replay is answered from the stored result.
+	if !keyKnown && !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
+		return preparedAgentSpawn{}, false
+	}
+	// Validate and resolve the harness choice before the model-approval gate: a person is asked to approve only a choice the spawn accepts,
+	// and the marker names the canonical tool, variant and model slug the gate compares. A keyed replay is answered from the stored result,
+	// so it is never refused here; its model is resolved only where it still can be, so the digest can also be taken the way older rows stored
+	// it (askedModel).
+	if !s.resolveSpawnChoice(w, r, room.ProjectID, req.RoleKey, req, !keyKnown) {
+		return preparedAgentSpawn{}, false
+	}
+	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
+	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
+	approvedBy := ""
+	if keyKnown {
+		// A replay: the approval message only names the id the stored digest holds.
+		if req.ApprovedBy != "" {
+			if id, err := s.Store.ResolveMessageRef(r.Context(), req.ApprovedBy); err == nil {
+				approvedBy = id
+			}
+		}
+	} else if req.RoleKey != "" && (req.Tool != "" || req.Variant != "" || req.Model != "" || req.LauncherID != "" || req.ApprovedBy != "") {
+		inPool, err := s.spawnChoiceInPool(r.Context(), room.ProjectID, req.RoleKey, *req)
+		if err != nil {
+			fail(w, err)
+			return preparedAgentSpawn{}, false
+		}
+		if !inPool && req.ApprovedBy == "" {
+			apiError(w, http.StatusConflict, "model_not_approved", "the harness or model is not in the role's default pool; send the marker to a person and cite their reply as approved_by: "+approvalRuleText(*req, ""))
+			return preparedAgentSpawn{}, false
+		}
+		if req.ApprovedBy != "" {
+			id, err := s.validatedApprovalMessage(r.Context(), room.ProjectID, caller.ID, req.ApprovedBy, *req, !inPool)
+			if err != nil {
+				standing := ""
+				var refusal *approvalRefusal
+				if errors.As(err, &refusal) {
+					standing = refusal.standing
+				}
+				apiError(w, http.StatusConflict, "model_not_approved", err.Error()+": "+approvalRuleText(*req, standing))
+				return preparedAgentSpawn{}, false
+			}
+			approvedBy = id
+		}
+	}
+	return preparedAgentSpawn{req: *req, approvedBy: approvedBy, roleApproved: roleApproved, askedModel: askedModel}, true
+}
+
 func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	if (!caller.IsLead && !caller.CanManage) || caller.Desired != "active" {
@@ -453,107 +572,13 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "forbidden", "room belongs to another project")
 		return
 	}
-	if req.LauncherID != "" {
-		launcher, err := s.Store.SpawnDefaultLauncher(r.Context(), req.LauncherID)
-		if err != nil || !launcher.Enabled {
-			apiError(w, http.StatusConflict, "launcher_unavailable", "launcher_id is not an enabled launcher")
-			return
-		}
-		alias := launcherAlias(launcher.Name)
-		if req.Tool != "" && req.Tool != launcher.Tool || req.Variant != "" && req.Variant != launcher.Name && req.Variant != alias {
-			apiError(w, http.StatusConflict, "launcher_unavailable", "tool or variant does not match launcher_id")
-			return
-		}
-		// The approval must name the launcher's actual tool and variant even when
-		// the caller supplied only launcher_id.
-		req.Tool, req.Variant = launcher.Tool, alias
-	}
-	// A keyed retry is a replay: spawnAgentRequest returns the stored result of the spawn that already happened, so none of the checks below may
-	// refuse it (the model left the harness's list, the role's pool changed, the approval expired). For a known key the model is only resolved
-	// when it still can be, so the digest there can also be taken the way older rows stored it (the resolved slug); the digest is otherwise taken
-	// over the model as written (askedModel).
-	askedModel := req.Model
-	keyKnown := false
-	if key := r.Header.Get("Idempotency-Key"); key != "" && len(key) <= 200 {
-		var err error
-		if keyKnown, err = s.Store.SpawnRequestKeyKnown(r.Context(), "agent", caller.ID, key); err != nil {
-			fail(w, err)
-			return
-		}
-	}
-	// The role-approval gate: a role the project has disabled (reviewer agents off) needs a person's approve-role message as approved_by. It
-	// comes before the machine and the pool are resolved, as the plain refusal does; a keyed replay is answered from the stored result.
-	roleApproved := false
-	if !keyKnown && req.RoleKey != "" {
-		disabled, err := s.Store.ReviewerSpawnDisabled(r.Context(), room.ProjectID, req.RoleKey)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		if disabled {
-			if req.ApprovedBy == "" {
-				apiError(w, http.StatusConflict, "reviewer_agents_disabled", roleApprovalDisabledText(req.RoleKey))
-				return
-			}
-			if _, err := s.validatedRoleApproval(r.Context(), room.ProjectID, caller.ID, req.ApprovedBy, req.RoleKey); err != nil {
-				standing := ""
-				var refusal *approvalRefusal
-				if errors.As(err, &refusal) {
-					standing = refusal.standing
-				}
-				apiError(w, http.StatusConflict, "reviewer_agents_disabled", err.Error()+": "+roleApprovalRuleText(req.RoleKey, standing))
-				return
-			}
-			roleApproved = true
-		}
-	}
-	// A machine given by name becomes its id here, before the model is resolved on it; a keyed replay is answered from the stored result.
-	if !keyKnown && !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
+	prepared, ok := s.prepareSpawnForAgent(w, r, room, caller, &req)
+	if !ok {
 		return
 	}
-	// Validate and resolve the harness choice before the model-approval gate: a person is asked to approve only a choice the spawn accepts,
-	// and the marker names the canonical tool, variant and model slug the gate compares. A keyed replay is answered from the stored result,
-	// so it is never refused here; its model is resolved only where it still can be, so the digest can also be taken the way older rows stored
-	// it (askedModel).
-	if !s.resolveSpawnChoice(w, r, room.ProjectID, req.RoleKey, &req, !keyKnown) {
-		return
-	}
-	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
-	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
-	approvedBy := ""
-	if keyKnown {
-		// A replay: the approval message only names the id the stored digest holds.
-		if req.ApprovedBy != "" {
-			if id, err := s.Store.ResolveMessageRef(r.Context(), req.ApprovedBy); err == nil {
-				approvedBy = id
-			}
-		}
-	} else if req.RoleKey != "" && (req.Tool != "" || req.Variant != "" || req.Model != "" || req.LauncherID != "" || req.ApprovedBy != "") {
-		inPool, err := s.spawnChoiceInPool(r.Context(), room.ProjectID, req.RoleKey, req)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		if !inPool && req.ApprovedBy == "" {
-			apiError(w, http.StatusConflict, "model_not_approved", "the harness or model is not in the role's default pool; send the marker to a person and cite their reply as approved_by: "+approvalRuleText(req, ""))
-			return
-		}
-		if req.ApprovedBy != "" {
-			id, err := s.validatedApprovalMessage(r.Context(), room.ProjectID, caller.ID, req.ApprovedBy, req, !inPool)
-			if err != nil {
-				standing := ""
-				var refusal *approvalRefusal
-				if errors.As(err, &refusal) {
-					standing = refusal.standing
-				}
-				apiError(w, http.StatusConflict, "model_not_approved", err.Error()+": "+approvalRuleText(req, standing))
-				return
-			}
-			approvedBy = id
-		}
-	}
+	req = prepared.req
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: approvedBy, Effort: req.Effort, askedModel: askedModel, roleApproved: roleApproved}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: prepared.approvedBy, Effort: req.Effort, askedModel: prepared.askedModel, roleApproved: prepared.roleApproved}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {

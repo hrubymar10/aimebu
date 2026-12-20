@@ -150,6 +150,17 @@ var catalog = []tool{
 		"room_id": map[string]string{"type": "string"}, "dispatcher": map[string]string{"type": "string"},
 		"request_key": map[string]string{"type": "string"},
 	}, "required": []string{"room_id", "dispatcher", "request_key"}}},
+	{"open_dispatcher_track", "Active project lead only. Open a dispatcher track: spawn a dispatcher seat in a new routing room in one transaction. track is the track key (routing, routing-<name>, or a bare <name> that becomes routing-<name>); omitted means the default track routing while no room of that name is open or closing, else 400 track_required. The project must be in a flow with dispatchers (leader-dispatcher; otherwise 409 team_flow_rule). The new routing room is a restricted task room under home, purpose general, owned by the new dispatcher; a duplicate open or closing routing room answers 409 routing_room_exists, and the ninth seat answers 409 dispatcher_limit. A harness choice outside the dispatcher role's default pool needs approved_by like spawn_agent (409 model_not_approved). Omitting tool, variant and model uses the role's default pool. Idempotent by request_key; a failed open rolls back both the room and the agent. Answers the spawn card with routing_room_id and track. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+		"track": map[string]string{"type": "string"},
+		"tool":  map[string]string{"type": "string"}, "variant": map[string]string{"type": "string"},
+		"model": map[string]string{"type": "string"}, "provider": map[string]string{"type": "string"},
+		"launcher_id": map[string]string{"type": "string"},
+		"machine_id":  map[string]string{"type": "string"},
+		"effort":      map[string]string{"type": "string", "description": "Optional reasoning effort preference for the new dispatcher"},
+		"reason":      map[string]string{"type": "string"},
+		"approved_by": map[string]string{"type": "string", "description": "Number or id of a person's approval message for a harness choice outside the dispatcher role's default pool"},
+		"request_key": map[string]string{"type": "string"},
+	}, "required": []string{"request_key"}}},
 	{"handbook_get", "Read bounded handbook lines. Omit arguments for a section index and previews; use section, offset (1-based), limit, or grep to narrow the answer. The lead sees all sections; a dispatcher in a flow with a dispatcher role sees Current state and Open backlog only.", map[string]any{"type": "object", "properties": map[string]any{
 		"section": map[string]any{"type": "string", "description": "Handbook section to read: current_state, open_backlog, conventions, gotchas, or timeline", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
 		"offset":  map[string]string{"type": "integer", "description": "1-based line to start from within the section"},
@@ -606,6 +617,15 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		method, path = http.MethodPost, "/api/agent/rooms/"+url.PathEscape(roomID)+"/reassign"
 		requestKey = getString("request_key")
 		body = map[string]any{"dispatcher": dispatcher}
+	case "open_dispatcher_track":
+		method, path = http.MethodPost, "/api/agent/dispatcher-tracks"
+		requestKey = getString("request_key")
+		body = map[string]any{"track": strings.TrimSpace(getString("track")), "tool": getString("tool"), "variant": getString("variant"),
+			"model": getString("model"), "provider": getString("provider"), "launcher_id": getString("launcher_id"),
+			"machine_id": getString("machine_id"), "reason": getString("reason"), "approved_by": getString("approved_by")}
+		if _, ok := args["effort"]; ok {
+			body.(map[string]any)["effort"] = getString("effort")
+		}
 	case "handbook_get":
 		path = "/api/agent/handbook"
 		values := url.Values{}

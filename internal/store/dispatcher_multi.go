@@ -980,6 +980,146 @@ func RoutingRoomTitle(title string) bool {
 	return ok
 }
 
+// ErrTrackRequired refuses an omitted track in open_dispatcher_track when the
+// default track's name routing is held by a room that is not closed.
+var ErrTrackRequired = errors.New("track_required")
+
+// ErrInvalidTrack refuses a runtime track argument that names no routing room.
+var ErrInvalidTrack = errors.New("invalid_track")
+
+const runtimeTrackRule = "a track is routing or routing-<name>, or a bare <name> (lowercase letters, digits, - and _, 1-32 characters, no leading or trailing -)"
+
+type invalidTrackError struct{}
+
+func (invalidTrackError) Error() string        { return runtimeTrackRule }
+func (invalidTrackError) Is(target error) bool { return target == ErrInvalidTrack }
+
+// NormalizeRuntimeTrack normalizes the track argument of open_dispatcher_track:
+// trim and lowercase; empty stays empty (resolved in the spawn transaction);
+// routing stays routing; routing-<name> stays; a bare <name> gets the routing-
+// prefix. It is a pure function of its input, so a keyed retry can be checked
+// before the replay lookup and take the same digest.
+func NormalizeRuntimeTrack(raw string) (string, error) {
+	return normalizeRuntimeTrack(raw)
+}
+
+func normalizeRuntimeTrack(raw string) (string, error) {
+	track := strings.ToLower(strings.TrimSpace(raw))
+	if track == "" || track == routingRoomKey {
+		return track, nil
+	}
+	if strings.HasPrefix(track, routingRoomKeyPrefix) {
+		if key, ok := routingRoomKeyFromTitle(track); ok {
+			return key, nil
+		}
+		return "", invalidTrackError{}
+	}
+	if key, ok := routingRoomKeyFromTitle(routingRoomKeyPrefix + track); ok {
+		return key, nil
+	}
+	return "", invalidTrackError{}
+}
+
+// resolveRuntimeTrack resolves an empty track inside the spawn transaction: it
+// names routing while no room of that key is open or closing, and is refused
+// with ErrTrackRequired otherwise. CreateRoom's uniqueness check then runs with
+// the same lifecycle<>'closed' predicate.
+func (tx *Tx) resolveRuntimeTrack(projectID, raw string) (string, error) {
+	track, err := normalizeRuntimeTrack(raw)
+	if err != nil {
+		return "", err
+	}
+	if track != "" {
+		return track, nil
+	}
+	var held bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle<>'closed')`, projectID, routingRoomKey).Scan(&held); err != nil {
+		return "", err
+	}
+	if held {
+		return "", ErrTrackRequired
+	}
+	return routingRoomKey, nil
+}
+
+// dispatcherTrackFlowError refuses open_dispatcher_track unless the flow has
+// dispatchers as a core role (leader-dispatcher). The same error is raised by
+// the spawn transaction and by the preflight the spawn route runs after the
+// idempotency replay lookup, so a new request answers team_flow_rule before it
+// asks for a role default pool.
+func dispatcherTrackFlowError(flowKey string) error {
+	t, ok := teamFlowTemplate(flowKey)
+	if !ok || flowKey == "" || flowKey == "custom" || !flowAllows(t.CoreRoles, "dispatcher") {
+		detail := "this project's flow has no dispatcher role; choose the leader-dispatcher flow or team setup first"
+		if ok && flowKey != "" && flowKey != "custom" {
+			detail = fmt.Sprintf("in the %s flow a dispatcher is not a core role; open_dispatcher_track needs a flow with dispatchers", flowKey)
+		}
+		return &TeamFlowRuleError{Detail: detail}
+	}
+	return nil
+}
+
+// DispatcherTrackFlowRule runs dispatcherTrackFlowError against the project's
+// stored flow; the spawn route calls it after a keyed replay was ruled out.
+func (s *Store) DispatcherTrackFlowRule(ctx context.Context, projectID string) error {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return err
+	}
+	var flowKey string
+	if err := s.readDB.QueryRowContext(ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
+		return err
+	}
+	return dispatcherTrackFlowError(flowKey)
+}
+
+// openRoutingTrackRoom creates a new routing room in the spawn transaction:
+// the actor must be an active lead, the flow must have dispatchers as a core
+// role, and the room is created unowned (SkipOwnerInference) so the new
+// dispatcher's seat claims it. The room is a task room under home with purpose
+// general, key and title track.
+func (tx *Tx) openRoutingTrackRoom(anchorRoomID, actorID, rawTrack string) (Room, string, error) {
+	var projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, anchorRoomID).Scan(&projectID); err != nil {
+		return Room{}, "", err
+	}
+	var desired string
+	var lead int
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.desired,r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.id=? AND a.project_id=? AND a.revoked_at IS NULL`, actorID, projectID).Scan(&desired, &lead)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Room{}, "", ErrForbidden
+	}
+	if err != nil {
+		return Room{}, "", err
+	}
+	if lead == 0 || desired != "active" {
+		return Room{}, "", ErrForbidden
+	}
+	var flowKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
+		return Room{}, "", err
+	}
+	if err := dispatcherTrackFlowError(flowKey); err != nil {
+		return Room{}, "", err
+	}
+	track, err := tx.resolveRuntimeTrack(projectID, rawTrack)
+	if err != nil {
+		return Room{}, "", err
+	}
+	var homeID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' ORDER BY created_at,id LIMIT 1`, projectID).Scan(&homeID); err != nil {
+		return Room{}, "", err
+	}
+	room, err := tx.CreateRoom(Room{ProjectID: projectID, ParentID: homeID, Kind: "task", Title: track, Purpose: RoomPurposeGeneral, TeamFlowRoomKey: track, CreatedBy: actorID, SkipOwnerInference: true})
+	if err != nil {
+		return Room{}, "", err
+	}
+	if err := tx.AddMember(room.ID, "agent", actorID); err != nil {
+		return Room{}, "", err
+	}
+	return room, track, nil
+}
+
 // routingRoomKeyFromTitle recognizes the hard routing prefix routing-<name>
 // with a slug-like suffix.
 func routingRoomKeyFromTitle(title string) (string, bool) {

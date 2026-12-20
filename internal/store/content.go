@@ -170,6 +170,10 @@ type Room struct {
 	// task or routing room, read-only for the room panel's Dispatcher select.
 	AssignerAgentID string `json:"assigner_agent_id,omitempty"`
 	AssignerSlug    string `json:"assigner_slug,omitempty"`
+	// SkipOwnerInference is unpersisted: it makes CreateRoom skip both the
+	// routing-<slug> owner lookup and the ordinary task-room owner rule, so the
+	// room stays unowned until its dispatcher's seat claims it.
+	SkipOwnerInference bool `json:"-"`
 }
 
 // MarshalJSON gives a room that no list has described yet (just created, or answered by a tool) the default notification level, so the
@@ -184,6 +188,20 @@ func (r Room) MarshalJSON() ([]byte, error) {
 	}
 	r.AgentChat = IsAgentDM(r)
 	return json.Marshal(plain(r))
+}
+
+// ProjectHomeRoom returns the project's home room: the anchor the lead's
+// dispatcher track tools pass to the spawn path, where the new routing room is
+// created under it.
+func (s *Store) ProjectHomeRoom(ctx context.Context, projectID string) (Room, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return Room{}, err
+	}
+	var id string
+	if err := s.readDB.QueryRowContext(ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' ORDER BY created_at,id LIMIT 1`, projectID).Scan(&id); err != nil {
+		return Room{}, err
+	}
+	return s.RoomByID(ctx, id)
 }
 
 func (s *Store) CreateRoom(ctx context.Context, room Room) (Room, error) {
@@ -306,22 +324,25 @@ func (tx *Tx) CreateRoom(room Room) (Room, error) {
 	}
 	// An explicit owner (a track opened for a named dispatcher) wins. Otherwise a
 	// routing-<slug> room belongs to the dispatcher whose slug names it when that
-	// dispatcher exists; otherwise the ordinary task-room owner rule runs.
+	// dispatcher exists; otherwise the ordinary task-room owner rule runs. A
+	// spawn's new routing room skips both lookups so its seat claims it.
 	assigner := room.AssignerAgentID
-	if assigner == "" && strings.HasPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix) {
-		suffix := strings.TrimPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix)
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
-			WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL AND lower(a.slug)=?
-			ORDER BY CASE WHEN a.desired='active' THEN 0 ELSE 1 END,a.id LIMIT 1`, room.ProjectID, suffix).Scan(&assigner)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Room{}, err
+	if !room.SkipOwnerInference {
+		if assigner == "" && strings.HasPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix) {
+			suffix := strings.TrimPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix)
+			err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+				WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL AND lower(a.slug)=?
+				ORDER BY CASE WHEN a.desired='active' THEN 0 ELSE 1 END,a.id LIMIT 1`, room.ProjectID, suffix).Scan(&assigner)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return Room{}, err
+			}
 		}
-	}
-	if assigner == "" {
-		var err error
-		assigner, err = tx.inferTaskRoomOwner(room.ProjectID, room.CreatedBy, room.Kind, room.Purpose, room.Title)
-		if err != nil {
-			return Room{}, err
+		if assigner == "" {
+			var err error
+			assigner, err = tx.inferTaskRoomOwner(room.ProjectID, room.CreatedBy, room.Kind, room.Purpose, room.Title)
+			if err != nil {
+				return Room{}, err
+			}
 		}
 	}
 	_, err = tx.Exec(`INSERT INTO room

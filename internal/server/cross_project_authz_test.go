@@ -95,6 +95,7 @@ func init() {
 		"GET /api/agent/handbook", "PUT /api/agent/handbook", "POST /api/agent/human-dms", "POST /api/agent/commit-guard", "GET /api/agent/macros", "POST /api/agent/mcp",
 		"GET /api/agent/memory", "POST /api/agent/memory", "GET /api/agent/recall", "GET /api/agent/recoveries", "GET /api/agent/reorientation", "GET /api/agent/rooms",
 		"POST /api/agent/rooms", "GET /api/agent/usage-left",
+		"POST /api/agent/dispatcher-tracks",
 		"POST /api/agent/inbox/withdraw")
 }
 
@@ -828,18 +829,19 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 		"withdraw_ask":      {"item_id": w.p2["item"], "reason": "answered elsewhere"},
 	}
 	mcpToolsWithoutObjectID := map[string]string{
-		"submit_answer":   "ends the caller's own turn; no object",
-		"list_recoveries": "lists the caller's own recoveries (checked by TestCrossProjectListsCarryNothingOfP2)",
-		"list_rooms":      "lists the caller's own rooms (same test)",
-		"list_agents":     "lists the caller's project (same test)",
-		"list_macros":     "the shared macro map; no project data",
-		"usage_left":      "the caller's own quota",
-		"list_commands":   "the caller's own commands (same test)",
-		"dm_human":        "a person by login, answered by the project's membership rules; the body goes to the project, no object id",
-		"handbook_get":    "the caller's own project's handbook",
-		"reorientation":   "the caller's own identity, joined rooms and project handbook, checked by TestCrossProjectListsCarryNothingOfP2",
-		"handbook_update": "the caller's own project's handbook",
-		"memory_recall":   "searches the caller's own rooms; the query is checked by TestCrossProjectListsCarryNothingOfP2",
+		"submit_answer":         "ends the caller's own turn; no object",
+		"list_recoveries":       "lists the caller's own recoveries (checked by TestCrossProjectListsCarryNothingOfP2)",
+		"list_rooms":            "lists the caller's own rooms (same test)",
+		"list_agents":           "lists the caller's project (same test)",
+		"list_macros":           "the shared macro map; no project data",
+		"usage_left":            "the caller's own quota",
+		"list_commands":         "the caller's own commands (same test)",
+		"dm_human":              "a person by login, answered by the project's membership rules; the body goes to the project, no object id",
+		"handbook_get":          "the caller's own project's handbook",
+		"reorientation":         "the caller's own identity, joined rooms and project handbook, checked by TestCrossProjectListsCarryNothingOfP2",
+		"handbook_update":       "the caller's own project's handbook",
+		"open_dispatcher_track": "opens a dispatcher track in the caller's own project; no object id in the call",
+		"memory_recall":         "searches the caller's own rooms; the query is checked by TestCrossProjectListsCarryNothingOfP2",
 	}
 	seen := 0
 	for _, entry := range listed {
