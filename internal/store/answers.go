@@ -26,6 +26,8 @@ type AnswerInput struct {
 	// (the same test its adapter applied). nil is an answer an older supervisor sent: the turn's column stays NULL and the held-reply
 	// repair note falls back to the machine's last probed harness version.
 	AnswerTool *bool
+	// Phases, when set, collects the wall time of the commit's sub-phases for the server's slow-frame phase log. nil times nothing.
+	Phases *AnswerPhases
 }
 
 type AnswerReceipt struct {
@@ -88,7 +90,7 @@ type answerTurn struct {
 // checked again inside the transaction immediately before message insertion.
 func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerReceipt, error) {
 	var receipt AnswerReceipt
-	err := s.Tx(ctx, func(tx *Tx) error {
+	err := s.Tx(withTxTiming(ctx, input.Phases), func(tx *Tx) error {
 		turn, err := tx.answerTurn(input.TurnID)
 		if err != nil {
 			return err
@@ -105,6 +107,8 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 			if oldDigest != input.Digest {
 				return ErrConflict
 			}
+			input.Phases.Mark(PhaseCallbackHead)
+			input.Phases.Mark(PhaseCallbackTail)
 			return json.Unmarshal([]byte(oldJSON), &receipt)
 		}
 		if !errors.Is(lookup, sql.ErrNoRows) {
@@ -144,11 +148,15 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 		if handled, err := tx.applySwitchHandoffAnswer(turn, input, &receipt); err != nil {
 			return err
 		} else if handled {
+			input.Phases.Mark(PhaseCallbackHead)
 			if err := tx.settleAnswerTurn(turn); err != nil {
 				return err
 			}
-			return tx.insertAnswerReceipt(receipt, input.Candidate)
+			insertErr := tx.insertAnswerReceipt(receipt, input.Candidate)
+			input.Phases.Mark(PhaseCallbackTail)
+			return insertErr
 		}
+		input.Phases.Mark(PhaseCallbackHead)
 		missedMentionHeld, invalidHeld := false, false
 		var dropped []droppedMessage
 		if turn.mode == "diagnostic" {
@@ -190,9 +198,11 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 			}
 			if reason == "" {
 				receipt.Result = "committed"
+				input.Phases.Mark(PhaseCallbackValidate)
 				if err := tx.commitAnswerMessages(parent, input, &receipt, dropped); err != nil {
 					return err
 				}
+				input.Phases.Mark(PhaseCommitMessages)
 			} else if reason == "room_closed" || reason == "not_member" {
 				receipt.Result, receipt.HeldReason, receipt.HeldKind, receipt.ErrorClass, receipt.Error = "held", reason, reason, "semantic", detail
 			} else if reason == "missed_mention" && turn.mode == "normal" && !tx.noActionMode(parent.policyJSON) {
@@ -229,6 +239,7 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 				if err := tx.recordNonCommittedOutbox(parent, input, receipt); err != nil {
 					return err
 				}
+				input.Phases.Mark(PhaseCallbackValidate)
 			}
 		}
 		if receipt.Result != "correction_requested" {
@@ -304,6 +315,7 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 				return err
 			}
 		}
+		input.Phases.Mark(PhaseCallbackTail)
 		return nil
 	})
 	return receipt, err

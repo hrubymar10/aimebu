@@ -329,10 +329,17 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) error {
 	s.txBarrier.RLock()
 	defer s.txBarrier.RUnlock()
 	markedContext := context.WithValue(ctx, txContextKey{}, s)
+	// An answer's slow-frame phase log reads the BeginTx wait (which absorbs
+	// the wait for the single writer connection) and the commit from here.
+	var phases *AnswerPhases
+	if recorder, ok := ctx.Value(txTimingKey{}).(*AnswerPhases); ok {
+		phases = recorder
+	}
 	inner, err := s.db.BeginTx(markedContext, nil)
 	if err != nil {
 		return err
 	}
+	phases.Mark(PhaseBeginTx)
 	defer inner.Rollback()
 	tx := &Tx{store: s, tx: inner, ctx: markedContext, maxDepth: s.maxDepth}
 	if err := fn(tx); err != nil {
@@ -341,6 +348,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) error {
 	if err := inner.Commit(); err != nil {
 		return err
 	}
+	phases.Mark(PhaseCommit)
 	// A committed change that can create dispatch work wakes the dispatcher
 	// pass at once, so delivery does not wait for the fallback tick. The pass
 	// itself is not woken by its own writes (DispatchPassContextKey).

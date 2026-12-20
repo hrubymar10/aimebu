@@ -224,6 +224,7 @@ type Server struct {
 	warmSeen               map[string]warmSeenEntry // each machine's last count of warm processes, kept after it disconnects (see hostMayHaveWarm)
 	warmByInstance         map[string]map[string]warmSeenEntry
 	saveWarmSeen           func(ctx context.Context, key, value string) error // tests replace the write of a machine's last warm report
+	frameClock             func() time.Time                                   // tests replace the slow-frame timer's clock; nil uses time.Now
 	kaSwitchMu             sync.Mutex                                         // guards kaSwitching
 	kaSwitching            map[string]int                                     // tools whose account is being switched right now: their cache pings are held back
 	machines               map[string]*machineConn

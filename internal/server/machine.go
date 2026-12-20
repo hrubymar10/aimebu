@@ -811,10 +811,21 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 			c.inboundQueuedBytes.Add(-int64(item.bytes))
 			frame, frameBytes := item.frame, item.bytes
 			func() {
-				started := time.Now()
+				started := s.frameNow()
+				// An answer's slow-frame line carries the sub-phases of its handling; the recorder is the seam the deterministic test drives.
+				var timing *answerFrameTiming
+				if frame.Type == protocol.Answer {
+					timing = newAnswerFrameTiming(s.frameNow)
+				}
 				defer func() {
-					if elapsed := time.Since(started); elapsed > time.Second {
-						log.Printf("machine %s: slow frame type=%s size=%d handling=%s", c.id, frame.Type, frameBytes, elapsed.Round(time.Millisecond))
+					now := s.frameNow()
+					if elapsed := now.Sub(started); elapsed > time.Second {
+						if timing != nil {
+							log.Printf("machine %s: slow frame type=%s size=%d handling=%s%s parsed=%d committed=%d", c.id, frame.Type, frameBytes,
+								elapsed.Round(time.Millisecond), timing.phaseLine(elapsed), timing.parsed, timing.committed)
+						} else {
+							log.Printf("machine %s: slow frame type=%s size=%d handling=%s", c.id, frame.Type, frameBytes, elapsed.Round(time.Millisecond))
+						}
 					}
 				}()
 				if frame.V != protocol.Version {
@@ -997,7 +1008,7 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: "agent frame rejected"})
 					return
 				}
-				if err := s.handleAgentFrame(ctx, c, frame); err != nil {
+				if err := s.handleAgentFrame(ctx, c, frame, timing); err != nil {
 					code, report := agentFrameError(err)
 					if report {
 						// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
@@ -1303,7 +1314,7 @@ func (s *Server) connRetiring(c *machineConn) bool {
 	return c.retiring
 }
 
-func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame protocol.Frame) error {
+func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame protocol.Frame, timing *answerFrameTiming) error {
 	s.maintenanceMu.RLock()
 	defer s.maintenanceMu.RUnlock()
 	switch frame.Type {
@@ -1384,7 +1395,12 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 		return s.Store.RecordNativeSessionStarted(ctx, frame.TurnID, frame.AgentID, frame.Generation,
 			frame.SourceEventID, frame.NativeSessionHandle)
 	case protocol.Answer:
+		var phases *store.AnswerPhases
+		if timing != nil {
+			phases = timing.phases
+		}
 		owner, generation, err := s.Store.TurnBinding(ctx, frame.TurnID)
+		phases.Mark(store.PhaseTurnBinding)
 		if err != nil {
 			return err
 		}
@@ -1405,6 +1421,7 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 			}
 		}
 		mode, err := s.Store.TurnMode(ctx, frame.TurnID)
+		phases.Mark(store.PhaseTurnMode)
 		if err != nil {
 			return err
 		}
@@ -1416,25 +1433,34 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 			parsed, parseErr = answer.Parse([]byte(frame.Candidate), mode == "diagnostic")
 		}
 		input := store.AnswerInput{TurnID: frame.TurnID, AgentID: frame.AgentID, Generation: frame.Generation,
-			AnswerRev: frame.AnswerRev, Digest: frame.Digest, Candidate: []byte(frame.Candidate), AnswerTool: frame.AnswerTool}
+			AnswerRev: frame.AnswerRev, Digest: frame.Digest, Candidate: []byte(frame.Candidate), AnswerTool: frame.AnswerTool, Phases: phases}
 		if parseErr != nil {
 			input.ParseError = parseErr.Error()
 			input.ParseErrorClass = answer.ErrorClass(parseErr)
 		} else {
 			input.Parsed = &parsed
+			if timing != nil {
+				timing.parsed = len(parsed.Messages)
+			}
 		}
 		if strings.TrimSpace(frame.Candidate) == "" {
 			// An empty answer says nothing about why: keep what the harness reported, so the next one can be diagnosed.
 			exitCode, stderrTail, _ := s.Store.TurnExitEvidence(ctx, frame.TurnID)
 			log.Printf("machine %s: empty answer: agent=%s turn=%s mode=%s exit_code=%s stderr_tail=%q", c.id, frame.AgentID, frame.TurnID, mode, exitCode, stderrTail)
 		}
+		phases.Mark(store.PhasePre)
 		receipt, err := s.Store.ApplyAnswer(ctx, input)
+		if timing != nil {
+			timing.committed = len(receipt.MessageIDs)
+		}
 		if err == nil {
 			// A silent turn's notice may have been written: start reading the end of the turn for the agents it wakes.
 			s.prefetchNoticeOutputs(ctx)
 		}
 		if errors.Is(err, store.ErrConflict) {
-			return c.send(protocol.Frame{V: protocol.Version, Type: protocol.Receipt, TurnID: frame.TurnID, AnswerRev: frame.AnswerRev, Digest: frame.Digest, Result: "conflict"})
+			sendErr := c.send(protocol.Frame{V: protocol.Version, Type: protocol.Receipt, TurnID: frame.TurnID, AnswerRev: frame.AnswerRev, Digest: frame.Digest, Result: "conflict"})
+			phases.Mark(store.PhasePost)
+			return sendErr
 		}
 		if err != nil {
 			return err
@@ -1447,10 +1473,13 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 		log.Printf("machine %s: turn answered: agent=%s turn=%s mode=%s result=%s messages=%d held_reason=%s", c.id, frame.AgentID, frame.TurnID, mode, receipt.Result, len(receipt.MessageIDs), heldReason)
 		for _, extra := range receipt.Additional {
 			if err := c.send(answerReceiptFrame(extra)); err != nil {
+				phases.Mark(store.PhasePost)
 				return err
 			}
 		}
-		return c.send(answerReceiptFrame(receipt))
+		sendErr := c.send(answerReceiptFrame(receipt))
+		phases.Mark(store.PhasePost)
+		return sendErr
 	case protocol.Process:
 		if frame.Exit == nil {
 			return errors.New("missing process exit")
