@@ -2651,7 +2651,7 @@ CREATE TABLE IF NOT EXISTS machine_disk_threshold (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (machine_id, volume)
 );
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record. Migration 210 repairs the manager deadlines of superseded and dismissed routed asks; it is numbered after 209, which the knowledge-revision backfill took on the same base. Migration 211 adds the label metadata to machine_disk_volume (ensureMachineDiskVolumeLabelColumn) and the per-volume machine_disk_threshold overrides.
+`}, {212, ""}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record. Migration 210 repairs the manager deadlines of superseded and dismissed routed asks; it is numbered after 209, which the knowledge-revision backfill took on the same base. Migration 211 adds the label metadata to machine_disk_volume (ensureMachineDiskVolumeLabelColumn) and the per-volume machine_disk_threshold overrides. Migration 212 adds nullable room.assigner_agent_id and agent.assigner_agent_id with their indexes and backfills existing ownership (migrateDispatcherTracks).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3373,6 +3373,10 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if err == nil && m.version == 211 {
 			err = ensureMachineDiskVolumeLabelColumn(ctx, tx)
 		}
+		var dispatcherFacts []string
+		if err == nil && m.version == 212 {
+			dispatcherFacts, err = migrateDispatcherTracks(ctx, tx)
+		}
 		if err == nil && m.version == 146 {
 			err = migrateAttachmentPaths(ctx, tx)
 		}
@@ -3426,6 +3430,11 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if m.version == 199 {
 			for _, line := range droppedProviders {
 				log.Printf("migration 199: %s", line)
+			}
+		}
+		if m.version == 212 {
+			for _, line := range dispatcherFacts {
+				log.Printf("migration 212: %s", line)
 			}
 		}
 	}

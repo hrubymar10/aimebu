@@ -284,6 +284,9 @@ type ProjectAgent struct {
 	DesiredRev int64  `json:"desired_rev"`
 	Observed   string `json:"observed"`
 	RoomID     string `json:"room_id"`
+	// AssignerAgentID and AssignerSlug name the agent whose track owns this agent; read-only in the project agent list.
+	AssignerAgentID string `json:"assigner_agent_id,omitempty"`
+	AssignerSlug    string `json:"assigner_slug,omitempty"`
 	// The context the agent's latest complete usage report named (latestUsageJoin), so a lead or dispatcher sees how close the
 	// agent is to compaction without opening its card. Null, never 0, means the report or the value is unknown: no complete
 	// report in the agent's current generation, or a report that carried no context size. CompactionThreshold is the size that
@@ -303,7 +306,7 @@ type ProjectAgent struct {
 // page position are added by projectAgentsQuery. The creation time comes last, after the context the tool reports, so the row's
 // reported fields stay in one run and the paging position can never be mistaken for one of them.
 const projectAgentsSQL = `SELECT a.id,a.slug,r.role_key,a.desired,a.desired_rev,a.observed,COALESCE(a.home_room_id,''),a.tool,a.variant,
-	u.context_used,u.context_window,u.compaction_threshold,a.created_at
+	COALESCE(a.assigner_agent_id,''),COALESCE((SELECT owner.slug FROM agent owner WHERE owner.id=a.assigner_agent_id),''),u.context_used,u.context_window,u.compaction_threshold,a.created_at
 	FROM agent a JOIN role r ON r.id=a.role_id ` + latestUsageJoin + `
 	WHERE a.project_id=? AND a.revoked_at IS NULL`
 
@@ -410,7 +413,7 @@ func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string, opts
 		var a ProjectAgent
 		var used, window, threshold sql.NullInt64
 		var tool, variant, createdAt string
-		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &tool, &variant, &used, &window, &threshold, &createdAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &tool, &variant, &a.AssignerAgentID, &a.AssignerSlug, &used, &window, &threshold, &createdAt); err != nil {
 			return AgentListPage{}, err
 		}
 		a.CanCompact = adapter.SupportsExplicitCompaction(tool, variant)
@@ -910,6 +913,7 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 		EXISTS(SELECT 1 FROM role current WHERE current.project_id IS NULL AND current.role_key=r.role_key AND current.id<>r.id AND current.deleted_at IS NULL AND (current.body<>r.body OR current.extends<>r.extends OR current.label<>r.label OR current.emoji<>r.emoji OR current.cardinality<>r.cardinality OR current.cap_is_lead<>r.cap_is_lead OR current.cap_can_spawn<>r.cap_can_spawn OR current.cap_singleton_writer<>r.cap_singleton_writer)),
 		a.tool,a.variant,a.model,a.provider,a.effort_preference,
 		a.machine_id,COALESCE(machine.is_host,0),a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,m.room_id,
+		COALESCE(a.assigner_agent_id,''),COALESCE((SELECT owner.slug FROM agent owner WHERE owner.id=a.assigner_agent_id),''),
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.approved_by,''),
 		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),
 		COALESCE((SELECT json_extract(e.payload_json,'$.reason') FROM event e WHERE e.agent_id=a.id AND e.kind='agent_spawn_failed' AND json_extract(e.payload_json,'$.generation')=a.generation ORDER BY e.seq DESC LIMIT 1),'')
@@ -917,7 +921,7 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 			AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).
 		Scan(&card.ID, &card.Slug, &card.ProjectID, &card.RoleKey, &card.RoleEmoji, &card.RoleDeleted, &card.RoleUpdated, &card.Tool, &card.Variant,
 			&card.Model, &card.Provider, &card.EffortPreference, &card.MachineID, &card.MachineIsHost, &card.Desired, &card.DesiredRev,
-			&card.Observed, &card.Generation, &card.RecoveryBlock, &card.RoomID, &card.BoundaryPending, &card.ApprovedBy, &card.ApprovedByScope, &spawnRefusal)
+			&card.Observed, &card.Generation, &card.RecoveryBlock, &card.RoomID, &card.AssignerAgentID, &card.AssignerSlug, &card.BoundaryPending, &card.ApprovedBy, &card.ApprovedByScope, &spawnRefusal)
 	card.EffortEnabled = EffortEnabled()
 	if err == nil {
 		card.SpawnRefusal = spawnRefusalClass(spawnRefusal)
