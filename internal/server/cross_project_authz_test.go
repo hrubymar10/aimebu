@@ -474,6 +474,8 @@ func (w *crossWorld) bodyFor(pattern string) any {
 	noNumber, _ := strconv.Atoi(p2["no"])
 	table := map[string]map[string]any{
 		"POST /api/agent/rooms/{room}/agents":                        {"agent_id": p2["agent"]},
+		"POST /api/agent/rooms/{room}/reassign":                      {"dispatcher": p2["agent"]},
+		"POST /api/rooms/{room}/reassign":                            {"dispatcher": p2["agent"]},
 		"POST /api/agent/agents/{id}/role":                           {"role_key": "worker", "rev": 1},
 		"POST /api/agent/agents/{id}/compact":                        {"rev": 1},
 		"POST /api/agent/recoveries/{item}/decision":                 {"choice": "abandon"},
@@ -808,6 +810,7 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 		"create_room":       {"parent_id": w.p2["room"], "title": "x"},
 		"dm_agent":          {"target_agent_id": w.p2["agent"], "body": "x"},
 		"close_room":        {"room_id": w.p2["room"]},
+		"reassign_room":     {"room_id": w.p2["room"], "dispatcher": w.p2["agent"]},
 		"memory_add":        {"scope": "task", "room_id": w.p2["room"], "body": "x"},
 		"memory_list":       {"scope": "task", "room_id": w.p2["room"]},
 		"memory_update":     {"scope": "project", "id": w.p2["memory"], "body": "x"},

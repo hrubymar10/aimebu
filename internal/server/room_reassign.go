@@ -15,6 +15,14 @@ type roomReassignRequest struct {
 }
 
 func reassignError(w http.ResponseWriter, err error) {
+	reassignErrorWith(w, err, "an active project lead or a project owner or operator may reassign a task room")
+}
+
+func agentReassignError(w http.ResponseWriter, err error) {
+	reassignErrorWith(w, err, "an active project lead may reassign a task room")
+}
+
+func reassignErrorWith(w http.ResponseWriter, err error, forbiddenText string) {
 	var flowRule *store.TeamFlowRuleError
 	switch {
 	case errors.As(err, &flowRule):
@@ -22,7 +30,7 @@ func reassignError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrTeamFlowRule):
 		apiError(w, 409, "team_flow_rule", "this team flow does not allow that role to be reassigned here by this actor")
 	case errors.Is(err, store.ErrForbidden):
-		apiError(w, 403, "forbidden", "an active project lead or a project owner or operator may reassign a task room")
+		apiError(w, 403, "forbidden", forbiddenText)
 	case errors.Is(err, store.ErrFlowRoom):
 		apiError(w, 409, "flow_room", "flow rooms and non-task rooms cannot be reassigned")
 	case errors.Is(err, store.ErrInvalidTransition):
@@ -76,7 +84,7 @@ func (s *Server) agentToolReassignRoom(w http.ResponseWriter, r *http.Request) {
 		return string(data), err
 	})
 	if err != nil {
-		toolRoomError(w, err)
+		agentReassignError(w, err)
 		return
 	}
 	var response struct {

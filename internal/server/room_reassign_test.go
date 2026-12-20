@@ -47,6 +47,28 @@ func mustBody(t *testing.T, resp *http.Response) []byte {
 	return body
 }
 
+func (f *fixture) reassignAgent(t *testing.T, roleID, slug string) (store.Agent, string) {
+	t.Helper()
+	ctx := t.Context()
+	var agent store.Agent
+	err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_reassign',?,?,'/tmp/reassign')`, f.project.ID, f.machineID); err != nil {
+			return err
+		}
+		var err error
+		agent, err = tx.CreateAgent(store.Agent{Slug: slug, ProjectID: f.project.ID, RoleID: roleID, Tool: "fake", Variant: "test", Model: "test", Provider: "fake", MachineID: f.machineID, CheckoutID: "chk_reassign", KeyHash: "placeholder-" + slug, CreatedBy: "test"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.srv.Auth.IssueAgentKey(ctx, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agent, key
+}
+
 func latestSystemBody(t *testing.T, f *fixture, ctx context.Context, roomID string) string {
 	t.Helper()
 	messages, err := f.db.ListMessagesAfter(ctx, roomID, 0)
@@ -86,28 +108,8 @@ func TestPersonReassignTaskRoomOwnershipAndAuthentication(t *testing.T) {
 		}
 	}
 	dispA, dispAKey := f.flowAgent(t, "role_dispatcher_default", "dispa", "", routing)
-	makeAgent := func(roleID, slug string) (store.Agent, string) {
-		t.Helper()
-		var agent store.Agent
-		err := f.db.Tx(ctx, func(tx *store.Tx) error {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_reassign',?,?,'/tmp/reassign')`, f.project.ID, f.machineID); err != nil {
-				return err
-			}
-			var err error
-			agent, err = tx.CreateAgent(store.Agent{Slug: slug, ProjectID: f.project.ID, RoleID: roleID, Tool: "fake", Variant: "test", Model: "test", Provider: "fake", MachineID: f.machineID, CheckoutID: "chk_reassign", KeyHash: "placeholder-" + slug, CreatedBy: "test"})
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		key, err := f.srv.Auth.IssueAgentKey(ctx, agent.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return agent, key
-	}
-	dispB, _ := makeAgent("role_dispatcher_default", "dispb")
-	_, leadKey := makeAgent("role_leader_default", "lead")
+	dispB, _ := f.reassignAgent(t, "role_dispatcher_default", "dispb")
+	_, leadKey := f.reassignAgent(t, "role_leader_default", "lead")
 
 	var task store.Room
 	resp = f.toolPost(t, "/api/agent/rooms", dispAKey, "reassign-task-room", map[string]any{"title": "move me"})
@@ -232,5 +234,66 @@ func TestPersonReassignTaskRoomOwnershipAndAuthentication(t *testing.T) {
 	body := string(mustBody(t, resp))
 	if resp.StatusCode != 429 || !strings.Contains(body, `"spawn_limit"`) || !strings.Contains(body, "worker quota") {
 		t.Fatalf("quota reassign: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestAgentReassignTaskRoomRefusals(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	ctx := t.Context()
+	resp := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/team-flow", map[string]any{"key": "leader-dispatcher", "rev": 0}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("apply flow: %d", statusOf(resp))
+	}
+	resp.Body.Close()
+	var routing store.Room
+	var generalID string
+	rooms, err := f.db.RoomsForProject(ctx, f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range rooms {
+		if room.TeamFlowRoomKey == "routing" {
+			routing = room
+		}
+		if room.TeamFlowRoomKey == "general" {
+			generalID = room.ID
+		}
+	}
+	dispA, dispAKey := f.flowAgent(t, "role_dispatcher_default", "dispa", "", routing)
+	dispB, _ := f.reassignAgent(t, "role_dispatcher_default", "dispb")
+	_, leadKey := f.reassignAgent(t, "role_leader_default", "lead")
+
+	var task store.Room
+	resp = f.toolPost(t, "/api/agent/rooms", dispAKey, "agent-refusal-task-room", map[string]any{"title": "refusal task"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create task room: %d", statusOf(resp))
+	}
+	decodeInto(t, resp, &task)
+	f.flowAgent(t, "role_worker_default", "taskworker", dispA.ID, task)
+
+	// dispB already holds one worker; moving the task room's worker would take it over the quota of 1.
+	f.flowAgent(t, "role_worker_default", "dispbworker", dispB.ID, f.room)
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE settings_project SET dispatcher_worker_quota=1 WHERE project_id=?`, f.project.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.toolPost(t, "/api/agent/rooms/"+task.ID+"/reassign", leadKey, "agent-quota-reassign", map[string]string{"dispatcher": dispB.ID})
+	body := string(mustBody(t, resp))
+	if resp.StatusCode != 429 || !strings.Contains(body, `"spawn_limit"`) || !strings.Contains(body, "worker quota") {
+		t.Fatalf("agent quota reassign: %d %s", resp.StatusCode, body)
+	}
+
+	// The agent route also maps a flow room to 409 flow_room and an unknown target to 409 team_flow_rule.
+	resp = f.toolPost(t, "/api/agent/rooms/"+generalID+"/reassign", leadKey, "agent-flow-room", map[string]string{"dispatcher": dispB.ID})
+	if body := string(mustBody(t, resp)); resp.StatusCode != 409 || !strings.Contains(body, `"flow_room"`) {
+		t.Fatalf("agent flow room reassign: %d %s", resp.StatusCode, body)
+	}
+	resp = f.toolPost(t, "/api/agent/rooms/"+task.ID+"/reassign", leadKey, "agent-unknown-target", map[string]string{"dispatcher": "agt_missing"})
+	if body := string(mustBody(t, resp)); resp.StatusCode != 409 || !strings.Contains(body, `"team_flow_rule"`) {
+		t.Fatalf("agent unknown target reassign: %d %s", resp.StatusCode, body)
 	}
 }
