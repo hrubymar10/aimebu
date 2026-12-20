@@ -151,8 +151,10 @@ type HeldLock struct {
 // Check reports whether the lock is still exclusively ours (see HeldLock).
 func (h *HeldLock) Check() error { return h.lock.check() }
 
-// Release lets go of the lock and reports whether it was lost while held.
-func (h *HeldLock) Release() (lost bool) { return h.lock.release() }
+// Release lets go of the lock and reports whether it was lost while held, and
+// any error of the removal itself other than the directory already being gone
+// (the removal is made safe against a successor's takeover, see storageLock).
+func (h *HeldLock) Release() (lost bool, err error) { return h.lock.release() }
 
 // LockStorage takes Claude's `<dir>/.storage-write.lock` for a caller that has to hold it
 // across several steps (the switcher reading and replacing the live file). dir must exist.
@@ -209,8 +211,13 @@ func (w *Writer) ClearTarget(t Target) (err error) {
 			}
 			lock = held
 			defer func() {
-				if lost := lock.release(); lost && err == nil {
-					err = ErrLockLost
+				lost, relErr := lock.release()
+				if err == nil {
+					if relErr != nil {
+						err = relErr
+					} else if lost {
+						err = ErrLockLost
+					}
 				}
 			}()
 		}

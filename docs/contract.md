@@ -2676,13 +2676,47 @@ the journal, for debugging (retention 14 d): see "Agent output" in
   counts only against that profile). The swap keeps what protects the credentials (the account lock, the
   incoming-profile refresh and, for Claude, Claude's own `.oauth_refresh.lock`
   and `.storage-write.lock` held across the file swap). Both Claude lock
-  directories are ownership-pinned for their heartbeat and release: a stale
-  holder that lost its lock directory to a takeover never touches or deletes
-  the successor's lock once the loss is detected, and the switch aborts before
-  writing when a lock it holds is found lost before the swap. The heartbeat
-  checks the pinned identity before every mtime refresh and again after it, so
-  a takeover landing inside that stat-to-refresh window can still refresh the
-  directory once before the holder stops and marks the lock compromised. After
+  directories are ownership-pinned by an open descriptor of the lock directory
+  itself, and nothing is ever written inside a lock directory, so Claude's
+  proper-lockfile clears a stale one with a bare rmdir exactly as it clears its
+  own: the holder opens the directory at acquisition and keeps the descriptor
+  until its release has decided, and while the descriptor is open the kernel
+  keeps the directory's inode referenced, so a takeover's mkdir of the same
+  path is never handed the same inode back — the identity check (the
+  descriptor's stat against the path's) cannot be fooled by a filesystem that
+  reuses a removed directory's inode (ext4 does). The change time (ctime) stays
+  as a second signal: recorded at creation and re-read through the descriptor
+  after each of the holder's own refreshes, it is what detects a foreign
+  in-place refresh that keeps the old mtime (a ctime cannot be set back). The
+  mtime refresh itself goes through the pinned descriptor, never through the
+  path — the kernel resolves the path at syscall time, so a refresh through it
+  could keep a successor's directory fresh — and the verify, the refresh and
+  the re-record run under the lock's own mutex, so a takeover landing inside
+  the check-to-refresh window can refresh nothing but the holder's own (by
+  then unlinked) directory, and a concurrent check never sees a refresh
+  half-done. A stale holder that lost its lock directory to a takeover never
+  touches or deletes the successor's lock once the loss is detected, and
+  neither the takeover nor the release removes anything but the directory it
+  actually judged: the removal renames the directory aside under a private
+  name and re-judges the moved directory by identity and mtime against the
+  very directory the ownership check verified (a rename preserves both). A
+  directory that fails the re-judgement is never moved back — a plain rename
+  would replace an *empty* directory a contender has already created at the
+  path, and no call the standard library offers on every supported platform
+  moves a directory without that possibility — it stays aside under its
+  private name, and its holder detects the loss at its next check and aborts
+  before it writes: every write path re-checks the lock after acquiring it and
+  before each mutating step, so the moved-aside holder's write is refused, not
+  corrupted. A foreign holder that refreshes a stale directory in place
+  between the takeover's judgement and its rename aside loses that lock: the
+  moved directory fails the re-judgement and stays aside, and that holder
+  finds its lock compromised at its next refresh instead of keeping a lock
+  someone else removed. The switch aborts before writing when a lock it holds
+  is found lost before the swap. The next acquisition of the lock collects
+  aside leftovers once they age past the stale window, with whatever stray
+  content sits inside them (a lock directory carries nothing of ours), which
+  also covers a holder that crashed between its rename aside and its removal.
+  After
   the swap the
   host's warm processes and cache pings of the tool are retired in the
   background, best effort and without blocking; the next turn starts a fresh

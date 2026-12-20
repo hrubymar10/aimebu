@@ -172,9 +172,61 @@ and rides along to the next account. On the link model Claude's
 `<configdir>/.storage-write.lock` is held from the first read of the live file to
 the end of the swap, so an MCP refresh cannot land between the read and the
 write; a switch that cannot take it within 3 seconds is refused with nothing
-changed. Both Claude lock directories are ownership-pinned: the directory
-identity recorded at creation is re-checked before every mtime refresh and
-before release, so a stale holder that lost its lock to a takeover never
+changed. Both Claude lock directories are ownership-pinned by metadata plus an
+open descriptor — nothing is ever written inside a lock directory, so Claude's
+proper-lockfile
+(and any older aimebu) can clear a stale one with a bare rmdir exactly as it
+clears its own: at acquisition the holder opens the lock directory itself and
+pins the descriptor for as long as it holds the lock, and the directory
+identity and its change time (ctime) — recorded at creation and re-read
+through the pinned descriptor after each of the holder's own refreshes — are
+re-checked through the descriptor and against the path before every mtime
+refresh and before release. The
+change time is what a filesystem that hands a removed directory's inode back to
+the next mkdir of the same path (ext4 reuses it) cannot fool: a takeover's
+directory was created later, so its ctime differs from the one recorded at
+acquisition, while the dev+inode pair matches again; a ctime cannot be set
+back, and a foreign holder's in-place refresh changes it too. The pinned
+descriptor itself keeps the directory's inode referenced for as long as the
+lock is held — a takeover's mkdir after it cannot be handed the same inode
+back — so even a takeover whose identity and change time both pass the
+recorded check is refused while the descriptor names a directory the path no
+longer does. The mtime refresh itself goes through the pinned descriptor
+(never through the path, which the kernel would resolve at syscall time and
+could name a successor), and the verify, the refresh and the re-record run
+under the lock's own mutex, so a concurrent check never sees the half of a
+refresh where the change time has moved but the fresh one is not recorded yet.
+Because a stale
+holder must never delete a successor's directory in the moment between its last
+check and its removal, both the takeover and the release rename the directory
+aside under a private random name and re-judge the moved directory (identity
+and mtime against the very directory the ownership check verified — the
+takeover judges the stale directory through its own descriptor of it, an open
+fd whose stat the path is cross-checked against, so the identity of what was
+judged is sound by construction — which a rename preserves) before removing
+it: only the directory
+that was actually judged — stale, or verifiably ours — is ever removed. A
+directory that fails the re-judgement is never moved back: a plain rename
+would replace an *empty* directory a contender has already created at the path
+(POSIX allows renaming a directory onto an empty directory), and no call the
+standard library offers on every supported platform moves a directory without
+that possibility, so it stays aside
+under its private name — invisible to
+every consumer of the lock — while its holder detects the loss at its next
+check (its descriptor no longer names the directory at the path) and aborts
+before it writes: a safe failure, not corruption; the rename itself changed
+its directory's change time, so the change-time proof reports the loss as
+well. A foreign holder that refreshes a stale directory in place between the
+takeover's judgement and its rename aside loses that lock the same way: the
+moved directory fails the re-judgement and stays aside, and that holder finds
+its lock compromised at its next refresh instead of keeping a lock someone
+else removed. The next acquisition of the lock
+collects aside leftovers once they age past the stale window — a lock
+directory carries nothing of ours, so an aside is removed with whatever stray
+content sits inside it — which also
+covers a holder that crashed between its rename aside and its removal. So a
+stale holder
+that lost its lock to a takeover never
 touches or deletes the successor's lock, and the switcher aborts before writing
 when a lock it holds is found lost before the swap (a loss discovered only
 after the swap is reported as the swap being unverified). A Claude process that

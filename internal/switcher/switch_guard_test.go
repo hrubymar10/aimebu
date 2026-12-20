@@ -165,7 +165,7 @@ func TestLinkSwitchAbortsWhenItsStorageLockWasTakenOver(t *testing.T) {
 		}
 		swapped = true
 		// Simulated takeover: another holder removed our lock and created its own.
-		if err := os.Remove(lockDir); err != nil {
+		if err := os.RemoveAll(lockDir); err != nil {
 			t.Error(err)
 		}
 		if err := os.Mkdir(lockDir, 0o700); err != nil {
@@ -210,7 +210,7 @@ func TestTokenCopyClearFailureStillRollsBackWhenItsRefreshLockWasTakenOver(t *te
 		// Simulated takeover mid-clear: another holder removed the refresh lock
 		// the switch holds and created its own directory in its place; the clear
 		// then fails with the lock lost.
-		if err := os.Remove(lockDir); err != nil {
+		if err := os.RemoveAll(lockDir); err != nil {
 			return err
 		}
 		if err := os.Mkdir(lockDir, 0o700); err != nil {
@@ -250,7 +250,7 @@ func TestTokenCopySwitchAbortsWhenItsRefreshLockWasTakenOver(t *testing.T) {
 		swapped = true
 		// Simulated takeover: another holder removed the refresh lock the switch
 		// holds and created its own directory in its place.
-		if err := os.Remove(lockDir); err != nil {
+		if err := os.RemoveAll(lockDir); err != nil {
 			t.Error(err)
 		}
 		if err := os.Mkdir(lockDir, 0o700); err != nil {

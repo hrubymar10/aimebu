@@ -190,8 +190,8 @@ func TestLockStorageIsExclusiveAndReleasable(t *testing.T) {
 	if _, err := w.LockStorage(dir); !errors.Is(err, ErrLockBusy) {
 		t.Fatalf("second lock err = %v", err)
 	}
-	if lost := lock.Release(); lost {
-		t.Fatal("heartbeat reported lost")
+	if lost, relErr := lock.Release(); lost || relErr != nil {
+		t.Fatalf("heartbeat reported lost: lost=%v err=%v", lost, relErr)
 	}
 	lock2, err := w.LockStorage(dir)
 	if err != nil {
@@ -213,7 +213,7 @@ func TestClearTargetAbortsWhenItsLockWasTakenOver(t *testing.T) {
 		}
 		swapped = true
 		// Simulated takeover: another holder removed our lock and created its own.
-		if err := os.Remove(lockDir); err != nil {
+		if err := os.RemoveAll(lockDir); err != nil {
 			t.Error(err)
 		}
 		if err := os.Mkdir(lockDir, 0o700); err != nil {

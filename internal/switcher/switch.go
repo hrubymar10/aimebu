@@ -253,8 +253,9 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 		refreshHeld = lock
 		if refreshHeld != nil {
 			defer func() {
-				if refreshHeld.Release() && !errors.Is(err, credtarget.ErrLockLost) {
-					log.Printf("switcher: %s: the OAuth refresh lock was lost during the switch (its directory was taken over or removed); the swap itself completed but the exclusion around it is unverified", tool)
+				lost, relErr := refreshHeld.Release()
+				if (lost || relErr != nil) && !errors.Is(err, credtarget.ErrLockLost) {
+					log.Printf("switcher: %s: the OAuth refresh lock was lost during the switch (its directory was taken over or removed, or it could not be released: %v); the swap itself completed but the exclusion around it is unverified", tool, relErr)
 					telemetry.WarnCause(context.Background(), "switcher", "the OAuth refresh lock was lost during a switch; the swap itself completed but the exclusion is unverified")
 				}
 			}()
@@ -316,8 +317,9 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 		}
 		if storageHeld != nil {
 			defer func() {
-				if storageHeld.Release() && !errors.Is(err, credtarget.ErrLockLost) {
-					log.Printf("switcher: %s: the storage-write lock was lost during the switch (its directory was taken over or removed); the swap itself completed but the exclusion around it is unverified", tool)
+				lost, relErr := storageHeld.Release()
+				if (lost || relErr != nil) && !errors.Is(err, credtarget.ErrLockLost) {
+					log.Printf("switcher: %s: the storage-write lock was lost during the switch (its directory was taken over or removed, or it could not be released: %v); the swap itself completed but the exclusion around it is unverified", tool, relErr)
 					telemetry.WarnCause(context.Background(), "switcher", "the storage-write lock was lost during a switch; the swap itself completed but the exclusion is unverified")
 				}
 			}()
