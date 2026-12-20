@@ -61,7 +61,11 @@ func newStallFixture(t *testing.T) *stallFixture {
 	f.dispatcher = mk("stall-dispatcher", "role_stall_disp", "hash-stall-dispatcher")
 	f.lead = mk("stall-lead", "role_stall_lead", "hash-stall-lead")
 	for i := 1; i <= 4; i++ {
-		f.workers = append(f.workers, mk(fmt.Sprintf("stall-w%d", i), "role_test", fmt.Sprintf("hash-stall-w%d", i)))
+		worker := mk(fmt.Sprintf("stall-w%d", i), "role_test", fmt.Sprintf("hash-stall-w%d", i))
+		if _, err := s.db.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=?`, f.dispatcher.ID, worker.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.workers = append(f.workers, worker)
 	}
 	return f
 }
