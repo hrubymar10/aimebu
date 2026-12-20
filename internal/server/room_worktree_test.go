@@ -87,6 +87,26 @@ func TestWorktreeErrorsSeparateUnavailableMachineFromInternalFailure(t *testing.
 	}
 }
 
+// The scratch and cleanup-guard refusals name their cause once: the error
+// text already tells the person to update aimebu on that machine, and the
+// response must not repeat the advice.
+func TestWorktreeErrorDoesNotDuplicateTheUpdateAdvice(t *testing.T) {
+	for _, err := range []error{errWorktreeScratchUnsupported, errWorktreeCleanupGuard} {
+		recorder := httptest.NewRecorder()
+		worktreeError(recorder, err)
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if recorder.Code != 409 || body["error"] != "supervisor_update_needed" {
+			t.Fatalf("%v = %d %+v", err, recorder.Code, body)
+		}
+		if body["message"] != err.Error() {
+			t.Fatalf("%v message = %v, want the error's own text once", err, body["message"])
+		}
+	}
+}
+
 func TestRemoteWorktreePreservesTypedGitError(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

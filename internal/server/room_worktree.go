@@ -995,7 +995,7 @@ func worktreeError(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, errWorktreeScratchUnsupported) || errors.Is(err, errWorktreeCleanupGuard) {
-		apiError(w, 409, "supervisor_update_needed", err.Error()+"; update it and retry")
+		apiError(w, 409, "supervisor_update_needed", err.Error())
 		return
 	}
 	if errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
