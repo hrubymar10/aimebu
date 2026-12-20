@@ -2,6 +2,7 @@ package appconfig
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // FileHeader is the comment block every generated file starts with. It says
@@ -90,12 +92,34 @@ func tomlValue(s Setting, value string) string {
 		// variable is set.
 		return boolText(value == "1" || value == "true")
 	case KindInt:
-		return value
-	case KindFloat:
-		if _, err := strconv.ParseFloat(value, 64); err != nil {
-			return "0"
+		// Canonical decimal spelling: a value the map carries in a form the
+		// file parse would refuse (a leading zero, a sign-prefixed zero) is
+		// re-emitted as the plain integer it names.
+		if n, err := strconv.Atoi(value); err == nil {
+			return strconv.Itoa(n)
 		}
 		return value
+	case KindFloat:
+		f, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return "0"
+		}
+		switch {
+		case math.IsNaN(f):
+			return "nan"
+		case math.IsInf(f, 1):
+			return "inf"
+		case math.IsInf(f, -1):
+			return "-inf"
+		}
+		// A float must be a TOML float token: a bare "1" is an integer and
+		// would not decode into the file's float fields, so a value with no
+		// fractional or exponent part gets ".0".
+		text := strconv.FormatFloat(f, 'g', -1, 64)
+		if !strings.ContainsAny(text, ".eE") {
+			text += ".0"
+		}
+		return text
 	case KindString, KindDuration:
 		if value == "" {
 			return `""`
@@ -162,8 +186,11 @@ func MaskValue(value string) string {
 }
 
 // ValidateValue checks one "table.key" = value pair the way the file parse
-// would: the kind must fit, and the value must satisfy the setting's own
-// rule. Used by the Settings page's PUT so the web and the file agree.
+// would: the kind must fit, the value must satisfy the setting's own rule,
+// and a number must be a spelling the rendered file can hold — an integer
+// in canonical decimal form (no leading zero, no sign on zero), a float
+// finite and canonically spelled (no NaN, no infinity, no hexadecimal
+// mantissa). Used by the Settings page's PUT so the web and the file agree.
 func ValidateValue(key, value string) error {
 	s, ok := byTable[key]
 	if !ok {
@@ -188,6 +215,9 @@ func ValidateValue(key, value string) error {
 		if err != nil {
 			return fmt.Errorf("%s.%s: want an integer, got %q", s.Table, s.Key, value)
 		}
+		if strconv.Itoa(n) != value {
+			return fmt.Errorf("%s.%s: want a plain integer (no leading zero, no sign on zero), got %q", s.Table, s.Key, value)
+		}
 		if s.Table == "server" && s.Key == "port" || s.Table == "tls" && s.Key == "port" {
 			if n < 1 || n > 65535 {
 				return fmt.Errorf("%s.%s: must be a TCP port", s.Table, s.Key)
@@ -200,6 +230,12 @@ func ValidateValue(key, value string) error {
 		f, err := strconv.ParseFloat(value, 64)
 		if err != nil {
 			return fmt.Errorf("%s.%s: want a number, got %q", s.Table, s.Key, value)
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("%s.%s: want a finite number, got %q", s.Table, s.Key, value)
+		}
+		if strconv.FormatFloat(f, 'g', -1, 64) != value {
+			return fmt.Errorf("%s.%s: want a canonical number (for example 0.5), got %q", s.Table, s.Key, value)
 		}
 		if s.Table == "telemetry" && s.Key == "sentry_traces_sample_rate" && (f < 0 || f > 1) {
 			return fmt.Errorf("%s.%s: want a number from 0 to 1", s.Table, s.Key)
@@ -228,6 +264,14 @@ func WriteFile(body string) error {
 	path, err := Path()
 	if err != nil {
 		return err
+	}
+	// The last gate before disk: whatever reaches this file must decode into
+	// the file's own shape, or the next start refuses it and every value the
+	// file held is lost. A body that does not parse is refused here, with the
+	// old file left in place.
+	var shape fileConfig
+	if err := toml.NewDecoder(strings.NewReader(body)).DisallowUnknownFields().Decode(&shape); err != nil {
+		return fmt.Errorf("the new config file does not parse, nothing was written: %v", err)
 	}
 	return atomicfile.Write(path, []byte(body), atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 }

@@ -149,6 +149,42 @@ func TestSettingsConfigPutValidatesBeforeSaving(t *testing.T) {
 	}
 }
 
+// A number spelling Go's parse accepts but the TOML file cannot hold (a
+// non-finite float, a hexadecimal mantissa, a leading zero in an integer)
+// is refused at the PUT boundary with 400 and changes nothing: writing it
+// would leave a file the next start refuses.
+func TestSettingsConfigPutRefusesNumbersTheFileCannotParse(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"telemetry.sentry_traces_sample_rate", "NaN"},
+		{"telemetry.sentry_traces_sample_rate", "0x1p-2"},
+		{"supervisor.warm_min_free_percent", "Infinity"},
+		{"supervisor.stuck_minutes", "080"},
+		{"server.port", "08080"},
+	} {
+		func() {
+			dir := writeConfigFile(t, "[server]\nport = 9998\n")
+			f := newFixture(t)
+			before, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := f.request(http.MethodPut, "/api/settings/config", map[string]any{"values": map[string]string{tc.key: tc.value}}, true)
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 400 {
+				t.Fatalf("PUT %s = %q: %d: %s", tc.key, tc.value, resp.StatusCode, body)
+			}
+			after, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) != string(after) {
+				t.Fatalf("PUT %s = %q changed the file", tc.key, tc.value)
+			}
+		}()
+	}
+}
+
 func TestSettingsConfigPutNeedsTheOwnerPasswordForSensitiveKeys(t *testing.T) {
 	dir := writeConfigFile(t, "")
 	f := newFixture(t)

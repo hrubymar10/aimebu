@@ -251,6 +251,118 @@ func TestControlCharacterRefusedAtPutAndNamedAtLoad(t *testing.T) {
 	}
 }
 
+// A number the web PUTs must survive the round trip through the file: a
+// spelling Go's ParseFloat or Atoi accepts but TOML does not (a non-finite
+// float, a hexadecimal mantissa, a leading zero in an integer) would leave
+// the written file refusing the next start, so ValidateValue refuses it at
+// the boundary, and tomlValue emits only canonical tokens whatever the map
+// carries.
+func TestValidateValueRejectsNumbersTheFileCannotParse(t *testing.T) {
+	bad := []struct{ key, value string }{
+		{"telemetry.sentry_traces_sample_rate", "NaN"},
+		{"telemetry.sentry_traces_sample_rate", "nan"},
+		{"telemetry.sentry_traces_sample_rate", "Inf"},
+		{"telemetry.sentry_traces_sample_rate", "+Inf"},
+		{"telemetry.sentry_traces_sample_rate", "-Inf"},
+		{"telemetry.sentry_traces_sample_rate", "Infinity"},
+		{"telemetry.sentry_traces_sample_rate", "0x1p-2"},
+		{"supervisor.warm_min_free_percent", "NaN"},
+		{"supervisor.warm_min_free_percent", "-Infinity"},
+		{"supervisor.stuck_minutes", "080"},
+		{"supervisor.stuck_minutes", "0100"},
+		{"supervisor.stuck_minutes", "+08080"},
+		{"server.port", "08080"},
+	}
+	for _, tc := range bad {
+		if err := ValidateValue(tc.key, tc.value); err == nil {
+			t.Fatalf("ValidateValue(%q, %q) accepted a number the rendered file cannot hold", tc.key, tc.value)
+		}
+	}
+	good := []struct{ key, value string }{
+		{"telemetry.sentry_traces_sample_rate", "0.5"},
+		{"telemetry.sentry_traces_sample_rate", "1"},
+		{"telemetry.sentry_traces_sample_rate", "0"},
+		{"supervisor.warm_min_free_percent", "2.5"},
+		{"supervisor.stuck_minutes", "30"},
+		{"server.port", "8080"},
+	}
+	for _, tc := range good {
+		if err := ValidateValue(tc.key, tc.value); err != nil {
+			t.Fatalf("ValidateValue(%q, %q): %v", tc.key, tc.value, err)
+		}
+	}
+}
+
+// Whatever the values map carries, RenderFile writes only tokens the file
+// parse accepts: an integer is emitted in its canonical decimal spelling,
+// a float always carries a fractional or exponent part (a bare "1" is a
+// TOML integer, and the file shape reads the rate into a float), and a
+// non-finite value the file itself held is re-emitted in the lowercase
+// spelling TOML spells nan and inf with.
+func TestRenderFileEmitsCanonicalNumbers(t *testing.T) {
+	body := RenderFile(map[string]string{
+		"supervisor.stuck_minutes":            "080",
+		"supervisor.warm_min_free_percent":    "2",
+		"telemetry.sentry_traces_sample_rate": "0.5",
+	})
+	for _, want := range []string{
+		"stuck_minutes = 80",
+		"warm_min_free_percent = 2.0",
+		"sentry_traces_sample_rate = 0.5",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the rendered file misses %q:\n%s", want, body)
+		}
+	}
+	// A file value the reader stored in its own spelling re-emits canonically
+	// too: TOML spells nan and inf in lowercase, and "NaN" on the wire would
+	// leave the saved file refusing the next start.
+	nonFinite := RenderFile(map[string]string{
+		"telemetry.sentry_traces_sample_rate": "NaN",
+		"supervisor.warm_min_free_percent":    "Inf",
+	})
+	if !strings.Contains(nonFinite, "sentry_traces_sample_rate = nan") ||
+		!strings.Contains(nonFinite, "warm_min_free_percent = inf") {
+		t.Fatalf("a non-finite file value is not re-emitted in the TOML spelling:\n%s", nonFinite)
+	}
+	// Whatever the map carries, the file must parse back.
+	var shape fileConfig
+	if err := toml.NewDecoder(strings.NewReader(body)).DisallowUnknownFields().Decode(&shape); err != nil {
+		t.Fatalf("the rendered file does not parse: %v", err)
+	}
+}
+
+// A body that does not decode into the file's shape must never reach disk:
+// WriteFile is the last gate both the Settings page's save and `config init`
+// go through, and a body it wrote that the next start cannot read back is
+// exactly the loss this guards against. The file behind a refused write is
+// left as it was.
+func TestWriteFileRefusesABodyThatDoesNotParse(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[server]\nport = 9998\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile("[server]\nport = 08080\n"); err == nil {
+		t.Fatal("WriteFile wrote a body the file parse refuses")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("a refused write changed the file")
+	}
+	if err := WriteFile(FileHeader + "[server]\nport = 9998\n"); err != nil {
+		t.Fatalf("a body the file parse accepts: %v", err)
+	}
+}
+
 // Saving must never bake an environment bool override into the file: while
 // the variable is set the file keeps its own value, and `config init` — which
 // does snapshot the effective values — writes the resolver's answer in the
