@@ -245,10 +245,11 @@ func TestQuotaRoutesAre503UntilTheRunnerExistsAndOwnerOnly(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runner := f.srv.StartQuotaSwitcher(ctx)
-	defer stopQuotaSwitcher(t, cancel, runner, f.srv.limitGuard())
 	if runner == nil {
+		cancel()
 		t.Fatal("StartQuotaSwitcher built nothing")
 	}
+	defer stopQuotaSwitcher(t, cancel, runner, f.srv.limitGuard())
 	if again := f.srv.StartQuotaSwitcher(ctx); again != f.srv.quotaRunner() {
 		t.Fatal("a second start must return the same runner")
 	}

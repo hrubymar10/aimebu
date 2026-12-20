@@ -80,12 +80,17 @@ func TestStartingTheQuotaSwitcherDoesNotRaceAStillDrainingRunner(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	// The write the next start performs, while the first runner's goroutine is still
-	// evaluating and reading the reporter.
+	// evaluating and reading the reporter. The second switcher is fenced like every
+	// other start: the stop waits for its runner and guard, and it is registered
+	// after the log restoration above so it runs before the writer is put back
+	// (last registered runs first); stopQuotaSwitcher cancels ctx2 itself.
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
-	if f.srv.StartQuotaSwitcher(ctx2) == nil {
+	runner2 := f.srv.StartQuotaSwitcher(ctx2)
+	if runner2 == nil {
+		cancel2()
 		t.Fatal("StartQuotaSwitcher built nothing")
 	}
+	defer stopQuotaSwitcher(t, cancel2, runner2, f.srv.limitGuard())
 	cancel()
 	<-drained
 }

@@ -25,8 +25,12 @@ func TestLimitGuardStatusIsOwnerOnlyAndHasNoSaveRoute(t *testing.T) {
 		t.Fatalf("before start: %d", code)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.srv.StartQuotaSwitcher(ctx)
+	runner := f.srv.StartQuotaSwitcher(ctx)
+	if runner == nil {
+		cancel()
+		t.Fatal("StartQuotaSwitcher built nothing")
+	}
+	defer stopQuotaSwitcher(t, cancel, runner, f.srv.limitGuard())
 	code, raw := guardRequest(t, f, "GET", "/api/limit-guard", nil)
 	if code != 200 || !strings.Contains(raw, `"tools"`) || strings.Contains(raw, `"config"`) || strings.Contains(raw, `"saved"`) || strings.Contains(raw, `"soft"`) || strings.Contains(raw, `"hard"`) {
 		t.Fatalf("status: %d %s", code, raw)

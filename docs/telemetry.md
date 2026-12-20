@@ -136,8 +136,8 @@ telemetry. Child processes started by tests need local endpoint fixtures because
     `switched_away.json` that was set aside.
   - `switcher`, `usages`, `quota` (fixed phrases): the account switcher's degradations (a link that fell back to a plain copy, MCP logins not carried over or
     replaced, a login imported but not yet rewritten token-only), the usage alerts, and the automatic switcher and limit guard (a switch that failed, a decision
-    or state that could not be saved, an unreadable guard configuration). The quota package may import nothing of the program: it reports through
-    `quota.Report`, which the server wires to `reportQuota`.
+    or state that could not be saved, an unreadable guard configuration). The quota package may import nothing of the program: it reports through an injected
+    `quota.Reporter` (`Runner.SetReport`/`Guard.SetReport`), which `StartQuotaSwitcher` wires to `reportQuota`.
   - `startup`: a server that cannot start (the database file, `store.Open`, the host key, the owner, the listeners), reported and flushed before the process
     exits. The reporter is the one configured by `AIMEBU_SENTRY_DSN`: telemetry turned on only in Settings is applied once the store is open, so a failure before
     that is reported only when the variable is set. `store`: a pre-migration backup that could not be rotated (a warning).
