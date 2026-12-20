@@ -20,21 +20,29 @@ var ErrRoleOccupied = errors.New("role_occupied")
 var ErrSpawnLimit = errors.New("spawn_limit")
 var ErrIdleAgentExists = errors.New("idle_agent_exists")
 
-// SpawnLimitError says which project spawn limit refused a spawn: the max_live_agents cap (kind "max_live_agents", with the live count and the
-// cap) or the per-minute spawn rate (kind "spawn_rate", with the rate and how long until the oldest spawn inside the minute window leaves it).
-// The spawn routes answer it with 429 spawn_limit; the message says which limit was hit and what to do — the cap is a setting the project
-// owner can raise, while the spawn rate is a fixed limit that only time clears — instead of a bare "a limit was hit", so a stuck team can
-// tell a full machine from a burst rate.
+// SpawnLimitError says which spawn limit refused a spawn: the per-dispatcher worker quota (kind "dispatcher_quota", with the
+// dispatcher, live worker count and quota), the max_live_agents cap (kind "max_live_agents", with the live count and the cap) or
+// the per-minute spawn rate (kind "spawn_rate", with the rate and how long until the oldest spawn inside the minute window
+// leaves it). The spawn routes answer it with 429 spawn_limit; the message says which limit was hit and what to do — the cap
+// and quota are settings the project owner can raise, while the spawn rate is a fixed limit that only time clears — instead
+// of a bare "a limit was hit", so a stuck team can tell a full machine from a burst rate.
 type SpawnLimitError struct {
-	Kind       string        // "max_live_agents" or "spawn_rate"
-	LiveAgents int           // max_live_agents: live agents counted when the spawn was refused
-	MaxLive    int           // max_live_agents: the cap
-	RatePerMin int           // spawn_rate: the per-minute rate
-	RetryAfter time.Duration // spawn_rate: until the oldest counted spawn leaves the minute window
+	Kind         string        // "dispatcher_quota", "max_live_agents" or "spawn_rate"
+	LiveAgents   int           // max_live_agents: live agents counted when the spawn was refused
+	MaxLive      int           // max_live_agents: the cap
+	DispatcherID string        // dispatcher_quota: the dispatcher whose quota refused
+	Dispatcher   string        // dispatcher_quota: its slug (the name in the message)
+	Workers      int           // dispatcher_quota: live workers counted (or after a move for WouldExceed)
+	Quota        int           // dispatcher_quota: the limit
+	WouldExceed  bool          // dispatcher_quota: a track move would exceed the quota (not a spawn/resume)
+	RatePerMin   int           // spawn_rate: the per-minute rate
+	RetryAfter   time.Duration // spawn_rate: until the oldest counted spawn leaves the minute window
 }
 
 func (e *SpawnLimitError) Error() string {
 	switch e.Kind {
+	case "dispatcher_quota":
+		return dispatcherQuotaMessage(e)
 	case "max_live_agents":
 		return fmt.Sprintf("the project's max_live_agents cap is reached (%d live agent%s, cap %d); the project owner can raise it in the project settings", e.LiveAgents, spawnPlural(e.LiveAgents), e.MaxLive)
 	case "spawn_rate":
@@ -392,6 +400,17 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		}
 		if occupied > 0 {
 			return AgentCard{}, ErrRoleOccupied
+		}
+	}
+	// The per-dispatcher worker quota is checked first, in the same transaction as the project cap and with the same
+	// live predicate; an agent the lead (or a person) spawns is not owned by a dispatcher and never counts.
+	if !flowCoreRole(flowKey, in.RoleKey, leadRole, cardinality) {
+		owner, err := tx.inferAgentOwner(projectID, in.ActorID, in.RoleKey, leadRole)
+		if err != nil {
+			return AgentCard{}, err
+		}
+		if err := tx.checkDispatcherWorkerQuota(projectID, owner, "", flowKey); err != nil {
+			return AgentCard{}, err
 		}
 	}
 	var maxLive, rate int
@@ -1162,9 +1181,21 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 				return AgentCard{}, ErrRoleOccupied
 			}
 		}
-		var maxLive int
 		var flowKey string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT sp.max_live_agents,p.team_flow_key FROM settings_project sp JOIN project p ON p.id=sp.project_id WHERE sp.project_id=?`, projectID).Scan(&maxLive, &flowKey); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
+			return AgentCard{}, err
+		}
+		if !flowCoreRole(flowKey, roleKey, leadRole, roleCardinality) {
+			var owner string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, id).Scan(&owner); err != nil {
+				return AgentCard{}, err
+			}
+			if err := tx.checkDispatcherWorkerQuota(projectID, owner, id, flowKey); err != nil {
+				return AgentCard{}, err
+			}
+		}
+		var maxLive int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT max_live_agents FROM settings_project WHERE project_id=?`, projectID).Scan(&maxLive); err != nil {
 			return AgentCard{}, err
 		}
 		live, err := meteredLiveAgents(tx.ctx, tx.tx, projectID, id, flowKey)

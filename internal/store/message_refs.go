@@ -285,6 +285,8 @@ func noteWhy(reason string, parent *protocol.NoteParent) string {
 		return "a dispatcher failed over to you: its track, workers and open items are yours, and the routing room history is linked"
 	case "dispatcher_pair_closed":
 		return "a dispatcher pair closed: its track is closed, its work failed over to you and the routing room history is kept"
+	case "track_reassigned":
+		return "a lead handed this track to you: its task room, workers and open items are yours"
 	case "agent_changed":
 		return "a person switched or resumed an agent; review the change before acting"
 	case "silent_turn":

@@ -18,8 +18,10 @@ type ProjectRecoverySettings struct {
 	// WorktreeMode is "auto" (task rooms get their own Git worktree when the project folder is a Git root) or "off".
 	WorktreeMode string `json:"worktree_mode"`
 	// HomeLeadOnly limits spawning into the project's home room to roles with the lead capability (default on).
-	HomeLeadOnly                  bool   `json:"home_lead_only"`
-	MaxLiveAgents                 int    `json:"max_live_agents"`
+	HomeLeadOnly  bool `json:"home_lead_only"`
+	MaxLiveAgents int  `json:"max_live_agents"`
+	// DispatcherWorkerQuota limits how many live non-core agents one dispatcher's track may hold; 0 means unlimited.
+	DispatcherWorkerQuota         int    `json:"dispatcher_worker_quota"`
 	ReviewerAgents                string `json:"reviewer_agents"`
 	ReviewerAgentsEnabled         bool   `json:"reviewer_agents_enabled"`
 	ReviewerAgentsGlobalEnabled   bool   `json:"reviewer_agents_global_enabled"`
@@ -51,6 +53,7 @@ type ProjectSettingsUpdate struct {
 	WorktreeMode                   *string
 	HomeLeadOnly                   *bool
 	MaxLiveAgents                  *int
+	DispatcherWorkerQuota          *int
 	ReviewerAgents                 *string
 	WorkerRecoveryToLead           *bool
 	WorkerRecoveryEscalateMinutes  *int
@@ -188,8 +191,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,dispatcher_worker_quota,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.DispatcherWorkerQuota, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -203,6 +206,9 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, ErrInvalidTransition
 	}
 	if update.MaxLiveAgents != nil && (*update.MaxLiveAgents < 1 || *update.MaxLiveAgents > 100) {
+		return ProjectRecoverySettings{}, ErrInvalidTransition
+	}
+	if update.DispatcherWorkerQuota != nil && (*update.DispatcherWorkerQuota < 0 || *update.DispatcherWorkerQuota > 100) {
 		return ProjectRecoverySettings{}, ErrInvalidTransition
 	}
 	if update.ReviewerAgents != nil && !validReviewerOverride(*update.ReviewerAgents) {
@@ -264,6 +270,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.DispatcherWorkerQuota != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET dispatcher_worker_quota=? WHERE project_id=?`, *update.DispatcherWorkerQuota, projectID); err != nil {
+				return err
+			}
+		}
 		if update.ReviewerAgents != nil {
 			if _, err := tx.Exec(`UPDATE settings_project SET reviewer_agents=? WHERE project_id=?`, *update.ReviewerAgents, projectID); err != nil {
 				return err
@@ -321,15 +332,15 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,dispatcher_worker_quota,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.DispatcherWorkerQuota, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {
 			return err
 		}
 		_, err := tx.AppendEvent(Event{Kind: "project_settings_updated", ProjectID: projectID,
-			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "command_env_names": settings.CommandEnvNames, "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold), "reclaimable_build_dirs": settings.ReclaimableBuildDirs})})
+			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "dispatcher_worker_quota": strconv.Itoa(settings.DispatcherWorkerQuota), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "command_env_names": settings.CommandEnvNames, "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold), "reclaimable_build_dirs": settings.ReclaimableBuildDirs})})
 		return err
 	})
 	return settings, err
@@ -372,5 +383,20 @@ func ensureReclaimableBuildDirsColumn(ctx context.Context, tx *sql.Tx) error {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN reclaimable_build_dirs TEXT NOT NULL DEFAULT '`+worktree.ReclaimableBuildDirsText(worktree.DefaultReclaimableBuildDirs)+`'`)
+	return err
+}
+
+// ensureDispatcherWorkerQuotaColumn adds settings_project.dispatcher_worker_quota (migration 215), the optional
+// per-dispatcher worker quota; 0 means unlimited. Replaying the migration cannot meet a column an earlier run added.
+func ensureDispatcherWorkerQuotaColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='dispatcher_worker_quota'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN dispatcher_worker_quota INTEGER NOT NULL DEFAULT 0
+  CHECK (dispatcher_worker_quota >= 0)`)
 	return err
 }

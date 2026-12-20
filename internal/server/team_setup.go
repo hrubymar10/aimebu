@@ -114,10 +114,13 @@ func (s *Server) teamSetupPreview(w http.ResponseWriter, r *http.Request) {
 	if input.Settings.MaxLiveAgents != nil {
 		current.MaxLiveAgents = *input.Settings.MaxLiveAgents
 	}
+	if input.Settings.DispatcherWorkerQuota != nil {
+		current.DispatcherWorkerQuota = *input.Settings.DispatcherWorkerQuota
+	}
 	if input.Settings.ReviewerAgents != nil {
 		current.ReviewerAgents = *input.Settings.ReviewerAgents
 	}
-	settings := map[string]any{"worktree_mode": current.WorktreeMode, "memory_enabled": memory, "max_live_agents": current.MaxLiveAgents, "reviewer_agents": current.ReviewerAgents, "reviewer_agents_global_enabled": current.ReviewerAgentsGlobalEnabled}
+	settings := map[string]any{"worktree_mode": current.WorktreeMode, "memory_enabled": memory, "max_live_agents": current.MaxLiveAgents, "dispatcher_worker_quota": current.DispatcherWorkerQuota, "reviewer_agents": current.ReviewerAgents, "reviewer_agents_global_enabled": current.ReviewerAgentsGlobalEnabled}
 	gaps, err := s.emptySetupPools(r.Context(), projectID, input)
 	if err != nil {
 		teamSetupError(w, err)

@@ -31,7 +31,7 @@ func legacyTitleOnlyRoutingRoom(t *testing.T, s *Store, f dispatcherTrackFixture
 
 func reopenAfterLegacyRoutingKeyMigration(t *testing.T, s *Store, path string) *Store {
 	t.Helper()
-	if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version=214`); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version>=214`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

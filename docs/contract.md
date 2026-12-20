@@ -153,9 +153,9 @@ Projects, rooms, people
   dm_key? UNIQUE, lifecycle[open|closing|closed], gate[open|paused],
   gate_rev, control_desired[active|paused|stopped], lifecycle_rev, title,
   summary?, created_by, created_at, closed_at?, team_flow_room_key,
-  restricted 0|1, purpose[task|research|general], assigner_agent_id? (migration 209)) — `assigner_agent_id` is the durable owner of a task
+  restricted 0|1, purpose[task|research|general], assigner_agent_id? (migration 212)) — `assigner_agent_id` is the durable owner of a task
   or routing room (NULL is owned by the project's lead); routing rooms belong
-  to their dispatcher, migration 209 backfilled existing task rooms and routing
+  to their dispatcher, migration 212 backfilled existing task rooms and routing
   rooms, and closing a routing room clears it. `purpose` (migration 126) is
   what a task room is for and is set when it is created (`create_room`'s optional
   `purpose` defaults to `task`; a team flow's general, routing and advice rooms and a
@@ -836,9 +836,9 @@ Roles, agents
   desired[active|not_accepting|stopped], desired_rev,
   observed[idle|in_turn|interrupting|stopped|lost], generation,
   launch_path (default empty), removed_slug (default empty, migration 93),
-  stopped_at? (migration 137), assigner_agent_id? (migration 209), created_by,
+  stopped_at? (migration 137), assigner_agent_id? (migration 212), created_by,
   created_at) — `assigner_agent_id` is the agent's durable track owner (NULL is
-  owned by the project's lead; migration 209 backfilled it, a failover moves it
+  owned by the project's lead; migration 212 backfilled it, a failover moves it
   to the lead, and a resumed dispatcher never takes ownership back). **one role per agent**: one agent cannot hold
   different roles in different rooms; `@role` resolves to room members whose
   agent role matches, except that with more than one active dispatcher the bare
@@ -1498,6 +1498,8 @@ Inbox, usage, events, settings
   turn_id?, payload_json, created_at, raw_hash?) — same transaction as the change;
   `raw_hash` is the sha256 of a supervisor event's raw frame, for the replay-conflict check (migration 155); NULL on every other event and on rows written before the migration, which are checked against the frame their payload still carries
 - **settings_project**(project_id, max_live_agents=10, spawn_rate_per_min=6,
+  dispatcher_worker_quota=0 (migration 215; 0–100, 0 unlimited: the live
+  non-core agents one dispatcher's track may hold),
   auto_resume_after_clean_diagnostic=false, memory_enabled=false,
   worktree_mode='auto', worktree_auto_since, home_lead_only=true,
   reviewer_agents='inherit', worker_recovery_to_lead=true,
@@ -4186,6 +4188,14 @@ metered agents (workers and reviewers), excluding the flow's core roles
 singleton roles with lead capability; multi-instance lead roles use worker
 slots. The spawn rate still counts every new agent; depth cap, singleton role
 cardinality and the fixed bound of 8 non-revoked dispatchers also apply.
+`dispatcher_worker_quota` (migration 215; 0–100, 0 unlimited) is checked
+before `max_live_agents`, in the same transaction and with the same live
+predicate and core-role exclusion, but per dispatcher: it counts the live
+non-core agents whose `assigner_agent_id` is that dispatcher, so agents the
+lead spawns do not count. A spawn or resume over the quota answers 429
+`spawn_limit` naming the dispatcher, the live count and the quota. Moving a
+task room and its whole worker set to a dispatcher whose track would exceed
+the target's quota is refused the same way before any row changes.
 
 An ACTIVE project lead or a dispatcher that owns the room may add an existing
 agent of the same project to an open task room with

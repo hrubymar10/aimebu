@@ -28,6 +28,7 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		WorktreeMode                   *string `json:"worktree_mode"`
 		HomeLeadOnly                   *bool   `json:"home_lead_only"`
 		MaxLiveAgents                  *int    `json:"max_live_agents"`
+		DispatcherWorkerQuota          *int    `json:"dispatcher_worker_quota"`
 		ReviewerAgents                 *string `json:"reviewer_agents"`
 		WorkerRecoveryToLead           *bool   `json:"worker_recovery_to_lead"`
 		WorkerRecoveryEscalateMinutes  *int    `json:"worker_recovery_escalate_minutes"`
@@ -41,7 +42,7 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil && req.ReclaimableBuildDirs == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.DispatcherWorkerQuota == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil && req.ReclaimableBuildDirs == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -51,6 +52,10 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 	}
 	if req.MaxLiveAgents != nil && (*req.MaxLiveAgents < 1 || *req.MaxLiveAgents > 100) {
 		apiError(w, 400, "invalid_request", "max_live_agents must be between 1 and 100")
+		return
+	}
+	if req.DispatcherWorkerQuota != nil && (*req.DispatcherWorkerQuota < 0 || *req.DispatcherWorkerQuota > 100) {
+		apiError(w, 400, "invalid_request", "dispatcher_worker_quota must be between 0 and 100")
 		return
 	}
 	if req.ReviewerAgents != nil && *req.ReviewerAgents != "inherit" && *req.ReviewerAgents != "on" && *req.ReviewerAgents != "off" {
@@ -103,7 +108,7 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandGuardPatterns: req.CommandGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold, ReclaimableBuildDirs: req.ReclaimableBuildDirs})
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, DispatcherWorkerQuota: req.DispatcherWorkerQuota, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandGuardPatterns: req.CommandGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold, ReclaimableBuildDirs: req.ReclaimableBuildDirs})
 	if err != nil {
 		fail(w, err)
 		return
