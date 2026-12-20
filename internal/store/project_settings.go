@@ -387,7 +387,7 @@ func ensureReclaimableBuildDirsColumn(ctx context.Context, tx *sql.Tx) error {
 }
 
 // ensureDispatcherWorkerQuotaColumn adds settings_project.dispatcher_worker_quota (migration 215), the optional
-// per-dispatcher worker quota; 0 means unlimited. Replaying the migration cannot meet a column an earlier run added.
+// per-dispatcher worker quota; 0 means unlimited. Replaying the migration cannot add a column an earlier run already added.
 func ensureDispatcherWorkerQuotaColumn(ctx context.Context, tx *sql.Tx) error {
 	var present int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='dispatcher_worker_quota'`).Scan(&present); err != nil {

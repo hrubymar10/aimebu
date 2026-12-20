@@ -64,6 +64,8 @@ func (tx *Tx) checkDispatcherWorkerQuotaForMove(projectID, targetDispatcherID st
 	if err != nil {
 		return err
 	}
+	// Moving only stopped workers adds no live worker to the target's track; a target
+	// already over its quota is not this move's doing.
 	if quota <= 0 || movingLive == 0 {
 		return nil
 	}

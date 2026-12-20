@@ -38,16 +38,17 @@ func (tx *Tx) ReassignTaskRoom(roomID, targetDispatcherID, actorLeadID string) (
 	if lifecycle != "open" {
 		return 0, ErrInvalidTransition
 	}
-	var actorLead, actorActive, actorRevoked bool
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead,a.desired='active',a.revoked_at IS NOT NULL
-		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, actorLeadID, projectID).Scan(&actorLead, &actorActive, &actorRevoked)
+	var actorLead, actorHealthy bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead,
+		a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL AND a.observed NOT IN ('stopped','lost')
+		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, actorLeadID, projectID).Scan(&actorLead, &actorHealthy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrForbidden
 	}
 	if err != nil {
 		return 0, err
 	}
-	if !actorLead || !actorActive || actorRevoked {
+	if !actorLead || !actorHealthy {
 		return 0, ErrForbidden
 	}
 	var targetRole, targetSlug string
@@ -109,23 +110,33 @@ func (tx *Tx) ReassignTaskRoom(roomID, targetDispatcherID, actorLeadID string) (
 	if err := tx.checkDispatcherWorkerQuotaForMove(projectID, targetDispatcherID, movingLive, movingIDs, flowKey); err != nil {
 		return 0, err
 	}
-	movedIDs := make([]string, 0, len(movingIDs))
+	movedIDS := make([]string, 0, len(movingIDs))
 	for id := range movingIDs {
-		movedIDs = append(movedIDs, id)
+		movedIDS = append(movedIDS, id)
 	}
-	sort.Strings(movedIDs)
-	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=?`, targetDispatcherID, roomID); err != nil {
+	sort.Strings(movedIDS)
+	movedRoomIDs, err := tx.movedTrackRoomIDs(roomID, projectID)
+	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND id IN (
-		WITH RECURSIVE descendants(id) AS (SELECT id FROM room WHERE id=? UNION ALL SELECT r.id FROM room r JOIN descendants d ON r.parent_id=d.id)
-		SELECT id FROM descendants) AND COALESCE(team_flow_room_key,'')=''`, targetDispatcherID, projectID, roomID); err != nil {
-		return 0, err
-	}
-	if len(movedIDs) > 0 {
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(movedIDs)), ",")
+	if len(movedRoomIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(movedRoomIDs)), ",")
 		args := []any{targetDispatcherID, projectID}
-		for _, id := range movedIDs {
+		for _, id := range movedRoomIDs {
+			args = append(args, id)
+		}
+		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND id IN (`+placeholders+`)`, args...); err != nil {
+			return 0, err
+		}
+		// Every open stall round in the moved room tree belongs to the track, whatever dispatcher declared it.
+		if _, err := tx.Exec(`UPDATE dispatcher_round SET dispatcher_id=? WHERE project_id=? AND room_id IN (`+placeholders+`) AND superseded_at IS NULL AND canceled_at IS NULL`, args...); err != nil {
+			return 0, err
+		}
+	}
+	if len(movedIDS) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(movedIDS)), ",")
+		args := []any{targetDispatcherID, projectID}
+		for _, id := range movedIDS {
 			args = append(args, id)
 		}
 		if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND id IN (`+placeholders+`)`, args...); err != nil {
@@ -135,32 +146,71 @@ func (tx *Tx) ReassignTaskRoom(roomID, targetDispatcherID, actorLeadID string) (
 			return 0, err
 		}
 	}
-	if oldAssigner != "" {
-		if _, err := tx.Exec(`UPDATE dispatcher_round SET dispatcher_id=? WHERE project_id=? AND room_id=? AND dispatcher_id=? AND superseded_at IS NULL AND canceled_at IS NULL`, targetDispatcherID, projectID, roomID, oldAssigner); err != nil {
+	// The previous dispatcher leaves the moved room tree; a lead owner keeps its seat. The new owner is seated quietly in
+	// every moved room (not only the top room) and woken for the handover in the same transaction.
+	if oldAssigner != "" && oldAssigner != targetDispatcherID {
+		var oldRole string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, oldAssigner, projectID).Scan(&oldRole)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
+		if oldRole == "dispatcher" {
+			for _, movedRoomID := range movedRoomIDs {
+				if err := tx.RemoveMember(movedRoomID, "agent", oldAssigner); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return 0, err
+				}
+			}
+		}
 	}
-	// The new owner joins the room quietly and is woken for the handover in the same transaction.
-	if err := tx.addTrackOwnerMember(roomID, targetDispatcherID); err != nil {
-		return 0, err
+	for _, movedRoomID := range movedRoomIDs {
+		if err := tx.addTrackOwnerMember(movedRoomID, targetDispatcherID); err != nil {
+			return 0, err
+		}
 	}
 	leadSlug := ""
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT slug FROM agent WHERE id=?`, actorLeadID).Scan(&leadSlug); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
 	message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
-		Body: fmt.Sprintf("Lead %s handed this task room to dispatcher %s; %d worker%s moved with it.", leadSlug, targetSlug, len(movedIDs), spawnPlural(len(movedIDs)))})
+		Body: fmt.Sprintf("Lead %s handed this task room to dispatcher %s; %d worker%s moved with it.", leadSlug, targetSlug, len(movedIDS), spawnPlural(len(movedIDS)))})
 	if err != nil {
 		return 0, err
 	}
 	if _, err := tx.InsertNote(Note{AgentID: targetDispatcherID, MessageID: message.ID, RoomID: roomID, WakeReason: "track_reassigned"}); err != nil {
 		return 0, err
 	}
+	fromOwner := oldAssigner
+	if fromOwner == "" {
+		fromOwner = "lead"
+	}
 	if _, err := tx.AppendEvent(Event{Kind: "track_reassigned", ProjectID: projectID, RoomID: roomID,
-		PayloadJSON: payloadJSON(map[string]string{"room_id": roomID, "from": oldAssigner, "to": targetDispatcherID, "actor_id": actorLeadID, "workers": fmt.Sprint(len(movedIDs))})}); err != nil {
+		PayloadJSON: payloadJSON(map[string]string{"room_id": roomID, "from": fromOwner, "to": targetDispatcherID, "actor_id": actorLeadID, "workers": fmt.Sprint(len(movedIDS))})}); err != nil {
 		return 0, err
 	}
-	return len(movedIDs), nil
+	return len(movedIDS), nil
+}
+
+// movedTrackRoomIDs lists the task room and its descendants that a track move re-owns (rooms with no flow key).
+func (tx *Tx) movedTrackRoomIDs(roomID, projectID string) ([]string, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `WITH RECURSIVE descendants(id) AS (
+			SELECT id FROM room WHERE id=? AND project_id=? UNION ALL
+			SELECT r.id FROM room r JOIN descendants d ON r.parent_id=d.id WHERE r.project_id=?
+		)
+		SELECT d.id FROM descendants d JOIN room r ON r.id=d.id
+		WHERE r.project_id=? AND COALESCE(r.team_flow_room_key,'')='' ORDER BY d.id`, roomID, projectID, projectID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // addTrackOwnerMember seats a track owner in a moved task room even when the flow's ordinary join rule keeps it out,

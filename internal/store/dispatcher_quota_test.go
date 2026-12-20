@@ -258,3 +258,44 @@ func TestDispatcherQuotaLivePredicateCountsSameAsProjectCap(t *testing.T) {
 		t.Fatalf("live workers owned by dispA = %d; want 2 (workerA + workerAJoin, not stopped workerAStop)", workers)
 	}
 }
+
+func TestTeamFlowMigrationRejectsDispatcherWorkerQuotaOutsideRange(t *testing.T) {
+	t.Parallel()
+	f, setup := flowMigrationFixture(t, "leader-workers")
+	ctx := t.Context()
+	target := &TeamSetupTarget{MachineID: "mch_members", Path: f.project.Folder, Tool: "fake", Variant: "test", Model: "test", Provider: "fake"}
+	for _, bad := range []int{-1, 101} {
+		quota := bad
+		in := TeamFlowMigrationInput{FlowKey: "leader-dispatcher", FlowRev: setup.Flow.Rev, Dispatcher: target,
+			Settings: TeamSetupSettings{DispatcherWorkerQuota: &quota}}
+		if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, in); !errors.Is(err, ErrTeamFlowMigration) || !strings.Contains(err.Error(), "dispatcher_worker_quota") {
+			t.Fatalf("preview quota %d: %v; want dispatcher_worker_quota validation error", bad, err)
+		}
+		if err := f.s.Tx(ctx, func(tx *Tx) error {
+			_, err := tx.BeginTeamFlowMigration(f.project.ID, f.alice, in)
+			return err
+		}); !errors.Is(err, ErrTeamFlowMigration) || !strings.Contains(err.Error(), "dispatcher_worker_quota") {
+			t.Fatalf("begin quota %d: %v; want dispatcher_worker_quota validation error", bad, err)
+		}
+		var migrations, storedQuota int
+		var flowKey string
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM team_flow_migration WHERE project_id=?`, f.project.ID).Scan(&migrations); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.db.QueryRow(`SELECT dispatcher_worker_quota FROM settings_project WHERE project_id=?`, f.project.ID).Scan(&storedQuota); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.db.QueryRow(`SELECT team_flow_key FROM project WHERE id=?`, f.project.ID).Scan(&flowKey); err != nil {
+			t.Fatal(err)
+		}
+		if migrations != 0 || storedQuota != 0 || flowKey != "leader-workers" {
+			t.Fatalf("quota %d changed state: migrations=%d quota=%d flow=%q", bad, migrations, storedQuota, flowKey)
+		}
+	}
+	allowed := 100
+	in := TeamFlowMigrationInput{FlowKey: "leader-dispatcher", FlowRev: setup.Flow.Rev, Dispatcher: target,
+		Settings: TeamSetupSettings{DispatcherWorkerQuota: &allowed}}
+	if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, in); err != nil {
+		t.Fatalf("preview quota 100: %v", err)
+	}
+}

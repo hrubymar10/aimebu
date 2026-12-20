@@ -134,6 +134,18 @@ func flowMigrationTarget(in TeamFlowMigrationInput, role string) *TeamSetupTarge
 	return nil
 }
 
+func validateFlowMigrationSettings(settings TeamSetupSettings) error {
+	if settings.WorktreeMode != nil && *settings.WorktreeMode != "auto" && *settings.WorktreeMode != "off" ||
+		settings.MaxLiveAgents != nil && (*settings.MaxLiveAgents < 1 || *settings.MaxLiveAgents > 100) ||
+		settings.ReviewerAgents != nil && !validReviewerOverride(*settings.ReviewerAgents) {
+		return ErrTeamFlowMigration
+	}
+	if settings.DispatcherWorkerQuota != nil && (*settings.DispatcherWorkerQuota < 0 || *settings.DispatcherWorkerQuota > 100) {
+		return fmt.Errorf("%w: dispatcher_worker_quota must be 0..100", ErrTeamFlowMigration)
+	}
+	return nil
+}
+
 func countLiveFlowAgents(agents []TeamFlowMigrationAgent) int {
 	count := 0
 	for _, agent := range agents {
@@ -168,10 +180,8 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 		if in.FlowKey == "custom" {
 			return fmt.Errorf("%w: use the team-flow route for custom", ErrTeamFlowMigration)
 		}
-		if in.Settings.WorktreeMode != nil && *in.Settings.WorktreeMode != "auto" && *in.Settings.WorktreeMode != "off" ||
-			in.Settings.MaxLiveAgents != nil && (*in.Settings.MaxLiveAgents < 1 || *in.Settings.MaxLiveAgents > 100) ||
-			in.Settings.ReviewerAgents != nil && !validReviewerOverride(*in.Settings.ReviewerAgents) {
-			return ErrTeamFlowMigration
+		if err := validateFlowMigrationSettings(in.Settings); err != nil {
+			return err
 		}
 		var active bool
 		if err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_flow_migration WHERE project_id=? AND state IN ('draining','applying'))`, projectID).Scan(&active); err != nil {
@@ -495,10 +505,8 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 	if in.FlowKey == "custom" {
 		return out, ErrTeamFlowMigration
 	}
-	if in.Settings.WorktreeMode != nil && *in.Settings.WorktreeMode != "auto" && *in.Settings.WorktreeMode != "off" ||
-		in.Settings.MaxLiveAgents != nil && (*in.Settings.MaxLiveAgents < 1 || *in.Settings.MaxLiveAgents > 100) ||
-		in.Settings.ReviewerAgents != nil && !validReviewerOverride(*in.Settings.ReviewerAgents) {
-		return out, ErrTeamFlowMigration
+	if err := validateFlowMigrationSettings(in.Settings); err != nil {
+		return out, err
 	}
 	for role, config := range in.RoleDefaults {
 		if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" || role == "advisor" && in.FlowKey != "leader-advisor" {
