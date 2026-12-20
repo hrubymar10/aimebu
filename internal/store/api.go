@@ -193,7 +193,7 @@ func (s *Store) RoomsForProject(ctx context.Context, projectID string) ([]Room, 
 		return nil, err
 	}
 	rows.Close() // before the preview rewrite: it queries this database too
-	if err := displayRoomPreviews(ctx, s.readDB, out); err != nil {
+	if err := s.displayRoomPreviews(ctx, "", out); err != nil {
 		return nil, err
 	}
 	if err := fillRoomOwners(ctx, s.readDB, projectID, out); err != nil {
@@ -234,8 +234,10 @@ func fillRoomOwners(ctx context.Context, q rowQuerier, projectID string, rooms [
 }
 
 // displayRoomPreviews rewrites the stored agent-ID mentions of the room list's
-// last-message previews to display names.
-func displayRoomPreviews(ctx context.Context, q rowQuerier, rooms []Room) error {
+// last-message previews to display names. For a person's list (userID set) the
+// previews' room references are rewritten too, to the text the chat's room-ref
+// rules render; a list without a reader keeps the ids.
+func (s *Store) displayRoomPreviews(ctx context.Context, userID string, rooms []Room) error {
 	var previews []Message
 	at := map[string]int{}
 	for i, room := range rooms {
@@ -248,8 +250,16 @@ func displayRoomPreviews(ctx context.Context, q rowQuerier, rooms []Room) error 
 	if len(previews) == 0 {
 		return nil
 	}
-	if err := displayMentions(ctx, q, previews); err != nil {
+	if err := displayMentions(ctx, s.readDB, previews); err != nil {
 		return err
+	}
+	if userID != "" {
+		if err := s.RoomRefsForUser(ctx, userID, previews); err != nil {
+			return err
+		}
+		for i, preview := range previews {
+			previews[i].Body = roomRefPreviewText(preview.Body, preview.Entities)
+		}
 	}
 	for _, preview := range previews {
 		rooms[at[preview.RoomID]].LastMessageBody = preview.Body
@@ -332,7 +342,7 @@ func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, room
 		return nil, err
 	}
 	rows.Close()
-	if err := displayRoomPreviews(ctx, s.readDB, out); err != nil {
+	if err := s.displayRoomPreviews(ctx, userID, out); err != nil {
 		return nil, err
 	}
 	if err := fillRoomOwners(ctx, s.readDB, projectID, out); err != nil {

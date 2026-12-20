@@ -349,3 +349,36 @@ func (s *Store) RoomRefsForUser(ctx context.Context, userID string, messages []M
 	}
 	return nil
 }
+
+// roomRefPreviewText rewrites the `#room_<id>` tokens of a plain-text surface
+// (a room list's last-message preview) to the text the chat's room-ref rules
+// render: `#<title>` for a room the reader may see, `#private-room` for one an
+// entity carries without a name, and `#unknown-room` for an id no entity names
+// (unknown, deleted, or cut off by the preview's length bound). Only the live
+// prose is rewritten, the way the chat's highlighter skips code.
+func roomRefPreviewText(body string, entities []protocol.Entity) string {
+	spans := proseRoomRefSpans(body)
+	if len(spans) == 0 || len(entities) == 0 {
+		return body
+	}
+	replacement := func(id string) string {
+		for _, entity := range entities {
+			if entity.Kind == "room" && strings.EqualFold(entity.ID, id) {
+				if entity.Name != "" {
+					return "#" + entity.Name
+				}
+				return "#private-room"
+			}
+		}
+		return "#unknown-room"
+	}
+	var b strings.Builder
+	last := 0
+	for _, span := range spans {
+		b.WriteString(body[last:span.Start])
+		b.WriteString(replacement(strings.ToLower(span.Token)))
+		last = span.End
+	}
+	b.WriteString(body[last:])
+	return b.String()
+}

@@ -2,6 +2,7 @@ import { savePreference } from './preferences.js';
 import { currentUser, request } from './api.js';
 import { roomSilenced, messageNotifies } from './room-notify.js';
 import { nativeMode, postNative } from './native-bridge.js';
+import { roomRefsText } from './room-refs-text.js';
 
 const DEFAULT_SOUND = 'builtin:chime';
 const BUILTIN_SOUNDS = ['chime', 'ding', 'beep', 'knock'];
@@ -77,11 +78,13 @@ export class InboxNotifications {
   get showText() { return localStorage.getItem(`aimebu2:notification-text:${currentUser}`) === '1'; }
   set showText(value) { localStorage.setItem(`aimebu2:notification-text:${currentUser}`, value ? '1' : '0'); savePreference('notification_text', value ? '1' : '0'); }
   // The text of one message, read through the room's own message list so the room's access rules apply; '' when it cannot be had.
+  // The room references the read path's entities table covers are rewritten to their text form, the way the chat draws them.
   async snippetOf(roomID, messageID, send = request) {
     try {
       // The room's message list answers with a bare array.
       const list = await send(`/api/rooms/${encodeURIComponent(roomID)}/messages?around=${encodeURIComponent(messageID)}&limit=3`);
-      return notificationSnippet((Array.isArray(list) ? list : []).find(item => item.id === messageID)?.body);
+      const message = (Array.isArray(list) ? list : []).find(item => item.id === messageID);
+      return notificationSnippet(roomRefsText(message?.body, message?.entities));
     } catch { return ''; }
   }
   // In the native app the Notification API is never used: the shell shows the notes (see native-bridge.js).
