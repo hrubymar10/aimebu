@@ -415,6 +415,29 @@ async function main() {
     assert.equal(await count(page, 'GET', 'rooms/rm_b/messages\\?before='), 1, `${how}: the next room asks for its own older page`);
     await page.close();
   }
+  // A failed automatic older-page load is not retried on its own: the short-list reschedule fires only after an
+  // attempt that did not fail, so a persistent failure asks once, not once per frame. An explicit retry (a scroll to
+  // the top) starts a request, clears the latch and loads the page.
+  {
+    const page = await mount({ rooms: { rm_a: 30 }, openPage: 5 });
+    await hold(page, 'GET', 'rooms/rm_a/messages\\?before=');
+    await openRoom(page, 'rm_a'); await opened(page);
+    const held = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?before=');
+    await answer(page, held, 500, { message: 'boom' }); await settle(page);
+    await page.evaluate(() => new Promise(resolve => { let n = 0; const tick = () => { if (++n > 6) resolve(); else requestAnimationFrame(tick); }; requestAnimationFrame(tick); }));
+    assert.deepEqual([await count(page, 'GET', 'messages\\?before='), await page.evaluate(() => [document.querySelector('#chat-error').textContent, window.__chat.olderStatus.hidden, window.__chat.store.hasMoreOlder, window.__chat.store.oldestSeq, window.__chat.store.loadingOlder, window.__chat.store.olderLoadFailed, document.querySelectorAll('#messages > article.chat-msg').length])], [1, ['boom', true, true, 26, false, true, 5]], 'a failed short-list load is not rescheduled while it fails');
+    await release(page, 'rooms/rm_a/messages\\?before=');
+    await page.evaluate(() => { window.__retry = window.__chat.loadOlder(); }); await page.evaluate(() => window.__retry); await settle(page);
+    assert.deepEqual([await count(page, 'GET', 'messages\\?before='), await page.evaluate(() => [window.__chat.store.hasMoreOlder, window.__chat.store.olderLoadFailed, document.querySelectorAll('#messages > article.chat-msg').length, document.querySelector('#messages > article:first-child')?.dataset.messageId])], [2, [false, false, 30, 'rm_a_m1']], 'an explicit retry after a failure starts a request and loads the page');
+    await page.close();
+  }
+  // The same short room with no failure fills itself exactly once on its own.
+  {
+    const page = await mount({ rooms: { rm_a: 30 }, openPage: 5 });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    assert.deepEqual([await count(page, 'GET', 'messages\\?before='), await page.evaluate(() => [document.querySelectorAll('#messages > article.chat-msg').length, window.__chat.store.hasMoreOlder, window.__chat.store.olderLoadFailed])], [1, [30, false, false]], 'a short room fills itself once when the load succeeds');
+    await page.close();
+  }
   // Jumping to a message the list has not loaded asks for the page around it and shows a history window: the newest page is not on screen, the Back to
   // latest button is, and scrolling to the bottom pages forward until the live end is reached, which makes it the latest view again.
   {
@@ -2971,6 +2994,85 @@ async function main() {
       await page.evaluate(() => { window.__chat.store.contextMode = true; window.__chat.store.windowSeq = 77; window.__c = window.__chat.loadNewer(); window.__d = window.__chat.loadNewer(); }); await settle(page);
       assert.equal(await count('messages\\?after=77'), 1, 'a second forward page is not asked for while one is out');
       await serve(page, await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?after=77')); await page.evaluate(() => Promise.all([window.__c, window.__d])); await page.evaluate(() => Promise.all([window.__a, window.__b])); await settle(page);
+      await page.close();
+    }
+    // An older page asked for while a forward page is out is queued, then fetched from the cursor the window settled
+    // on: the two directions never overlap in one window, so no gap opens between the pages.
+    {
+      // The render cap is lowered so that when the forward page lands the oldest trim really moves the cursor (150
+      // rows past a cap of 130 drop seq 1..20 and settle the cursor on 21); with the default cap the cursor would
+      // never move and the queued page could not be told from one asked for the settled cursor.
+      const page = await mount({ rooms: { rm_a: 170 }, setup: 'window.__renderCap = 130;' });
+      await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+      await page.evaluate(() => window.__chat.jumpToMessage('rm_a_m10')); await settle(page);
+      assert.deepEqual(await page.evaluate(() => [window.__chat.contextMode, window.__chat.store.windowSeq, window.__chat.store.oldestSeq]), [true, 100, 1], 'the window sits on the room\'s first page');
+      await hold(page, 'GET', 'rooms/rm_a/messages\\?after=100');
+      await hold(page, 'GET', 'rooms/rm_a/messages\\?before=');
+      await page.evaluate(() => { window.__fwd = window.__chat.loadNewer(); }); await settle(page);
+      await page.evaluate(() => { window.__older = window.__chat.loadOlder(); }); await settle(page);
+      assert.deepEqual(await page.evaluate(() => [window.__requests.filter(request => request.method === 'GET' && /messages\?before=/.test(request.path)).length, window.__chat.store.pendingOlder, window.__chat.store.loadingOlder, window.__chat.olderStatus.hidden]), [0, true, false, true], 'an older page beside a forward page is queued, not asked for');
+      // The reader mid-window keeps the oldest trim from deferring (the jump left them near the window's top) and the
+      // scroll listeners from paging on their own.
+      await page.evaluate(() => { const list = document.querySelector('#messages'); list.scrollTop = Math.floor(list.scrollHeight / 2); }); await settle(page);
+      await serve(page, await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?after=100'));
+      const queued = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?before=21&limit=50$');
+      await serve(page, queued); await settle(page);
+      assert.deepEqual(await page.evaluate(() => {
+        const store = window.__chat.store;
+        const rows = [...document.querySelectorAll('#messages > article.chat-msg')].map(node => store.messages.get(node.dataset.messageId).seq);
+        return [rows.some((seq, i) => i && seq !== rows[i - 1] + 1), store.oldestSeq, store.hasMoreOlder, store.pendingOlder, store.loadingOlder, store.loadingNewer];
+      }), [false, 1, false, false, false, false], 'the queued older page lands from the moved cursor, with no gap and no flag left set');
+      await page.close();
+    }
+    // An older page whose cursor moved while it was out is dropped: it would land behind a gap, so the rows and the
+    // cursor stay as they are and the next fetch reads from the current cursor.
+    {
+      const page = await mount({ rooms: { rm_a: 130 } });
+      await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+      await hold(page, 'GET', 'rooms/rm_a/messages\\?before=');
+      await page.evaluate(() => { { const reader = document.querySelector('#messages'); reader.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); reader.scrollTop = 0; } });
+      const held = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?before=');
+      // The cursor moving under the page while it was out (a trim dropped the rows it was aimed at), stood in for directly: the request went out for seq 31.
+      await page.evaluate(() => { window.__chat.store.oldestSeq = 56; });
+      await serve(page, held); await settle(page);
+      assert.deepEqual(await page.evaluate(() => {
+        const store = window.__chat.store;
+        const rows = [...document.querySelectorAll('#messages > article.chat-msg')].map(node => store.messages.get(node.dataset.messageId).seq);
+        return [rows.length, rows[0], store.oldestSeq, store.hasMoreOlder, store.loadingOlder, store.pendingOlder];
+      }), [100, 31, 56, true, false, false], 'a stale older page is dropped, rows and cursor untouched');
+      await release(page, 'rooms/rm_a/messages\\?before=');
+      await page.evaluate(() => { window.__again = window.__chat.loadOlder(); }); await page.evaluate(() => window.__again); await settle(page);
+      assert.deepEqual(await page.evaluate(() => {
+        const store = window.__chat.store;
+        const rows = [...document.querySelectorAll('#messages > article.chat-msg')].map(node => store.messages.get(node.dataset.messageId).seq);
+        return [rows.length, rows[0], rows.every((seq, i) => !i || seq === rows[i - 1] + 1), store.oldestSeq];
+      }), [125, 6, true, 6], 'the next fetch reads from the current cursor');
+      await page.close();
+    }
+    // An older page queued while a forward page is out is fetched even when that forward page is short and the window
+    // ends at the live end: the queue is the reader's scroll, not the window's, and it is not dropped with the window.
+    {
+      const page = await mount({ rooms: { rm_a: 130 }, openPage: 25 });
+      await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+      await page.evaluate(() => window.__chat.jumpToMessage('rm_a_m60')); await settle(page);
+      assert.deepEqual(await page.evaluate(() => [window.__chat.contextMode, window.__chat.store.oldestSeq, window.__chat.store.windowSeq, window.__chat.store.hasMoreOlder]), [true, 10, 109, true], 'the jump window sits on rows 10..109');
+      await hold(page, 'GET', 'rooms/rm_a/messages\\?after=109');
+      await page.evaluate(() => { window.__fwd = window.__chat.loadNewer(); }); await settle(page);
+      await page.evaluate(() => { window.__older = window.__chat.loadOlder(); }); await settle(page);
+      assert.deepEqual(await page.evaluate(() => [window.__requests.filter(request => request.method === 'GET' && /messages\?before=/.test(request.path)).length, window.__chat.store.pendingOlder, window.__chat.store.loadingOlder, window.__chat.olderStatus.hidden]), [0, true, false, true], 'the older page is queued while the forward page is out');
+      // The forward page is short (seq 110..130): leaveWindow makes the room the latest view, and the queued older
+      // page must still be asked for afterwards, from the cursor the window left behind (seq 10). The queued page is
+      // held like the forward one, so the fetch the queue turns into stays unanswered for the test to answer.
+      await hold(page, 'GET', 'rooms/rm_a/messages\\?before=10&limit=50$');
+      await serve(page, await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?after=109'));
+      await page.evaluate(() => Promise.all([window.__fwd])); await settle(page);
+      assert.equal(await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && /messages\?before=10&limit=50$/.test(request.path)).length), 1, 'the queued older page is fetched even when the forward page ends at the live end');
+      await serve(page, await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?before=10&limit=50$')); await settle(page);
+      assert.deepEqual(await page.evaluate(() => {
+        const store = window.__chat.store;
+        const rows = [...document.querySelectorAll('#messages > article.chat-msg')].map(node => store.messages.get(node.dataset.messageId).seq);
+        return [rows.length, rows[0], rows.some((seq, i) => i && seq !== rows[i - 1] + 1), store.oldestSeq, store.hasMoreOlder, store.pendingOlder, store.loadingOlder, store.loadingNewer];
+      }), [130, 1, false, 1, false, false, false, false], 'the queued older page lands behind the rows the window kept, with no gap and no flag left set');
       await page.close();
     }
     // a forward page that was out when the window moved or closed is dropped

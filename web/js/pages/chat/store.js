@@ -38,6 +38,7 @@ export class ChatStore {
     this.answeredMessages = new Set(); this.repliedTo = new Map(); this.messages = new Map(); this.historicalAuthors = new Set(); this.reactions = new Map();
     this.threadCounts = new Map(); this.counted = new Set(); this.serverThreadCounts = new Map(); this.missedIDs = new Set(); this.announcedIDs = null;
     this.newestSeq = 0; this.oldestSeq = 0; this.hasMoreOlder = false; this.loadingOlder = false; this.loadingNewer = false; this.contextMode = false; this.catchingUp = false; this.windowSeq = 0;
+    this.pendingOlder = false; this.olderLoadFailed = false;
   }
 
   current(session, roomID) { return session === this.sessionGeneration && this.host.room?.id === roomID; }
@@ -132,21 +133,32 @@ export class ChatStore {
     }
   }
 
+  // One older page at a time, and never beside a forward page: one asked for while a newer page is out is queued
+  // (pendingOlder) and loadNewer fetches it from the cursor the window settled on once its own page has landed. The
+  // request aims at the oldest row it read; if the cursor moved while it was out (a trim dropped the rows it was asked
+  // for) the answer is stale and is dropped, leaving the next scroll to fetch from the current cursor, so the window
+  // never keeps a gap between its pages.
   async loadOlder() {
     if (!this.alive || !this.hasMoreOlder || !this.oldestSeq || this.loadingOlder) return;
+    if (this.loadingNewer) { this.pendingOlder = true; return; }
     const roomID = this.host.room.id, generation = this.openGeneration;
+    // A failure latches (olderLoadFailed) until a request actually starts again: the short-list reschedule in the
+    // finally must not re-arm itself and ask once per frame while the failure lasts. An explicit call (a scroll to
+    // the top, a queued retry) starts a request and clears the latch here.
+    this.olderLoadFailed = false; this.pendingOlder = false;
+    const requestedBefore = this.oldestSeq;
     this.loadingOlder = true; this.host.showOlderStatus(true);
     try {
-      const messages = await request(`/api/rooms/${roomID}/messages?before=${this.oldestSeq}&limit=${this.olderPageSize}`);
-      if (generation !== this.openGeneration) return;
+      const messages = await request(`/api/rooms/${roomID}/messages?before=${requestedBefore}&limit=${this.olderPageSize}`);
+      if (generation !== this.openGeneration || this.oldestSeq !== requestedBefore) return;
       if (messages.length) this.oldestSeq = messages[0].seq;
       this.hasMoreOlder = messages.length === this.olderPageSize;
       const place = this.host.holdPlace();
       this.host.hasOlder(this.hasMoreOlder);
       this.batchRows(() => { for (let i = messages.length - 1; i >= 0; i--) this.add(messages[i], true); }, place);
       this.trimNewest();
-    } catch (error) { if (generation === this.openGeneration) this.host.say(error.message); }
-    finally { if (generation === this.openGeneration) { this.loadingOlder = false; this.host.showOlderStatus(false); this.host.loadOlderIfShort(); } }
+    } catch (error) { if (generation === this.openGeneration) { this.olderLoadFailed = true; this.host.say(error.message); } }
+    finally { if (generation === this.openGeneration) { this.loadingOlder = false; this.host.showOlderStatus(false); if (!this.olderLoadFailed) this.host.loadOlderIfShort(); } }
   }
 
   async loadNewer() {
@@ -163,7 +175,14 @@ export class ChatStore {
       this.trimOldest();
       this.host.anchorUpdate();
     } catch (error) { if (generation === this.openGeneration) this.host.say(error.message); }
-    finally { if (generation === this.openGeneration) this.loadingNewer = false; }
+    finally {
+      if (generation === this.openGeneration) {
+        this.loadingNewer = false;
+        // An older page queued while this one was out is fetched now, from the cursor the page left behind (the
+        // window's oldest row; after a window that ended at the live end it is the latest view's oldest row).
+        if (this.pendingOlder && !this.loadingOlder) { this.pendingOlder = false; this.loadOlder(); }
+      }
+    }
   }
 
   // The cursor restarts at the window's end: arrivals counted while the last page was in flight were not rendered, and this refresh renders them.
@@ -228,6 +247,7 @@ export class ChatStore {
         generation = ++this.openGeneration; this.announcedIDs = null;
         // A page in flight belongs to the old view and will not clear its own flag.
         this.hasMoreOlder = false; this.loadingOlder = false; this.loadingNewer = false; this.catchingUp = false; this.oldestSeq = 0;
+        this.pendingOlder = false; this.olderLoadFailed = false;
         this.closeThread(); this.clearRows();
         this.host.beginWindow();
         this.messages.clear(); this.historicalAuthors = new Set(); this.reactions.clear(); this.threadCounts.clear(); this.counted.clear(); this.serverThreadCounts.clear();

@@ -1133,7 +1133,10 @@ At most 800 messages stay rendered: scrolling back past that drops the newest
 ones and turns the view into a history window, as a jump to an older message
 does. A history window loads 50 newer messages when scrolled to the bottom
 (dropping the oldest past the same limit) and becomes the latest view again
-when it reaches the end. Messages that arrive while it is shown are not
+when it reaches the end. Older and newer pages never overlap in one window: an older page asked for
+while a newer one is out is queued and fetched from the cursor the window settled on once it lands, and
+an older page whose cursor moved while it was out is dropped, with the next fetch reading from the
+current cursor. Messages that arrive while it is shown are not
 appended; they are announced and counted on its Back to latest button
 (`Back to latest · 3 new`). Sending a message from a history window jumps to
 the latest view, keeping an open thread and its unsent reply.
