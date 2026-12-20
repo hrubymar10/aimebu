@@ -656,7 +656,8 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 		return nil, err
 	}
 	root := s.dataRoot()
-	hostUsage, hostErr := freespace.Statfs(root)
+	// Measure, not Statfs directly: the seam keeps the host reading injectable, so a test's stub answers instead of the machine's real disk.
+	hostUsage, hostErr := freespace.Measure(root)
 	hostID, hostName := "", "This server"
 	if host, err := s.Store.HostMachine(ctx); err == nil && host.ID != "" {
 		hostID, hostName = host.ID, host.Name

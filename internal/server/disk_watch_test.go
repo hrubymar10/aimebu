@@ -711,6 +711,16 @@ func TestDiskDefaultsRaiseNoticeNotRefusalAtNoticeOnly(t *testing.T) {
 	if !report.LowDisk {
 		t.Fatalf("low_disk is false at 96%% used with the default 85%% notice: %+v", report)
 	}
+	// The host summary is read through the same seam the stub answers, so it
+	// carries the stub's volume and reading, not the machine's real disk.
+	for _, volume := range report.Volumes {
+		if !volume.Host {
+			continue
+		}
+		if volume.Volume != "/data" || volume.FreeBytes != 16<<30 || volume.TotalBytes != 400<<30 || !volume.Notice {
+			t.Fatalf("host summary = %+v, want the stub's /data reading at 96%% used", volume)
+		}
+	}
 	if len(report.MachineVolumes) != 1 || !report.MachineVolumes[0].Notice || report.MachineVolumes[0].Volume != "/data" {
 		t.Fatalf("machine volumes = %+v, want /data marked notice", report.MachineVolumes)
 	}
