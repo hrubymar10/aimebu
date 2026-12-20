@@ -46,17 +46,59 @@ function AnsweredChoices({ item, answered, author, replyNo, at, closed = false }
 // answered (`disabled` without `answered`) keeps its controls switched off.
 // `closed` draws the unavailable options as resolved pills, with the status beside them (the ask-card-states pin).
 
-// A touch long press on a proposed answer edits it in the composer, the way Shift+click does on the desktop: the hold fires `compose`, the tap
-// that ends early (or moves — that is a scroll) still sends. The message's context menu keeps off these buttons on such a press (chat.js hands
-// the long press over here), and the browser's own callout is kept off by the button's CSS. `fired` swallows the one click the lift after the
-// hold would still send, and the next touch starts fresh. While a press is down it holds the swipe gesture off: setTouchGestureBusy(true) when
-// the press starts and false when it ends (a lift, a cancel, or a move that turns the press into a scroll), so the phone's panel swipe never
-// takes the touch the long press owns (web/js/swipe-panels.js, the long press hook).
+// A touch long press on a proposed answer, or on the Open Questions dialog's "Send answers", edits it in the composer, the way Shift+click does
+// on the desktop: the hold fires the edit, the tap that ends early (or moves — that is a scroll) still sends. The message's context menu keeps
+// off these buttons on such a press (chat.js hands the long press over here), and the browser's own callout is kept off by the buttons' CSS.
+// `fired` swallows the one click the lift after the hold would still send (a form send on the dialog's submit button), and the next touch starts
+// fresh. While a press is down it holds the swipe gesture off: setTouchGestureBusy(true) when the press starts and false when it ends (a lift, a
+// cancel, or a move that turns the press into a scroll), so the phone's panel swipe never takes the touch the long press owns
+// (web/js/swipe-panels.js, the long press hook). Both buttons share the one hook below.
 const LONG_PRESS_MS = 500, LONG_PRESS_SLOP_PX = 10;
 
-export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, answerAt = '', closed = false, className = '', ...rest }) {  const [pending, setPending] = useState(false), [error, setError] = useState(''), [free, setFree] = useState(false), [, refresh] = useState(0);
-  const field = useRef(null), form = useRef(null), press = useRef({ fired: false, active: null });
+// The one touch long press of the answer controls: a hold runs the button's edit (the Shift-click twin), everything else leaves the button to its
+// click, and a button with no edit to hold for gets no touch handlers at all.
+function useTouchLongPress() {
+  const press = useRef({ fired: false, active: null });
   useLayoutEffect(() => () => { if (press.current.active) clearTimeout(press.current.active.timer); }, []);
+  // The click the lift after the hold would still send is swallowed once: on a submit button (the dialog's) the click's default form send goes with it.
+  const swallowClick = event => {
+    if (!press.current.fired) return false;
+    press.current.fired = false;
+    event?.preventDefault?.();
+    return true;
+  };
+  // Every way a press ends gives the swipe gesture back. A hold that takes the button away with it (the dialog's edit closes the dialog) ends
+  // the press itself: the lift then lands on a detached button no touch handler of ours is on any more, so nothing else would.
+  const release = () => {
+    if (press.current.active) clearTimeout(press.current.active.timer);
+    press.current.active = null;
+    setTouchGestureBusy(false);
+  };
+  const touchProps = onHold => {
+    if (!onHold) return {};
+    return {
+      onTouchStart: event => {
+        if (event.touches.length !== 1) return;
+        const at = event.touches[0], state = { x: at.clientX, y: at.clientY, timer: 0 };
+        press.current.fired = false;
+        press.current.active = state;
+        setTouchGestureBusy(true);
+        state.timer = setTimeout(() => { press.current.fired = true; onHold(); }, LONG_PRESS_MS);
+      },
+      onTouchMove: event => {
+        const state = press.current.active, at = event.touches[0];
+        if (state && at && Math.hypot(at.clientX - state.x, at.clientY - state.y) > LONG_PRESS_SLOP_PX) { clearTimeout(state.timer); press.current.active = null; setTouchGestureBusy(false); }
+      },
+      onTouchEnd: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; setTouchGestureBusy(false); },
+      onTouchCancel: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; setTouchGestureBusy(false); },
+      onContextMenu: event => { if (press.current.active) { event.preventDefault(); event.stopPropagation(); } },
+    };
+  };
+  return { swallowClick, release, touchProps };
+}
+
+export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, answerAt = '', closed = false, className = '', ...rest }) {  const [pending, setPending] = useState(false), [error, setError] = useState(''), [free, setFree] = useState(false), [, refresh] = useState(0);
+  const field = useRef(null), form = useRef(null), hold = useTouchLongPress();
   // The newest item and submit of the controls on the page are what an open dialog uses when it sends, and the count is drawn again when the dialog changes an answer.
   useLayoutEffect(() => {
     if (!item.open_questions?.length || !submit) return undefined;
@@ -79,27 +121,7 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
   };
   const values = item.proposed_answers || (item.open_questions?.length ? [] : item.options || []);
   // The touch handlers of one proposed-answer button: the hold edits (`compose`), everything else leaves the button to its click.
-  const pressProps = value => {
-    if (!compose) return {};
-    const text = mention ? `${mention} ${value}` : value;
-    return {
-      onTouchStart: event => {
-        if (event.touches.length !== 1) return;
-        const at = event.touches[0], state = { x: at.clientX, y: at.clientY, timer: 0 };
-        press.current.fired = false;
-        press.current.active = state;
-        setTouchGestureBusy(true);
-        state.timer = setTimeout(() => { press.current.fired = true; compose(text); }, LONG_PRESS_MS);
-      },
-      onTouchMove: event => {
-        const state = press.current.active, at = event.touches[0];
-        if (state && at && Math.hypot(at.clientX - state.x, at.clientY - state.y) > LONG_PRESS_SLOP_PX) { clearTimeout(state.timer); press.current.active = null; setTouchGestureBusy(false); }
-      },
-      onTouchEnd: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; setTouchGestureBusy(false); },
-      onTouchCancel: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; setTouchGestureBusy(false); },
-      onContextMenu: event => { if (press.current.active) { event.preventDefault(); event.stopPropagation(); } },
-    };
-  };
+  const pressProps = value => hold.touchProps(compose ? () => compose(mention ? `${mention} ${value}` : value) : null);
   // The server knows a set of questions only as answered (one reply carries every answer) or not; the count of a draft is this page's own.
   const count = !item.open_questions?.length ? '' : done ? `${item.open_questions.length}/${item.open_questions.length}` : off && !submit ? `0/${item.open_questions.length}` : `${answeredCount(loadAnswers(item))}/${item.open_questions.length}`;
   const chosen = done ? chosenOption(values, answered) : '';
@@ -111,7 +133,7 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
     ${values.map(value => {
       const text = mention ? `${mention} ${value}` : value;
       return html`<button type="button" class=${`btn proposed-answer-btn${value === chosen ? ' chosen' : ''}`} key=${value} disabled=${off} aria-pressed=${done ? String(value === chosen) : undefined} title=${compose ? 'Send this answer (Shift-click or touch-and-hold to edit it in the composer first)' : ownField ? 'Send this answer (Shift-click to edit it first)' : 'Send this answer'}
-        onClick=${event => { if (press.current.fired) { press.current.fired = false; return; } if (event.shiftKey && compose) compose(text); else if (event.shiftKey && ownField) openOwn(value); else send(text); }}
+        onClick=${event => { if (hold.swallowClick(event)) return; if (event.shiftKey && compose) compose(text); else if (event.shiftKey && ownField) openOwn(value); else send(text); }}
         ...${pressProps(value)}>${value}</button>`;
     })}
     ${item.free_text && (compose || freeAnswer) ? html`<button type="button" class="btn proposed-answer-btn answer-free-open" aria-expanded=${compose ? undefined : String(free)} title="Write an answer of your own" disabled=${off}
@@ -235,6 +257,7 @@ function openQuestions(item, canCompose) {
 }
 
 function OpenQuestions({ item, submit, composer, canCompose, onChange, onClose }) {
+  const hold = useTouchLongPress();
   const questions = item.open_questions, total = questions.length;
   const answersRef = useRef(null);
   if (!answersRef.current) answersRef.current = loadAnswers(item);
@@ -310,8 +333,9 @@ function OpenQuestions({ item, submit, composer, canCompose, onChange, onClose }
         <span class="open-questions-progress">${`${count}/${total} answered`}</span>
         <button type="button" class="btn btn-primary open-questions-next" hidden=${onReview} disabled=${index === total - 1 && !all} onClick=${() => go(index + 1)}>Next</button>
         <button type="submit" class="btn btn-primary open-questions-send" hidden=${!onReview} disabled=${!all || pending}
-          title=${canCompose ? 'Send answers (Shift-click to edit them in the composer first)' : 'Send answers'}
-          onClick=${event => { if (event.shiftKey && canCompose) void submitAll(event, true); }}>Send answers</button>
+          title=${canCompose ? 'Send answers (Shift-click or touch-and-hold to edit them in the composer first)' : 'Send answers'}
+          onClick=${event => { if (hold.swallowClick(event)) return; if (event.shiftKey && canCompose) void submitAll(event, true); }}
+          ...${hold.touchProps(canCompose ? () => { hold.release(); void submitAll({ preventDefault() {} }, true); } : null)}>Send answers</button>
       </div>
     </form>
   </dialog>`;

@@ -15,8 +15,8 @@ this file says what a person sees and what an agent is told.
 
 An `ask` and a `proposed_answers` set are answered the same way (rules 2 and 3).
 Open Questions are answered through their dialog only; a reply never answers
-them, and a draft that the dialog's Shift-click puts in the composer is the one
-exception, because the dialog started it.
+them, and a draft that the dialog's Shift-click or touch long press puts in
+the composer is the one exception, because the dialog started it.
 
 ## 2. While the question is open
 

@@ -1316,7 +1316,7 @@ sending an answer.
 The Open Questions dialog shows one question at a time with a numbered
 stepper (answered questions are marked), an "N/M answered" counter and a
 review step; Send is enabled only once every question is answered, and an
-Other answer must not be empty. In a room, Shift-click on Send answers puts
+Other answer must not be empty. In a room, Shift-click or a touch long press on Send answers puts
 the formatted answers in the composer as a reply, ready to edit before sending.
 Picking an option with a click, Enter or Space moves on to the next question (and from the last to the review once everything is answered); with the arrow keys the arrows pick and Next moves on. Answers are kept per request: closing the
 dialog, a re-render, or a page reload (same tab) keeps them, and they are

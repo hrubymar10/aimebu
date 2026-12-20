@@ -172,6 +172,106 @@ async function main() {
     await page.close();
     console.log('answer long-press page: ok');
   }
+
+  // The Open Questions dialog's "Send answers" takes the same touch long press as a proposed answer (its Shift-click twin): the hold puts the
+  // formatted answers in the composer as a draft and sends nothing, a tap sends them, a moved touch is a scroll and does neither, and the click
+  // the lift after the hold would still turn into the form's send is swallowed. Touch viewport; the product's 500 ms hold is waited out with
+  // generous deadlines that only detect a hang. Each scenario opens the dialog of its own request id, so kept drafts never leak between them.
+  {
+    const page = await browser.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.setViewport({ width: 390, height: 800, hasTouch: true, isMobile: true });
+    await gotoPage(page, `http://127.0.0.1:${server.address().port}/fixture.html`);
+    await page.evaluate(async () => {
+      document.querySelector('#boot-view').style.display = 'none';
+      document.querySelector('#app-view').style.display = 'none';
+      const { html, render } = await import('/js/ui.js');
+      const { AnswerControls } = await import('/js/components/answer-controls.js');
+      window.__swipe = await import('/js/swipe-panels.js');
+      window.__swipe.installSwipePanels({ phone: () => true, roomsOpen: () => false, agentsOpen: () => false, setRoomsOpen: () => {}, setAgentsOpen: () => {} });
+      window.record = { composed: [], sent: [] };
+      // One live set of controls per scenario: a fresh host remounts them (a re-render over the same host would diff, not remount), and the
+      // item's id keys both the dialog and the kept draft, so one scenario's answers never reach the next one's dialog.
+      window.openDialog = async id => {
+        document.getElementById('dialog-press-fixture')?.remove();
+        const host = document.createElement('main');
+        host.id = 'dialog-press-fixture';
+        host.style.cssText = 'padding:20px;background:var(--bg-primary);color:var(--text-primary);font:13px var(--font-sans);';
+        document.body.append(host);
+        window.record = { composed: [], sent: [] };
+        render(html`<${AnswerControls} item=${{ id, open_questions: [{ question: 'Route?', options: ['A', 'B'] }, { question: 'When?', options: ['Now', 'Later'] }] }}
+          submit=${value => { window.record.sent.push(value); return true; }}
+          compose=${value => { window.record.composed.push(value); }} />`, host);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        host.querySelector('.open-questions-open').click();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        const dialog = document.querySelector('#open-questions-dialog');
+        dialog.querySelector('[name=question-0][value="0"]').click();
+        dialog.querySelector('[name=question-1][value="0"]').click();
+        // Picking the second option lands on the review step, where the send button is drawn.
+        for (let waited = 0; !dialog.querySelector('.open-questions-send') || dialog.querySelector('.open-questions-send').hidden; waited += 50) {
+          if (waited > 2000) throw new Error('the review step never drew the send button');
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return dialog.querySelector('.open-questions-send');
+      };
+      const touch = (type, x, y) => {
+        const box = window.__send.getBoundingClientRect();
+        const at = new Touch({ identifier: 1, target: window.__send, clientX: box.left + x, clientY: box.top + y });
+        window.__send.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [at], changedTouches: [at] }));
+      };
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      window.scenario = {
+        longPress: async () => {
+          window.__send = await window.openDialog('oq-hold');
+          touch('touchstart', 10, 10);
+          await wait(150);
+          const down = { composed: [...window.record.composed], sent: [...window.record.sent], busy: window.__swipe.touchGestureBusy(), userSelect: getComputedStyle(window.__send).userSelect };
+          await wait(1050);
+          const held = { composed: [...window.record.composed], sent: [...window.record.sent], busy: window.__swipe.touchGestureBusy() };
+          touch('touchend', 10, 10);
+          window.__send.click();
+          await wait(100);
+          return { down, held, after: { composed: [...window.record.composed], sent: [...window.record.sent] }, open: document.querySelector('#open-questions-dialog')?.open ?? false, title: window.__send.title, busy: window.__swipe.touchGestureBusy() };
+        },
+        tap: async () => {
+          window.__send = await window.openDialog('oq-tap');
+          touch('touchstart', 10, 10);
+          touch('touchend', 10, 10);
+          window.__send.click();
+          await wait(100);
+          return { composed: [...window.record.composed], sent: [...window.record.sent], busy: window.__swipe.touchGestureBusy(), open: document.querySelector('#open-questions-dialog')?.open ?? false };
+        },
+        moved: async () => {
+          window.__send = await window.openDialog('oq-move');
+          touch('touchstart', 10, 10);
+          await wait(150);
+          touch('touchmove', 70, 50);
+          await wait(1200);
+          touch('touchend', 70, 50);
+          await wait(100);
+          return { composed: [...window.record.composed], sent: [...window.record.sent], busy: window.__swipe.touchGestureBusy(), open: document.querySelector('#open-questions-dialog')?.open ?? false };
+        },
+      };
+    });
+
+    // The formatted answers the dialog's send composes or sends, read here for the assertions below.
+    const answers = 'Q1) a) A\nQ2) a) Now';
+    const longPress = await page.evaluate(() => window.scenario.longPress());
+    assert.deepEqual(longPress.down, { composed: [], sent: [], busy: true, userSelect: 'none' }, 'a hold on Send answers keeps the swipe gesture busy while it is down and the button takes no text selection during the press');
+    assert.deepEqual(longPress.held, { composed: [answers], sent: [], busy: false }, 'a long press on Send answers puts the answers in the composer, sends nothing and gives the swipe back');
+    assert.deepEqual(longPress.after, { composed: [answers], sent: [] }, 'the click the lift after the hold would still turn into the form send is swallowed');
+    assert.equal(longPress.open, false, 'the hold closes the dialog the way Shift-click does');
+    assert.match(longPress.title, /touch-and-hold/, 'the button names the touch-and-hold in its title');
+    assert.equal(longPress.busy, false, 'the press leaves the swipe gesture free once it is over');
+    const tap = await page.evaluate(() => window.scenario.tap());
+    assert.deepEqual(tap, { composed: [], sent: [answers], busy: false, open: false }, 'a tap on Send answers still sends');
+    const moved = await page.evaluate(() => window.scenario.moved());
+    assert.deepEqual(moved, { composed: [], sent: [], busy: false, open: true }, 'a touch that turned into a scroll neither edits nor sends');
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log('dialog send long-press page: ok');
+  }
   } finally { await browser.close(); server.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; server.close(); });
