@@ -498,6 +498,27 @@ func TestValidateValueRejectsNumbersTheFileCannotParse(t *testing.T) {
 	}
 }
 
+// A float the web PUTs may carry a trailing zero or an exponent the file's
+// shortest form does not: 1.0 and 0.50 name the same numbers as 1 and 0.5,
+// TOML accepts the spellings, and tomlValue re-emits them canonically, so
+// ValidateValue takes them. A spelling the file parse refuses — a bare
+// fraction, a trailing decimal point, a leading zero, a hexadecimal
+// mantissa — stays refused.
+func TestValidateValueAcceptsFloatSpellingsTheFileCanHold(t *testing.T) {
+	good := []string{"1.0", "0.50", "0.500", "+1.0", "-0.0", "1e5", "1.5E-2", "1_000.5", "1", "0"}
+	for _, value := range good {
+		if err := ValidateValue("supervisor.warm_min_free_percent", value); err != nil {
+			t.Fatalf("ValidateValue(percent, %q): %v", value, err)
+		}
+	}
+	bad := []string{".5", "1.", "0100.5", "0_1", "1_", "1..5", "0x1p-2", "1.0e", "+.5"}
+	for _, value := range bad {
+		if err := ValidateValue("supervisor.warm_min_free_percent", value); err == nil {
+			t.Fatalf("ValidateValue(percent, %q) accepted a spelling the file cannot hold", value)
+		}
+	}
+}
+
 // Whatever the values map carries, RenderFile writes only tokens the file
 // parse accepts: an integer is emitted in its canonical decimal spelling,
 // a float always carries a fractional or exponent part (a bare "1" is a

@@ -136,6 +136,64 @@ func boolText(enabled bool) string {
 	return "false"
 }
 
+// validTOMLFloat says whether value is a float spelling the rendered TOML
+// file can hold: an optional sign, an integer part with no leading zero
+// ("0" alone or a nonzero first digit), and an optional fractional and
+// exponent part, each a run of digits with single underscores between them
+// as TOML spells them. A bare integer counts too: tomlValue re-emits it with
+// a ".0", so the file still holds a float. A spelling Go's ParseFloat
+// accepts but TOML refuses — a hexadecimal mantissa, a leading zero, a
+// missing integer or digit — is refused here so the written file never
+// refuses the next start.
+func validTOMLFloat(value string) bool {
+	body := value
+	if len(body) > 0 && (body[0] == '+' || body[0] == '-') {
+		body = body[1:]
+	}
+	integer := tomlDigitRun(body)
+	if integer == 0 || (body[0] == '0' && integer > 1) {
+		return false
+	}
+	rest := body[integer:]
+	if len(rest) > 0 && rest[0] == '.' {
+		digits := tomlDigitRun(rest[1:])
+		if digits == 0 {
+			return false
+		}
+		rest = rest[1+digits:]
+	}
+	if len(rest) > 0 && (rest[0] == 'e' || rest[0] == 'E') {
+		rest = rest[1:]
+		if len(rest) > 0 && (rest[0] == '+' || rest[0] == '-') {
+			rest = rest[1:]
+		}
+		digits := tomlDigitRun(rest)
+		if digits == 0 {
+			return false
+		}
+		rest = rest[digits:]
+	}
+	return rest == ""
+}
+
+// tomlDigitRun returns the length of the leading TOML decimal-digit run of
+// body: digits with single underscores between two digits.
+func tomlDigitRun(body string) int {
+	i, digits := 0, 0
+	for i < len(body) {
+		switch {
+		case body[i] >= '0' && body[i] <= '9':
+			digits++
+			i++
+		case body[i] == '_' && digits > 0 && i+1 < len(body) && body[i+1] >= '0' && body[i+1] <= '9':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
 // InitValues builds the file values `aimebu config init` writes: the current
 // effective value of every setting, except a secret, which is left out (the
 // environment's secret never lands on disk by accident). An environment-
@@ -189,8 +247,11 @@ func MaskValue(value string) string {
 // would: the kind must fit, the value must satisfy the setting's own rule,
 // and a number must be a spelling the rendered file can hold — an integer
 // in canonical decimal form (no leading zero, no sign on zero), a float
-// finite and canonically spelled (no NaN, no infinity, no hexadecimal
-// mantissa). Used by the Settings page's PUT so the web and the file agree.
+// finite and spelled the way the file's TOML parse accepts (no NaN, no
+// infinity, no hexadecimal mantissa, no leading zero). A float spelling
+// that names the number differently from the file's shortest form, such as
+// 1.0 or 0.50, is accepted and re-emitted canonically by tomlValue. Used by
+// the Settings page's PUT so the web and the file agree.
 func ValidateValue(key, value string) error {
 	s, ok := byTable[key]
 	if !ok {
@@ -234,8 +295,8 @@ func ValidateValue(key, value string) error {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return fmt.Errorf("%s.%s: want a finite number, got %q", s.Table, s.Key, value)
 		}
-		if strconv.FormatFloat(f, 'g', -1, 64) != value {
-			return fmt.Errorf("%s.%s: want a canonical number (for example 0.5), got %q", s.Table, s.Key, value)
+		if !validTOMLFloat(value) {
+			return fmt.Errorf("%s.%s: want a number the file can hold (for example 0.5), got %q", s.Table, s.Key, value)
 		}
 		if s.Table == "telemetry" && s.Key == "sentry_traces_sample_rate" && (f < 0 || f > 1) {
 			return fmt.Errorf("%s.%s: want a number from 0 to 1", s.Table, s.Key)
