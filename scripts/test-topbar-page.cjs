@@ -100,6 +100,75 @@ async function main() {
     await page.evaluate(() => { const badge = document.querySelector('#system-events-toggle .badge'); if (badge) { badge.textContent = '7'; badge.hidden = false; } });
     const badge = await page.evaluate(() => { const item = [...document.querySelectorAll('#more-menu .more-item')][0]; const mark = item.querySelector('.badge'); return mark ? [mark.textContent, mark.hidden] : null; });
     if (badge) assert.deepEqual(badge, ['7', false], 'the badge of the real button shows on its item');
+    // the overflow button carries the sum of the badges of the controls in its menu, in the same pill as Inbox and Health
+    const moreBadge = () => page.evaluate(() => {
+      const toggle = document.querySelector('#more-toggle'), count = toggle.querySelector('.badge');
+      return {
+        count: count ? [count.textContent, count.hidden] : null,
+        title: toggle.title, label: toggle.getAttribute('aria-label'), shown: getComputedStyle(toggle).display !== 'none',
+        items: Object.fromEntries([...document.querySelectorAll('#more-menu .more-item')].map(item => [item.firstElementChild.textContent, (mark => mark ? [mark.textContent, mark.hidden] : null)(item.querySelector('.badge'))])),
+      };
+    });
+    const setBadge = (selector, text, hidden) => page.evaluate((selector, text, hidden) => { const mark = document.querySelector(`${selector} .badge`); mark.textContent = text; mark.hidden = hidden; }, selector, text, hidden);
+    await settle();
+    assert.ok(await page.evaluate(() => document.querySelector('#health-toggle').classList.contains('topbar-tucked')), 'Health is in the menu for the summed badge');
+    await setBadge('#health-toggle', '0', true); await setBadge('#system-events-toggle', '0', true); await settle();
+    assert.deepEqual(await moreBadge(), { count: null, title: 'More', label: 'More', shown: true, items: { 'System events': ['0', true], Health: ['0', true], Memory: null, 'Sign out': null, Usages: null } }, 'with no hidden badge the overflow button carries no badge');
+    await setBadge('#health-toggle', '5', false); await settle();
+    assert.deepEqual(await moreBadge(), { count: ['5', false], title: 'More, 5 hidden', label: 'More, 5 hidden', shown: true, items: { 'System events': ['0', true], Health: ['5', false], Memory: null, 'Sign out': null, Usages: null } }, 'a badge on a control in the menu shows on the overflow button, and the item keeps its own');
+    await setBadge('#health-toggle', '2', false); await settle();
+    assert.deepEqual([(await moreBadge()).count, (await moreBadge()).title, (await moreBadge()).label], [['2', false], 'More, 2 hidden', 'More, 2 hidden'], 'a hidden badge that changes updates the count and the name live');
+    await setBadge('#health-toggle', '0', true); await settle();
+    assert.deepEqual([(await moreBadge()).count, (await moreBadge()).title, (await moreBadge()).label], [null, 'More', 'More'], 'and with no hidden badge left there is no badge and the plain name');
+    await setBadge('#health-toggle', '5', false); await settle();
+    await page.setViewport({ width: 1600, height: 900 }); await settle();
+    assert.deepEqual([(await bar()).tucked.length, (await moreBadge()).shown, (await moreBadge()).count, (await moreBadge()).title], [0, false, null, 'More'], 'when every control is back in the bar the hidden count is gone');
+    await page.setViewport({ width: 390, height: 844 }); await settle();
+    assert.deepEqual([(await moreBadge()).shown, (await moreBadge()).count, (await moreBadge()).title, (await moreBadge()).label], [true, ['5', false], 'More, 5 hidden', 'More, 5 hidden'], 'and tucking them again brings the sum back');
+    const pills = await page.evaluate(() => {
+      const inbox = document.querySelector('#inbox-count'), more = document.querySelector('#more-count');
+      const was = [inbox.textContent, inbox.hidden]; inbox.textContent = '3'; inbox.hidden = false;
+      const props = ['position', 'top', 'right', 'minWidth', 'height', 'borderRadius', 'fontSize', 'fontWeight', 'lineHeight', 'paddingLeft', 'paddingRight', 'backgroundColor', 'color'];
+      const read = element => { const style = getComputedStyle(element), box = element.getBoundingClientRect(), parent = element.parentElement.getBoundingClientRect(); return { style: Object.fromEntries(props.map(prop => [prop, style[prop]])), offset: [Math.round(parent.right - box.right), Math.round(box.top - parent.top)] }; };
+      const out = {}, saved = document.documentElement.dataset.theme;
+      for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light']) {
+        if (theme === 'dark') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;
+        const inboxPill = read(inbox), morePill = read(more);
+        out[theme] = { same: JSON.stringify(inboxPill) === JSON.stringify(morePill), inbox: inboxPill, more: morePill };
+      }
+      if (saved === undefined) delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = saved;
+      inbox.textContent = was[0]; inbox.hidden = was[1]; return out;
+    });
+    for (const [theme, pair] of Object.entries(pills)) assert.ok(pair.same, `the overflow count is styled and placed like the Inbox pill in ${theme}: ${JSON.stringify(pair)}`);
+    await setBadge('#health-toggle', '0', true); await settle();
+    // the sum across several items, with hidden badges and hidden items kept out of it
+    {
+      const summed = await page.evaluate(async () => {
+        const { TopbarMenu } = await import('/js/pages/topbar/page.js');
+        const host = document.createElement('div'); document.body.append(host);
+        const button = (id, label) => { const node = document.createElement('button'); node.id = id; node.textContent = label; host.append(node); return node; };
+        const toggle = button('sum-toggle', 'more'), menu = document.createElement('div'); menu.id = 'sum-menu'; menu.hidden = true; host.append(menu);
+        const targets = [button('sum-a', 'A'), button('sum-b', 'B'), button('sum-c', 'C')];
+        const badge = (target, text, hidden) => { const mark = document.createElement('span'); mark.className = 'badge'; mark.textContent = text; mark.hidden = hidden; target.append(mark); return mark; };
+        const a = badge(targets[0], '2', false), b = badge(targets[1], '5', false);
+        const menuObject = new TopbarMenu({ toggle, menu, health: targets[1], sources: targets.map((target, index) => ({ target, label: ['A', 'B', 'C'][index] })) });
+        const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+        const read = () => ({ count: (count => count ? [count.textContent, count.hidden] : null)(toggle.querySelector('.badge')), title: toggle.title, label: toggle.getAttribute('aria-label'), items: Object.fromEntries([...menu.querySelectorAll('[role=menuitem]')].map(item => [item.firstElementChild.textContent, (mark => mark ? [mark.textContent, mark.hidden] : null)(item.querySelector('.badge'))])) });
+        await settle(); const out = { initial: read() };
+        a.textContent = '4'; await settle(); out.changed = read();
+        b.hidden = true; await settle(); out.badgeHidden = read();
+        b.hidden = false; targets[1].hidden = true; await settle(); out.targetHidden = read();
+        targets[1].hidden = false; await settle(); out.back = read();
+        menuObject.destroy(); host.remove(); return out;
+      });
+      const items = { A: ['4', false], B: ['5', false], C: null };
+      assert.deepEqual(summed.initial, { count: ['7', false], title: 'More, 7 hidden', label: 'More, 7 hidden', items: { A: ['2', false], B: ['5', false], C: null } }, 'the overflow button sums the badges of several items, each item keeping its own');
+      assert.deepEqual(summed.changed, { count: ['9', false], title: 'More, 9 hidden', label: 'More, 9 hidden', items }, 'a badge change updates the sum live');
+      assert.deepEqual(summed.badgeHidden, { count: ['4', false], title: 'More, 4 hidden', label: 'More, 4 hidden', items: { A: ['4', false], B: ['5', true], C: null } }, 'a hidden badge stays out of the sum');
+      assert.deepEqual([summed.targetHidden.count, summed.targetHidden.title, summed.targetHidden.label], [['4', false], 'More, 4 hidden', 'More, 4 hidden'], 'a target hidden in the bar leaves the sum');
+      assert.deepEqual(summed.back, summed.changed, 'restoring the hidden target restores its badge to the sum');
+    }
+
     // teardown: a menu destroyed while open stops answering the page, and stops following the buttons it mirrored
     {
       const torn = await page.evaluate(async () => {

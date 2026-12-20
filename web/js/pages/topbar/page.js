@@ -4,7 +4,7 @@ import { clearHost } from '../mount-host.js';
 import { TopbarStore } from './store.js';
 import { claimPopover, releasePopover } from '../../popover-owner.js';
 import { MoreItems } from './components.js';
-import { MOVE_KEYS, PHONE_TUCK, planTuck } from './model.js';
+import { MOVE_KEYS, PHONE_TUCK, moreLabel, planTuck } from './model.js';
 
 // "⋯" overflow menu for the top bar. At every width the bar keeps every control that fits and the adapter measures it, tucking System events,
 // Health, Memory and Sign out into the menu only as far as needed (a class on the real button, so CSS hides it), and shows the menu button only
@@ -35,10 +35,10 @@ export class TopbarMenu {
     this.store.onOpenChange = open => { if (open) claimPopover(this.handle); else releasePopover(this.handle); };
     toggle.setAttribute('aria-haspopup', 'menu');
     clearHost(menu);
-    this.page = mountPreactPage(menu, () => html`<${MoreItems} store=${this.store} root=${menu} />`, { onError: error => console.error('top bar menu:', error) });
+    this.page = mountPreactPage(menu, () => html`<${MoreItems} store=${this.store} root=${menu} toggle=${toggle} />`, { onError: error => console.error('top bar menu:', error) });
     this.store.flush = () => this.page.update({});
     this.stops = [
-      effect(() => { const open = this.store.open.value; menu.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); }),
+      effect(() => { const open = this.store.open.value, name = moreLabel(this.store.total.value); menu.hidden = !open; for (const [attribute, value] of Object.entries({ 'aria-expanded': String(open), title: name, 'aria-label': name })) toggle.setAttribute(attribute, value); }),
       effect(() => { toggle.classList.toggle('has-issues', this.store.issues.value); }),
     ];
     this.observers = [];

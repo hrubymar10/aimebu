@@ -33,3 +33,18 @@ export function planTuck({ available, gap, moreWidth, entries, order = TUCK_ORDE
   }
   return tucked;
 }
+
+// The number the overflow button carries: the sum of the badges on offer in its menu. A hidden item, a hidden badge, a badge that is not a
+// number and a number that is not positive all add nothing.
+export function badgeTotal(items) {
+  return items.reduce((total, item) => {
+    if (item.hidden || !item.badge || item.badge.hidden) return total;
+    const count = parseInt(String(item.badge.text ?? '').trim(), 10);
+    return Number.isFinite(count) && count > 0 ? total + count : total;
+  }, 0);
+}
+
+// The overflow button's tooltip and accessible name: the count while it carries badges, the plain label otherwise.
+export function moreLabel(total) {
+  return total > 0 ? `More, ${total} hidden` : 'More';
+}

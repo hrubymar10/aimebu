@@ -1,11 +1,12 @@
-import { batch, signal } from '../../ui.js';
-import { nextIndex, visibleIndexes } from './model.js';
+import { batch, computed, signal } from '../../ui.js';
+import { badgeTotal, nextIndex, visibleIndexes } from './model.js';
 
 // The overflow menu: whether it is open, the items (each mirroring its real button's hidden state and badge), the health mark and which
 // item takes focus. The host feeds it what the real buttons show and does the clicks that leave this page.
 export class TopbarStore {
   constructor({ items, click = () => {} }) {
     this.items = signal(items.map(item => ({ label: item.label, hidden: false, badge: item.badge ? { text: '', hidden: true } : null })));
+    this.total = computed(() => badgeTotal(this.items.value));
     this.open = signal(false);
     this.issues = signal(false);
     // The version row: the build version read out of the brand, offered only where the brand itself is hidden (a phone at most 360px wide).

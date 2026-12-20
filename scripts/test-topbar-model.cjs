@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'topbar', 'model.js'), 'utf8');
 const context = vm.createContext({});
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { nextIndex, MOVE_KEYS, visibleIndexes, TUCK_ORDER, PHONE_TUCK, planTuck };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { nextIndex, MOVE_KEYS, visibleIndexes, TUCK_ORDER, PHONE_TUCK, planTuck, badgeTotal, moreLabel };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -22,6 +22,18 @@ assert.equal(m.nextIndex(1, 0, 'ArrowDown'), 0);
 assert.equal(m.nextIndex(0, -1, 'ArrowDown'), -1, 'nowhere to go with nothing shown');
 assert.deepEqual(plain(m.visibleIndexes([{ hidden: false }, { hidden: true }, { hidden: false }])), [0, 2]);
 assert.deepEqual(plain(m.visibleIndexes([])), []);
+
+// The overflow button counts the badges of the items its menu offers, and skips hidden items, hidden badges and non-numbers.
+assert.equal(m.badgeTotal([]), 0);
+assert.equal(m.badgeTotal([
+  { hidden: false, badge: { text: '3', hidden: false } },
+  { hidden: false, badge: { text: '4', hidden: false } },
+  { hidden: true, badge: { text: '5', hidden: false } },
+  { hidden: false, badge: { text: '6', hidden: true } },
+  { hidden: false, badge: null },
+]), 7, 'only the badges on offer in the menu add up');
+assert.equal(m.badgeTotal([{ hidden: false, badge: { text: ' 12 ', hidden: false } }, { hidden: false, badge: { text: 'oops', hidden: false } }, { hidden: false, badge: { text: '0', hidden: false } }]), 12, 'the count is the badge number, and a badge with no number adds nothing');
+assert.deepEqual(['0', '1', '12'].map(n => m.moreLabel(Number(n))), ['More', 'More, 1 hidden', 'More, 12 hidden']);
 
 // planTuck: what the phone bar gives up, in order, so that the rest fits
 assert.deepEqual(plain(m.TUCK_ORDER), [3, 0, 2, 1, 4], 'Sign out, System events, Memory, Health, then Usages');
