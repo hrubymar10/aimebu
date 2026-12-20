@@ -19,6 +19,8 @@ export class KnowledgeStore {
     this.review = signal(null);
     this.reviewLayout = signal('unified');
     this.reviewReason = signal('');
+    this.history = signal(null);
+    this.historyLayout = signal('unified');
     this.saving = signal(false);
     this.cleaning = signal(false);
     this.seq = signal(0);
@@ -72,7 +74,7 @@ export class KnowledgeStore {
   selectProject(id) { this.leave(); this.projectID.value = id; return this.load(); }
 
   // A new view: what was begun on the old one no longer owns the memory switch.
-  leave() { this.view++; this.enabledTurn++; this.cleanTurn++; batch(() => { this.saving.value = false; this.cleaning.value = false; this.review.value = null; }); }
+  leave() { this.view++; this.enabledTurn++; this.cleanTurn++; batch(() => { this.saving.value = false; this.cleaning.value = false; this.review.value = null; this.history.value = null; }); }
 
   async openReview(item) {
     const scope = recordScope(item, this.mode.peek());
@@ -90,6 +92,42 @@ export class KnowledgeStore {
   }
 
   closeReview() { this.review.value = null; this.reviewReason.value = ''; }
+
+  // The read-only history of one record: the exact snapshot named by a link, or the newest snapshot when opened from a card.
+  // A revision link also loads the nearest lower recorded snapshot for the diff; a gap in the record's history is left visible.
+  async openHistory(item, rev = null) {
+    if (!this.alive) return;
+    const scope = recordScope(item, this.mode.peek());
+    const entry = { ...item, scope };
+    const base = `${this.recordPath(entry)}/history`;
+    const query = GLOBAL_SCOPES.includes(scope) ? `?scope_key=${encodeURIComponent(item.scope_id || (scope === 'user_profile' ? item.scope_id : 'global'))}` : '';
+    const requestedRev = rev == null ? null : Number(rev);
+    const view = this.view;
+    this.error.value = '';
+    this.review.value = null;
+    this.history.value = { open: true, loading: true, error: '', item: null, previous: null, requestedRev, scope, id: item.id, revisions: [] };
+    if (!this.dialog.open) this.dialog.showModal();
+    try {
+      if (requestedRev) {
+        const [history, exact] = await Promise.all([request(`${base}${query}`), request(`${base}/${encodeURIComponent(requestedRev)}${query}`)]);
+        if (!this.alive || view !== this.view || !this.dialog.open || !this.history.peek()?.open) return;
+        const previous = (history.revisions || []).find(candidate => candidate.rev < requestedRev) || null;
+        this.history.value = { ...this.history.peek(), loading: false, error: '', item: exact, previous, requestedRev, revisions: history.revisions || [] };
+      } else {
+        const history = await request(`${base}${query}`);
+        if (!this.alive || view !== this.view || !this.dialog.open || !this.history.peek()?.open) return;
+        const revisions = history.revisions || [];
+        if (!revisions.length) { this.history.value = { ...this.history.peek(), loading: false, error: 'Unavailable', revisions: [] }; return; }
+        this.history.value = { ...this.history.peek(), loading: false, error: '', item: revisions[0], previous: revisions[1] || null, requestedRev: revisions[0].rev, revisions };
+      }
+    } catch (failure) {
+      if (!this.alive || view !== this.view || !this.dialog.open) return;
+      const unavailable = failure?.status === 404 || failure?.status === 403;
+      this.history.value = { ...this.history.peek(), loading: false, item: null, error: unavailable ? 'Unavailable' : (failure.message || 'Could not load history') };
+    }
+  }
+
+  closeHistory() { this.history.value = null; }
 
   async decideReview(action) {
     const review = this.review.peek();
@@ -222,7 +260,7 @@ export class KnowledgeStore {
     if (eventTouches(event, { mode: this.mode.peek(), projectID: this.projectID.peek(), roomID: this.room?.id })) this.load();
   }
 
-  closed() { this.shownPath = null; }
+  closed() { this.shownPath = null; if (!this.dialog.open) this.history.value = null; }
 
   destroy() { this.alive = false; this.ticket++; this.view++; }
 }

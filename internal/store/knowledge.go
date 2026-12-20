@@ -57,6 +57,7 @@ type KnowledgeRecord struct {
 	// AuthorName is the login of a person author, or the slug of an agent author, read with the record so a client shows a name and not an id.
 	AuthorName string `json:"author_name,omitempty"`
 	Active     bool   `json:"active"`
+	CanHistory bool   `json:"can_history,omitempty"`
 }
 
 // authorNameSQL reads the name of a record's author from its table (or alias): a person's login, an agent's slug (the one it had when it was removed).
@@ -381,6 +382,9 @@ func (s *Store) ManageKnowledgeWithSource(ctx context.Context, scope, scopeID, a
 			item.AuthorKind, item.AuthorID, item.UpdatedAt = actorKind, actorID, now
 		}
 		if err != nil {
+			return err
+		}
+		if err := tx.recordKnowledgeRevision(item, remove); err != nil {
 			return err
 		}
 		projectID, roomID := scopeID, ""

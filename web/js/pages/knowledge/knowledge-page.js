@@ -2,7 +2,7 @@ import { html, useState, useLayoutEffect, useRef, useMemo } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { absoluteTime, formatDate } from '../../time.js';
 import { Markdown } from '../../markdown-leaf.js';
-import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, awaitsApproval, emptyText, offNotice, recordKey, recordMeta, recordScope, usageCount, usageLevel, usageRows, usageShare } from './model.js';
+import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, authorLabel, awaitsApproval, emptyText, offNotice, recordKey, recordMeta, recordScope, usageCount, usageLevel, usageRows, usageShare } from './model.js';
 import { reviewDiff, splitReviewDiff } from './review-model.js';
 
 // One record, as v1 draws it: a card that leads with the scope's badge and the key, then the grey line (version, author, date), the text, and Save, Delete.
@@ -25,9 +25,33 @@ function Record({ store, item, mode, names }) {
   return html`<div class="memory-row knowledge-record" data-id=${item.id}>
     <div class="memory-row-header"><span class="memory-scope-badge">${VIEW_LABELS[scope]}</span><code>${recordKey(item, mode, names)}</code><span class="memory-meta" data-time-tip=${absoluteTime(item.updated_at) || null}>${recordMeta(item, { mode, when })}</span></div>
     <textarea class="memory-textarea" ref=${box} rows="3" maxlength="2000" aria-label=${`Record ${item.id}`} readOnly=${!item._edit} style=${height && !measuring ? { height } : undefined} defaultValue=${item.body} onInput=${event => { setEdited(event.currentTarget.value !== item.body); setMeasuring(true); }}></textarea>
-    ${(item._edit || item.can_review) && html`<div class="memory-row-actions">${item._edit && html`<button type="button" class=${edited ? 'btn btn-sm btn-primary knowledge-save' : 'btn btn-sm knowledge-save'} disabled=${!edited} onClick=${event => store.save(item, event.currentTarget.closest('.knowledge-record').querySelector('textarea').value)}>Save</button>
+    ${(item._edit || item.can_review || item.can_history) && html`<div class="memory-row-actions">${item._edit && html`<button type="button" class=${edited ? 'btn btn-sm btn-primary knowledge-save' : 'btn btn-sm knowledge-save'} disabled=${!edited} onClick=${event => store.save(item, event.currentTarget.closest('.knowledge-record').querySelector('textarea').value)}>Save</button>
       <button type="button" class="btn btn-sm btn-danger knowledge-delete" onClick=${() => store.remove(item)}>Delete</button>`}
+      ${item.can_history && html`<button type="button" class="btn btn-sm knowledge-history" onClick=${() => store.openHistory(item)}>History</button>`}
       ${GLOBAL_SCOPES.includes(scope) && (item.pending_action ? html`<button type="button" class="btn btn-sm btn-primary knowledge-review" onClick=${() => store.openReview(item)}>Review ${item.pending_action}</button>` : item._edit ? html`<button type="button" class="btn btn-sm knowledge-activation" onClick=${() => store.activate(item, !item.active)}>${item.active ? 'Deactivate' : awaitsApproval(item, scope) ? 'Approve for agents' : 'Activate for agents'}</button>` : '')}</div>`}</div>`;
+}
+
+// A record's read-only snapshots. Revision N shows its own text and the diff from the nearest lower recorded snapshot;
+// the first revision has no diff, a gap says so, and a deleted record still shows its earlier snapshots.
+function RecordHistory({ store, onClose }) {
+  const state = store.history.value, item = state?.item, previous = state?.previous;
+  const lines = useMemo(() => item && previous && item.rev > 1 ? reviewDiff(previous.body || '', item.deleted ? '' : item.body || '') : [], [item, previous]);
+  const layout = store.historyLayout.value;
+  const projectName = store.projects.value.find(project => project.id === store.projectID.value)?.name || 'this project';
+  const names = { projectName, taskTitle: store.room?.title || '' };
+  const key = item ? recordKey(item, item.scope, names) : '';
+  return html`<div class="settings-pane memory-viewer-pane memory-history-pane" data-state=${state?.loading ? 'loading' : item ? 'ready' : 'blocked'}><div class="settings-body">
+    <header class="settings-body-header"><span class="settings-section-title" id="knowledge-title">Memory history</span><${IconButton} id="knowledge-close" className="settings-close-btn" name="close" label="Close memory" onClick=${onClose} /></header>
+    <div class="settings-section active"><button type="button" class="btn btn-sm knowledge-history-back" onClick=${() => store.closeHistory()}>Back to current</button>
+      ${state?.loading ? html`<p>Loading history…</p>` : item && html`<div class="memory-history-content" data-rev=${item.rev}>
+        <div class="memory-row-header"><span class="memory-scope-badge">${VIEW_LABELS[item.scope] || item.scope}</span><code>${key}</code><span class="memory-meta" data-time-tip=${absoluteTime(item.created_at) || null}>v${item.rev} · ${authorLabel(item)} · ${item.created_at ? formatDate(item.created_at) : 'unknown'}</span></div>
+        <div class="memory-history-body"><h3>Revision ${item.rev}</h3>${item.deleted ? html`<p class="memory-meta">This record was deleted in this revision.</p>` : item.body ? html`<${Markdown} source=${item.body} className="md-rendered" />` : html`<p class="memory-meta">No text</p>`}</div>
+        ${item.rev > 1 && !previous && html`<p class="memory-meta memory-history-missing">No earlier version recorded.</p>`}
+        ${item.rev > 1 && previous && html`<div class="memory-review-layout" role="group" aria-label="Compare layout"><button type="button" class="btn btn-sm" aria-pressed=${String(layout === 'unified')} onClick=${() => { store.historyLayout.value = 'unified'; }}>Unified</button><button type="button" class="btn btn-sm" aria-pressed=${String(layout === 'split')} onClick=${() => { store.historyLayout.value = 'split'; }}>Split</button></div>
+        ${layout === 'unified' ? html`<div class="memory-review-diff" aria-label="Unified text comparison">${lines.map(line => html`<div class=${`memory-review-line is-${line.kind}`}><span>${line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}</span><code>${line.after ?? line.before}</code></div>`)}</div>` : html`<div class="memory-review-diff" aria-label="Split text comparison">${splitReviewDiff(lines).map(row => html`<div class="memory-review-split-row"><div class=${`memory-review-line is-${row.before?.kind || 'empty'}`}><span>${row.before?.kind === 'remove' ? '−' : ' '}</span><code>${row.before?.before ?? ''}</code></div><div class=${`memory-review-line is-${row.after?.kind || 'empty'}`}><span>${row.after?.kind === 'add' ? '+' : ' '}</span><code>${row.after?.after ?? ''}</code></div></div>`)}</div>`}`}
+      </div>`}
+      <p id="knowledge-error" class="error" role="alert">${state?.error || ''}</p>
+    </div></div></div>`;
 }
 
 function ReviewPage({ store, onClose, onOpenSource }) {
@@ -59,6 +83,7 @@ function ReviewPage({ store, onClose, onOpenSource }) {
 // the cards, and the add form under them. What v2 added sits in v1's form: the project select takes the place of v1's key box, the switch for a project's memory is a
 // row under the filter, and a project whose memory is off gets v1's notice.
 export function KnowledgePage({ store, onClose, onOpenSource }) {
+  if (store.history.value?.open) return html`<${RecordHistory} store=${store} onClose=${onClose} />`;
   if (store.review.value?.open) return html`<${ReviewPage} store=${store} onClose=${onClose} onOpenSource=${onOpenSource} />`;
   const mode = store.mode.value, data = store.data.value, all = mode === 'all', project = mode === 'project', task = mode === 'task', profiles = mode === 'user_profile';
   const projectName = store.projects.value.find(item => item.id === store.projectID.value)?.name || 'this project';

@@ -891,6 +891,10 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 
 .memory-review-content { display: grid; gap: var(--space-4); margin-top: var(--space-5); }
 .memory-review-content p, .memory-review-content h3 { margin: 0; }
+.memory-history-content { display: grid; gap: var(--space-4); margin-top: var(--space-5); }
+.memory-history-content p, .memory-history-content h3 { margin: 0; }
+.memory-history-body { min-width: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
+.memory-history-body h3 { margin-bottom: var(--space-3); font-size: var(--font-sm); }
 .memory-review-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .memory-review-versions section { min-width: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
 .memory-review-versions h3 { margin-bottom: var(--space-3); font-size: var(--font-sm); }

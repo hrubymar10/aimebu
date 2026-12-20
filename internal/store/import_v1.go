@@ -1933,24 +1933,31 @@ func (s *Store) ImportV1(ctx context.Context, sourceDir string, mapping V1Import
 			}
 		}
 		var sourceMessage any
+		sourceID := ""
 		if memory.SourceMessageID > 0 {
 			if linked := messageIDs[memory.SourceMessageID]; linked != "" {
-				sourceMessage = linked
+				sourceMessage, sourceID = linked, linked
 			}
 		}
 		createdAt, _ := v1ImportTimestamp(memory.CreatedAt)
 		updatedAt, _ := v1ImportTimestamp(memory.UpdatedAt)
+		revision := KnowledgeRecord{ID: id, Body: memory.Body, Rev: memory.Version, AuthorKind: kind, AuthorID: authorID, CreatedAt: createdAt, UpdatedAt: updatedAt, SourceMessageID: sourceID, Active: true}
 		if memory.Scope == "project_facts" {
 			projectID := projectIDs[mapping.MemoryProjects[memory.ScopeKey]]
 			_, e = tx.ExecContext(ctx, "INSERT INTO project_memory(id,project_id,body,rev,author_kind,author_id,created_at,updated_at,source_message_id) VALUES (?,?,?,?,?,?,?,?,?)", id, projectID, memory.Body, memory.Version, kind, authorID, createdAt, updatedAt, sourceMessage)
+			revision.Scope, revision.ScopeID = "project", projectID
 		} else {
 			scopeKey := memory.ScopeKey
 			if memory.Scope == "user_profile" {
 				scopeKey = userIDs[scopeKey]
 			}
 			_, e = tx.ExecContext(ctx, "INSERT INTO global_memory(id,scope,scope_key,body,approved_body,rev,author_kind,author_id,source_message_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, memory.Scope, scopeKey, memory.Body, memory.Body, memory.Version, kind, authorID, sourceMessage, createdAt, updatedAt)
+			revision.Scope, revision.ScopeID, revision.ApprovedBody = memory.Scope, scopeKey, memory.Body
 		}
 		if e != nil {
+			return report, e
+		}
+		if e = recordKnowledgeRevision(ctx, tx, revision, false); e != nil {
 			return report, e
 		}
 		if e = addImportMap(ctx, tx, mapping.SourceKey, "memory", memory.ID, id); e != nil {

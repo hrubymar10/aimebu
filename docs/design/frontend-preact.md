@@ -350,8 +350,11 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
 - `make test-ui` also runs `scripts/test-knowledge-page.cjs` (the Memory viewer in Chromium with requests held; first written against the hand-written
   viewer and run unchanged against the page that replaced it: the scopes with their status lines and usage bars, the memory switch, add, save,
   delete (asked first, with the revision), the activation of a global record, clearing the view one request each, refusals, a view the
-  person has left not drawing, events, the room's task-notes and project-memory button and a failed read; and what was begun on a view
-  the person has left not touching the one they are on, and a destroy while reads are held) and `scripts/test-knowledge-model.cjs` (the
+  person has left not drawing, events, the room's task-notes and project-memory button and a failed read; what was begun on a view
+  the person has left not touching the one they are on, and a destroy while reads are held; plus record history: a revision link opening
+  the exact snapshot and nearest lower diff without redirecting into a pending review, the History action, unified and split layouts,
+  revision 1 with no diff, a missing earlier snapshot, deleted revisions, unavailable targets, profile history hidden for peers, task
+  note history, Back to current, and light, dark, high-contrast and phone diff screenshots) and `scripts/test-knowledge-model.cjs` (the
   pure rules, in `make test-web`).
 - `make test-ui` also runs `scripts/test-inbox-page.cjs` (the Inbox view in Chromium over a source whose calls are held; first written against the hand-written
   view and run unchanged against the page that replaced it: every kind of item with its words and decisions for someone who may and someone
@@ -474,6 +477,7 @@ Done so far: Prompts (`web/js/pages/prompts/`), Macros (`web/js/pages/macros/`),
 Done so far: Health (`web/js/pages/health/`: the popover over a `HealthStore`, with the disk section as `DiskUsage`, a store of its own; the toolbar's toggle and count stay in `index.html` and the adapter is their only writer).; Knowledge (`web/js/pages/knowledge/`: the Memory viewer over a `KnowledgeStore` that fills the static `#knowledge-dialog`; the toolbar's two buttons stay in `index.html`, the room's one written by the adapter); Inbox (`web/js/pages/inbox/`: the view over an `InboxStore`; `inbox-source.js` stays the one place requests and mutations go through, the adapter keeps and calls the unsubscribe it returns, and `answer-controls.js`, which the chat shares, is held in an island inside the card).
 
 Global profile and shared-note proposals use the same lazy Knowledge pane for review. Its Preact page renders accepted and proposed Markdown through `markdown-leaf.js`, and `review-model.js` supplies the unified and split line views. The Inbox Review control and the calling-room memory link open that pane; only its review view offers approval.
+Record history is a second read-only view in the same pane (`RecordHistory`): the card's History action and a revision link through `KnowledgePanel.openRecord` call `KnowledgeStore.openHistory`, which reads the history list and, for a revision link, the exact snapshot, then pairs it with the nearest lower recorded snapshot. It reuses `reviewDiff` and `splitReviewDiff` with the same unified/split controls and diff classes, adds only the `.memory-history-*` layout rules in `components-extra.css`, and offers Back to current; revision 1 has no diff, a gap says no earlier version was recorded, deleted revisions stay viewable, and `can_history` hides the action for peers' profiles. Old links without a revision keep their previous behavior, and a revision link is never redirected into a pending review.
 The profile's person can open their own pending note from the Inbox or Settings even without global edit rights. Their record has a Review action but no Save, Delete, or activation controls; the server decides whether the person may approve or reject it.
 
 - Scope: the Health panel, the Knowledge (memory) viewer, the Inbox and its notifications.

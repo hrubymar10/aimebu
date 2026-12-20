@@ -28,6 +28,8 @@ const server = http.createServer((req, res) => {
 });
 
 const record = (id, body, extra = {}) => ({ id, body, rev: 2, scope_id: 'p1', author_kind: 'user', author_id: 'usr_1', author_name: 'owner', updated_at: '2020-01-01T00:00:00Z', active: true, ...extra });
+const revision = (id, rev, body, extra = {}) => ({ id, scope: 'project', scope_id: 'p1', rev, body, approved_body: '', pending_action: '', active: true, deleted: false, author_kind: 'user', author_id: 'usr_1', author_name: 'owner', created_at: '2020-01-01T00:00:00Z', ...extra });
+const history = (id, scope, scopeID, revisions, complete = true) => ({ id, scope, scope_id: scopeID, complete, revisions });
 const PROJECT = '/api/projects/p1/memory', OTHER = '/api/projects/p2/memory', PROFILE = '/api/global-memory/user_profile', SHARED = '/api/global-memory/agent_shared_notes';
 const base = () => ({
   [`GET ${PROJECT}`]: { records: [record('k1', 'Deploy with ops/deploy.sh'), record('k2', 'Small commits')], enabled: true, can_edit: true, cap_bytes: 4096 },
@@ -351,20 +353,134 @@ async function main() {
       assert.equal(await gone.evaluate(() => window.__requests.length), 3, 'a destroyed viewer sends nothing');
       await gone.close();
     }
-    // A memory link without a revision opens the record; a link naming a revision opens the same record instead of redirecting
-    // into a pending review, while an unknown target reports a visible unavailable state.
+    // A memory link without a revision keeps its old routes (a pending record opens the review); a link naming a revision opens the
+    // read-only history at that exact snapshot with the nearest lower snapshot's diff, never redirecting into a pending review.
+    // The history button, Back to current, first-revision, gap, deleted and unavailable states, and diff screenshots are covered.
     {
-      const pending = record('g1', 'Suggested text', { scope: 'user_profile', scope_id: 'usr_1', approved_body: 'Accepted text', pending_action: 'update', can_review: true });
-      const page = await mount({ auto: { ...base(), [`GET ${PROFILE}`]: { records: [pending], can_edit: true, cap_bytes: 2048 }, [`GET ${PROFILE}/g1/review`]: pending } });
+      const pending = record('g1', 'Suggested text', { scope: 'user_profile', scope_id: 'usr_1', approved_body: 'Accepted text', pending_action: 'update', can_review: true, can_history: true, rev: 3 });
+      const rev3 = revision('g1', 3, 'New **line**\nkeep', { scope: 'user_profile', scope_id: 'usr_1', scope_label: 'owner', pending_action: 'update', approved_body: 'Old **line**\nkeep' });
+      const rev2 = revision('g1', 2, 'Old **line**\nkeep', { scope: 'user_profile', scope_id: 'usr_1', scope_label: 'owner' });
+      const rev1 = revision('g1', 1, 'First **body**', { scope: 'user_profile', scope_id: 'usr_1', scope_label: 'owner' });
+      const revisions = history('g1', 'user_profile', 'usr_1', [rev3, rev2, rev1]);
+      const page = await mount({ auto: { ...base(),
+        [`GET ${PROFILE}`]: { records: [pending], can_edit: true, cap_bytes: 2048 },
+        [`GET ${PROFILE}/g1/review`]: pending,
+        [`GET ${PROFILE}/g1/history`]: revisions,
+        [`GET ${PROFILE}/g1/history/3`]: rev3,
+        [`GET ${PROFILE}/g1/history/2`]: rev2,
+        [`GET ${PROFILE}/g1/history/1`]: rev1,
+        [`GET ${PROFILE}/missing/history`]: { status: 404, body: { error: 'not_found', message: 'memory record or revision not found' } },
+        [`GET ${PROFILE}/missing/history/1`]: { status: 404, body: { error: 'not_found', message: 'memory record or revision not found' } },
+      } });
       await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1'));
       await page.waitForSelector('.memory-review-content');
       await page.$eval('#knowledge-close', el => el.click());
-      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1', undefined, 2));
-      await page.waitForFunction(() => document.querySelector('#knowledge-dialog').open && (document.querySelector('.knowledge-record[data-id="g1"]') || document.querySelector('.memory-review-content')));
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1', undefined, 3));
+      await page.waitForSelector('.memory-history-content[data-rev="3"]');
       assert.equal(await page.$('.memory-review-content'), null, 'a revision link does not redirect into a pending review');
-      assert.ok(await page.$('.knowledge-record[data-id="g1"]'), 'a revision link opens the record');
+      assert.deepEqual(await page.evaluate(() => document.querySelector('.memory-history-content .memory-history-body strong')?.textContent), 'line', 'the exact snapshot body renders Markdown');
+      assert.deepEqual(await page.$$eval('.memory-history-pane .memory-review-line', nodes => nodes.map(node => [node.className, node.querySelector('code').textContent])), [
+        ['memory-review-line is-remove', 'Old **line**'], ['memory-review-line is-add', 'New **line**'], ['memory-review-line is-same', 'keep']], 'revision 3 diffs against the nearest lower revision 2');
+      assert.deepEqual((await calls(page, 'GET')).filter(([p]) => p.includes('/history')).map(([p]) => p), [`${PROFILE}/g1/history?scope_key=usr_1`, `${PROFILE}/g1/history/3?scope_key=usr_1`], 'the exact revision and its history list are read');
+      await page.$eval('.knowledge-history-back', el => el.click());
+      await page.waitForSelector('.knowledge-record[data-id="g1"]');
+      assert.equal(await page.$('.memory-history-content'), null, 'Back to current returns to the scope list');
+      await page.$eval('.knowledge-record[data-id="g1"] .knowledge-history', el => el.click());
+      await page.waitForSelector('.memory-history-content[data-rev="3"]');
+      assert.deepEqual((await calls(page, 'GET')).filter(([p]) => p.endsWith('/g1/history?scope_key=usr_1')).length, 2, 'the card History button opens the newest snapshot through the same history list');
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1', undefined, 2));
+      await page.waitForSelector('.memory-history-content[data-rev="2"]');
+      await page.$eval('.memory-history-pane .memory-review-layout button:last-child', button => button.click());
+      assert.equal(await page.$$eval('.memory-history-pane .memory-review-split-row', rows => rows.length), 2);
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1', undefined, 1));
+      await page.waitForSelector('.memory-history-content[data-rev="1"]');
+      assert.equal(await page.$('.memory-history-pane .memory-review-diff'), null, 'revision 1 shows its body with no diff');
+      assert.deepEqual(await page.evaluate(() => document.querySelector('.memory-history-body strong')?.textContent), 'body', 'revision 1 shows the first body');
+      assert.equal(await page.$('.memory-history-missing'), null);
+      // Light, dark, both high-contrast themes and a phone width render the revision diff without horizontal overflow.
+      const shots = path.join(__dirname, '..', '.aimebu', 'memory-history-shots');
+      fs.mkdirSync(shots, { recursive: true });
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1', undefined, 3));
+      await page.waitForSelector('.memory-history-content[data-rev="3"]');
+      for (const [name, theme, viewport] of [['desktop-light', 'light', { width: 1280, height: 900 }], ['desktop-dark', '', { width: 1280, height: 900 }], ['desktop-hc-dark', 'high-contrast-dark', { width: 1280, height: 900 }], ['desktop-hc-light', 'high-contrast-light', { width: 1280, height: 900 }], ['phone-light', 'light', { width: 390, height: 844 }]]) {
+        await page.setViewport(viewport);
+        await page.evaluate(theme => { if (theme) document.documentElement.dataset.theme = theme; else document.documentElement.removeAttribute('data-theme'); }, theme);
+        await settle(page);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `${name}: the history diff fits the viewport`);
+        const colors = await page.evaluate(() => ['.memory-review-line.is-add', '.memory-review-line.is-remove'].map(selector => getComputedStyle(document.querySelector(`.memory-history-pane ${selector}`)).backgroundColor));
+        assert.ok(colors.every(color => color && color !== 'rgba(0, 0, 0, 0)'), `${name}: added and removed lines carry a visible diff background: ${colors}`);
+        await page.screenshot({ path: path.join(shots, `${name}.png`) });
+      }
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      await page.setViewport({ width: 1280, height: 900 });
       await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'missing', undefined, 1));
-      await page.waitForFunction(() => document.querySelector('#knowledge-error').textContent === 'Unavailable');
+      await page.waitForFunction(() => document.querySelector('#knowledge-error')?.textContent === 'Unavailable');
+      assert.equal(await page.$('.memory-history-content'), null, 'an unknown record or revision shows an unavailable state');
+      await page.close();
+    }
+    // A gap in the snapshots says no earlier version was recorded; a tombstone revision is still viewable and diffs its removal.
+    {
+      const rev5 = revision('p1r', 5, 'Fifth text', { scope: 'project', scope_id: 'p1' });
+      const deleted = revision('p1r', 4, '', { scope: 'project', scope_id: 'p1', deleted: true, active: false, author_kind: 'user', author_id: 'usr_1' });
+      const rev3 = revision('p1r', 3, 'Old text', { scope: 'project', scope_id: 'p1' });
+      const page = await mount({ auto: { ...base(),
+        [`GET ${PROJECT}`]: { records: [record('p1r', 'Fifth text', { rev: 5, can_history: true })], enabled: true, can_edit: true, cap_bytes: 4096 },
+        [`GET ${PROJECT}/p1r/history`]: history('p1r', 'project', 'p1', [rev5, deleted, rev3], false),
+        [`GET ${PROJECT}/p1r/history/5`]: rev5,
+        [`GET ${PROJECT}/p1r/history/4`]: deleted,
+      } });
+      await opened(page, 'project');
+      await page.evaluate(() => window.__knowledge.openRecord('project', 'p1', 'p1r', undefined, 5));
+      await page.waitForSelector('.memory-history-content[data-rev="5"]');
+      // Revision 5's nearest lower recorded revision is 3, so the tombstone at 4 is not chosen for it.
+      assert.ok((await page.$eval('.memory-history-body', node => node.textContent)).includes('Fifth text'));
+      assert.equal(await page.$('.memory-history-missing'), null);
+      await page.evaluate(() => window.__knowledge.openRecord('project', 'p1', 'p1r', undefined, 4));
+      await page.waitForSelector('.memory-history-content[data-rev="4"]');
+      assert.ok((await page.$eval('.memory-history-body', node => node.textContent)).includes('This record was deleted in this revision.'));
+      assert.deepEqual(await page.$$eval('.memory-history-pane .memory-review-line', nodes => nodes.map(node => [node.className, node.querySelector('code').textContent])), [['memory-review-line is-remove', 'Old text']], 'a tombstone diffs against the previous body');
+      await page.close();
+      // A record whose rev 4 is the only snapshot has a missing earlier revision.
+      const gap = revision('gap', 4, 'Only snapshot', { scope: 'project', scope_id: 'p1' });
+      const gapPage = await mount({ auto: { ...base(),
+        [`GET ${PROJECT}`]: { records: [record('gap', 'Only snapshot', { rev: 4, can_history: true })], enabled: true, can_edit: true, cap_bytes: 4096 },
+        [`GET ${PROJECT}/gap/history`]: history('gap', 'project', 'p1', [gap], false),
+        [`GET ${PROJECT}/gap/history/4`]: gap,
+      } });
+      await opened(gapPage, 'project');
+      await gapPage.evaluate(() => window.__knowledge.openRecord('project', 'p1', 'gap', undefined, 4));
+      await gapPage.waitForSelector('.memory-history-content[data-rev="4"]');
+      assert.equal(await gapPage.$eval('.memory-history-missing', node => node.textContent), 'No earlier version recorded.');
+      assert.equal(await gapPage.$('.memory-review-diff'), null);
+      await gapPage.close();
+    }
+    // Profile history is hidden for peers: the card offers no History button, and a direct revision link shows unavailable without reading history.
+    {
+      const peerRecord = record('g1', 'Peer visible profile', { scope_id: 'usr_2', scope_label: 'peer', can_history: false, rev: 2, pending_action: 'update', approved_body: 'Peer visible profile' });
+      const page = await mount({ auto: { ...base(), [`GET ${PROFILE}`]: { records: [peerRecord], can_edit: false, cap_bytes: 2048 }, [`GET ${PROFILE}/g1/history`]: history('g1', 'user_profile', 'usr_2', [revision('g1', 2, 'Peer visible profile', { scope: 'user_profile', scope_id: 'usr_2', scope_label: 'peer' })]) } });
+      await opened(page, 'user_profile');
+      assert.equal(await page.$('.knowledge-history'), null, 'a peer profile card has no History button');
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_2', 'g1', undefined, 2));
+      await page.waitForFunction(() => document.querySelector('#knowledge-error')?.textContent === 'Unavailable');
+      assert.equal((await calls(page, 'GET')).some(([p]) => p.includes('/g1/history')), false, 'a peer revision link does not read the profile history');
+      await page.close();
+    }
+    // Task note history uses the task note path and Back to current returns to the task list.
+    {
+      const note = record('t1', 'Check the redirect', { scope_id: 'r1', can_history: true, rev: 2 });
+      const rev2 = revision('t1', 2, 'Check the redirect', { scope: 'task', scope_id: 'r1' });
+      const rev1 = revision('t1', 1, 'Old task note', { scope: 'task', scope_id: 'r1' });
+      const page = await mount({ auto: { ...base(),
+        'GET /api/rooms/r1/task-notes': { records: [note], can_edit: true, cap_bytes: 1000 },
+        'GET /api/rooms/r1/task-notes/t1/history': history('t1', 'task', 'r1', [rev2, rev1]),
+      } });
+      await page.$eval('#task-notes-toggle', el => el.click());
+      await page.waitForSelector('.knowledge-record[data-id="t1"] .knowledge-history');
+      await page.$eval('.knowledge-record[data-id="t1"] .knowledge-history', el => el.click());
+      await page.waitForSelector('.memory-history-content[data-rev="2"]');
+      assert.ok((await calls(page, 'GET')).some(([p]) => p === '/api/rooms/r1/task-notes/t1/history'));
+      await page.$eval('.knowledge-history-back', el => el.click());
+      await page.waitForSelector('.knowledge-record[data-id="t1"]');
       await page.close();
     }
     // A waiting edit opens the same review from Settings and from a room's memory link.

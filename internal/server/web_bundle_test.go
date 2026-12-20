@@ -532,7 +532,11 @@ const entryCeiling = 640_000
 // chip on top measure 1,345,787, so it goes to 1,346,560 = 1,315 x 1024. The
 // parallel room opening work on top measures 1,346,591, so it goes to
 // 1,347,584 = 1,316 x 1024.
-const allScriptsCeiling = 1_347_584
+// The memory revision history view and inline notice links on top measure
+// 638,919 entry bytes and 1,351,943 across scripts, so the entry ceiling
+// stands and the all-scripts ceiling goes to the next 1024 above the measure
+// (1,352,704 = 1,321 x 1024).
+const allScriptsCeiling = 1_352_704
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

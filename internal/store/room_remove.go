@@ -125,6 +125,9 @@ func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 				return err
 			}
 		}
+		if _, err := tx.Exec(`DELETE FROM knowledge_revision WHERE scope='task' AND scope_id=?`, id); err != nil {
+			return err
+		}
 		graph, err := tx.foreignKeyGraph()
 		if err != nil {
 			return err

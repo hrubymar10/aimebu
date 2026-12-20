@@ -665,6 +665,31 @@ Content
 - **task_note**(id, room_id, body, rev, author_kind[user|agent], author_id,
   created_at, updated_at) — curated notes attached to a task room; separate
   from delivery `note` and `turn_note`
+- **knowledge_revision**(scope[project|task|user_profile|agent_shared_notes],
+  scope_id, record_id, rev, body, approved_body?, pending_action[none|add|update|remove],
+  active[0|1], deleted[0|1], author_kind[user|agent], author_id, created_at,
+  source_message_id?) — immutable snapshots of memory records keyed
+  (scope, record_id, rev); scope_id is the project, task room, person or
+  `global`, and no row is foreign keyed, so a record's history survives its
+  live row. Every revision-increasing write to project memory, task notes and
+  global memory writes the post-transition snapshot in the same transaction
+  (project and task snapshots have no approval fields; global snapshots carry
+  both texts, pending action and activation state). A stale revision fails, an
+  unchanged activation writes no snapshot, and a duplicate key fails.
+  Deleting a record keeps earlier snapshots and adds a tombstone with empty
+  body and approved text, `active=0` and `deleted=1`; rejecting an add adds a
+  tombstone, while rejecting an update or removal restores `approved_body`
+  and clears the pending action in a new snapshot. Migration 209 creates the
+  table and backfills the current revision of every existing project, task and
+  global record (including both global texts and pending/active state) without
+  inventing earlier revisions; a v1 import records only its source version, so
+  a history whose revision 1 is absent reports `complete:false`. History is
+  readable with the same scope access (profile history only by that person and
+  the installation owner or admins, shared-note history by the
+  `GlobalKnowledgeAccess` readers) before existence is revealed; earlier
+  snapshots remain readable after the record is deleted; task and project
+  history is removed explicitly with its task room or project deletion, while
+  global history is not project scoped.
 
 Roles, agents
 - The built-in coordinating role has ID `role_leader_default`, key `leader`,
@@ -2268,7 +2293,8 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   For a chat between agents, a person who owns either agent's project may also
   do so. Agents have no delete tool: removing history is a person's decision.
   The room and its history disappear for everyone; its attachments, Inbox items,
-  notes, usage and room-scoped references follow the task-room removal path.
+  notes, memory revision snapshots, usage and room-scoped references follow the
+  task-room removal path.
   A new chat between the same peers starts with an empty history.
 - When a task room's closure finishes, the server removes its worktree without
   `--force` and with the keep rules of
@@ -2457,10 +2483,10 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   instance still `ready` or `preserved`). It
   deletes the project's rows in every table that depends on it (rooms
   including the home room, messages, reactions, attachments and their files,
-  agents and their turns, usage, memory, schedules, task notes, inbox items,
-  worktree records, members, machine permissions and folders, role spawn
-  defaults, its events), and the rows that name the project with no foreign
-  key (cleanup log, usage limits, scope control). Rows that point at the
+  agents and their turns, usage, memory and its revision snapshots, schedules,
+  task notes, inbox items, worktree records, members, machine permissions and
+  folders, role spawn defaults, its events), and the rows that name the project
+  with no foreign key (cleanup log, usage limits, scope control). Rows that point at the
   project through an optional column (project-scoped prompt overrides, roles
   and invites, whose empty project means "global", and events, whose empty
   project means the owner's) are deleted, never turned into global ones. A

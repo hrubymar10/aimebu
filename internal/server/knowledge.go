@@ -106,6 +106,9 @@ func (s *Server) projectMemory(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		for i := range records {
+			records[i].CanHistory = true
+		}
 		writeJSON(w, 200, map[string]any{"enabled": enabled, "can_edit": role != "viewer", "records": records, "cap_bytes": 4096})
 		return
 	}
@@ -165,6 +168,55 @@ func (s *Server) projectMemoryRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, item)
 }
 
+func knowledgeHistoryError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		apiError(w, 404, "not_found", "memory record or revision not found")
+		return
+	}
+	knowledgeError(w, err)
+}
+
+func parseHistoryRev(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	raw := r.PathValue("rev")
+	if raw == "" {
+		return 0, true
+	}
+	rev, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || rev < 1 {
+		apiError(w, 400, "invalid_request", "rev must be positive")
+		return 0, false
+	}
+	return rev, true
+}
+
+func (s *Server) projectMemoryHistory(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("project")
+	if _, err := s.Store.UserProjectRole(r.Context(), userID(r), projectID); err != nil {
+		knowledgeHistoryError(w, err)
+		return
+	}
+	rev, ok := parseHistoryRev(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if rev > 0 {
+		revision, err := s.Store.KnowledgeRevisionAt(r.Context(), "project", projectID, "user", userID(r), id, rev)
+		if err != nil {
+			knowledgeHistoryError(w, err)
+			return
+		}
+		writeJSON(w, 200, revision)
+		return
+	}
+	history, err := s.Store.KnowledgeRevisions(r.Context(), "project", projectID, "user", userID(r), id)
+	if err != nil {
+		knowledgeHistoryError(w, err)
+		return
+	}
+	writeJSON(w, 200, history)
+}
+
 func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 	scope := r.PathValue("scope")
 	if scope != "user_profile" && scope != "agent_shared_notes" {
@@ -212,6 +264,7 @@ func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 				items[i].ApprovedBody = ""
 			}
 			items[i].CanReview = items[i].PendingAction != "" && (owner || scope == "user_profile" && items[i].ScopeID == userID(r))
+			items[i].CanHistory = owner || scope == "agent_shared_notes" || (scope == "user_profile" && items[i].ScopeID == userID(r))
 			if err := s.visibleMemoryProposalRoom(r, &items[i]); err != nil {
 				fail(w, err)
 				return
@@ -237,6 +290,42 @@ func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, item)
+}
+
+func (s *Server) globalMemoryHistory(w http.ResponseWriter, r *http.Request) {
+	scope := r.PathValue("scope")
+	if scope != "user_profile" && scope != "agent_shared_notes" {
+		apiError(w, 404, "not_found", "unknown global knowledge scope")
+		return
+	}
+	key := r.URL.Query().Get("scope_key")
+	if scope == "agent_shared_notes" && key == "" {
+		key = "global"
+	}
+	if key == "" {
+		apiError(w, 400, "invalid_request", "scope_key is required")
+		return
+	}
+	rev, ok := parseHistoryRev(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if rev > 0 {
+		revision, err := s.Store.GlobalKnowledgeRevisionAt(r.Context(), scope, key, userID(r), id, rev)
+		if err != nil {
+			knowledgeHistoryError(w, err)
+			return
+		}
+		writeJSON(w, 200, revision)
+		return
+	}
+	history, err := s.Store.GlobalKnowledgeRevisions(r.Context(), scope, key, userID(r), id)
+	if err != nil {
+		knowledgeHistoryError(w, err)
+		return
+	}
+	writeJSON(w, 200, history)
 }
 
 func (s *Server) globalMemoryRecord(w http.ResponseWriter, r *http.Request) {
@@ -420,6 +509,9 @@ func (s *Server) taskNotes(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		for i := range records {
+			records[i].CanHistory = true
+		}
 		writeJSON(w, 200, map[string]any{"can_edit": role != "viewer", "records": records, "cap_bytes": 4096})
 		return
 	}
@@ -435,6 +527,37 @@ func (s *Server) taskNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, item)
+}
+
+func (s *Server) taskNoteHistory(w http.ResponseWriter, r *http.Request) {
+	room, ok := s.roomAccess(w, r, r.PathValue("room"))
+	if !ok {
+		return
+	}
+	if room.Kind != "task" {
+		apiError(w, 409, "invalid_scope", "task notes belong to task rooms")
+		return
+	}
+	rev, ok := parseHistoryRev(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if rev > 0 {
+		revision, err := s.Store.KnowledgeRevisionAt(r.Context(), "task", room.ID, "user", userID(r), id, rev)
+		if err != nil {
+			knowledgeHistoryError(w, err)
+			return
+		}
+		writeJSON(w, 200, revision)
+		return
+	}
+	history, err := s.Store.KnowledgeRevisions(r.Context(), "task", room.ID, "user", userID(r), id)
+	if err != nil {
+		knowledgeHistoryError(w, err)
+		return
+	}
+	writeJSON(w, 200, history)
 }
 
 func (s *Server) taskNote(w http.ResponseWriter, r *http.Request) {

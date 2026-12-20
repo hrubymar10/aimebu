@@ -884,6 +884,16 @@ and the opened notice dialog, and following one routes within the app. Old
 links without a revision still open the current record; a malformed address
 stays plain text, and a link to a missing or inaccessible record reports an
 unavailable state in the viewer.
+Each record has a read-only history: the History button opens its newest
+snapshot, and a memory link with a revision opens exactly that snapshot
+instead of the live record (a revision link never redirects into a pending
+review). Revision 1 shows its body without a diff; a later revision shows its
+body and a unified or split diff against the nearest lower recorded snapshot,
+says "No earlier version recorded." when that earlier snapshot is missing,
+and a deleted record keeps its earlier snapshots with a tombstone final
+revision. Back to current returns to the scope list. Profile history is
+available only to the profile's person and the installation owner or admins;
+peers see no History action.
 An agent memory write without a running turn is refused so it cannot change
 memory without a room notice.
 

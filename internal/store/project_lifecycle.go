@@ -359,6 +359,9 @@ func (s *Store) DeleteProject(ctx context.Context, id, name, actor string) error
 				return err
 			}
 		}
+		if _, err := tx.Exec(`DELETE FROM knowledge_revision WHERE (scope='project' AND scope_id=?) OR (scope='task' AND scope_id IN (SELECT id FROM room WHERE project_id=?))`, id, id); err != nil {
+			return err
+		}
 		for _, table := range projectScopeTables {
 			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE (scope_kind='project' AND scope_id=?) OR (scope_kind='room' AND scope_id IN (SELECT id FROM room WHERE project_id=?))`, id, id); err != nil {
 				return err

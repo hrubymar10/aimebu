@@ -2606,7 +2606,35 @@ CREATE INDEX IF NOT EXISTS dispatcher_round_open ON dispatcher_round(dispatcher_
 -- Room agent lists and recovery cards read each agent's open recovery and delivery-failed Inbox items by agent and kind; resolved
 -- history dominates the table, so the index holds only open rows.
 CREATE INDEX IF NOT EXISTS inbox_open_agent_kind ON inbox_item(agent_id,kind) WHERE state='open'
-`}, {208, ""}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns).
+`}, {208, ""}, {209, `
+-- Immutable snapshots of every memory record revision. The key is (scope, record_id, rev); scope_id is the
+-- project, task room, person or "global" bucket, and nothing is foreign keyed so a record's history survives
+-- its live row. Backfill records only the revision each current record is at; earlier revisions it does not
+-- have are not invented.
+CREATE TABLE IF NOT EXISTS knowledge_revision (
+  scope TEXT NOT NULL CHECK (scope IN ('project','task','user_profile','agent_shared_notes')),
+  scope_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  rev INTEGER NOT NULL CHECK (rev > 0),
+  body TEXT NOT NULL,
+  approved_body TEXT,
+  pending_action TEXT NOT NULL DEFAULT '' CHECK (pending_action IN ('','add','update','remove')),
+  active INTEGER NOT NULL CHECK (active IN (0,1)),
+  deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0,1)),
+  author_kind TEXT NOT NULL CHECK (author_kind IN ('user','agent')),
+  author_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  source_message_id TEXT,
+  PRIMARY KEY (scope, record_id, rev)
+);
+CREATE INDEX IF NOT EXISTS knowledge_revision_scope ON knowledge_revision(scope, scope_id, record_id, rev);
+INSERT OR IGNORE INTO knowledge_revision(scope,scope_id,record_id,rev,body,approved_body,pending_action,active,deleted,author_kind,author_id,created_at,source_message_id)
+  SELECT 'project',project_id,id,rev,body,NULL,'',1,0,author_kind,author_id,updated_at,source_message_id FROM project_memory WHERE rev>0;
+INSERT OR IGNORE INTO knowledge_revision(scope,scope_id,record_id,rev,body,approved_body,pending_action,active,deleted,author_kind,author_id,created_at,source_message_id)
+  SELECT 'task',room_id,id,rev,body,NULL,'',1,0,author_kind,author_id,updated_at,NULL FROM task_note WHERE rev>0;
+INSERT OR IGNORE INTO knowledge_revision(scope,scope_id,record_id,rev,body,approved_body,pending_action,active,deleted,author_kind,author_id,created_at,source_message_id)
+  SELECT scope,scope_key,id,rev,body,approved_body,COALESCE(pending_action,''),active,0,author_kind,author_id,updated_at,source_message_id FROM global_memory WHERE rev>0;
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

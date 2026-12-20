@@ -28,7 +28,12 @@ export class KnowledgePanel {
     if (scope === 'review') return this.openReviewByID(id);
     if (scope === 'task') await this.store.openTask(room); else await this.store.openProject(scope, scope === 'project' ? scopeID : '');
     const item = this.store.data.peek()?.records?.find(record => record.id === id);
-    if (!rev && item?.pending_action) { await this.store.openReview(item); return; }
+    if (rev) {
+      if (item && item.can_history === false) { this.store.error.value = 'Unavailable'; return; }
+      await this.store.openHistory(item || { id, scope, scope_id: scopeID }, rev);
+      return;
+    }
+    if (item?.pending_action) { await this.store.openReview(item); return; }
     requestAnimationFrame(() => {
       const row = this.dialog.querySelector(`[data-id="${id}"]`);
       if (row) row.scrollIntoView(); else this.store.error.value = 'Unavailable';

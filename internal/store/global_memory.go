@@ -165,6 +165,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 		}
 		now := timestamp()
 		action := "updated"
+		deleted := false
 		if id == "" {
 			id, err = newID("knw")
 			if err != nil {
@@ -196,6 +197,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			} else {
 				_, err = tx.Exec("DELETE FROM global_memory WHERE id=? AND scope=? AND scope_key=? AND rev=?", id, scope, key, rev)
 				item.PendingAction = ""
+				deleted = true
 			}
 			item.Rev++
 			item.AuthorKind, item.AuthorID, item.UpdatedAt = actorKind, actorID, now
@@ -231,6 +233,9 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			item.AuthorKind, item.AuthorID, item.UpdatedAt = actorKind, actorID, now
 		}
 		if err != nil {
+			return err
+		}
+		if err := tx.recordKnowledgeRevision(item, deleted); err != nil {
 			return err
 		}
 		// A note that waits for approval has an inbox item for the people who can approve it; any other state of the note closes it.
@@ -361,12 +366,13 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 			return ErrForbidden
 		}
 		item = KnowledgeRecord{ID: id, Scope: scope, ScopeID: key}
-		var approved sql.NullString
-		if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active,approved_body,pending_action,COALESCE(proposal_room_id,'') FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
-			Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active, &approved, &item.PendingAction, &item.ProposalRoomID); err != nil {
+		var approved, source sql.NullString
+		if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active,approved_body,pending_action,COALESCE(proposal_room_id,''),source_message_id FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
+			Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active, &approved, &item.PendingAction, &item.ProposalRoomID, &source); err != nil {
 			return err
 		}
 		item.ApprovedBody = approved.String
+		item.SourceMessageID = source.String
 		if level < privAdmin && item.PendingAction == "" {
 			return ErrForbidden
 		}
@@ -397,11 +403,13 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 			}
 		}
 		now := timestamp()
+		deleted := false
 		if item.PendingAction == "remove" {
 			if _, err := tx.Exec("DELETE FROM global_memory WHERE id=? AND rev=?", id, rev); err != nil {
 				return err
 			}
 			item.Active = false
+			deleted = true
 		} else {
 			approvedBody := item.ApprovedBody
 			if active {
@@ -414,6 +422,9 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 		}
 		// The author stays who wrote the note (the event below names who approved it): an agent keeps the right to change, or take back, what it wrote.
 		item.PendingAction, item.ProposalRoomID, item.Rev, item.UpdatedAt = "", "", rev+1, now
+		if err := tx.recordKnowledgeRevision(item, deleted); err != nil {
+			return err
+		}
 		if err := tx.closeNoteApprovals(id, "resolved", actorID); err != nil {
 			return err
 		}
@@ -459,25 +470,39 @@ func (s *Store) RejectGlobalKnowledgeProposal(ctx context.Context, scope, key, a
 		} else if level < privAdmin && (scope != "user_profile" || key != actorID) {
 			return ErrForbidden
 		}
-		var action, authorID, roomID string
-		var currentRev int64
-		if err := tx.tx.QueryRowContext(ctx, "SELECT pending_action,author_id,COALESCE(proposal_room_id,''),rev FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).Scan(&action, &authorID, &roomID, &currentRev); err != nil {
+		item := KnowledgeRecord{ID: id, Scope: scope, ScopeID: key}
+		var approved, source sql.NullString
+		if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active,approved_body,pending_action,COALESCE(proposal_room_id,''),source_message_id FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
+			Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active, &approved, &item.PendingAction, &item.ProposalRoomID, &source); err != nil {
 			return err
 		}
-		if currentRev != rev {
+		item.ApprovedBody = approved.String
+		item.SourceMessageID = source.String
+		action, authorID, roomID := item.PendingAction, item.AuthorID, item.ProposalRoomID
+		if item.Rev != rev {
 			return ErrStaleRev
 		}
 		if action == "" {
 			return ErrAlreadyResolved
 		}
+		now := timestamp()
+		deleted := false
 		if action == "add" {
 			if _, err := tx.Exec("DELETE FROM global_memory WHERE id=? AND rev=?", id, rev); err != nil {
 				return err
 			}
+			deleted = true
+			item.Body, item.ApprovedBody, item.PendingAction, item.Active = "", "", "", false
+			item.AuthorKind, item.AuthorID = "user", actorID
 		} else {
-			if _, err := tx.Exec("UPDATE global_memory SET body=approved_body,pending_action='',proposal_room_id=NULL,rev=rev+1,updated_at=? WHERE id=? AND rev=?", timestamp(), id, rev); err != nil {
+			if _, err := tx.Exec("UPDATE global_memory SET body=approved_body,pending_action='',proposal_room_id=NULL,rev=rev+1,updated_at=? WHERE id=? AND rev=?", now, id, rev); err != nil {
 				return err
 			}
+			item.Body, item.PendingAction = item.ApprovedBody, ""
+		}
+		item.Rev, item.UpdatedAt = rev+1, now
+		if err := tx.recordKnowledgeRevision(item, deleted); err != nil {
+			return err
 		}
 		if err := tx.closeNoteApprovals(id, "resolved", actorID); err != nil {
 			return err
