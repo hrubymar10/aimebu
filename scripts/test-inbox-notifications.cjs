@@ -171,13 +171,16 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   assert.equal(notificationSnippet('x'.repeat(141)), 'x'.repeat(139) + '…');
 }
 { // The snippet's room references read the way the chat draws them: a room the reader may see by its title, one they may not as
-  // #private-room, an unknown id as #unknown-room — and a snippet without references comes back as it was.
+  // #private-room, an unknown id as #unknown-room — also when the body carries no entities at all, unknown-only — and a
+  // snippet without references comes back as it was.
   const { roomRefsText } = setup().api;
   const entities = [{ id: 'room_seen', name: 'Second room', kind: 'room' }, { id: 'room_hidden', kind: 'room' }];
   assert.equal(roomRefsText('see #room_seen and #room_hidden and #room_gone', entities), 'see #Second room and #private-room and #unknown-room');
   assert.equal(roomRefsText('See #ROOM_SEEN here', entities), 'See #Second room here', 'the case of the token does not matter');
   assert.equal(roomRefsText('plain words, no reference', entities), 'plain words, no reference');
-  assert.equal(roomRefsText('see #room_seen', undefined), 'see #room_seen', 'no entities leaves the body as it is');
+  assert.equal(roomRefsText('see #room_gone', undefined), 'see #unknown-room', 'no entities renders an unknown id as #unknown-room');
+  assert.equal(roomRefsText('see #room_gone', []), 'see #unknown-room', 'an empty entity list renders an unknown id as #unknown-room');
+  assert.equal(roomRefsText('plain words, no reference', undefined), 'plain words, no reference', 'no entities and no token leaves the body as it is');
 }
 { // The text of a message in the desktop note is the person's choice, off by default; a failed read falls back to the plain note.
   const off = setup(); assert.equal(off.notifier.showText, false);

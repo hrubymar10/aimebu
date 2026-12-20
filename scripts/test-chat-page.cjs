@@ -949,18 +949,21 @@ async function main() {
   }
 
   // A long notice's one-line preview renders its room references too (the handover and settled lines carry them): the raw #room_<id>
-  // token never shows, a room the reader may name links to it, and a room it may not name renders as #private-room.
+  // token never shows, a room the reader may name links to it, a room it may not name renders as #private-room, and an id no
+  // entity names — also in a body with no entities at all — renders as #unknown-room.
   {
     const page = await mount();
     await page.evaluate(() => window.__data.rooms.rm_a.messages.push(
       { id: 'rm_a_long_refs', seq: 135, no: 135, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Agent @tess in room #room_rmb sent a final answer that could not be delivered, and a held-reply resend note did not settle it. Reason: it was not one valid JSON answer object (malformed JSON, an unknown or misplaced field, or text around the object). Item ID: inb_01LONG.', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:05:00Z' },
-      { id: 'rm_a_long_secret', seq: 136, no: 136, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Agent @tess in room #room_rmc sent a final answer that could not be delivered, and a held-reply resend note did not settle it. Reason: the reply was held for another reason entirely, one long enough to make this notice take the popup path instead of the short row.', entities: [{ id: 'room_rmc', kind: 'room' }], created_at: '2026-01-10T12:06:00Z' }));
+      { id: 'rm_a_long_secret', seq: 136, no: 136, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Agent @tess in room #room_rmc sent a final answer that could not be delivered, and a held-reply resend note did not settle it. Reason: the reply was held for another reason entirely, one long enough to make this notice take the popup path instead of the short row.', entities: [{ id: 'room_rmc', kind: 'room' }], created_at: '2026-01-10T12:06:00Z' },
+      { id: 'rm_a_long_unknown', seq: 137, no: 137, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Agent @tess in room #room_rmd sent a final answer that could not be delivered, and a held-reply resend note did not settle it. Reason: the room it named is gone.', entities: [], created_at: '2026-01-10T12:07:00Z' },
+      { id: 'rm_a_long_mixed', seq: 138, no: 138, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Agent @tess in room #room_rmb and #room_rme sent a final answer that could not be delivered, and a held-reply resend note did not settle it. Reason: one of the rooms it named is gone.', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:08:00Z' }));
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     assert.deepEqual(await page.evaluate(ids => ids.map(id => {
       const preview = document.querySelector(`[data-message-id=${id}] .system-notice-preview`);
       const link = preview.querySelector('a.room-ref'), plain = preview.querySelector('span.room-ref-plain');
       return [preview.textContent.includes('#room_'), link?.getAttribute('href') || null, link?.textContent || null, plain?.textContent || null];
-    }), ['rm_a_long_refs', 'rm_a_long_secret']), [[false, '#room_rmb', '#Second room', null], [false, null, null, '#private-room']], 'a long notice preview renders its room references, named as links and unnamed as #private-room');
+    }), ['rm_a_long_refs', 'rm_a_long_secret', 'rm_a_long_unknown', 'rm_a_long_mixed']), [[false, '#room_rmb', '#Second room', null], [false, null, null, '#private-room'], [false, null, null, '#unknown-room'], [false, '#room_rmb', '#Second room', '#unknown-room']], 'a long notice preview renders its room references, named as links, unnamed as #private-room and unknown as #unknown-room');
     await page.close();
   }
 

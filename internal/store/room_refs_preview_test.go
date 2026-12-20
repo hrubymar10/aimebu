@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
 // The room list's last-message preview reads the way the chat draws its room references: a room the
@@ -53,5 +55,27 @@ func TestRoomListPreviewRewritesRoomRefs(t *testing.T) {
 	}
 	if !strings.Contains(raw, "#"+seen.ID) {
 		t.Fatalf("the readerless project list keeps the ids, got %q", raw)
+	}
+}
+
+// A body whose every room reference is an unknown id arrives with no entities
+// at all (RoomRefsForUser leaves unknown ids out): the preview still renders
+// each one as #unknown-room, with nil and with an empty entity slice, instead
+// of leaking the raw ids. A body with no room token at all passes through.
+func TestRoomRefPreviewTextRendersUnknownOnlyRefs(t *testing.T) {
+	t.Parallel()
+	body := "see #room_unknown1 and #room_zzcut"
+	for _, entities := range [][]protocol.Entity{nil, {}} {
+		if got := roomRefPreviewText(body, entities); got != "see #unknown-room and #unknown-room" {
+			t.Fatalf("preview with %d entities = %q, want every unknown id as #unknown-room", len(entities), got)
+		}
+	}
+	mixed := "see #room_seen and #room_unknown1"
+	entities := []protocol.Entity{{ID: "room_seen", Name: "Seen room", Kind: "room"}}
+	if got := roomRefPreviewText(mixed, entities); got != "see #Seen room and #unknown-room" {
+		t.Fatalf("mixed preview = %q, want the named room and #unknown-room", got)
+	}
+	if got := roomRefPreviewText("plain words, no reference", entities); got != "plain words, no reference" {
+		t.Fatalf("tokenless preview = %q, want the body as it is", got)
 	}
 }

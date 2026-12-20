@@ -770,7 +770,11 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 				// A project agent already claimed this token by slug or ID.
 				// Its absent-room guidance runs after the person scan.
 				if !absentMatched[token] {
-					unresolved = append(unresolved, written[token])
+					// The echo keeps the token as the body carries it (the
+					// leading @, its case), bounded and note-safe the way
+					// every other token echo is: SafeToken caps its length
+					// and maps a character a note cannot carry to '?'.
+					unresolved = append(unresolved, "@"+answer.SafeToken(strings.TrimPrefix(written[token], "@")))
 				}
 				return nil
 			}
@@ -1610,7 +1614,9 @@ func unresolvedMentionSuggestions(members []roomRecipient, unresolved []string) 
 			continue
 		}
 		member := members[match]
-		suggestions = append(suggestions, fmt.Sprintf("%s matches nobody; did you mean @%s (%s)?", token, answer.SafeToken(member.id), answer.SafeToken(member.slug)))
+		// The held token arrives bounded, but the sentence bounds its echo
+		// itself too, so no caller can route an unbounded token through here.
+		suggestions = append(suggestions, fmt.Sprintf("@%s matches nobody; did you mean @%s (%s)?", answer.SafeToken(strings.TrimPrefix(token, "@")), answer.SafeToken(member.id), answer.SafeToken(member.slug)))
 	}
 	return plain, suggestions
 }

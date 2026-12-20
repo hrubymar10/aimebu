@@ -375,6 +375,39 @@ func TestPrefixedLoginMentionsResolve(t *testing.T) {
 	})
 }
 
+// nearMissPeer creates a room member and a one-character miss of its id whose
+// only near match among the fixture agent and the owner is that member. Two
+// ids minted in the same millisecond can share all but their last character,
+// which would leave the miss within edit distance two of another member too
+// and rob it of its single suggestion, so a candidate whose miss would be
+// ambiguous is created but left out of the room and the next slug is tried.
+func nearMissPeer(t *testing.T, s *Store, f executionFixture, slug string) (Agent, string) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 20; i++ {
+		peer, err := s.CreateAgent(ctx, Agent{Slug: fmt.Sprintf("%s%d", slug, i), ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-" + slug, CreatedBy: "usr_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := []byte(peer.ID)
+		last := len(bad) - 1
+		if bad[last] == 'J' {
+			bad[last] = 'G'
+		} else {
+			bad[last] = 'J'
+		}
+		if mentionIDNearMatch(string(bad), f.agent.ID) || mentionIDNearMatch(string(bad), "usr_answers") {
+			continue
+		}
+		if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
+			t.Fatal(err)
+		}
+		return peer, string(bad)
+	}
+	t.Fatalf("no %s id whose one-character miss stays unambiguous within 20 tries", slug)
+	return Agent{}, ""
+}
+
 // A one-character typo in an id-shaped mention (the 2026-12-20 incident: a J
 // where a G belonged) is answered with the member the writer meant: the
 // rejection says the token matches nobody and names the one member id within
@@ -383,28 +416,13 @@ func TestPrefixedLoginMentionsResolve(t *testing.T) {
 // token is echoed as written and no answer is rewritten; the agent corrects it.
 func TestUnresolvedMentionSuggestsTheNearbyMember(t *testing.T) {
 	s, f := answerFixture(t, false)
-	ctx := context.Background()
-	peer, err := s.CreateAgent(ctx, Agent{Slug: "hal2", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-hal2", CreatedBy: "usr_test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
-		t.Fatal(err)
-	}
-	bad := []byte(peer.ID)
-	last := len(bad) - 1
-	if bad[last] == 'J' {
-		bad[last] = 'G'
-	} else {
-		bad[last] = 'J'
-	}
-	badToken := string(bad)
+	peer, badToken := nearMissPeer(t, s, f, "hal")
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ping @%s please"}]}`, f.room.ID, badToken)
 	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
 	if err != nil || receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}
-	for _, want := range []string{"@" + badToken + " matches nobody", "did you mean @" + peer.ID + " (hal2)?"} {
+	for _, want := range []string{"@" + badToken + " matches nobody", "did you mean @" + peer.ID + " (" + peer.Slug + ")?"} {
 		if !strings.Contains(receipt.Error, want) {
 			t.Fatalf("rejection %q lacks %q", receipt.Error, want)
 		}
@@ -421,7 +439,7 @@ func TestUnresolvedMentionSuggestsTheNearbyMember(t *testing.T) {
 	}
 	// The wake note renders a resolved mention as its name, so the suggestion
 	// reads with the member's slug there; the receipt carries the id.
-	if len(messages) != 2 || messages[1].AuthorKind != "system" || !strings.Contains(messages[1].Body, badToken+" matches nobody") || !strings.Contains(messages[1].Body, "did you mean @hal2 (hal2)?") || !strings.Contains(messages[1].Body, "valid mentions") {
+	if len(messages) != 2 || messages[1].AuthorKind != "system" || !strings.Contains(messages[1].Body, badToken+" matches nobody") || !strings.Contains(messages[1].Body, "did you mean @"+peer.Slug+" ("+peer.Slug+")?") || !strings.Contains(messages[1].Body, "valid mentions") {
 		t.Fatalf("wake note: %+v", messages)
 	}
 }
@@ -449,27 +467,13 @@ func TestUnresolvedMentionSuggestionsNeedASingleNearMatch(t *testing.T) {
 // member list follows either way.
 func TestUnresolvedMentionMixedTokensKeepTheList(t *testing.T) {
 	s, f := answerFixture(t, false)
-	ctx := context.Background()
-	peer, err := s.CreateAgent(ctx, Agent{Slug: "hal2", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-hal2", CreatedBy: "usr_test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
-		t.Fatal(err)
-	}
-	bad := []byte(peer.ID)
-	last := len(bad) - 1
-	if bad[last] == 'J' {
-		bad[last] = 'G'
-	} else {
-		bad[last] = 'J'
-	}
-	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ping @%s and @agt_totally_unknown please"}]}`, f.room.ID, string(bad))
+	peer, badToken := nearMissPeer(t, s, f, "hal")
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ping @%s and @agt_totally_unknown please"}]}`, f.room.ID, badToken)
 	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
 	if err != nil || receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}
-	if !strings.Contains(receipt.Error, "@"+string(bad)+" matches nobody; did you mean @"+peer.ID+" (hal2)?") {
+	if !strings.Contains(receipt.Error, "@"+badToken+" matches nobody; did you mean @"+peer.ID+" ("+peer.Slug+")?") {
 		t.Fatalf("rejection lacks the near-match suggestion: %q", receipt.Error)
 	}
 	if !strings.Contains(receipt.Error, "@agt_totally_unknown does not name a member of this room") {
@@ -477,5 +481,32 @@ func TestUnresolvedMentionMixedTokensKeepTheList(t *testing.T) {
 	}
 	if !strings.Contains(receipt.Error, "valid mentions") {
 		t.Fatalf("rejection lacks the member list: %q", receipt.Error)
+	}
+}
+
+// The echo of an unresolved token stays bounded and note-safe the way every
+// other token echo is: an id-shaped token longer than SafeToken's cap is cut
+// to it, and a character a note cannot carry (the inner @ of an email-shaped
+// token) renders as '?'. The suggestion sentence bounds its echo the same way.
+func TestUnresolvedMentionEchoStaysBounded(t *testing.T) {
+	s, f := answerFixture(t, false)
+	long := "agt_" + strings.Repeat("a", 200)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ping @%s and @usr_x@host.example please"}]}`, f.room.ID, long)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	bounded := "@" + long[:128]
+	if !strings.Contains(receipt.Error, bounded) {
+		t.Fatalf("rejection lacks the bounded echo %q: %q", bounded, receipt.Error)
+	}
+	if strings.Contains(receipt.Error, long) {
+		t.Fatalf("rejection echoes the over-long token whole: %q", receipt.Error)
+	}
+	if !strings.Contains(receipt.Error, "@usr_x?host.example") {
+		t.Fatalf("rejection lacks the note-safe email-shaped echo: %q", receipt.Error)
+	}
+	if strings.Contains(receipt.Error, "@usr_x@host.example") {
+		t.Fatalf("rejection echoes the raw inner @: %q", receipt.Error)
 	}
 }

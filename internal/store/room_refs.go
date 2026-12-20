@@ -354,11 +354,13 @@ func (s *Store) RoomRefsForUser(ctx context.Context, userID string, messages []M
 // (a room list's last-message preview) to the text the chat's room-ref rules
 // render: `#<title>` for a room the reader may see, `#private-room` for one an
 // entity carries without a name, and `#unknown-room` for an id no entity names
-// (unknown, deleted, or cut off by the preview's length bound). Only the live
-// prose is rewritten, the way the chat's highlighter skips code.
+// (unknown, deleted, or cut off by the preview's length bound) — including a
+// body whose every reference is such an id, which arrives with no entities at
+// all. Only the live prose is rewritten, the way the chat's highlighter skips
+// code.
 func roomRefPreviewText(body string, entities []protocol.Entity) string {
 	spans := proseRoomRefSpans(body)
-	if len(spans) == 0 || len(entities) == 0 {
+	if len(spans) == 0 {
 		return body
 	}
 	replacement := func(id string) string {
