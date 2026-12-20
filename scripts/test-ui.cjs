@@ -1663,8 +1663,8 @@ async function main() {
     await first.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'UI smoke' && document.querySelector('.room-item.active .room-item-name')?.textContent.includes('UI smoke'));
     // The creator's POST response must already grant owner controls when the first home view opens.
     await first.waitForSelector('#team-flow-home .team-flow-card');
-    assert.deepEqual(await first.$$eval('#team-flow-home .team-flow-card', cards => cards.map(card => card.disabled)), [false, false, false, true, false], 'the new project owner can choose a flow immediately');
-    assert.deepEqual(await first.$$eval('#team-flow-home .team-flow-card strong', nodes => nodes.map(node => node.textContent.replace(/^[A-D·]/, '').trim())), ['Leader and workers', 'Leader and dispatcher', 'Leader and advisor', 'Leader, advisor and dispatcher', 'Custom'], 'the server offers the flows in order and Custom is always the last one, after the disabled combined card');
+    assert.deepEqual(await first.$$eval('#team-flow-home .team-flow-card', cards => cards.map(card => card.disabled)), [false, false, false, false, false], 'the new project owner can choose a flow immediately');
+    assert.deepEqual(await first.$$eval('#team-flow-home .team-flow-card strong', nodes => nodes.map(node => node.textContent.replace(/^[A-E·]/, '').trim())), ['Leader and workers', 'Leader and dispatcher', 'Leader and advisor', 'Leader, advisor and dispatcher', 'Custom'], 'the server offers the flows in order and Custom is always the last one, after the combined card');
     assert.equal(await first.$eval('#team-flow-home', host => host.textContent.includes('Ask a project owner or operator')), false);
     assert.deepEqual(await first.$eval('#composer', form => [form.querySelector('textarea').disabled, form.querySelector('button[type=submit]').disabled, form.querySelector('textarea').placeholder, form.inert]),
       [true, true, 'Finish setup to chat', true], 'setup keeps the composer visible and disabled');
