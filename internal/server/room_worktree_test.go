@@ -1480,7 +1480,7 @@ func TestRoomWorktreeScratchListsAndDiscardsOneCategory(t *testing.T) {
 		t.Fatalf("worktree was removed: %v", err)
 	}
 	// Tracked changes refuse any further discard, with the list still visible.
-	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("changed\n"), 600); err != nil {
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	resp = f.request(http.MethodGet, scratchPath, nil, false)
