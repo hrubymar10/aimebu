@@ -271,6 +271,7 @@ export function profileRows(agent, profile, { harness, relative, absolute = () =
     ['Machine', data.machine_name], ['Launcher', data.launcher_name],
     ['Project', data.project_name], ['Repo', data.repo_url, { mono: true }],
     ['Spawned', data.spawned_by ? `${data.spawned_by}${data.spawned_at ? ` · ${relative(data.spawned_at)}` : ''}` : '', data.spawned_at ? { tip: absolute(data.spawned_at) } : undefined],
+    ['Owner dispatcher', agent.assigner_slug || data.assigner_slug || ''],
     data.resumed_from ? ['Continues', `the v1 session of ${data.resumed_from}`] : null,
     ['Last 24 h', today], ['Agent ID', agent.id, { mono: true, copy: true }],
   ];

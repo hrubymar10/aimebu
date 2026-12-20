@@ -6,7 +6,7 @@ import { RoomNotifySettings } from '../../room-notify-settings.js';
 import { SchedulesPanel } from './schedules.js';
 import { RoomMembers } from '../members/page.js';
 import { RoomScopeControl, RoomUsage } from '../project/room-panels.js';
-import { Crumbs, InfoError, MemorySection, MembersStatus, NotesSection, RenameForm, RoomActions, RoomFacts, RoomUsageLink, ViewActions, WorktreeSection } from './room-panel.js';
+import { Crumbs, DispatcherSection, InfoError, MemorySection, MembersStatus, NotesSection, RenameForm, RoomActions, RoomFacts, RoomUsageLink, ViewActions, WorktreeSection } from './room-panel.js';
 import { canRename, headerStatus, kindIcon, membersLabel, notesView, roomFacts, roomPath } from './model.js';
 import { RoomPanelStore } from './store.js';
 import { SettingsShell } from '../shell/page.js';
@@ -29,12 +29,14 @@ export class RoomPanel {
       chatError: text => chat.say(text), infoOpen: () => this.infoDialog.open, closeInfo: () => this.requestClose(), unwound: () => this.address.unwinding, closeExport: () => this.exportDialog.close(),
     };
     this.store = new RoomPanelStore(host);
+    this.dispatcherHost = mountHost({ tag: 'section', id: 'room-dispatcher', className: 'room-dispatcher', labelledBy: 'room-dispatcher-title' });
+    this.dispatcherSection = this.dispatcherHost.node;
     this.worktreeHost = mountHost({ tag: 'section', className: 'room-worktree' });
     this.notesHost = mountHost({ tag: 'section', className: 'room-notes', labelledBy: 'room-notes-title' });
     this.memoryHost = mountHost({ tag: 'section', className: 'room-memory-setting' });
     this.worktreeSection = this.worktreeHost.node; this.notesSection = this.notesHost.node; this.memorySection = this.memoryHost.node;
     const error = document.querySelector('#room-info-error');
-    this.projectSection.before(document.querySelector('#room-usage'), this.worktreeSection, this.notesSection, this.memorySection);
+    this.projectSection.before(document.querySelector('#room-usage'), this.dispatcherSection, this.worktreeSection, this.notesSection, this.memorySection);
     const mount = (container, view) => { clearHost(container); return mountPreactPage(container, view); };
     const store = this.store;
     this.roots = [
@@ -43,6 +45,7 @@ export class RoomPanel {
       mount(document.querySelector('#room-view-actions'), () => html`<${ViewActions} store=${store} />`),
       mount(document.querySelector('.room-info-actions'), () => html`<${RoomActions} store=${store} />`),
       mount(error, () => html`<${InfoError} store=${store} />`),
+      mount(this.dispatcherSection, () => html`<${DispatcherSection} store=${store} />`),
       mount(this.worktreeSection, () => html`<${WorktreeSection} store=${store} />`),
       mount(this.memorySection, () => html`<${MemorySection} store=${store} />`),
       mount(this.notesSection, () => html`<${NotesSection} store=${store} onOpen=${() => this.openNotes()} />`),
@@ -107,10 +110,10 @@ export class RoomPanel {
   watchFacts() {
     return effect(() => {
       this.store.version.value;
-      const room = this.store.room.value, renamable = this.store.renamable.value, worktree = this.store.worktree.value;
+      const room = this.store.room.value, renamable = this.store.renamable.value, worktree = this.store.worktree.value, dispatcher = this.store.dispatcher.value;
       const settings = this.chat.projectSettings, loaded = !!room && !!settings && settings.store.project.value?.id === room.project_id;
       const project = room?.kind === 'home' && loaded ? settings.store.lifecycle() : null;
-      this.facts.value = roomFacts(room, { renamable, role: room ? this.chat.projectRole?.(room.project_id) : '', worktreeHidden: worktree.hidden, project });
+      this.facts.value = roomFacts(room, { renamable, role: room ? this.chat.projectRole?.(room.project_id) : '', worktreeHidden: worktree.hidden, dispatcher: !dispatcher.hidden, project });
       untracked(() => { this.shell.store.settle(); this.showUsage(!this.facts.value.home); });
     });
   }
@@ -244,7 +247,7 @@ export class RoomPanel {
     this.infoDialog.classList.toggle('room-info-home', home);
     this.projectSection.hidden = !home || !this.chat.projectSettings;
     this.showUsage(!home);
-    this.facts.value = roomFacts(room, { renamable, role: this.chat.projectRole?.(room.project_id), worktreeHidden: this.store.worktree.peek().hidden, project: null });
+    this.facts.value = roomFacts(room, { renamable, role: this.chat.projectRole?.(room.project_id), worktreeHidden: this.store.worktree.peek().hidden, dispatcher: !this.store.dispatcher.peek().hidden, project: null });
     const resolved = this.shell.store.resolve(target || this.empty);
     if (!this.infoDialog.open) { this.infoDialog.showModal(); this.closed = false; if (!options.fromAddress) this.address.enter(this.pathOf(resolved)); }
     this.showTarget(resolved);
@@ -253,6 +256,7 @@ export class RoomPanel {
     // The home room's settings carry the project's own settings.
     if (!this.projectSection.hidden) this.chat.projectSettings.mount(this.projectSection, room.project_id, room.id);
     this.store.loadWorktree();
+    this.store.loadDispatchers();
     // What is said in a chat between agents never feeds memory or recall, so there is no setting to show.
     this.memorySection.hidden = !!room.agent_chat;
     if (!room.agent_chat) this.store.loadMemory();
@@ -288,6 +292,6 @@ export class RoomPanel {
     this.infoDialog.removeEventListener('close', this.onInfoClose); this.infoDialog.close(); this.exportDialog.close();
     this.address.destroy(); this.shell.destroy();
     this.statusPage.destroy(); this.statusHost.destroy(); this.crumbsPage.destroy(); this.usagePage.destroy();
-    for (const host of [this.worktreeHost, this.notesHost, this.memoryHost, this.usageHost]) host.destroy();
+    for (const host of [this.dispatcherHost, this.worktreeHost, this.notesHost, this.memoryHost, this.usageHost]) host.destroy();
   }
 }

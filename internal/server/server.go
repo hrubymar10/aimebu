@@ -465,6 +465,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/rooms/{room}/read-receipts", s.Auth.RequireUser(http.HandlerFunc(s.roomReadReceipts)))
 	mux.Handle("PUT /api/rooms/{room}/memory-enabled", s.Auth.RequireUser(http.HandlerFunc(s.roomMemoryEnabled)))
 	mux.Handle("POST /api/rooms/{room}/close", s.Auth.RequireUser(http.HandlerFunc(s.closeRoom)))
+	mux.Handle("POST /api/rooms/{room}/reassign", s.Auth.RequireUser(http.HandlerFunc(s.roomReassign)))
 	mux.Handle("DELETE /api/rooms/{room}", s.Auth.RequireUser(http.HandlerFunc(s.removeRoom)))
 	mux.Handle("POST /api/rooms/{room}/reopen", s.Auth.RequireUser(http.HandlerFunc(s.reopenRoom)))
 	mux.Handle("GET /api/rooms/{room}/worktree", s.Auth.RequireUser(http.HandlerFunc(s.roomWorktree)))
@@ -565,6 +566,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/rooms/{room}/leave", s.Auth.RequireUser(http.HandlerFunc(s.leaveAgentDM)))
 	mux.Handle("POST /api/agent/rooms", s.requireAgentTool(http.HandlerFunc(s.agentToolCreateRoom)))
 	mux.Handle("POST /api/agent/rooms/{room}/close", s.requireAgentTool(http.HandlerFunc(s.agentToolCloseRoom)))
+	mux.Handle("POST /api/agent/rooms/{room}/reassign", s.requireAgentTool(http.HandlerFunc(s.agentToolReassignRoom)))
 	mux.Handle("POST /api/agent/rooms/{room}/agents", s.requireAgentTool(http.HandlerFunc(s.agentToolAddAgentToRoom)))
 	mux.Handle("POST /api/agent/mcp", s.requireAgentToolMCP(http.HandlerFunc(s.agentToolMCP)))
 	mux.Handle("GET /api/agent/attachments/{attachment}", s.requireAgentTool(http.HandlerFunc(s.agentAttachment)))
@@ -1626,6 +1628,10 @@ func (s *Server) roomRename(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, store.ErrRoomNotRenamable):
 		apiError(w, 409, "invalid_kind", "a private chat cannot be renamed")
+	case errors.Is(err, store.ErrInvalidRoutingRoomTitle):
+		apiError(w, 400, "invalid_request", "a routing room title is routing or routing-<name> (lowercase letters, digits, - and _, at most 32 characters after routing-)")
+	case errors.Is(err, store.ErrRoutingRoomExists):
+		apiError(w, 409, "routing_room_exists", "this project already has an open room on that routing track")
 	case err != nil:
 		fail(w, err)
 	default:
@@ -1800,7 +1806,24 @@ func (s *Server) room(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, 200, room)
+	dispatchers, hasDispatcher, err := s.Store.RoomTrackDispatchers(r.Context(), room.ProjectID, room.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	payload := map[string]json.RawMessage{}
+	raw, err := json.Marshal(room)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		fail(w, err)
+		return
+	}
+	payload["dispatchers"], _ = json.Marshal(dispatchers)
+	payload["has_dispatcher"], _ = json.Marshal(hasDispatcher)
+	writeJSON(w, 200, payload)
 }
 func (s *Server) roomMentionUsers(w http.ResponseWriter, r *http.Request) {
 	room, ok := s.roomAccess(w, r, r.PathValue("room"))

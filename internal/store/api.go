@@ -98,7 +98,8 @@ func (s *Store) RoomByID(ctx context.Context, id string) (Room, error) {
 	var r Room
 	var parent, dm, closed sql.NullString
 	var memory sql.NullBool
-	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,parent_id,depth,kind,dm_key,title,created_by,lifecycle,gate,lifecycle_rev,closed_at,memory_enabled,team_flow_room_key,restricted,purpose FROM room WHERE id=?`, id).Scan(&r.ID, &r.ProjectID, &parent, &r.Depth, &r.Kind, &dm, &r.Title, &r.CreatedBy, &r.Lifecycle, &r.Gate, &r.LifecycleRev, &closed, &memory, &r.TeamFlowRoomKey, &r.Restricted, &r.Purpose)
+	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,parent_id,depth,kind,dm_key,title,created_by,lifecycle,gate,lifecycle_rev,closed_at,memory_enabled,team_flow_room_key,restricted,purpose,
+		COALESCE(assigner_agent_id,''),COALESCE((SELECT owner.slug FROM agent owner WHERE owner.id=room.assigner_agent_id),'') FROM room WHERE id=?`, id).Scan(&r.ID, &r.ProjectID, &parent, &r.Depth, &r.Kind, &dm, &r.Title, &r.CreatedBy, &r.Lifecycle, &r.Gate, &r.LifecycleRev, &closed, &memory, &r.TeamFlowRoomKey, &r.Restricted, &r.Purpose, &r.AssignerAgentID, &r.AssignerSlug)
 	r.ParentID = parent.String
 	r.DMKey = dm.String
 	r.ClosedAt = closed.String
@@ -195,7 +196,41 @@ func (s *Store) RoomsForProject(ctx context.Context, projectID string) ([]Room, 
 	if err := displayRoomPreviews(ctx, s.readDB, out); err != nil {
 		return nil, err
 	}
+	if err := fillRoomOwners(ctx, s.readDB, projectID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// fillRoomOwners adds each room's durable owner dispatcher (id and slug) for
+// room lists: the room panel's Dispatcher select shows the current track owner.
+func fillRoomOwners(ctx context.Context, q rowQuerier, projectID string, rooms []Room) error {
+	if len(rooms) == 0 {
+		return nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT r.id,COALESCE(r.assigner_agent_id,''),COALESCE(a.slug,'') FROM room r
+		LEFT JOIN agent a ON a.id=r.assigner_agent_id WHERE r.project_id=?`, projectID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	owners := map[string][2]string{}
+	for rows.Next() {
+		var id, agentID, slug string
+		if err := rows.Scan(&id, &agentID, &slug); err != nil {
+			return err
+		}
+		owners[id] = [2]string{agentID, slug}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range rooms {
+		if owner, ok := owners[rooms[i].ID]; ok {
+			rooms[i].AssignerAgentID, rooms[i].AssignerSlug = owner[0], owner[1]
+		}
+	}
+	return nil
 }
 
 // displayRoomPreviews rewrites the stored agent-ID mentions of the room list's
@@ -298,6 +333,9 @@ func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, room
 	}
 	rows.Close()
 	if err := displayRoomPreviews(ctx, s.readDB, out); err != nil {
+		return nil, err
+	}
+	if err := fillRoomOwners(ctx, s.readDB, projectID, out); err != nil {
 		return nil, err
 	}
 	attention, err := s.attentionByRoom(ctx, userID)

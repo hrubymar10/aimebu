@@ -374,6 +374,17 @@ func (tx *Tx) ensureRoutingRoomOwnerFor(projectID, roomID string) error {
 		_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, roomID, projectID)
 		return err
 	}
+	// With several tracks open the sole dispatcher must not be guessed onto
+	// them: each track is claimed explicitly by its own dispatcher (the seat
+	// preferred room, or a flow migration target). Only a single routing room
+	// is adopted by the project's sole dispatcher.
+	var open int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key"), projectID).Scan(&open); err != nil {
+		return err
+	}
+	if open != 1 {
+		return nil
+	}
 	_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, projectID)
 	return err
 }

@@ -1562,6 +1562,85 @@ async function main() {
       assert.deepEqual(await writing.evaluate(() => [window.__requests.length, window.__hooks.length, window.__project.store.lifecycleNote.value]), [total, 0, ''], 'an archive answered after destroy reloads nothing and says nothing');
       await writing.close();
     }
+    // The Dispatcher step of the setup wizard: up to eight dispatchers, each with its own routing track. Adding one fills its seat and
+    // suggests a name, the track follows the routing-<name> shape, a duplicate track is refused by the server and stays on the step, and
+    // the summary names every dispatcher with its track.
+    {
+      const auto = base();
+      auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/projects/p1/settings'] = { reviewer_agents: 'off', reviewer_agents_global_enabled: true, reviewer_agents_enabled: false };
+      auto['GET /api/machines?project_id=p1'] = { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
+      auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
+      auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'dee' };
+      auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
+      auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
+      const page = await mount({ auto });
+      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
+      await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
+      await next('Leader');
+      await next('Dispatcher');
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'cy');
+      assert.equal(await page.$eval('#team-setup-dispatcher-track', input => input.value), 'routing', 'the first dispatcher starts on the routing track');
+      await page.$eval('#team-setup-add-dispatcher', node => node.click());
+      await page.waitForSelector('[data-extra=x1] #team-setup-dispatcher-x1-track');
+      assert.equal(await page.$eval('#team-setup-dispatcher-x1-track', input => input.value), 'routing-2', 'a second dispatcher gets the next free routing-<name> track');
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-x1-name')?.value === 'dee');
+      await page.$eval('#team-setup-add-dispatcher', node => node.click());
+      await page.waitForSelector('[data-extra=x2]');
+      assert.equal(await page.$eval('#team-setup-dispatcher-x2-track', input => input.value), 'routing-3');
+      await page.$eval('#team-setup-dispatcher-x2-remove', node => node.click());
+      await page.waitForFunction(() => !document.querySelector('[data-extra=x2]'));
+      await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
+      await page.$eval('#team-setup-dispatcher-x1-track', input => { input.value = 'routing'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page.waitForFunction(() => /^Workers/.test(document.querySelector('#team-flow-home-title')?.textContent || ''));
+      await next('Reviewer agents');
+      await next('Project settings');
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      const refused = await waitRequest(page, 'POST', '/api/projects/p1/team-setup/preview');
+      assert.deepEqual((await page.evaluate(index => window.__requests[index].body, refused)).dispatchers.map(item => [item.name, item.track]), [['cy', 'routing'], ['dee', 'routing']], 'the wizard sends both dispatchers with their tracks');
+      await answer(page, refused, 409, { error: 'routing_room_exists', message: 'this project already has an open routing room on that track' });
+      await page.waitForFunction(() => document.querySelector('#team-flow-home .error[role=alert]')?.textContent.includes('already has an open routing room on that track'));
+      assert.equal(await page.$eval('#team-flow-home-title', node => node.textContent), 'Project settings', 'a duplicate track refusal stays on the preview step');
+      const back = async expected => { await page.$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, { timeout: 3000 }, expected); };
+      await back('Reviewer agents');
+      await back('Workers and reviewers');
+      await back('Dispatcher');
+      await page.$eval('#team-setup-dispatcher-x1-track', input => { input.value = 'routing-2'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page.waitForFunction(() => /^Workers/.test(document.querySelector('#team-flow-home-title')?.textContent || ''));
+      await next('Reviewer agents');
+      await next('Project settings');
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      const summaryPreview = await waitRequest(page, 'POST', '/api/projects/p1/team-setup/preview');
+      assert.deepEqual((await page.evaluate(index => window.__requests[index].body, summaryPreview)).dispatchers.map(item => [item.name, item.track]), [['cy', 'routing'], ['dee', 'routing-2']]);
+      await answer(page, summaryPreview, 200, { can_create: true, created_rooms: [{ key: 'routing', title: 'routing' }, { key: 'routing-2', title: 'routing-2' }], conflicts: [] });
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Summary');
+      const summary = await page.$eval('#team-flow-home .team-setup-summary', node => node.textContent);
+      assert.match(summary, /Dispatcher:.*cy · Box · Claude · Opus/s);
+      assert.match(summary, /Dispatcher \(routing-2\):.*dee · Box · Claude · Opus/s);
+      assert.match(summary, /Rooms to create: routing, routing-2/);
+      await page.close();
+    }
+    // Workers per dispatcher: the project settings field is 0 to 100 (0 means unlimited), saves on change through the project settings
+    // update and refuses an out-of-range value without sending it.
+    {
+      const page = await mount();
+      await ready(page);
+      assert.equal(await page.$eval('#project-dispatcher-worker-quota', input => input.value), '0', 'the quota starts at 0');
+      await page.$eval('#project-dispatcher-worker-quota', input => { input.value = '101'; input.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.waitForFunction(() => document.querySelector('#project-settings-error')?.textContent.includes('Workers per dispatcher must be 0 to 100.'));
+      assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'update').some(call => call[2] && 'dispatcher_worker_quota' in call[2])), false, 'an out-of-range quota is not sent');
+      await page.$eval('#project-dispatcher-worker-quota', input => { input.value = '3'; input.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.waitForFunction(() => window.__calls.some(call => call[0] === 'update' && call[2]?.dispatcher_worker_quota === 3));
+      await page.waitForFunction(() => !document.querySelector('#project-dispatcher-worker-quota').disabled);
+      assert.equal(await page.$eval('#project-dispatcher-worker-quota', input => input.value), '3');
+      await page.close();
+    }
     assert.deepEqual(errors, [], 'no page errors');
     console.log('project page tests passed');
   } finally {

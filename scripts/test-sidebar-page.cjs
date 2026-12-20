@@ -1893,6 +1893,7 @@ async function main() {
       room('rm_resnew', 'prj_a', 'compare-new', { parent_id: 'rm_kh', purpose: 'research' }),
       room('rm_gen2', 'prj_a', 'general', { parent_id: 'rm_kh', purpose: 'general', team_flow_room_key: 'general', unread_count: 6, working: true, member_count: 5 }),
       room('rm_route', 'prj_a', 'routing', { parent_id: 'rm_kh', purpose: 'general', restricted: true, team_flow_room_key: 'routing' }),
+      room('rm_route2', 'prj_a', 'routing-2', { parent_id: 'rm_kh', purpose: 'general', restricted: true, team_flow_room_key: 'routing-2' }),
       room('rm_dm2', 'prj_a', 'ada', { kind: 'dm', purpose: 'task', unread_count: 2, member_count: 2 })];
     const page = await mount({ auto: answerAll({ 'GET /api/projects/prj_a/rooms': kindRooms, 'GET /api/projects/prj_b/rooms': [], 'GET /api/projects/prj_c/rooms': [], 'GET /api/agent-dms': { project_id: 'prj_agentdm', rooms: [room('rm_chat2', 'prj_agentdm', 'ada & bert', { kind: 'dm', agent_chat: true, unread_count: 1 })], joinable: [] } }) });
     await page.setViewport({ width: 1280, height: 700 }); await settle(page);
@@ -1903,13 +1904,14 @@ async function main() {
         bell: row.querySelector('.room-item-attention')?.textContent || '', name: row.querySelector('.room-item-name').title };
     });
     const kinds = {};
-    for (const id of ['rm_kh', 'rm_task', 'rm_res', 'rm_gen2', 'rm_route', 'rm_dm2', 'rm_chat2']) kinds[id] = await view(id);
+    for (const id of ['rm_kh', 'rm_task', 'rm_res', 'rm_gen2', 'rm_route', 'rm_route2', 'rm_dm2', 'rm_chat2']) kinds[id] = await view(id);
     assert.deepEqual(Object.entries(kinds).map(([id, item]) => [id, item.type, item.mask, item.image, item.tooltip, item.label, item.text]), [
       ['rm_kh', 'home', 'icon-mask-house', 'house.svg', 'Project home room', 'Project home room', ''],
       ['rm_task', 'task', 'icon-mask-list-checks', 'list-checks.svg', 'Task room', 'Task room', ''],
       ['rm_res', 'research', 'icon-mask-search', 'search.svg', 'Research room', 'Research room', ''],
       ['rm_gen2', 'general', 'icon-mask-hash', 'hash.svg', 'General room', 'General room', ''],
       ['rm_route', 'routing', 'icon-mask-route', 'route.svg', 'Routing room', 'Routing room', ''],
+      ['rm_route2', 'routing', 'icon-mask-route', 'route.svg', 'Routing room', 'Routing room', ''],
       ['rm_dm2', 'dm', 'icon-mask-human', 'human.svg', 'Direct message', 'Direct message', ''],
       ['rm_chat2', 'agent-chat', 'icon-mask-switch', 'switch.svg', 'Chat between agents', 'Chat between agents', '']], 'every kind of room has its own SVG icon with a tooltip and no text glyph');
     // Task rooms: no grey count and no unread chip, whatever is unread or addressed to the person (the status tells the room).

@@ -449,7 +449,7 @@ async function main() {
     await off.close();
     const page = await mount({ auto: { 'GET /api/rooms/r1/agents/a1/profile': { turns_today: 1, effort_preference: 'high' } } });
     const snap = (effort_source, effort_requested, effort_effective, effort_provider_value = null) => ({ latest_usage: { context_used: 1, context_window: 100, effort_source, effort_requested, effort_effective, effort_provider_value } });
-    await show(page, 'r1', [agent('a1', 'ada', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high' }), agent('a2', 'bert', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: null }), agent('a3', 'cleo', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high', ...snap('launch_explicit', 'high', 'high', 'budget=8000') }),
+    await show(page, 'r1', [agent('a1', 'ada', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high' }), agent('a2', 'bert', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: null, assigner_slug: 'dispa' }), agent('a3', 'cleo', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high', ...snap('launch_explicit', 'high', 'high', 'budget=8000') }),
       agent('a4', 'dina', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: null, ...snap('harness_default', null, null) }), agent('a5', 'eli', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high', ...snap('unknown', 'high', 'high') }), agent('a6', 'fay', { tool: 'claude', model: 'claude-opus-5-5' })]);
     assert.deepEqual(await page.$$eval('#agents-list .agent-card .agent-effort', () => []), [], 'no collapsed card has an effort line');
     const tips = await page.$$eval('#agents-list .agent-card', nodes => nodes.map(node => node.querySelector('.agent-harness-icon')?.title));
@@ -475,6 +475,9 @@ async function main() {
     await page.$eval('[data-agent-id=a5] .agent-expand', node => node.click());
     await page.waitForFunction(() => document.querySelector('[data-agent-id=a5] .profile-facts-list'));
     assert.deepEqual(await page.$eval('[data-agent-id=a5] .profile-facts-list', node => [...node.querySelectorAll('.profile-fact')].map(fact => [fact.querySelector('.profile-fact-label').textContent, fact.querySelector('.profile-fact-value, strong').textContent]).filter(row => /effort/i.test(row[0]))), [['Effort preference', 'High (requested)'], ['Latest effort', 'unknown']]);
+    await page.$eval('[data-agent-id=a2] .agent-expand', node => node.click());
+    await page.waitForFunction(() => document.querySelector('[data-agent-id=a2] .profile-facts-list'));
+    assert.deepEqual((await page.$eval('[data-agent-id=a2] .profile-facts-list', node => [...node.querySelectorAll('.profile-fact')].map(fact => [fact.querySelector('.profile-fact-label').textContent, fact.querySelector('.profile-fact-value, strong').textContent]))).filter(row => row[0] === 'Owner dispatcher'), [['Owner dispatcher', 'dispa']], 'an agent card shows the owner dispatcher when one owns it');
     await page.close();
   }
   // A refresh changes a card in place: the same element stays, with its focus, its text selection and the open Output section of the profile,

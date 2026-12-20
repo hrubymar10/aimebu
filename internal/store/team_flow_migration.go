@@ -23,6 +23,7 @@ type TeamFlowMigrationInput struct {
 	FlowRev           int64                           `json:"flow_rev"`
 	Leader            *TeamSetupTarget                `json:"leader,omitempty"`
 	Dispatcher        *TeamSetupTarget                `json:"dispatcher,omitempty"`
+	Dispatchers       []TeamSetupDispatcher           `json:"dispatchers,omitempty"`
 	Advisor           *TeamSetupTarget                `json:"advisor,omitempty"`
 	Changes           []TeamFlowMigrationChange       `json:"changes,omitempty"`
 	RoleDefaults      map[string]TeamSetupRoleDefault `json:"role_defaults,omitempty"`
@@ -40,6 +41,8 @@ type TeamFlowMigrationAgent struct {
 	Model         string `json:"model"`
 	LauncherLabel string `json:"launcher_label"`
 	State         string `json:"state"`
+	// Track is the dispatcher's routing track key (routing or routing-<name>) for a dispatcher agent.
+	Track string `json:"track,omitempty"`
 }
 
 type TeamFlowMigrationRole struct {
@@ -122,6 +125,10 @@ func (tx *Tx) AgentInActiveFlowMigration(agentID string) (bool, error) {
 	return active, err
 }
 
+func flowMigrationDispatcherSpecs(in TeamFlowMigrationInput) ([]TeamSetupDispatcher, error) {
+	return DispatcherTargets(in.Dispatcher, in.Dispatchers)
+}
+
 func flowMigrationTarget(in TeamFlowMigrationInput, role string) *TeamSetupTarget {
 	switch role {
 	case "leader":
@@ -132,6 +139,10 @@ func flowMigrationTarget(in TeamFlowMigrationInput, role string) *TeamSetupTarge
 		return in.Advisor
 	}
 	return nil
+}
+
+func flowMigrationDispatcherTargetKey(track string) string {
+	return "dispatcher:" + track
 }
 
 func validateFlowMigrationSettings(settings TeamSetupSettings) error {
@@ -156,9 +167,34 @@ func countLiveFlowAgents(agents []TeamFlowMigrationAgent) int {
 	return count
 }
 
+// stoppedDispatcherTrackMismatch refuses a track that would leave a stopped
+// dispatcher's existing open routing room behind; reactivating it keeps that
+// track.
+func (tx *Tx) stoppedDispatcherTrackMismatch(projectID, dispatcherID, track string) error {
+	if dispatcherID == "" {
+		return nil
+	}
+	var existing string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_room_key FROM room WHERE project_id=? AND lifecycle<>'closed' AND assigner_agent_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` ORDER BY created_at,id LIMIT 1`, projectID, dispatcherID).Scan(&existing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if existing != track {
+		return fmt.Errorf("%w: a stopped dispatcher keeps its existing track %q", ErrTeamFlowMigration, existing)
+	}
+	return nil
+}
+
 func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID string, in TeamFlowMigrationInput) (TeamFlowMigrationPreview, error) {
 	var out TeamFlowMigrationPreview
-	flow, err := s.PreviewTeamFlow(ctx, projectID, actorID, in.FlowKey)
+	specs, err := flowMigrationDispatcherSpecs(in)
+	if err != nil {
+		return out, err
+	}
+	flow, err := s.PreviewTeamFlow(ctx, projectID, actorID, in.FlowKey, dispatcherTrackNames(specs)...)
 	if err != nil {
 		return out, err
 	}
@@ -191,7 +227,7 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 			return ErrTeamFlowMigrationActive
 		}
 		rows, err := tx.tx.QueryContext(ctx, `SELECT a.id,a.slug,r.role_key,a.machine_id,a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,
-			COALESCE(l.name,''),a.desired FROM agent a JOIN role r ON r.id=a.role_id
+			COALESCE(l.name,''),a.desired,COALESCE((SELECT hr.team_flow_room_key FROM room hr WHERE hr.id=a.home_room_id),'') FROM agent a JOIN role r ON r.id=a.role_id
 			LEFT JOIN machine_launcher l ON l.id=a.launcher_id
 			WHERE a.project_id=? AND a.revoked_at IS NULL ORDER BY a.created_at,a.id`, projectID)
 		if err != nil {
@@ -202,10 +238,13 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 		roleByID := map[string]string{}
 		for rows.Next() {
 			var a TeamFlowMigrationAgent
-			var role string
-			if err := rows.Scan(&a.AgentID, &a.Slug, &role, &a.MachineID, &a.Tool, &a.Variant, &a.LauncherID, &a.Model, &a.LauncherLabel, &a.State); err != nil {
+			var role, homeKey string
+			if err := rows.Scan(&a.AgentID, &a.Slug, &role, &a.MachineID, &a.Tool, &a.Variant, &a.LauncherID, &a.Model, &a.LauncherLabel, &a.State, &homeKey); err != nil {
 				rows.Close()
 				return err
+			}
+			if role == "dispatcher" && isRoutingRoomKey(homeKey) {
+				a.Track = homeKey
 			}
 			stepRole := role
 			if strings.HasSuffix(role, "-reviewer") {
@@ -243,6 +282,58 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 		if in.FlowKey == "custom" {
 			targetRoles["dispatcher"], targetRoles["advisor"] = true, true
 		}
+		dispatcherAgents := byRole["dispatcher"]
+		dispatcherLive := countLiveFlowAgents(dispatcherAgents)
+		dispatcherStoppedID := ""
+		for _, agent := range dispatcherAgents {
+			if agent.State == "stopped" {
+				dispatcherStoppedID = agent.AgentID
+				break
+			}
+		}
+		if !flowHasCoreRole(in.FlowKey, "dispatcher") && len(specs) > 0 {
+			return fmt.Errorf("%w: dispatcher is not used in this flow", ErrTeamFlowMigration)
+		}
+		newDispatchers := len(specs)
+		if dispatcherLive == 0 && dispatcherStoppedID != "" && newDispatchers > 0 {
+			newDispatchers--
+		}
+		if dispatcherLive+newDispatchers > DispatcherLimit {
+			return &DispatcherLimitError{Count: dispatcherLive + newDispatchers, Limit: DispatcherLimit}
+		}
+		for i := range specs {
+			target := &specs[i].TeamSetupTarget
+			if target.MachineID == "" || target.Tool == "" || target.Model == "" {
+				return fmt.Errorf("%w: incomplete dispatcher target", ErrTeamFlowMigration)
+			}
+			if target.Name != "" && !ValidAgentSlug(target.Name) {
+				return ErrTeamSetupName
+			}
+			reactivating := dispatcherLive == 0 && dispatcherStoppedID != "" && i == 0
+			if reactivating {
+				if target.Name != "" && len(dispatcherAgents) > 0 && target.Name != dispatcherAgents[0].Slug {
+					return fmt.Errorf("%w: a stopped core role keeps its name", ErrTeamFlowMigration)
+				}
+			} else if target.Name != "" {
+				if takenNames[strings.ToLower(target.Name)] {
+					return slugInUse(tx.ctx, tx.tx, projectID, target.Name)
+				}
+				takenNames[strings.ToLower(target.Name)] = true
+			}
+			var roomOwner sql.NullString
+			err := tx.tx.QueryRowContext(tx.ctx, `SELECT assigner_agent_id FROM room WHERE project_id=? AND lifecycle<>'closed' AND team_flow_room_key=? ORDER BY created_at,id LIMIT 1`, projectID, specs[i].Track).Scan(&roomOwner)
+			if err == nil && (!reactivating || !roomOwner.Valid || roomOwner.String != dispatcherStoppedID) {
+				return ErrRoutingRoomExists
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if reactivating {
+				if err := tx.stoppedDispatcherTrackMismatch(projectID, dispatcherStoppedID, specs[i].Track); err != nil {
+					return err
+				}
+			}
+		}
 		for _, role := range []string{"leader", "dispatcher", "advisor", "worker", "reviewer"} {
 			agents := byRole[role]
 			if agents == nil {
@@ -265,7 +356,14 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 			} else if live == 0 && (role == "leader" || role == "dispatcher" || role == "advisor") {
 				status = "new"
 			}
-			if status == "new" {
+			if role == "dispatcher" {
+				if status == "new" && len(specs) == 0 {
+					out.CanApply = false
+				}
+				if status == "leaving" && len(specs) > 0 {
+					return fmt.Errorf("%w: dispatcher is not used in this flow", ErrTeamFlowMigration)
+				}
+			} else if status == "new" {
 				target := flowMigrationTarget(in, role)
 				if target == nil {
 					out.CanApply = false
@@ -411,27 +509,42 @@ func flowMigrationProgressByID(ctx context.Context, db rowQuerier, id string) (T
 		if err := json.Unmarshal([]byte(input), &saved); err != nil {
 			return out, err
 		}
-		for _, role := range []string{"leader", "dispatcher", "advisor"} {
-			target, planned := saved.Targets[role]
-			if !planned {
-				continue
-			}
+		appendPlanned := func(role, plannedKey, plannedID string, target flowMigrationResolvedTarget) {
 			exists := false
 			for _, agent := range out.Agents {
 				if agent.RoleKey == role && (agent.Action == "spawn" || agent.Action == "reactivate") {
-					exists = true
-					break
+					if target.Name != "" {
+						exists = exists || agent.Slug == target.Name
+					} else {
+						exists = true
+					}
 				}
 			}
 			if exists {
-				continue
+				return
 			}
 			name := target.Name
 			if name == "" {
 				name = "new " + role
 			}
-			out.Agents = append(out.Agents, TeamFlowMigrationAgentProgress{AgentID: "planned:" + role, Slug: name,
+			out.Agents = append(out.Agents, TeamFlowMigrationAgentProgress{AgentID: plannedID, Slug: name,
 				RoleKey: role, Action: "spawn", State: "waiting"})
+		}
+		for _, role := range []string{"leader", "advisor"} {
+			if target, planned := saved.Targets[role]; planned {
+				appendPlanned(role, role, "planned:"+role, target)
+			}
+		}
+		if specs, err := flowMigrationDispatcherSpecs(saved.Input); err == nil {
+			for i, spec := range specs {
+				target, planned := saved.Targets[flowMigrationDispatcherTargetKey(spec.Track)]
+				if !planned && i == 0 {
+					target, planned = saved.Targets["dispatcher"]
+				}
+				if planned {
+					appendPlanned("dispatcher", flowMigrationDispatcherTargetKey(spec.Track), "planned:"+flowMigrationDispatcherTargetKey(spec.Track), target)
+				}
+			}
 		}
 	}
 	return out, nil
@@ -515,6 +628,10 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 	if err := validateFlowMigrationSettings(in.Settings); err != nil {
 		return out, err
 	}
+	specs, err := flowMigrationDispatcherSpecs(in)
+	if err != nil {
+		return out, err
+	}
 	for role, config := range in.RoleDefaults {
 		if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" || role == "advisor" && !flowHasCoreRole(in.FlowKey, "advisor") {
 			return out, ErrTeamFlowMigration
@@ -536,9 +653,15 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 		return out, ErrTeamFlowMigrationActive
 	}
 	resolved := flowMigrationStored{Input: in, Targets: map[string]flowMigrationResolvedTarget{}}
-	for _, role := range []string{"leader", "dispatcher", "advisor"} {
+	for _, role := range []string{"leader", "advisor"} {
 		if target := flowMigrationTarget(in, role); target != nil {
 			resolved.Targets[role] = flowMigrationResolveTarget(target)
+		}
+	}
+	for i := range specs {
+		resolved.Targets[flowMigrationDispatcherTargetKey(specs[i].Track)] = flowMigrationResolveTarget(&specs[i].TeamSetupTarget)
+		if i == 0 {
+			resolved.Targets["dispatcher"] = flowMigrationResolveTarget(&specs[i].TeamSetupTarget)
 		}
 	}
 	changed := map[string]bool{}
@@ -598,7 +721,7 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 			}
 		}
 	}
-	for _, role := range []string{"leader", "dispatcher", "advisor"} {
+	for _, role := range []string{"leader", "advisor"} {
 		needed := flowMigrationNeedsRole(in.FlowKey, role)
 		target := flowMigrationTarget(in, role)
 		if needed && counts[role] == 0 {
@@ -607,6 +730,46 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 			}
 		} else if target != nil {
 			return out, ErrTeamFlowMigration
+		}
+	}
+	neededDispatcher := flowMigrationNeedsRole(in.FlowKey, "dispatcher")
+	if !neededDispatcher && len(specs) > 0 {
+		return out, ErrTeamFlowMigration
+	}
+	if neededDispatcher {
+		reactivatingStopped := counts["dispatcher"] == 0 && stoppedCore["dispatcher"] != ""
+		if counts["dispatcher"] == 0 && len(specs) == 0 {
+			return out, ErrTeamFlowMigration
+		}
+		extra := len(specs)
+		if reactivatingStopped && extra > 0 {
+			extra--
+		}
+		if counts["dispatcher"]+extra > DispatcherLimit {
+			return out, &DispatcherLimitError{Count: counts["dispatcher"] + extra, Limit: DispatcherLimit}
+		}
+		for i := range specs {
+			target := &specs[i].TeamSetupTarget
+			if target.MachineID == "" || target.Tool == "" || target.Model == "" || target.Path == "" {
+				return out, ErrTeamFlowMigration
+			}
+			if target.Name != "" && !ValidAgentSlug(target.Name) {
+				return out, ErrTeamSetupName
+			}
+			reactivating := reactivatingStopped && i == 0
+			var roomOwner sql.NullString
+			err := tx.tx.QueryRowContext(tx.ctx, `SELECT assigner_agent_id FROM room WHERE project_id=? AND lifecycle<>'closed' AND team_flow_room_key=? ORDER BY created_at,id LIMIT 1`, projectID, specs[i].Track).Scan(&roomOwner)
+			if err == nil && (!reactivating || !roomOwner.Valid || roomOwner.String != stoppedCore["dispatcher"]) {
+				return out, ErrRoutingRoomExists
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return out, err
+			}
+			if reactivating {
+				if err := tx.stoppedDispatcherTrackMismatch(projectID, stoppedCore["dispatcher"], specs[i].Track); err != nil {
+					return out, err
+				}
+			}
 		}
 	}
 	seenChanges := map[string]bool{}
@@ -1056,7 +1219,11 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 	if err := tx.refuseArchived(projectID); err != nil {
 		return nil, err
 	}
-	flow, err := tx.applyTeamFlow(projectID, actorID, toKey, rev, saved.Input.RemoveMemberships)
+	specs, err := flowMigrationDispatcherSpecs(saved.Input)
+	if err != nil {
+		return nil, err
+	}
+	flow, err := tx.applyTeamFlowTracks(projectID, actorID, toKey, rev, saved.Input.RemoveMemberships, dispatcherTrackNames(specs))
 	if err != nil {
 		return nil, err
 	}
@@ -1177,7 +1344,17 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 				return nil, err
 			}
 		case "reactivate":
-			target := saved.Targets[a.role]
+			target, ok := saved.Targets[a.role]
+			if a.role == "dispatcher" {
+				if len(specs) > 0 {
+					target, ok = flowMigrationResolveTarget(&specs[0].TeamSetupTarget), true
+				} else {
+					target, ok = saved.Targets["dispatcher"]
+				}
+			}
+			if !ok {
+				return nil, sql.ErrNoRows
+			}
 			roomID, err := tx.flowMigrationAgentRoom(projectID, a.agentID)
 			if err != nil {
 				return nil, err
@@ -1185,23 +1362,16 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 			roomKey := "home"
 			if a.role == "dispatcher" {
 				roomKey = "routing"
+				if len(specs) > 0 {
+					roomKey = specs[0].Track
+				}
 			} else if a.role == "advisor" {
 				roomKey = "advice"
 			}
 			if roomKey == "home" {
 				err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' AND lifecycle='open' LIMIT 1`, projectID).Scan(&roomID)
-			} else if roomKey == "routing" {
-				ids, rerr := routeRoomIDs(tx, projectID)
-				if rerr != nil {
-					return nil, rerr
-				}
-				if len(ids) != 1 {
-					err = sql.ErrNoRows
-				} else {
-					roomID = ids[0]
-				}
 			} else {
-				err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' LIMIT 1`, projectID, roomKey).Scan(&roomID)
+				err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, roomKey).Scan(&roomID)
 			}
 			if err != nil {
 				return nil, err
@@ -1284,46 +1454,57 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 			}
 		}
 	}
-	for _, role := range []string{"dispatcher", "advisor"} {
-		target, ok := saved.Targets[role]
-		if !ok {
-			continue
-		}
+	if target, ok := saved.Targets["advisor"]; ok {
 		var reactivating bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM team_flow_migration_agent WHERE migration_id=? AND role_key=? AND action='reactivate')`, id, role).Scan(&reactivating); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM team_flow_migration_agent WHERE migration_id=? AND role_key='advisor' AND action='reactivate')`, id).Scan(&reactivating); err != nil {
 			return nil, err
 		}
-		if reactivating {
-			continue
-		}
-		roomKey := "home"
-		if role == "dispatcher" {
-			roomKey = "routing"
-		} else if role == "advisor" {
-			roomKey = "advice"
-		}
-		var roomID string
-		if roomKey == "routing" {
-			ids, err := routeRoomIDs(tx, projectID)
+		if !reactivating {
+			var roomID string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key='advice' AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID).Scan(&roomID); err != nil {
+				return nil, err
+			}
+			legacy := target.setup()
+			card, err := tx.SpawnAgent(legacy.spawnLegacy(SpawnInput{RoomID: roomID, ActorKind: "user", ActorID: actorID, MachineID: target.MachineID,
+				Path: target.Path, Slug: target.Name, RoleKey: "advisor", Tool: target.Tool, Variant: target.Variant,
+				LauncherID: target.LauncherID, Model: target.Model, Provider: target.Provider}))
 			if err != nil {
 				return nil, err
 			}
-			if len(ids) != 1 {
-				return nil, sql.ErrNoRows
+			controls = append(controls, card)
+			if _, err := tx.Exec(`INSERT INTO team_flow_migration_agent(migration_id,agent_id,slug,role_key,action,state) VALUES (?,?,?,'advisor','spawn','running')`, id, card.ID, card.Slug); err != nil {
+				return nil, err
 			}
-			roomID = ids[0]
-		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, roomKey).Scan(&roomID); err != nil {
+		}
+	}
+	var dispatcherReactivating bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM team_flow_migration_agent WHERE migration_id=? AND role_key='dispatcher' AND action='reactivate')`, id).Scan(&dispatcherReactivating); err != nil {
+		return nil, err
+	}
+	for i, spec := range specs {
+		if i == 0 && dispatcherReactivating {
+			continue
+		}
+		target, ok := saved.Targets[flowMigrationDispatcherTargetKey(spec.Track)]
+		if !ok && i == 0 {
+			target, ok = saved.Targets["dispatcher"]
+		}
+		if !ok {
+			return nil, sql.ErrNoRows
+		}
+		var roomID string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, spec.Track).Scan(&roomID); err != nil {
 			return nil, err
 		}
 		legacy := target.setup()
 		card, err := tx.SpawnAgent(legacy.spawnLegacy(SpawnInput{RoomID: roomID, ActorKind: "user", ActorID: actorID, MachineID: target.MachineID,
-			Path: target.Path, Slug: target.Name, RoleKey: role, Tool: target.Tool, Variant: target.Variant,
+			Path: target.Path, Slug: target.Name, RoleKey: "dispatcher", Tool: target.Tool, Variant: target.Variant,
 			LauncherID: target.LauncherID, Model: target.Model, Provider: target.Provider}))
 		if err != nil {
 			return nil, err
 		}
 		controls = append(controls, card)
-		if _, err := tx.Exec(`INSERT INTO team_flow_migration_agent(migration_id,agent_id,slug,role_key,action,state) VALUES (?,?,?,?,'spawn','running')`, id, card.ID, card.Slug, role); err != nil {
+		if _, err := tx.Exec(`INSERT INTO team_flow_migration_agent(migration_id,agent_id,slug,role_key,action,state) VALUES (?,?,?,'dispatcher','spawn','running')`, id, card.ID, card.Slug); err != nil {
 			return nil, err
 		}
 	}

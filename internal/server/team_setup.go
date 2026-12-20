@@ -35,6 +35,8 @@ func teamSetupError(w http.ResponseWriter, err error) {
 		apiError(w, 400, "invalid_request", err.Error())
 	case errors.Is(err, store.ErrTeamSetupName):
 		apiError(w, 400, "invalid_name", "a name is 3 to 21 characters: lowercase letters, digits, - and _, starting with a letter, ending with a letter or digit, and not a group tag such as all or here")
+	case errors.Is(err, store.ErrRoutingRoomExists):
+		apiError(w, 409, "routing_room_exists", "this project already has an open routing room on that track")
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "project owner or operator required")
 	case errors.Is(err, store.ErrConflict):
@@ -78,7 +80,16 @@ func (s *Server) teamSetupPreview(w http.ResponseWriter, r *http.Request) {
 		teamSetupError(w, err)
 		return
 	}
-	flow, err := s.Store.PreviewTeamFlow(r.Context(), projectID, actorID, input.FlowKey)
+	specs, err := store.DispatcherTargets(input.Dispatcher, input.Dispatchers)
+	if err != nil {
+		teamSetupError(w, err)
+		return
+	}
+	tracks := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		tracks = append(tracks, spec.Track)
+	}
+	flow, err := s.Store.PreviewTeamFlow(r.Context(), projectID, actorID, input.FlowKey, tracks...)
 	if err != nil {
 		teamSetupError(w, err)
 		return
@@ -89,8 +100,9 @@ func (s *Server) teamSetupPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(defaults)
 	agents := []store.TeamSetupAgent{{Role: "leader", RoomKey: "home", Target: &input.Leader}}
-	if input.Dispatcher != nil {
-		agents = append(agents, store.TeamSetupAgent{Role: "dispatcher", RoomKey: "routing", Target: input.Dispatcher})
+	for i := range specs {
+		target := specs[i].TeamSetupTarget
+		agents = append(agents, store.TeamSetupAgent{Role: "dispatcher", RoomKey: specs[i].Track, Target: &target})
 	}
 	if input.Advisor != nil {
 		agents = append(agents, store.TeamSetupAgent{Role: "advisor", RoomKey: "advice", Target: input.Advisor})
@@ -226,10 +238,18 @@ func (s *Server) deliverTeamSetup(w http.ResponseWriter, r *http.Request, result
 }
 
 func (s *Server) preflightTeamSetup(r *http.Request, projectID string, input *store.TeamSetupInput) error {
-	for _, target := range []*store.TeamSetupTarget{&input.Leader, input.Dispatcher, input.Advisor} {
-		if target == nil {
-			continue
-		}
+	var targets []*store.TeamSetupTarget
+	targets = append(targets, &input.Leader)
+	for i := range input.Dispatchers {
+		targets = append(targets, &input.Dispatchers[i].TeamSetupTarget)
+	}
+	if input.Dispatcher != nil {
+		targets = append(targets, input.Dispatcher)
+	}
+	if input.Advisor != nil {
+		targets = append(targets, input.Advisor)
+	}
+	for _, target := range targets {
 		if target.ResumeLegacy != "" {
 			if _, _, err := s.checkLegacyStart(r.Context(), projectID, "user", &spawnRequest{
 				Tool: target.Tool, Variant: target.Variant, ResumeLegacy: target.ResumeLegacy, ConfirmV1Idle: target.ConfirmV1Idle,

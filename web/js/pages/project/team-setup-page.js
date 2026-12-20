@@ -23,7 +23,7 @@ function Summary({ body, flowLabel, preview, options, selectedRemovals, onToggle
   return html`<div class="team-setup-summary">
     <p><strong>Team flow:</strong> ${flowLabel}</p>
     <p><strong>Leader:</strong> ${describe(body.leader)}</p>
-    ${body.dispatcher && html`<p><strong>Dispatcher:</strong> ${describe(body.dispatcher)}</p>`}
+    ${(body.dispatchers || (body.dispatcher ? [{ ...body.dispatcher, track: 'routing' }] : [])).map(item => html`<p key=${item.track || 'routing'}><strong>Dispatcher${item.track && item.track !== 'routing' ? ` (${item.track})` : ''}:</strong> ${describe(item)}</p>`)}
     ${body.advisor && html`<p><strong>Advisor:</strong> ${describe(body.advisor)}</p>`}
     <p><strong>Worker defaults:</strong> ${body.role_defaults.worker.default_agents.length} choice(s)</p>
     ${body.role_defaults.reviewer && html`<p><strong>Reviewer defaults:</strong> ${body.role_defaults.reviewer.default_agents.length} choice(s)</p>`}
@@ -50,6 +50,8 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const setupMode = !state?.key;
   const [step, setStep] = useState(1), [choices, setChoices] = useState(null), [loadError, setLoadError] = useState('');
   const [leader, setLeader] = useState(null), [dispatcher, setDispatcher] = useState(null), [advisor, setAdvisor] = useState(null);
+  const [dispatcherTrack, setDispatcherTrack] = useState('routing'), [dispatcherExtras, setDispatcherExtras] = useState([]);
+  const dispatcherExtraSeq = useRef(0);
   const [worker, setWorker] = useState(null), [reviewer, setReviewer] = useState(null);
   // null: not asked for yet; '' is a name the person cleared (the server then picks one).
   const [names, setNames] = useState({}), [nameBusy, setNameBusy] = useState({}), [nameErrors, setNameErrors] = useState({}), nameRequests = useRef({});
@@ -67,7 +69,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   useEffect(() => {
     const id = flow.projectID, turn = ++generation.current;
     draftsTouched.current = {};
-    setStep(1); setChoices(null); setLeader(null); setDispatcher(null); setAdvisor(null); setNames({}); setNameBusy({}); setNameErrors({}); nameRequests.current = {}; setWorker(null); setReviewer(null);
+    setStep(1); setChoices(null); setLeader(null); setDispatcher(null); setAdvisor(null); setDispatcherTrack('routing'); setDispatcherExtras([]); setNames({}); setNameBusy({}); setNameErrors({}); nameRequests.current = {}; setWorker(null); setReviewer(null);
     setSettings({ worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: true });
     setLoadError(''); setPreview(null); setBusy(false); setError(''); commitKey.current = ''; settingsTouched.current = false; reviewerAgentsLoaded.current = false; reviewerAgentsTouched.current = false;
     setPlan(null); setChanges({}); setMigration(null); setCancelling(false); setLegacy({}); setLegacyPick({}); setLegacyConfirmed({});
@@ -191,6 +193,34 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     const candidate = legacy[role]?.find(item => item.legacy_id === value);
     if (candidate) setters[role](current => legacyTarget(options, candidate, current) || current);
   };
+  const usedDispatcherTracks = () => new Set([
+    dispatcherTrack,
+    ...dispatcherExtras.map(item => item.track),
+    ...(plan?.roles || []).filter(role => role.role_key === 'dispatcher').flatMap(role => (role.agents || []).map(item => item.track).filter(Boolean)),
+  ]);
+  const nextDispatcherTrack = () => {
+    const used = usedDispatcherTracks();
+    if (!used.has('routing-2')) return 'routing-2';
+    for (let n = 3; n < 100; n++) if (!used.has(`routing-${n}`)) return `routing-${n}`;
+    return 'routing-2';
+  };
+  const updateDispatcherExtra = (id, patch) => setDispatcherExtras(old => old.map(item => item.id === id ? { ...item, ...patch } : item));
+  const filterExtraName = async id => {
+    const projectID = flow.projectID, roomID = flow.roomID, turn = generation.current;
+    if (!roomID) return;
+    updateDispatcherExtra(id, { nameBusy: true, nameError: '' });
+    try {
+      const exclude = names.dispatcher || names.leader || '';
+      const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`);
+      if (turn === generation.current && flow.projectID === projectID && answer.name) updateDispatcherExtra(id, { name: answer.name, nameBusy: false, nameError: '' });
+    } catch (failure) { if (turn === generation.current && flow.projectID === projectID) updateDispatcherExtra(id, { nameBusy: false, nameError: `Could not get a name: ${failure.message}` }); }
+  };
+  const addDispatcherExtra = () => {
+    const id = `x${++dispatcherExtraSeq.current}`;
+    const target = initialTarget(options, choices?.defaults || [], 'dispatcher');
+    setDispatcherExtras(old => [...old, { id, track: nextDispatcherTrack(), target, name: '', nameBusy: false, nameError: '' }]);
+    if (options.length) void filterExtraName(id);
+  };
   if (!state) return null;
   const flowLabel = (key = selected) => { const index = templates.findIndex(item => item.key === key); return index < 0 ? '' : `${flowLetter(templates, key)} · ${templates[index].label}`; };
   const minimumAgents = 1;
@@ -210,12 +240,22 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   // Only a pick that differs from what the agent runs is a change: an opened but untouched "Change model or harness" must not become a switch the server refuses after the drain.
   const planAgents = roleEntries.flatMap(item => item.agents || []);
   const realChanges = Object.fromEntries(Object.entries(changes).filter(([id, target]) => isModelChange(planAgents.find(agent => agent.agent_id === id), target)));
-  const newRoles = ['leader', 'dispatcher', 'advisor'].filter(role => entryOf(role)?.status === 'new');
+  const newRoles = ['leader', 'advisor'].filter(role => entryOf(role)?.status === 'new');
   const newTargets = Object.fromEntries(newRoles.map(role => [role, entryOf(role)?.agents?.length ? roleTargets[role] : named(roleTargets[role], role)]));
+  const extraDispatcherPayload = dispatcherExtras.filter(item => item.target).map(item => ({ ...(item.name?.trim() ? { ...item.target, name: item.name.trim() } : item.target), track: item.track.trim() }));
+  const firstDispatcherPayload = named(dispatcher, 'dispatcher');
+  const dispatcherListPayload = [{ ...firstDispatcherPayload, track: dispatcherTrack.trim() || 'routing' }, ...extraDispatcherPayload];
+  const dispatcherEntryStatus = !setupMode ? entryOf('dispatcher')?.status || '' : '';
+  const wantsDispatcher = setupMode ? secondRoleOf(selected).includes('dispatcher') : !!dispatcherEntryStatus && dispatcherEntryStatus !== 'leaving';
+  const dispatcherPayload = !wantsDispatcher ? {}
+    : setupMode ? ((dispatcherListPayload.length > 1 || (dispatcherTrack.trim() || 'routing') !== 'routing') ? { dispatchers: dispatcherListPayload } : { dispatcher: firstDispatcherPayload })
+      : dispatcherEntryStatus === 'new' ? ((dispatcherListPayload.length > 1 || (dispatcherTrack.trim() || 'routing') !== 'routing') ? { dispatchers: dispatcherListPayload } : { dispatcher: firstDispatcherPayload })
+        : extraDispatcherPayload.length ? { dispatchers: extraDispatcherPayload } : {};
+  const migrationDispatcherTargets = dispatcherEntryStatus === 'new' ? dispatcherListPayload : extraDispatcherPayload;
   const settingsPayload = { worktree_mode: settings.worktree_mode, memory_enabled: settings.memory_enabled, max_live_agents: settings.max_live_agents, ...(reviewerAgentsLoaded.current || reviewerAgentsTouched.current ? { reviewer_agents: settings.reviewer_agents || 'inherit' } : {}) };
   const body = setupMode
-    ? { flow_key: selected, flow_rev: state.rev, leader: named(leader, 'leader'), ...(secondRoleOf(selected).includes('dispatcher') ? { dispatcher: named(dispatcher, 'dispatcher') } : {}), ...(secondRoleOf(selected).includes('advisor') ? { advisor: named(advisor, 'advisor') } : {}), role_defaults: defaults, settings: settingsPayload, ...removals }
-    : { flow_key: selected, flow_rev: state.rev, ...newTargets, changes: Object.entries(realChanges).map(([agent_id, target]) => ({ agent_id, target })), role_defaults: defaults, ...removals };
+    ? { flow_key: selected, flow_rev: state.rev, leader: named(leader, 'leader'), ...dispatcherPayload, ...(secondRoleOf(selected).includes('advisor') ? { advisor: named(advisor, 'advisor') } : {}), role_defaults: defaults, settings: settingsPayload, ...removals }
+    : { flow_key: selected, flow_rev: state.rev, ...newTargets, ...dispatcherPayload, changes: Object.entries(realChanges).map(([agent_id, target]) => ({ agent_id, target })), role_defaults: defaults, ...removals };
   const run = async (work, fail = true) => {
     const projectID = flow.projectID, turn = generation.current;
     setBusy(true);
@@ -229,7 +269,12 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     setError(''); setPreview(null); commitKey.current = '';
     if (!setupMode && step === 1 && next === 2) {
       const answer = await run(() => request(`${projectPath(projectID)}/team-flow/migration/preview`, { method: 'POST', body: { flow_key: selected, flow_rev: state.rev } }));
-      if (answer) { setPlan(answer); setChanges({}); setStep(2); }
+      if (answer) {
+        setPlan(answer); setChanges({}); setDispatcherExtras([]);
+        const stopped = (answer.roles || []).find(item => item.role_key === 'dispatcher' && item.status === 'new')?.agents?.find(agent => agent.state === 'stopped');
+        setDispatcherTrack(stopped?.track || 'routing');
+        setStep(2);
+      }
     } else if (next === steps.length) {
       const answer = await run(() => request(`${projectPath(projectID)}/${setupMode ? 'team-setup' : 'team-flow/migration'}/preview`, { method: 'POST', body }));
       if (answer) { setPreview(answer); setStep(next); }
@@ -278,8 +323,20 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     onChange=${target => setChanges(old => ({ ...old, [agent.agent_id]: target }))} onReset=${() => setChanges(old => { const next = { ...old }; delete next[agent.agent_id]; return next; })} />`;
   const switching = !setupMode && migration;
   const heading = setupMode ? 'Project setup' : 'Team flow change';
-  const nextDisabled = busy || needsTarget && !roleTargets[roleKey] || needsTarget && !reuse && legacyBlocked(continuing(roleKey), options, legacyConfirmed[roleKey]) || stepLabel === 'Project settings' && (!Number.isInteger(settings.max_live_agents) || settings.max_live_agents < minimumAgents || settings.max_live_agents > 100);
+  const dispatcherExtrasInvalid = roleKey === 'dispatcher' && dispatcherExtras.some(item => !item.target || !item.track.trim());
+  const nextDisabled = busy || needsTarget && !roleTargets[roleKey] || needsTarget && !reuse && legacyBlocked(continuing(roleKey), options, legacyConfirmed[roleKey]) || dispatcherExtrasInvalid || stepLabel === 'Project settings' && (!Number.isInteger(settings.max_live_agents) || settings.max_live_agents < minimumAgents || settings.max_live_agents > 100);
   const sameFlow = !setupMode && selected === from;
+  const liveDispatchers = (entryOf('dispatcher')?.agents || []).filter(agent => agent.state !== 'stopped').length;
+  const dispatcherTotal = setupMode || roleStatus === 'new' ? 1 + dispatcherExtras.length : liveDispatchers + dispatcherExtras.length;
+  const canAddDispatcher = roleKey === 'dispatcher' && roleStatus !== 'leaving' && !(!setupMode && !roleStatus) && dispatcherTotal < 8 && (roleStatus === 'new' || roleStatus === 'kept');
+  const renderDispatcherExtras = () => html`<div class="team-setup-dispatcher-extras">
+    ${dispatcherExtras.map((item, index) => html`<fieldset key=${item.id} class="team-setup-dispatcher-extra" data-extra=${item.id}><legend>Dispatcher ${index + (roleStatus === 'new' ? 2 : liveDispatchers + 1)}</legend>
+      <label>Track<input id=${`team-setup-dispatcher-${item.id}-track`} autocomplete="off" autocapitalize="none" spellcheck="false" value=${item.track} onInput=${event => updateDispatcherExtra(item.id, { track: event.currentTarget.value })} /></label>
+      ${options.length > 0 && html`<${TargetPicker} label="Dispatcher" prefix=${`team-setup-dispatcher-${item.id}`} options=${options} value=${item.target} withName=${true} name=${item.name} nameBusy=${item.nameBusy} nameError=${item.nameError} onChange=${target => updateDispatcherExtra(item.id, { target })} onName=${value => updateDispatcherExtra(item.id, { name: value, nameError: '' })} onDice=${() => filterExtraName(item.id)} />`}
+      <button type="button" class="btn" id=${`team-setup-dispatcher-${item.id}-remove`} onClick=${() => setDispatcherExtras(old => old.filter(entry => entry.id !== item.id))}>Remove dispatcher</button>
+    </fieldset>`)}
+    ${canAddDispatcher && html`<button type="button" class="btn" id="team-setup-add-dispatcher" onClick=${addDispatcherExtra}>Add dispatcher</button>`}
+  </div>`;
   return html`<section class=${`team-flow-home-card team-setup-wizard${embedded ? ' team-setup-embedded' : ''}`} aria-labelledby="team-flow-home-title">
     <div class="team-flow-heading"><small>${heading}${step > 1 && !switching ? ` · Step ${step} of ${steps.length}` : ''}</small><h2 id="team-flow-home-title">${switching ? migration.state === 'done' ? 'Team flow changed' : 'Changing your team flow' : step === 1 ? (setupMode ? 'Choose how your AI team works' : 'Choose a team flow') : stepLabel}</h2>
       ${step === 1 && !switching && html`<p>${state.key === 'custom' && state.review_pending ? 'Your existing setup is kept. Choose another flow, or keep the current custom setup.' : setupMode ? 'Pick a starting team flow. You can change it later in Project settings.' : 'Switching keeps the leader and your rooms and messages; other agents are kept, added, or hand off and stop.'}</p>`}</div>
@@ -294,8 +351,9 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         ${candidatesOf(roleKey).length > 0 && html`<${LegacyOffer} role=${roleKey} label=${stepLabel} candidates=${candidatesOf(roleKey)} picked=${pickOf(roleKey)} onPick=${value => pickLegacy(roleKey, value)}
           confirmed=${legacyConfirmed[roleKey]} onConfirm=${value => setLegacyConfirmed(old => ({ ...old, [roleKey]: value }))} options=${options} />`}
         ${options.length > 0 && html`<${TargetPicker} label=${stepLabel} prefix=${`team-setup-${roleKey}`} options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)} onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }}
-          name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')} />`}`}
-      ${roleStatus === 'kept' && html`<div class="team-wizard-kept-list">${activeAgents(entryOf(roleKey)?.agents).map(agent => renderKept(agent, `team-setup-${roleKey}`))}<${StoppedLine} agents=${entryOf(roleKey)?.agents} /></div>`}
+          name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')} />`}
+        ${roleKey === 'dispatcher' && html`<div class="team-setup-dispatcher-tracks"><label>Track<input id="team-setup-dispatcher-track" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="team-setup-dispatcher-track-hint" value=${dispatcherTrack} onInput=${event => { draftsTouched.current.dispatcher = true; setDispatcherTrack(event.currentTarget.value); }} /><small id="team-setup-dispatcher-track-hint" class="team-setup-hint">routing for the first dispatcher, routing-${"<name>"} for another.</small></label>${renderDispatcherExtras()}</div>`}`}
+      ${roleStatus === 'kept' && html`<div class="team-wizard-kept-list">${activeAgents(entryOf(roleKey)?.agents).map(agent => renderKept(agent, `team-setup-${roleKey}`))}<${StoppedLine} agents=${entryOf(roleKey)?.agents} /></div>${roleKey === 'dispatcher' && renderDispatcherExtras()}`}
       ${roleStatus === 'leaving' && html`<ul class="team-wizard-leaving">${activeAgents(entryOf(roleKey)?.agents).map(agent => html`<li key=${agent.agent_id}><strong>${agent.slug || agent.agent_id}</strong> · ${describeTarget(options, agent)}</li>`)}</ul><${StoppedLine} agents=${entryOf(roleKey)?.agents} />`}
       <${RecommendedModels} rows=${recommended} role=${roleKey} flowKey=${selected} options=${options} target=${stepTarget} />`}
     ${(stepLabel === 'Workers and reviewers' || stepLabel === 'Workers') && html`${!setupMode && (keptOf('worker').length > 0 || reviewersEnabled && keptOf('reviewer').length > 0) && html`<${StatusBanner} status="kept" role="workers" plural=${true} from=${fromLetter} to=${toLetter} />
@@ -319,7 +377,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     </div>`}
     ${stepLabel === 'Summary' && (setupMode
       ? html`<${Summary} body=${body} flowLabel=${flowLabel()} preview=${preview} options=${options} selectedRemovals=${flow.removals.value} onToggleRemoval=${(item, checked) => { flow.toggleRemoval(item, checked); commitKey.current = ''; }} />`
-      : html`<${MigrationSummary} plan=${plan} preview=${preview} options=${options} changes=${realChanges} newTargets=${newTargets} flowLabel=${flowLabel()} fromLabel=${flowLabel(from)} selectedRemovals=${flow.removals.value} onToggleRemoval=${(item, checked) => { flow.toggleRemoval(item, checked); commitKey.current = ''; }} />`)}
+      : html`<${MigrationSummary} plan=${plan} preview=${preview} options=${options} changes=${realChanges} newTargets=${newTargets} dispatcherTargets=${migrationDispatcherTargets} flowLabel=${flowLabel()} fromLabel=${flowLabel(from)} selectedRemovals=${flow.removals.value} onToggleRemoval=${(item, checked) => { flow.toggleRemoval(item, checked); commitKey.current = ''; }} />`)}
     <div class="team-flow-actions">
       ${step > 1 && html`<button type="button" class="btn" disabled=${busy} onClick=${() => go(step - 1)}>Back</button>`}
       ${embedded && step === 1 && html`<button type="button" class="btn" onClick=${onClose}>Close</button>`}

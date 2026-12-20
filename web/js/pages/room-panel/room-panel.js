@@ -60,6 +60,19 @@ function RoomActionRow({ id, glyph, label, desc, danger, hidden, disabled, onCli
 
 export const InfoError = ({ store }) => store.infoError.value;
 
+export function DispatcherSection({ store }) {
+  store.version.value;
+  const state = store.dispatcher.value, room = store.room.value;
+  if (!room || state.hidden) return null;
+  const role = store.host.role(room.project_id);
+  const options = [...state.options];
+  if (state.ownerID && !options.some(item => item.id === state.ownerID)) options.unshift({ id: state.ownerID, slug: state.ownerSlug || state.ownerID, track: '' });
+  return html`<h3 id="room-dispatcher-title">Dispatcher</h3><label for="room-dispatcher-select">Dispatcher</label><select id="room-dispatcher-select" value=${state.ownerID} disabled=${state.busy || !['owner', 'operator'].includes(role)} onChange=${event => store.saveDispatcher(event.currentTarget.value)}>
+    ${!options.length && html`<option value="" disabled>No live dispatcher</option>`}
+    ${options.map(item => html`<option key=${item.id} value=${item.id}>${item.slug}${item.track ? ` · ${item.track}` : ''}</option>`)}
+  </select><p class=${state.error ? 'room-dispatcher-status error' : 'room-dispatcher-status'} role=${state.error ? 'alert' : 'status'}>${state.status}</p>`;
+}
+
 export function WorktreeSection({ store }) {
   const state = store.worktree.value, view = state.view, scratch = scratchView(state.scratch);
   const group = (key, title) => {

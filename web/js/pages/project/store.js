@@ -34,6 +34,7 @@ export class ProjectStore {
     this.commandEnv = signal({ saved: '', disabled: true });
     this.reclaimableBuildDirs = signal({ saved: '', disabled: true });
     this.maxLiveAgents = signal({ value: 10, disabled: true });
+    this.dispatcherWorkerQuota = signal({ value: 0, disabled: true });
     this.reviewerAgents = signal({ value: 'inherit', global: true, enabled: true, disabled: true });
     this.lifecycleBusy = signal('');
     this.lifecycleTurn = 0;
@@ -77,6 +78,7 @@ export class ProjectStore {
       this.commandGuard.value = { saved: '', disabled: true };
       this.commandEnv.value = { saved: '', disabled: true };
       this.reclaimableBuildDirs.value = { saved: '', disabled: true };
+      this.dispatcherWorkerQuota.value = { value: 0, disabled: true };
       this.reviewerAgents.value = { value: 'inherit', global: true, enabled: true, disabled: true };
     });
     this.refreshDetails(id);
@@ -88,6 +90,7 @@ export class ProjectStore {
       for (const name of Object.keys(this.flags)) this.flags[name].value = { checked: flagValue(name, settings), disabled: false };
       this.workerRecoveryMinutes.value = { value: settings.worker_recovery_escalate_minutes || 30, disabled: false };
       this.maxLiveAgents.value = { value: settings.max_live_agents || 10, disabled: false };
+      this.dispatcherWorkerQuota.value = { value: settings.dispatcher_worker_quota || 0, disabled: false };
       this.commitGuard.value = { saved: settings.commit_guard_patterns || '', disabled: false };
       this.commandGuard.value = { saved: settings.command_guard_patterns || '', disabled: false };
       this.commandEnv.value = { saved: settings.command_env_names || '', disabled: false };

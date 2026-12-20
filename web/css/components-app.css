@@ -114,6 +114,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
    while a long dialog scrolls. */
 .room-memory-setting { min-height: 122px; }
 .room-worktree { border-top: 1px solid var(--border); margin: 14px 0; padding-top: var(--space-5); }
+.room-dispatcher { border-top: 1px solid var(--border); margin: 14px 0; padding-top: var(--space-5); display: grid; gap: var(--space-2); }
+.room-dispatcher h3 { margin: 0; font-size: var(--font-md); }
+.room-dispatcher label { font-size: var(--font-md); color: var(--text-secondary); }
+.room-dispatcher select { max-width: 100%; }
+.room-dispatcher-status { margin: 0; font-size: var(--font-sm); color: var(--text-secondary); }
+.room-dispatcher-status.error { color: var(--danger); }
 .room-worktree h3 { margin: 0 0 var(--space-3); font-size: var(--font-md); }
 .room-worktree p { color: var(--text-secondary); font-size: var(--font-sm); overflow-wrap: anywhere; }
 .room-worktree button { margin-right: var(--space-3); }

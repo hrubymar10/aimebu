@@ -159,6 +159,13 @@ func TestFlowMigrationReactivatesStoppedDispatcher(t *testing.T) {
 	}
 	target := &TeamSetupTarget{MachineID: "mch_members", Path: f.project.Folder, Tool: "fake", Variant: "test", Model: "other", Provider: "fake"}
 	toB := TeamFlowMigrationInput{FlowKey: "leader-dispatcher", FlowRev: rev, Dispatcher: target}
+	changed := TeamFlowMigrationInput{FlowKey: "leader-dispatcher", FlowRev: rev, Dispatchers: []TeamSetupDispatcher{{TeamSetupTarget: *target, Track: "routing-2"}}}
+	if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, changed); !errors.Is(err, ErrTeamFlowMigration) {
+		t.Fatalf("stopped dispatcher moving track preview: %v", err)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) error { _, err := tx.BeginTeamFlowMigration(f.project.ID, f.alice, changed); return err }); !errors.Is(err, ErrTeamFlowMigration) {
+		t.Fatalf("stopped dispatcher moving track begin: %v", err)
+	}
 	plan, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, TeamFlowMigrationInput{FlowKey: "leader-dispatcher", FlowRev: rev})
 	if err != nil || plan.CanApply || plan.Roles[1].Status != "new" {
 		t.Fatalf("reactivation plan: %+v %v", plan, err)
@@ -1425,5 +1432,91 @@ func TestInterruptOfAnAlreadyStoppedAgentIsRefused(t *testing.T) {
 	}
 	if _, err := f.s.InterruptFlowMigrationAgent(ctx, f.project.ID, f.alice, leaderID); !errors.Is(err, ErrTeamFlowMigration) {
 		t.Fatalf("an already stopped agent with no open turn: %v", err)
+	}
+}
+
+func TestFlowMigrationAddsDispatcherTracks(t *testing.T) {
+	f, setup := flowMigrationFixture(t, "leader-workers")
+	ctx := t.Context()
+	target := func(name string) TeamSetupTarget {
+		return TeamSetupTarget{MachineID: "mch_members", Name: name, Path: f.project.Folder, Tool: "fake", Variant: "test", Model: "test", Provider: "fake"}
+	}
+	in := TeamFlowMigrationInput{FlowKey: "leader-dispatcher", FlowRev: setup.Flow.Rev,
+		Dispatchers: []TeamSetupDispatcher{{TeamSetupTarget: target("dispatch-one"), Track: "routing"}, {TeamSetupTarget: target("dispatch-two"), Track: "routing-2"}}}
+	both := in
+	both.Dispatcher = &in.Dispatchers[0].TeamSetupTarget
+	if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, both); !errors.Is(err, ErrTeamSetupInvalid) {
+		t.Fatalf("both dispatcher shapes: %v", err)
+	}
+	duplicate := in
+	duplicate.Dispatchers = []TeamSetupDispatcher{{TeamSetupTarget: target("dispatch-one"), Track: "routing-2"}, {TeamSetupTarget: target("dispatch-two"), Track: "routing-2"}}
+	if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, duplicate); !errors.Is(err, ErrRoutingRoomExists) {
+		t.Fatalf("duplicate track: %v", err)
+	}
+	secondRouting := in
+	secondRouting.Dispatchers = []TeamSetupDispatcher{{TeamSetupTarget: target("dispatch-one"), Track: "routing-2"}, {TeamSetupTarget: target("dispatch-two"), Track: "routing"}}
+	if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, secondRouting); !errors.Is(err, ErrTeamSetupInvalid) {
+		t.Fatalf("second dispatcher on the routing track: %v", err)
+	}
+	preview, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, in)
+	if err != nil || !preview.CanApply || preview.Roles[1].Status != "new" {
+		t.Fatalf("preview: %+v %v", preview, err)
+	}
+	keys := map[string]bool{}
+	for _, room := range preview.CreatedRooms {
+		keys[room.Key] = true
+	}
+	for _, key := range []string{"routing", "routing-2"} {
+		if !keys[key] {
+			t.Fatalf("planned rooms %+v missing %q", preview.CreatedRooms, key)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("planned rooms %+v; want only the two new tracks", preview.CreatedRooms)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) error { _, err := tx.BeginTeamFlowMigration(f.project.ID, f.alice, in); return err }); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := f.s.TeamFlowMigrationProgress(ctx, f.project.ID, f.alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned := map[string]string{}
+	for _, item := range progress.Agents {
+		planned[item.AgentID] = item.Slug
+	}
+	if planned["planned:dispatcher:routing"] != "dispatch-one" || planned["planned:dispatcher:routing-2"] != "dispatch-two" {
+		t.Fatalf("planned dispatcher rows: %+v", progress.Agents)
+	}
+	if _, err := f.s.AdvanceTeamFlowMigrations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.s.TeamFlowState(ctx, f.project.ID, f.alice)
+	if err != nil || state.Key != "leader-dispatcher" {
+		t.Fatalf("flow state: %+v %v", state, err)
+	}
+	for _, track := range []string{"routing", "routing-2"} {
+		var roomID, roomKey, purpose, title, ownerID, ownerSlug string
+		var restricted bool
+		if err := f.s.db.QueryRow(`SELECT id,team_flow_room_key,purpose,title,restricted,assigner_agent_id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open'`, f.project.ID, track).Scan(&roomID, &roomKey, &purpose, &title, &restricted, &ownerID); err != nil {
+			t.Fatalf("track room %q: %v", track, err)
+		}
+		if roomKey != track || title != track || purpose != RoomPurposeGeneral || !restricted {
+			t.Fatalf("track room %q: key=%q title=%q purpose=%q restricted=%v", track, roomKey, title, purpose, restricted)
+		}
+		if err := f.s.db.QueryRow(`SELECT slug FROM agent WHERE id=?`, ownerID).Scan(&ownerSlug); err != nil {
+			t.Fatal(err)
+		}
+		var homeKey string
+		if err := f.s.db.QueryRow(`SELECT COALESCE((SELECT team_flow_room_key FROM room WHERE id=a.home_room_id),'') FROM agent a WHERE a.id=?`, ownerID).Scan(&homeKey); err != nil {
+			t.Fatal(err)
+		}
+		if ownerSlug == "" || homeKey != track {
+			t.Fatalf("track %q owner=%q/%q home=%q", track, ownerID, ownerSlug, homeKey)
+		}
+	}
+	var count int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND r.role_key='dispatcher'`, f.project.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("dispatcher count: %d %v", count, err)
 	}
 }

@@ -131,7 +131,7 @@ export function StoppedLine({ agents }) {
 // A kept agent: what it runs now, and an optional change of harness or model (which becomes a full model switch for that agent).
 export function KeptAgent({ agent, options, changed, onChange, onReset, prefix }) {
   return html`<div class="team-wizard-kept">
-    <p><strong>${agent.slug || agent.agent_id}</strong> · ${describeTarget(options, agent)} <span class="team-wizard-current">${isModelChange(agent, changed) ? '(will switch)' : '(current)'}</span></p>
+    <p><strong>${agent.slug || agent.agent_id}</strong> · ${describeTarget(options, agent)}${agent.track ? ` · ${agent.track}` : ''} <span class="team-wizard-current">${isModelChange(agent, changed) ? '(will switch)' : '(current)'}</span></p>
     ${changed ? html`<${TargetPicker} label=${`${agent.slug || agent.agent_id} agent`} prefix=${`${prefix}-${agent.agent_id}`} options=${options} value=${changed} onChange=${onChange} withName=${false} />
       <button type="button" class="btn" onClick=${onReset}>Keep current model</button>`
       : html`<button type="button" class="btn" disabled=${!options.length} onClick=${() => onChange(originalTarget(agent))}>Change model or harness</button>`}
@@ -151,13 +151,31 @@ export function agentAction(status, changed, state) { return status === 'kept' ?
 
 export const MIGRATION_NOTICE = 'This can take a while: each agent first finishes its current turn before the change applies; you will have to wait until then.';
 
-export function MigrationSummary({ plan, options, changes, newTargets, flowLabel, fromLabel, preview, selectedRemovals, onToggleRemoval }) {
+export function MigrationSummary({ plan, options, changes, newTargets, dispatcherTargets = [], flowLabel, fromLabel, preview, selectedRemovals, onToggleRemoval }) {
   const roles = preview?.roles || plan?.roles || [];
+  const targetText = (target, track) => `${target?.resume_legacy ? `${target.resume_legacy} (continues its v1 session) · ` : target?.name ? `${target.name} · ` : ''}${describeTarget(options, target)}${track ? ` on ${track}` : ''}`;
+  const addedDispatcherLines = role => {
+    const stopped = role.agents?.[0];
+    if (stopped && stopped.state === 'stopped') {
+      const first = dispatcherTargets[0] || newTargets.dispatcher;
+      const reactivated = first ? html`<p>${`${stopped.slug || stopped.agent_id} · `}${describeTarget(options, first)} ${ACTION.reactivate}${first.track && first.track !== 'routing' ? ` on ${first.track}` : ''}</p>` : null;
+      const added = dispatcherTargets.slice(1).map(target => html`<li key=${target.track || target.name || target.model}>${targetText(target, target.track)} ${ACTION.new}</li>`);
+      return html`${reactivated}${added.length > 0 && html`<ul>${added}</ul>`}`;
+    }
+    const targets = dispatcherTargets.length ? dispatcherTargets : newTargets.dispatcher ? [{ ...newTargets.dispatcher, track: 'routing' }] : [];
+    if (!targets.length) return null;
+    return targets.length === 1
+      ? html`<p>${targetText(targets[0], targets[0].track && targets[0].track !== 'routing' ? targets[0].track : '')} ${ACTION.new}</p>`
+      : html`<ul>${targets.map(target => html`<li key=${target.track || target.name || target.model}>${targetText(target, target.track)} ${ACTION.new}</li>`)}</ul>`;
+  };
+  const keptExtras = role => role.status === 'kept' && role.role_key === 'dispatcher' ? dispatcherTargets.map(target => html`<li key=${target.track || target.name || target.model}>${targetText(target, target.track)} ${ACTION.new}</li>`) : [];
   return html`<div class="team-setup-summary">
     <p><strong>Team flow:</strong> ${fromLabel} → ${flowLabel}</p>
     ${roles.map(role => html`<div key=${role.role_key} class="team-wizard-summary-role"><strong>${roleLabel(role.role_key)}</strong>
-      ${role.status === 'new' && newTargets[role.role_key] ? html`<p>${role.agents?.[0] ? `${role.agents[0].slug || role.agents[0].agent_id} · ` : newTargets[role.role_key].resume_legacy ? `${newTargets[role.role_key].resume_legacy} (continues its v1 session) · ` : newTargets[role.role_key].name ? `${newTargets[role.role_key].name} · ` : ''}${describeTarget(options, newTargets[role.role_key])} ${role.agents?.[0] ? ACTION.reactivate : ACTION.new}</p>`
-    : (role.agents || []).length ? html`${(role.status === 'kept' ? activeAgents(role.agents) : role.agents).length > 0 && html`<ul>${(role.status === 'kept' ? activeAgents(role.agents) : role.agents).map(agent => html`<li key=${agent.agent_id}>${agent.slug || agent.agent_id}: ${ACTION[agentAction(role.status, !!changes[agent.agent_id], agent.state)]}${changes[agent.agent_id] ? ` (${describeTarget(options, changes[agent.agent_id])})` : ''}</li>`)}</ul>`}${role.status === 'kept' && html`<${StoppedLine} agents=${role.agents} />`}` : html`<p>${role.status === 'leaving' ? 'No agent.' : 'None yet.'}</p>`}</div>`)}
+      ${role.role_key === 'dispatcher' && role.status !== 'leaving' && keptExtras(role).length > 0 ? html`${(role.agents || []).length ? html`<ul>${(role.status === 'kept' ? activeAgents(role.agents) : role.agents).map(agent => html`<li key=${agent.agent_id}>${agent.slug || agent.agent_id}: ${ACTION[agentAction(role.status, !!changes[agent.agent_id], agent.state)]}${agent.track ? ` on ${agent.track}` : ''}${changes[agent.agent_id] ? ` (${describeTarget(options, changes[agent.agent_id])})` : ''}</li>`)}${keptExtras(role)}</ul>${role.status === 'kept' && html`<${StoppedLine} agents=${role.agents} />`}` : html`<ul>${keptExtras(role)}</ul>`}`
+      : role.role_key === 'dispatcher' && role.status === 'new' ? html`${addedDispatcherLines(role)}`
+      : role.status === 'new' && newTargets[role.role_key] ? html`<p>${role.agents?.[0] ? `${role.agents[0].slug || role.agents[0].agent_id} · ` : newTargets[role.role_key].resume_legacy ? `${newTargets[role.role_key].resume_legacy} (continues its v1 session) · ` : newTargets[role.role_key].name ? `${newTargets[role.role_key].name} · ` : ''}${describeTarget(options, newTargets[role.role_key])} ${role.agents?.[0] ? ACTION.reactivate : ACTION.new}</p>`
+    : (role.agents || []).length ? html`${(role.status === 'kept' ? activeAgents(role.agents) : role.agents).length > 0 && html`<ul>${(role.status === 'kept' ? activeAgents(role.agents) : role.agents).map(agent => html`<li key=${agent.agent_id}>${agent.slug || agent.agent_id}: ${ACTION[agentAction(role.status, !!changes[agent.agent_id], agent.state)]}${agent.track ? ` on ${agent.track}` : ''}${changes[agent.agent_id] ? ` (${describeTarget(options, changes[agent.agent_id])})` : ''}</li>`)}</ul>`}${role.status === 'kept' && html`<${StoppedLine} agents=${role.agents} />`}` : html`<p>${role.status === 'leaving' ? 'No agent.' : 'None yet.'}</p>`}</div>`)}
     ${preview?.created_rooms?.length > 0 && html`<p><strong>Rooms to create:</strong> ${preview.created_rooms.map(room => room.title || room.key || room).join(', ')}</p>`}
     ${preview?.conflicts?.length > 0 && html`<div class="team-flow-change-group"><strong>Agents needing action</strong><ul>${preview.conflicts.map(item => html`<li key=${`${item.agent_id}:${item.room_id}`}><label class="team-flow-removal"><input type="checkbox" checked=${selectedRemovals.some(selected => selected.agent_id === item.agent_id && selected.room_id === item.room_id)} onChange=${event => onToggleRemoval(item, event.currentTarget.checked)} />Remove ${item.slug || item.agent_id} (${item.role_label || item.role_key || 'agent'}) from ${item.room_title || 'this room'} when applying</label></li>`)}</ul></div>`}
     <p class="team-wizard-notice" role="note">${MIGRATION_NOTICE}</p>

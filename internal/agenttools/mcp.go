@@ -146,6 +146,10 @@ var catalog = []tool{
 	{"add_agent_to_room", "Active lead or dispatcher only. Add an existing active agent of your project to an open task room. Joining does not wake the agent; mention them in a later message to give them work. Repeating an active membership returns joined false without another notice.", map[string]any{"type": "object", "properties": map[string]any{
 		"room_id": map[string]string{"type": "string"}, "agent_id": map[string]string{"type": "string"},
 	}, "required": []string{"room_id", "agent_id"}}},
+	{"reassign_room", "Active lead only. Move an ordinary task room to another dispatcher's track (dispatcher is an agent id or slug), with its ordinary descendants, workers, open stall rounds and open inbox items. A move over the target dispatcher's worker quota answers 429 spawn_limit. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+		"room_id": map[string]string{"type": "string"}, "dispatcher": map[string]string{"type": "string"},
+		"request_key": map[string]string{"type": "string"},
+	}, "required": []string{"room_id", "dispatcher", "request_key"}}},
 	{"handbook_get", "Read bounded handbook lines. Omit arguments for a section index and previews; use section, offset (1-based), limit, or grep to narrow the answer. The lead sees all sections; a dispatcher in a flow with a dispatcher role sees Current state and Open backlog only.", map[string]any{"type": "object", "properties": map[string]any{
 		"section": map[string]any{"type": "string", "description": "Handbook section to read: current_state, open_backlog, conventions, gotchas, or timeline", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
 		"offset":  map[string]string{"type": "integer", "description": "1-based line to start from within the section"},
@@ -594,6 +598,14 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		method, path = http.MethodPost, "/api/agent/rooms/"+url.PathEscape(roomID)+"/agents"
 		requestKey = "add_agent_to_room:" + roomID + ":" + agentID
 		body = map[string]any{"agent_id": agentID}
+	case "reassign_room":
+		roomID, dispatcher := getString("room_id"), strings.TrimSpace(getString("dispatcher"))
+		if !strings.HasPrefix(roomID, "room_") || dispatcher == "" {
+			return toolResult("room_id and dispatcher are required", true)
+		}
+		method, path = http.MethodPost, "/api/agent/rooms/"+url.PathEscape(roomID)+"/reassign"
+		requestKey = getString("request_key")
+		body = map[string]any{"dispatcher": dispatcher}
 	case "handbook_get":
 		path = "/api/agent/handbook"
 		values := url.Values{}

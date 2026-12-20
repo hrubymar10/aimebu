@@ -61,6 +61,7 @@ type TeamSetupInput struct {
 	FlowRev           int64                           `json:"flow_rev"`
 	Leader            TeamSetupTarget                 `json:"leader"`
 	Dispatcher        *TeamSetupTarget                `json:"dispatcher,omitempty"`
+	Dispatchers       []TeamSetupDispatcher           `json:"dispatchers,omitempty"`
 	Advisor           *TeamSetupTarget                `json:"advisor,omitempty"`
 	RoleDefaults      map[string]TeamSetupRoleDefault `json:"role_defaults,omitempty"`
 	Settings          TeamSetupSettings               `json:"settings,omitempty"`
@@ -110,11 +111,17 @@ func validateTeamSetupShape(in TeamSetupInput) error {
 	if _, ok := teamFlowTemplate(in.FlowKey); !ok || in.FlowKey == "custom" || in.Leader.Tool == "" || in.Leader.Model == "" {
 		return ErrTeamSetupInvalid
 	}
+	specs, err := DispatcherTargets(in.Dispatcher, in.Dispatchers)
+	if err != nil {
+		return err
+	}
 	hasDispatcher, hasAdvisor := flowHasCoreRole(in.FlowKey, "dispatcher"), flowHasCoreRole(in.FlowKey, "advisor")
-	if hasDispatcher != (in.Dispatcher != nil) {
-		if hasDispatcher {
+	dispatcherProvided := in.Dispatcher != nil || in.Dispatchers != nil
+	if hasDispatcher {
+		if len(specs) == 0 {
 			return fmt.Errorf("%w: dispatcher required for this flow", ErrTeamSetupInvalid)
 		}
+	} else if dispatcherProvided {
 		return fmt.Errorf("%w: dispatcher is not used in this flow", ErrTeamSetupInvalid)
 	}
 	if hasAdvisor != (in.Advisor != nil) {
@@ -123,7 +130,11 @@ func validateTeamSetupShape(in TeamSetupInput) error {
 		}
 		return fmt.Errorf("%w: advisor is not used in this flow", ErrTeamSetupInvalid)
 	}
-	for _, target := range []*TeamSetupTarget{&in.Leader, in.Dispatcher, in.Advisor} {
+	targets := []*TeamSetupTarget{&in.Leader, in.Advisor}
+	for i := range specs {
+		targets = append(targets, &specs[i].TeamSetupTarget)
+	}
+	for _, target := range targets {
 		if target != nil && target.Name != "" && !ValidAgentSlug(target.Name) {
 			return ErrTeamSetupName
 		}
@@ -184,11 +195,31 @@ func (tx *Tx) validateTeamSetup(projectID, actorID string, in TeamSetupInput) er
 	if occupied != 0 {
 		return fmt.Errorf("%w: project already has a core agent", ErrTeamSetupInvalid)
 	}
+	specs, err := DispatcherTargets(in.Dispatcher, in.Dispatchers)
+	if err != nil {
+		return err
+	}
+	if err := tx.dispatcherTrackRoomCollision(projectID, specs); err != nil {
+		return err
+	}
+	if len(specs) > 0 {
+		existing, err := dispatcherCountQ(tx.ctx, tx.tx, projectID, "")
+		if err != nil {
+			return err
+		}
+		if existing+len(specs) > DispatcherLimit {
+			return &DispatcherLimitError{Count: existing + len(specs), Limit: DispatcherLimit}
+		}
+	}
 	taken, err := tx.takenSlugs(projectID)
 	if err != nil {
 		return err
 	}
-	for _, target := range []*TeamSetupTarget{&in.Leader, in.Dispatcher, in.Advisor} {
+	targets := []*TeamSetupTarget{&in.Leader, in.Advisor}
+	for i := range specs {
+		targets = append(targets, &specs[i].TeamSetupTarget)
+	}
+	for _, target := range targets {
 		if target == nil || target.Name == "" {
 			continue
 		}
@@ -219,7 +250,11 @@ func (tx *Tx) CreateTeamSetup(projectID, actorID string, in TeamSetupInput) (Tea
 	if err := tx.validateTeamSetup(projectID, actorID, in); err != nil {
 		return out, err
 	}
-	flow, err := tx.applyTeamFlow(projectID, actorID, in.FlowKey, in.FlowRev, in.RemoveMemberships)
+	specs, err := DispatcherTargets(in.Dispatcher, in.Dispatchers)
+	if err != nil {
+		return out, err
+	}
+	flow, err := tx.applyTeamFlowTracks(projectID, actorID, in.FlowKey, in.FlowRev, in.RemoveMemberships, dispatcherTrackNames(specs))
 	if err != nil {
 		return out, err
 	}
@@ -254,36 +289,39 @@ func (tx *Tx) CreateTeamSetup(projectID, actorID string, in TeamSetupInput) (Tea
 		}
 		out.DefaultsSaved = append(out.DefaultsSaved, role)
 	}
-	for _, spec := range []struct {
-		role, roomKey string
-		target        *TeamSetupTarget
-	}{{"leader", "home", &in.Leader}, {"dispatcher", "routing", in.Dispatcher}, {"advisor", "advice", in.Advisor}} {
-		if spec.target == nil {
-			continue
-		}
+	spawnRole := func(role, roomKey string, target *TeamSetupTarget) error {
 		var roomID string
-		if spec.roomKey == "routing" {
-			ids, err := routeRoomIDs(tx, projectID)
-			if err != nil {
-				return out, err
+		if role == "dispatcher" {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, roomKey).Scan(&roomID); err != nil {
+				return err
 			}
-			if len(ids) != 1 {
-				return out, ErrRoleOccupied
-			}
-			roomID = ids[0]
-		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, spec.roomKey).Scan(&roomID); err != nil {
-			if !errors.Is(err, sql.ErrNoRows) || spec.roomKey != "home" {
-				return out, err
+		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, roomKey).Scan(&roomID); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) || roomKey != "home" {
+				return err
 			}
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID).Scan(&roomID); err != nil {
-				return out, err
+				return err
 			}
 		}
-		card, err := tx.SpawnAgent(spec.target.spawnLegacy(SpawnInput{RoomID: roomID, ActorKind: "user", ActorID: actorID, MachineID: spec.target.MachineID, Path: spec.target.Path, Slug: spec.target.Name, RoleKey: spec.role, Tool: spec.target.Tool, Variant: spec.target.Variant, LauncherID: spec.target.LauncherID, Model: spec.target.Model, Provider: spec.target.Provider, KeyHash: spec.target.KeyHash}))
+		card, err := tx.SpawnAgent(target.spawnLegacy(SpawnInput{RoomID: roomID, ActorKind: "user", ActorID: actorID, MachineID: target.MachineID, Path: target.Path, Slug: target.Name, RoleKey: role, Tool: target.Tool, Variant: target.Variant, LauncherID: target.LauncherID, Model: target.Model, Provider: target.Provider, KeyHash: target.KeyHash}))
 		if err != nil {
+			return err
+		}
+		out.Agents = append(out.Agents, TeamSetupAgent{Role: role, AgentID: card.ID, RoomID: card.RoomID, RoomKey: roomKey})
+		return nil
+	}
+	if err := spawnRole("leader", "home", &in.Leader); err != nil {
+		return out, err
+	}
+	for i := range specs {
+		if err := spawnRole("dispatcher", specs[i].Track, &specs[i].TeamSetupTarget); err != nil {
 			return out, err
 		}
-		out.Agents = append(out.Agents, TeamSetupAgent{Role: spec.role, AgentID: card.ID, RoomID: card.RoomID, RoomKey: spec.roomKey})
+	}
+	if in.Advisor != nil {
+		if err := spawnRole("advisor", "advice", in.Advisor); err != nil {
+			return out, err
+		}
 	}
 	var worktreeMode string
 	var memoryEnabled bool

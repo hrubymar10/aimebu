@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
@@ -164,5 +165,83 @@ func TestTeamSetupAdvisorPreviewAndCreate(t *testing.T) {
 		if err != nil || card.Slug != want {
 			t.Fatalf("agent %d name: %q %v", i, card.Slug, err)
 		}
+	}
+}
+
+func TestTeamSetupMultipleDispatcherTracksHTTP(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}, capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	path := "/api/projects/" + f.project.ID + "/team-setup"
+	target := func(name string) map[string]any {
+		return map[string]any{"machine_id": f.machineID, "tool": "fake", "variant": "test", "model": "test", "name": name}
+	}
+	leader := target("lead-one")
+	dispA, dispB := target("dispatch-one"), target("dispatch-two")
+	dispA["track"], dispB["track"] = "routing", "routing-2"
+	body := map[string]any{"flow_key": "leader-dispatcher", "flow_rev": 0, "leader": leader,
+		"dispatchers": []map[string]any{dispA, dispB},
+		"settings":    map[string]any{"dispatcher_worker_quota": 2}}
+	both := map[string]any{"flow_key": "leader-dispatcher", "flow_rev": 0, "leader": leader, "dispatcher": target("dispatch-one"), "dispatchers": body["dispatchers"]}
+	resp := f.request(http.MethodPost, path+"/preview", both, true)
+	if resp.StatusCode != 400 || !strings.Contains(string(mustBody(t, resp)), `"invalid_request"`) {
+		t.Fatalf("both dispatcher shapes: %d", resp.StatusCode)
+	}
+	dupA, dupB := target("dispatch-one"), target("dispatch-two")
+	dupA["track"], dupB["track"] = "routing-2", "routing-2"
+	duplicate := map[string]any{"flow_key": "leader-dispatcher", "flow_rev": 0, "leader": leader,
+		"dispatchers": []map[string]any{dupA, dupB}}
+	resp = f.request(http.MethodPost, path+"/preview", duplicate, true)
+	if resp.StatusCode != 409 || !strings.Contains(string(mustBody(t, resp)), `"routing_room_exists"`) {
+		t.Fatalf("duplicate track: %d", resp.StatusCode)
+	}
+	secondRouting := target("dispatch-two")
+	secondRouting["track"] = "routing"
+	badTrack := map[string]any{"flow_key": "leader-dispatcher", "flow_rev": 0, "leader": leader,
+		"dispatchers": []map[string]any{dupA, secondRouting}}
+	resp = f.request(http.MethodPost, path+"/preview", badTrack, true)
+	if resp.StatusCode != 400 || !strings.Contains(string(mustBody(t, resp)), `"invalid_request"`) {
+		t.Fatalf("second dispatcher on the routing track: %d", resp.StatusCode)
+	}
+	resp = f.request(http.MethodPost, path+"/preview", body, true)
+	var preview struct {
+		Agents []store.TeamSetupAgent `json:"agents"`
+	}
+	decodeInto(t, resp, &preview)
+	if resp.StatusCode != 200 || len(preview.Agents) != 3 || preview.Agents[1].RoomKey != "routing" || preview.Agents[2].RoomKey != "routing-2" {
+		t.Fatalf("preview: %d %+v", resp.StatusCode, preview)
+	}
+	encoded, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, f.http.URL+path, bytes.NewReader(encoded))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", f.csrf)
+	req.Header.Set("Idempotency-Key", "multi-dispatchers")
+	req.AddCookie(f.cookie)
+	createdResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created store.TeamSetupResult
+	decodeInto(t, createdResp, &created)
+	if createdResp.StatusCode != 201 || len(created.Agents) != 3 || created.Agents[0].Role != "leader" || created.Agents[1].RoomKey != "routing" || created.Agents[2].RoomKey != "routing-2" {
+		t.Fatalf("create: %d %+v", createdResp.StatusCode, created)
+	}
+	if created.Settings["dispatcher_worker_quota"] != float64(2) {
+		t.Fatalf("settings quota: %+v", created.Settings)
+	}
+	rooms := map[string]string{}
+	for _, room := range created.CreatedRooms {
+		rooms[room.TeamFlowRoomKey] = room.ID
+	}
+	for _, key := range []string{"routing", "routing-2"} {
+		if rooms[key] == "" {
+			t.Fatalf("created rooms %+v missing %q", created.CreatedRooms, key)
+		}
+	}
+	if len(rooms) != 2 {
+		t.Fatalf("created rooms %+v; want only the two new dispatcher tracks", created.CreatedRooms)
 	}
 }

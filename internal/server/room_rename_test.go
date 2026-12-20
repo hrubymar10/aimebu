@@ -240,3 +240,71 @@ func TestPrivateChatsCannotBeRenamed(t *testing.T) {
 		t.Fatalf("a refused rename changed the chat's title to %q", got)
 	}
 }
+
+// Renaming a routing room keeps its team_flow_room_key in step with the title, refuses a title outside the routing-<name> shape, and
+// refuses a key already held by another open routing room; an ordinary task room keeps its empty key and restriction.
+func TestRenameRoutingRoomKeepsKeyAndRefusesCollision(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	resp := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/team-flow", map[string]any{"key": "leader-dispatcher", "rev": 0}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("apply flow: %d", statusOf(resp))
+	}
+	resp.Body.Close()
+	rooms, err := f.db.RoomsForProject(t.Context(), f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routingID string
+	for _, room := range rooms {
+		if room.TeamFlowRoomKey == "routing" {
+			routingID = room.ID
+		}
+	}
+	if routingID == "" {
+		t.Fatal("no routing room after applying leader-dispatcher")
+	}
+	status, body := f.patchRoom(t, f.cookie, f.csrf, routingID, map[string]string{"title": "routing-2"})
+	if status != 200 || body["team_flow_room_key"] != "routing-2" || f.roomTitle(t, routingID) != "routing-2" {
+		t.Fatalf("rename routing room: %d %+v", status, body)
+	}
+	status, body = f.patchRoom(t, f.cookie, f.csrf, routingID, map[string]string{"title": "routing bad"})
+	if status != 400 || body["error"] != "invalid_request" {
+		t.Fatalf("bad routing title: %d %+v", status, body)
+	}
+	room, err := f.db.RoomByID(t.Context(), routingID)
+	if err != nil || room.TeamFlowRoomKey != "routing-2" || room.Title != "routing-2" {
+		t.Fatalf("routing room after refused rename: %+v %v", room, err)
+	}
+	status, body = f.patchRoom(t, f.cookie, f.csrf, routingID, map[string]string{"title": "routing-3"})
+	if status != 200 || body["team_flow_room_key"] != "routing-3" {
+		t.Fatalf("second routing rename: %d %+v", status, body)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		other, err := tx.CreateRoom(store.Room{ProjectID: f.project.ID, Kind: "task", Title: "routing-4", CreatedBy: "usr_test", Purpose: store.RoomPurposeGeneral})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE room SET team_flow_room_key='routing-4',restricted=1 WHERE id=?`, other.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, body = f.patchRoom(t, f.cookie, f.csrf, routingID, map[string]string{"title": "routing-4"})
+	if status != 409 || body["error"] != "routing_room_exists" {
+		t.Fatalf("colliding routing title: %d %+v", status, body)
+	}
+	room, _ = f.db.RoomByID(t.Context(), routingID)
+	if room.TeamFlowRoomKey != "routing-3" || room.Title != "routing-3" {
+		t.Fatalf("routing room after collision: %+v", room)
+	}
+	_, task := f.projectRooms(t)
+	status, body = f.patchRoom(t, f.cookie, f.csrf, task.ID, map[string]string{"title": "routing-9"})
+	if status != 200 || body["title"] != "routing-9" {
+		t.Fatalf("ordinary task room named routing-9: %d %+v", status, body)
+	}
+	ordinary, err := f.db.RoomByID(t.Context(), task.ID)
+	if err != nil || ordinary.TeamFlowRoomKey != "" || ordinary.Restricted {
+		t.Fatalf("ordinary task room after routing-like rename: %+v %v", ordinary, err)
+	}
+}

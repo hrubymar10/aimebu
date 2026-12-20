@@ -146,6 +146,10 @@ func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE settings_project SET dispatcher_worker_quota=4 WHERE project_id=?`, f.projectID); err != nil {
 		t.Fatal(err)
 	}
+	// A queued note for the old dispatcher is dropped with its membership and leaves a notes_dropped event.
+	if _, err := s.InsertMessage(ctx, Message{RoomID: f.roomA, AuthorKind: "agent", AuthorID: f.workerA, Body: "queued for old dispatcher"}); err != nil {
+		t.Fatal(err)
+	}
 	moved, err := reassigner.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
 	if err != nil || moved != 3 {
 		t.Fatalf("move under quota moved=%d err=%v; want 3", moved, err)
@@ -196,13 +200,27 @@ func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.from') FROM event WHERE kind='track_reassigned' AND room_id=?`, f.roomA).Scan(&eventFrom); err != nil || eventFrom != f.dispA {
 		t.Fatalf("track_reassigned event from = %q, %v; want %s", eventFrom, err, f.dispA)
 	}
-	// Repeating the same move is a no-op.
+	// The old dispatcher's membership removal keeps its audit events.
+	var leftEvents, dropEvents int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='room_member_left' AND room_id=? AND json_extract(payload_json,'$.member_id')=?`, f.roomA, f.dispA).Scan(&leftEvents); err != nil || leftEvents != 1 {
+		t.Fatalf("room_member_left events for old dispatcher = %d, %v; want 1", leftEvents, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='notes_dropped' AND room_id=? AND agent_id=? AND json_extract(payload_json,'$.reason')='left_room'`, f.roomA, f.dispA).Scan(&dropEvents); err != nil || dropEvents != 1 {
+		t.Fatalf("notes_dropped events for old dispatcher = %d, %v; want 1", dropEvents, err)
+	}
+	// Repeating the same move returns the same count without another notice or event.
 	moved, err = reassigner.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
-	if err != nil || moved != 0 {
-		t.Fatalf("idempotent move moved=%d err=%v; want 0", moved, err)
+	if err != nil || moved != 3 {
+		t.Fatalf("idempotent move moved=%d err=%v; want 3", moved, err)
 	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='track_reassigned' AND room_id=?`, f.roomA).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("track_reassigned events after repeat = %d, %v; want 1", events, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='track_reassigned'`, f.dispB).Scan(&notes); err != nil || notes != 1 {
+		t.Fatalf("track_reassigned notes after repeat = %d, %v; want 1", notes, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='room_member_left' AND room_id=? AND json_extract(payload_json,'$.member_id')=?`, f.roomA, f.dispA).Scan(&leftEvents); err != nil || leftEvents != 1 {
+		t.Fatalf("room_member_left events after repeat = %d, %v; want 1", leftEvents, err)
 	}
 }
 
@@ -249,5 +267,197 @@ func TestReassignTaskRoomMovesRoundsInLeadOwnedRoomAndNamesLeadFrom(t *testing.T
 	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, room.ID, f.lead).Scan(&lead); err != nil || lead != 1 {
 		t.Fatalf("lead member of lead-owned room after move = %d, %v; want 1", lead, err)
+	}
+}
+
+func TestReassignTaskRoomMovedPredicateAndRepeatHealing(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	// A nested ordinary child and its worker move with the top task room; a flow-keyed descendant and its worker stay.
+	child, err := s.CreateRoom(ctx, Room{ProjectID: f.projectID, Kind: "task", Title: "nested ordinary child", CreatedBy: f.dispA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyed, err := s.CreateRoom(ctx, Room{ProjectID: f.projectID, Kind: "task", Title: "keyed child", CreatedBy: f.dispA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET parent_id=?,depth=(SELECT depth+1 FROM room WHERE id=?) WHERE id=?`, f.roomA, f.roomA, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET parent_id=?,depth=(SELECT depth+1 FROM room WHERE id=?),team_flow_room_key='routing-keep',restricted=1 WHERE id=?`, f.roomA, f.roomA, keyed.ID); err != nil {
+		t.Fatal(err)
+	}
+	var workerRoleID, checkoutID string
+	if err := s.db.QueryRow(`SELECT id FROM role WHERE role_key='worker' AND deleted_at IS NULL`).Scan(&workerRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT id FROM agent WHERE id=?`, f.workerA).Scan(&workerRoleID); err == nil {
+		if err := s.db.QueryRow(`SELECT checkout_id FROM agent WHERE id=?`, f.workerA).Scan(&checkoutID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.db.QueryRow(`SELECT role_id FROM agent WHERE id=?`, f.workerA).Scan(&workerRoleID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	createWorker := func(slug, homeID string) string {
+		t.Helper()
+		card, err := s.CreateAgent(ctx, Agent{Slug: slug, ProjectID: f.projectID, RoleID: workerRoleID,
+			Tool: "pi", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_d",
+			CheckoutID: checkoutID, KeyHash: "hash_" + slug, CreatedBy: f.dispA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET desired='active',observed='idle',home_room_id=?,assigner_agent_id=? WHERE id=?`, homeID, f.dispA, card.ID); err != nil {
+			t.Fatal(err)
+		}
+		return card.ID
+	}
+	childWorker := createWorker("childworker", child.ID)
+	keyedWorker := createWorker("keyedworker", keyed.ID)
+	for _, roomID := range []string{f.roomA, child.ID, keyed.ID} {
+		if err := s.AddMember(ctx, roomID, "agent", f.dispA); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertRound := func(roomID, dispatcherID, label string) string {
+		t.Helper()
+		msg, err := s.InsertMessage(ctx, Message{RoomID: roomID, AuthorKind: "agent", AuthorID: dispatcherID, Body: "round " + label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO dispatcher_round(assignment_message_id,project_id,room_id,dispatcher_id,expected_json,created_at) VALUES (?,?,?,?,?,?)`,
+			msg.ID, f.projectID, roomID, dispatcherID, "[]", timestamp()); err != nil {
+			t.Fatal(err)
+		}
+		return msg.ID
+	}
+	childRound := insertRound(child.ID, f.dispA, "child")
+	keyedRound := insertRound(keyed.ID, f.dispA, "keyed")
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+		VALUES ('inb_child_nested',?,?,?,'agent',?,'recovery','{}','open',?,?),
+		       ('inb_keyed_nested',?,?,?,'agent',?,'recovery','{}','open',?,?)`,
+		f.projectID, child.ID, childWorker, f.dispA, f.dispA, timestamp(),
+		f.projectID, keyed.ID, keyedWorker, f.dispA, f.dispA, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
+	if err != nil || moved != 4 {
+		t.Fatalf("nested move moved=%d err=%v; want 4", moved, err)
+	}
+	roomOwner := func(id string) string {
+		t.Helper()
+		var owner string
+		if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, id).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		return owner
+	}
+	agentOwner := func(id string) string {
+		t.Helper()
+		var owner string
+		if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, id).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		return owner
+	}
+	roundOwner := func(id string) string {
+		t.Helper()
+		var owner string
+		if err := s.db.QueryRow(`SELECT dispatcher_id FROM dispatcher_round WHERE assignment_message_id=?`, id).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		return owner
+	}
+	inboxLead := func(id string) string {
+		t.Helper()
+		var lead string
+		if err := s.db.QueryRow(`SELECT COALESCE(recovery_lead_id,'') FROM inbox_item WHERE id=?`, id).Scan(&lead); err != nil {
+			t.Fatal(err)
+		}
+		return lead
+	}
+	activeMember := func(roomID, agentID string) int {
+		t.Helper()
+		var count int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, agentID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if got := roomOwner(child.ID); got != f.dispB {
+		t.Fatalf("nested ordinary child owner after move = %q; want %s", got, f.dispB)
+	}
+	if got := agentOwner(childWorker); got != f.dispB {
+		t.Fatalf("nested ordinary child worker owner after move = %q; want %s", got, f.dispB)
+	}
+	if got := roomOwner(keyed.ID); got != f.dispA {
+		t.Fatalf("keyed descendant owner after move = %q; want %s", got, f.dispA)
+	}
+	if got := agentOwner(keyedWorker); got != f.dispA {
+		t.Fatalf("keyed descendant worker owner after move = %q; want %s", got, f.dispA)
+	}
+	if got := roundOwner(keyedRound); got != f.dispA {
+		t.Fatalf("keyed descendant round owner after move = %q; want %s", got, f.dispA)
+	}
+	if got := inboxLead("inb_keyed_nested"); got != f.dispA {
+		t.Fatalf("keyed descendant inbox lead after move = %q; want %s", got, f.dispA)
+	}
+	if got := activeMember(keyed.ID, f.dispA); got != 1 {
+		t.Fatalf("dispA membership in keyed descendant after move = %d; want 1", got)
+	}
+	if got := activeMember(keyed.ID, f.dispB); got != 0 {
+		t.Fatalf("dispB membership in keyed descendant after move = %d; want 0", got)
+	}
+	// Corrupt only the moved subtree while the top room already belongs to target, then repeat the move by slug:
+	// room owners, memberships, open rounds, open inbox items and worker owners heal, with no second notice.
+	if _, err := s.db.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=?`, f.dispA, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=?`, f.dispA, childWorker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE dispatcher_round SET dispatcher_id=? WHERE assignment_message_id=?`, f.dispA, childRound); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE inbox_item SET recovery_lead_id=? WHERE id='inb_child_nested'`, f.dispA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room_member SET left_at=? WHERE room_id=? AND member_kind='agent' AND member_id=?`, timestamp(), child.ID, f.dispB); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, child.ID, "agent", f.dispA); err != nil {
+		t.Fatal(err)
+	}
+	healed, err := s.ReassignTaskRoom(ctx, f.roomA, "dispb", f.lead)
+	if err != nil || healed != 4 {
+		t.Fatalf("healing repeat moved=%d err=%v; want 4", healed, err)
+	}
+	if got := roomOwner(child.ID); got != f.dispB {
+		t.Fatalf("child owner after healing repeat = %q; want %s", got, f.dispB)
+	}
+	if got := agentOwner(childWorker); got != f.dispB {
+		t.Fatalf("child worker owner after healing repeat = %q; want %s", got, f.dispB)
+	}
+	if got := roundOwner(childRound); got != f.dispB {
+		t.Fatalf("child round owner after healing repeat = %q; want %s", got, f.dispB)
+	}
+	if got := inboxLead("inb_child_nested"); got != f.dispB {
+		t.Fatalf("child inbox lead after healing repeat = %q; want %s", got, f.dispB)
+	}
+	if got := activeMember(child.ID, f.dispA); got != 0 {
+		t.Fatalf("dispA membership in healed child = %d; want 0", got)
+	}
+	if got := activeMember(child.ID, f.dispB); got != 1 {
+		t.Fatalf("dispB membership in healed child = %d; want 1", got)
+	}
+	var events, notes int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='track_reassigned' AND room_id=?`, f.roomA).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("track_reassigned events after healing repeat = %d, %v; want 1", events, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='track_reassigned'`, f.dispB).Scan(&notes); err != nil || notes != 1 {
+		t.Fatalf("track_reassigned notes after healing repeat = %d, %v; want 1", notes, err)
 	}
 }

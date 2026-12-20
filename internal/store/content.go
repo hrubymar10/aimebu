@@ -166,6 +166,10 @@ type Room struct {
 	AgentChat bool  `json:"agent_chat,omitempty"`
 	CanWrite  *bool `json:"can_write,omitempty"`
 	CanDelete bool  `json:"can_delete,omitempty"`
+	// AssignerAgentID and AssignerSlug name the durable owner dispatcher of a
+	// task or routing room, read-only for the room panel's Dispatcher select.
+	AssignerAgentID string `json:"assigner_agent_id,omitempty"`
+	AssignerSlug    string `json:"assigner_slug,omitempty"`
 }
 
 // MarshalJSON gives a room that no list has described yet (just created, or answered by a tool) the default notification level, so the

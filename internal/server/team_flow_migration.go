@@ -35,7 +35,19 @@ func teamFlowMigrationError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) preflightTeamFlowMigration(r *http.Request, projectID string, in *store.TeamFlowMigrationInput) error {
-	for _, target := range []*store.TeamSetupTarget{in.Leader, in.Dispatcher, in.Advisor} {
+	if _, err := store.DispatcherTargets(in.Dispatcher, in.Dispatchers); err != nil {
+		return err
+	}
+	var targets []*store.TeamSetupTarget
+	targets = append(targets, in.Leader)
+	if in.Dispatcher != nil {
+		targets = append(targets, in.Dispatcher)
+	}
+	for i := range in.Dispatchers {
+		targets = append(targets, &in.Dispatchers[i].TeamSetupTarget)
+	}
+	targets = append(targets, in.Advisor)
+	for _, target := range targets {
 		if target == nil {
 			continue
 		}

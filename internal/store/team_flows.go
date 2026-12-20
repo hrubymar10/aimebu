@@ -589,7 +589,7 @@ func (s *Store) TeamFlowState(ctx context.Context, projectID, userID string) (Te
 	return out, nil
 }
 
-func (s *Store) PreviewTeamFlow(ctx context.Context, projectID, userID, key string) (TeamFlowPreview, error) {
+func (s *Store) PreviewTeamFlow(ctx context.Context, projectID, userID, key string, tracks ...string) (TeamFlowPreview, error) {
 	role, err := s.UserProjectRole(ctx, userID, projectID)
 	if err != nil {
 		return TeamFlowPreview{}, err
@@ -629,7 +629,7 @@ func (s *Store) PreviewTeamFlow(ctx context.Context, projectID, userID, key stri
 	if err != nil {
 		return out, err
 	}
-	for _, room := range t.Rooms {
+	for _, room := range flowRoomSpecsForTracks(t, tracks) {
 		if room.Key == "home" {
 			continue
 		}
@@ -820,6 +820,10 @@ func (tx *Tx) reseatExistingFlowRoomSeats(roomID, projectID string) error {
 }
 
 func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals []FlowRemoval) (TeamFlowApplied, error) {
+	return tx.applyTeamFlowTracks(projectID, userID, key, rev, removals, nil)
+}
+
+func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, removals []FlowRemoval, tracks []string) (TeamFlowApplied, error) {
 	var out TeamFlowApplied
 	err := func() error {
 		if err := tx.refuseArchived(projectID); err != nil {
@@ -861,7 +865,7 @@ func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals [
 				out.Conflicts = append(out.Conflicts, conflict)
 			}
 		}
-		for _, spec := range t.Rooms {
+		for _, spec := range flowRoomSpecsForTracks(t, tracks) {
 			if spec.Key == "home" {
 				continue
 			}

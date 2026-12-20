@@ -3,6 +3,7 @@ import { request, download } from '../../api.js';
 import { confirmDialog, promptDialog } from '../../dialogs.js';
 import { memoryValue, scratchView, worktreeView } from './model.js';
 import { downloadAnchor } from '../download-anchor.js';
+import { uuid } from '../../uuid.js';
 
 const IDLE_WORKTREE = { hidden: true, status: '', home: false, view: null, scratch: null, scratchStatus: '', scratchBusy: false };
 
@@ -18,6 +19,7 @@ export class RoomPanelStore {
     this.renamable = signal(false); this.renameEpoch = signal(0); this.renameStatus = signal({ text: '', error: false }); this.renameBusy = signal(false);
     this.infoError = signal(''); this.busy = signal({ lifecycle: false, leave: false, remove: false, hide: false });
     this.worktree = signal(IDLE_WORKTREE); this.memory = signal({ value: 'inherit', status: '', disabled: true });
+    this.dispatcher = signal({ hidden: true, ownerID: '', ownerSlug: '', options: [], status: '', error: false, busy: false });
   }
 
   touch() { this.version.value++; }
@@ -38,7 +40,8 @@ export class RoomPanelStore {
       this.room.value = null; this.renamable.value = false; this.renameStatus.value = { text: '', error: false }; this.renameBusy.value = false; this.infoError.value = '';
       this.setBusy({ lifecycle: false, leave: false, remove: false, hide: false });
       this.tickets.scratch = (this.tickets.scratch || 0) + 1;
-      this.worktree.value = { ...IDLE_WORKTREE, status: '' }; this.memory.value = { ...this.memory.peek(), status: '' }; this.touch();
+      this.worktree.value = { ...IDLE_WORKTREE, status: '' }; this.memory.value = { ...this.memory.peek(), status: '' };
+      this.dispatcher.value = { hidden: true, ownerID: '', ownerSlug: '', options: [], status: '', error: false, busy: false }; this.touch();
     });
   }
 
@@ -177,6 +180,40 @@ export class RoomPanelStore {
       }
       await this.loadWorktree();
     } catch (error) { if (this.current(call, room.id)) this.setWorktreeStatus(error.message); }
+  }
+
+  // The room panel's Dispatcher select: a task room of a flow with a dispatcher loads the current owner and the live healthy dispatchers.
+  async loadDispatchers() {
+    const room = this.room.peek(), call = this.begin('dispatcher');
+    if (!room) return;
+    if (room.kind !== 'task' || room.lifecycle !== 'open' || room.purpose === 'general' || room.team_flow_room_key) {
+      this.dispatcher.value = { hidden: true, ownerID: '', ownerSlug: '', options: [], status: '', error: false, busy: false };
+      return;
+    }
+    try {
+      const detail = await request(`/api/rooms/${encodeURIComponent(room.id)}`);
+      if (!this.current(call, room.id)) return;
+      if (detail.assigner_agent_id) { room.assigner_agent_id = detail.assigner_agent_id; room.assigner_slug = detail.assigner_slug || room.assigner_slug || ''; }
+      this.dispatcher.value = { hidden: !detail.has_dispatcher, ownerID: room.assigner_agent_id || '', ownerSlug: room.assigner_slug || '', options: Array.isArray(detail.dispatchers) ? detail.dispatchers : [], status: '', error: false, busy: false };
+    } catch (error) {
+      if (this.current(call, room.id)) this.dispatcher.value = { hidden: true, ownerID: '', ownerSlug: '', options: [], status: '', error: false, busy: false };
+    }
+  }
+
+  async saveDispatcher(value) {
+    const room = this.room.peek(), call = this.begin('dispatcher');
+    if (!room || !value || value === this.dispatcher.peek().ownerID) return;
+    const previous = this.dispatcher.peek(), target = previous.options.find(item => item.id === value);
+    this.dispatcher.value = { ...previous, busy: true, status: '', error: false };
+    try {
+      await request(`/api/rooms/${encodeURIComponent(room.id)}/reassign`, { method: 'POST', headers: { 'Idempotency-Key': uuid() }, body: { dispatcher: value } });
+      if (!this.current(call, room.id)) return;
+      room.assigner_agent_id = value; room.assigner_slug = target?.slug || room.assigner_slug || '';
+      this.dispatcher.value = { ...this.dispatcher.peek(), ownerID: value, ownerSlug: room.assigner_slug, busy: false, status: 'Room moved.', error: false };
+      this.touch();
+    } catch (error) {
+      if (this.current(call, room.id)) this.dispatcher.value = { ...this.dispatcher.peek(), busy: false, status: error.message || 'Could not move the room', error: true };
+    }
   }
 
   async changeLifecycle(intent = 'toggle') {

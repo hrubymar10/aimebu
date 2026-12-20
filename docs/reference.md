@@ -542,15 +542,25 @@ worker positions; C and D also draw the advisor under the leader with a dashed
 "consults" edge); the diagram opens at full size. Rooms to create appear in
 the change preview. Choosing A, B, C, or D starts a wizard for the leader's
 machine, harness, and model, a dispatcher for B or D, an advisor for C or D,
-worker and reviewer defaults when enabled, and project settings. Each role
+worker and reviewer defaults when enabled, and project settings. In a
+dispatcher flow the Dispatcher step can add several dispatchers (up to
+eight), each with its own track name: `routing` for the first, or
+`routing-<name>` for another, with a duplicate track refused; the step shows
+each dispatcher's seat and track, and the migration wizard shows the tracks
+kept and the track rooms the change will create. Each role
 step preselects the role's saved default, else the harness default; the
 Advisor step asks for a stronger model than the leader's. A summary previews
 the changes; **Create team** applies them and starts the leader (and B's
-dispatcher, C's advisor, or D's dispatcher and advisor) together. Back keeps
+dispatcher or dispatchers, C's advisor, or D's dispatcher or dispatchers and
+advisor) together. Back keeps
 the unsaved choices. E ends with **Keep
 current**. Existing projects start on E; saving it closes the setup prompt.
 The "Maximum workers and reviewers" setting counts task roles; the flow's
 leader and optional dispatcher or advisor are excluded, as the wizard's hint explains.
+Project settings also has **Workers per dispatcher** (`dispatcher_worker_quota`,
+0 to 100, default 0 for unlimited): the live non-core agents one dispatcher's
+track may hold, checked before the project cap; a spawn, resume or track move
+over it is refused naming the dispatcher, its live count and the quota.
 While setup is open, the wizard fills the message area and scrolls within it;
 the composer remains visible but disabled with a setup hint. Choosing a flow
 enables it without a reload, and the room's messages return when setup closes.
@@ -683,8 +693,9 @@ holds its name (a NULL home is treated as open, so the 24-hour name-free rule
 never fires) — accepted, since a stopped coordinator cannot be resumed anyway.
 Owners and operators see restricted rooms in the sidebar with a lock icon.
 Initial A/B/C/D setup also has a keyed team-setup API that commits the flow,
-project settings, role defaults, and the initial leader (plus dispatcher for
-B, advisor for C, dispatcher and advisor for D) together before requesting their supervisor spawns.
+project settings, role defaults, and the initial leader (plus one or more
+dispatchers and their routing track rooms for B, advisor for C, dispatcher(s)
+and advisor for D) together before requesting their supervisor spawns.
 The home room is the lead's: with the project setting **Home room: lead only**
 (on by default, in the home room's Project section) the spawn dialog there
 offers only lead roles and the server refuses others with `home_is_lead_only`;
@@ -1136,7 +1147,11 @@ has one Save button, enabled only after a change. Bulk agent controls name
 their room or project scope. Its **Title** field (for owners and operators; a
 private chat has none) is the only place a room is renamed: the header and the
 room list follow at once, and the home room's title is the project's name, so
-editing it renames the project too (the project's owner or an admin). The home room's adds a **Project** section, the
+editing it renames the project too (the project's owner or an admin). Renaming
+a routing room must keep `routing` or `routing-<name>`; its key follows the
+title, a duplicate open track is refused, and its owner and members stay; a
+project owner or operator may also move a task room to another dispatcher from
+the room panel (`POST /api/rooms/{room}/reassign`). The home room's adds a **Project** section, the
 project's own settings (name and folder, agents in this project, daily
 limits, recovery and worktrees; there is no separate Settings → Project page),
 its Schedules, a Project memory entry where task rooms have Task notes, and one
@@ -1192,7 +1207,7 @@ behind a new-replies control until the latest page is opened.
 Archived rooms move into a collapsible sidebar section with
 Reopen actions, name filtering, and message search with direct jump to a hit.
 Every room row starts with an SVG icon and a tooltip that name its kind: a house for a project's home room, a checklist for a task room, a
-magnifier for a research room, `#` for a general room, a route for the team flow's routing room (told by its `team_flow_room_key`), a person for a direct message and two arrows for a chat between agents
+magnifier for a research room, `#` for a general room, a route for every routing room (`routing` and every `routing-*`, told by its `team_flow_room_key`, in every flow with a dispatcher), a person for a direct message and two arrows for a chat between agents
 (the room's `kind`, `purpose` and `agent_chat` decide, never who is in it). Only a project's home room and a direct message carry a blue unread
 count, and each counts only its own unread messages: the home row's count is the same folded or expanded, and nothing under it is added. Every room
 nested under a home row (general, routing, advice, task and research rooms) shows no unread count at all. A task or research room shows in
@@ -1375,7 +1390,7 @@ text, as in v1: `idle 0:44`, `working 1:12`, `paused`, `stopped`; an agent runni
 shown on touch screens); clicking a row opens that agent's Agent profile in place
 of the list, as in v1 (status, presence, last seen, runtime, role, native session,
 a copyable resume command for a confirmed native session on the host (including its private session path when needed), working directory and branch, machine, launcher,
-project, who spawned it, the last 24 hours' turns and cost, memory; the state shows as a pill, and the actions are labelled
+project, who spawned it, its owner dispatcher (`assigner_slug`) when one owns it, the last 24 hours' turns and cost, memory; the state shows as a pill, and the actions are labelled
 buttons: Message, Pause, Stop (the red one), Switch…, Start (Resume on a paused agent) and Remove (the red trash can: a project owner or operator removes a **stopped** agent for good after a confirmation; it leaves its rooms, its name and role slot are free, its worktree of its own is removed by the worktree rules, and its messages stay, shown as "name (removed)"), each with a tooltip saying what it does and, when
 unavailable, why; the profile scrolls through its full contents and keeps the actions in one row, including on a phone. Cards show one primary activity status; process and cache details appear on a labelled secondary line;
 a project viewer does not get the session id, resume command or working directory; a project owner or an admin also gets an **Output** section with the end of what the agent's harness printed to stderr, read from its machine on demand and kept there for 14 days, see [the supervisor](supervisor.md#agent-output));
@@ -1677,7 +1692,7 @@ with a short echo of the latest human message for local demos. See
 [the supervisor guide](supervisor.md).
 The supervisor also creates a private per-agent config for `aimebu
 agent-tools`, a stdio MCP server with `list_rooms`, `list_agents`,
-`room_history`, `create_room`, `dm_agent`, `dm_human`, `close_room`, `add_agent_to_room`, `list_macros`, `list_schedules`, `create_schedule`, `delete_schedule`, `usage_left`, `run_command`, `list_commands`, `command_log`, `cancel_command`, `spawn_agent`, `stop_agent`, `resume_agent`, `agent_output`, `set_role`,
+`room_history`, `create_room`, `dm_agent`, `dm_human`, `close_room`, `add_agent_to_room`, `reassign_room`, `list_macros`, `list_schedules`, `create_schedule`, `delete_schedule`, `usage_left`, `run_command`, `list_commands`, `command_log`, `cancel_command`, `spawn_agent`, `stop_agent`, `resume_agent`, `agent_output`, `set_role`,
 `memory_add`, `memory_list`, `memory_update`, `memory_remove`, `memory_recall`,
 `attachment_get`, `compact_agent`, `message_get` and `react` (`attachment_get` returns an image or small text inline and saves any
 other file up to 10 MB to `.aimebu/attachments/<id>/<name>` in the agent's checkout, for Docker agents through
@@ -1701,6 +1716,11 @@ replay of an answer stored by an older version carries neither). A room that
 is the home room of an active lead or dispatcher of the project — or, with
 cascade, of a descendant room that would close in the same request — is
 refused with 409 `lead_home_room`, naming that agent; the room stays open.
+The lead can move a task room to another dispatcher's track with
+`reassign_room(room_id, dispatcher)`, naming the target dispatcher by agent id
+or slug; the room's ordinary subtree, workers, open rounds and open inbox
+items move with it in one transaction, and a move over the target's
+`dispatcher_worker_quota` is refused with 429 `spawn_limit`.
 `resume_agent` restarts a stopped worker in that room with its previous
 worktree and harness session while the room is open, closing or closed.
 Resuming during the closing grace period cancels the closure; once the room

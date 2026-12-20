@@ -161,7 +161,11 @@ Projects, rooms, people
   `purpose` defaults to `task`; a team flow's general, routing and advice rooms and a
   project's first `general` room are `general`); it is never inferred from members
   or roles, and every other kind of room keeps `task`. A task room's title can be
-  changed (`room_renamed`); the home room's title is its project's name and
+  changed (`room_renamed`); a routing room's rename keeps `team_flow_room_key`
+  in step with the title (`routing` or a valid `routing-<name>`), an open
+  routing room already holding that key answers 409 `routing_room_exists`, and
+  its owner and members stay; an ordinary task room's key and restriction stay
+  as they are even when its title starts with `routing-`. The home room's title is its project's name and
   changes only together with it; a project is created with
   one home room and a `general` task room beneath it (also a project the v1
   import creates; an import into an existing project fills its open `general`
@@ -225,8 +229,18 @@ Projects, rooms, people
   reports, while the dispatcher spawns the workers a specification calls for; a
   researcher may join
   `general` (where the leader reads its report) and task rooms, never home or
-  `routing`. Team setup puts
-  the dispatcher in its routing room and the keyed `general`, the project-wide room shared with
+  `routing`. A project has at most eight dispatcher tracks. Each track is a
+  restricted routing room whose key and title are `routing` (the first or only
+  track) or `routing-<name>` (lowercase letters, digits, `-` and `_`, no leading
+  or trailing `-` in the name, at most 32 characters after the prefix), unique
+  among the project's open rooms, owned
+  by its dispatcher and that dispatcher's home. Team setup and a flow migration
+  accept a list of dispatcher targets, each with an optional `track` naming its
+  routing room; the single `dispatcher` payload is the one-entry form with the
+  default `routing` track. Every track room is created in the same transaction
+  as its dispatcher, the flow, project settings including
+  `dispatcher_worker_quota`, and the other initial agents. Team setup puts
+  each dispatcher in its routing room and the keyed `general`, the project-wide room shared with
   the leader for announcements and coordination. It joins task rooms it
   creates or explicitly joins, never home. Its `create_room` places the task
   under the project's home room, as in every flow (a `parent_id` is ignored); it
@@ -4222,9 +4236,26 @@ before `max_live_agents`, in the same transaction and with the same live
 predicate and core-role exclusion, but per dispatcher: it counts the live
 non-core agents whose `assigner_agent_id` is that dispatcher, so agents the
 lead spawns do not count. A spawn or resume over the quota answers 429
-`spawn_limit` naming the dispatcher, the live count and the quota. Moving a
-task room and its whole worker set to a dispatcher whose track would exceed
-the target's quota is refused the same way before any row changes.
+`spawn_limit` naming the dispatcher, the live count and the quota.
+The lead may reassign a task room and its whole track subtree to a live
+healthy dispatcher of the same project with the `reassign_room` agent tool
+(`POST /api/agent/rooms/{room}/reassign`, body `{dispatcher}` naming the
+target by agent id or slug). The moved subtree is the top room and its
+descendants that have no `team_flow_room_key`; every worker homed in those
+rooms, every open stall round and every open inbox item naming the previous
+owner moves with them in one transaction, the target is seated in every moved
+room and woken in the top room, and the previous dispatcher leaves them. A
+move that would exceed the target's quota answers 429 `spawn_limit` before any
+row changes. The operation answers `{moved}` (the number of workers
+reassigned); an unknown or non-dispatcher target, or one that is not active
+and healthy, answers 409 `team_flow_rule`, a flow room or non-task room 409
+`flow_room`, a closed room 409 `invalid_transition`, and a caller that is not
+an active lead 403 `forbidden`. Repeating a move to the owner a room already
+has returns the same count and reconciles moved room owners, owner
+memberships, open rounds and open inbox items without a second notice. A
+project owner or operator may do the same from the room panel
+(`POST /api/rooms/{room}/reassign`); the room notice names the person or the
+lead who made the move.
 
 An ACTIVE project lead or a dispatcher that owns the room may add an existing
 agent of the same project to an open task room with

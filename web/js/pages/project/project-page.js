@@ -15,6 +15,7 @@ const CommitGuard = lazyComponent(() => import('./commit-guard.js').then(module 
 const CommandEnv = lazyComponent(() => import('./command-env.js').then(module => module.CommandEnv), 'command-env');
 const ReclaimableBuildDirs = lazyComponent(() => import('./reclaimable-build-dirs.js').then(module => module.ReclaimableBuildDirs), 'reclaimable-build-dirs');
 const LiveAgents = lazyComponent(() => import('./live-agents.js').then(module => module.LiveAgents), 'live-agents');
+const DispatcherQuota = lazyComponent(() => import('./live-agents.js').then(module => module.DispatcherQuota), 'dispatcher-quota');
 
 function Toggle({ id, label, desc, risk, flag, onChange }) {
   const described = risk ? `${id}-desc ${id}-risk` : `${id}-desc`;
@@ -45,7 +46,8 @@ export function ProjectPage({ store }) {
   return html`<${Details} store=${store} />
     <section id="project-scope-control" class="scope-control settings-subsection" aria-labelledby="project-scope-control-title" data-desired=${store.scope.state.value?.desired || ''}>
       <h3 id="project-scope-control-title">Agents in this project</h3><div class="settings-card"><${ScopeControl} store=${store.scope} /></div>
-      <${LiveAgents} store=${store} /></section>
+      <${LiveAgents} store=${store} />
+      <${DispatcherQuota} store=${store} /></section>
     <section id="project-usage-limit" class="usage-limit settings-subsection" aria-labelledby="project-usage-limit-title"><${UsageLimit} store=${store.limit} /></section>
     <${RoleDefaults} store=${store} />
     <${RolePrompts} store=${store} />
