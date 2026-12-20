@@ -29,8 +29,9 @@ export class RoomPanel {
       chatError: text => chat.say(text), infoOpen: () => this.infoDialog.open, closeInfo: () => this.requestClose(), unwound: () => this.address.unwinding, closeExport: () => this.exportDialog.close(),
     };
     this.store = new RoomPanelStore(host);
-    this.dispatcherHost = mountHost({ tag: 'section', id: 'room-dispatcher', className: 'room-dispatcher', labelledBy: 'room-dispatcher-title' });
+    this.dispatcherHost = mountHost({ tag: 'section', className: 'room-dispatcher', labelledBy: 'room-dispatcher-title' });
     this.dispatcherSection = this.dispatcherHost.node;
+    this.dispatcherSection.id = 'room-dispatcher';
     this.worktreeHost = mountHost({ tag: 'section', className: 'room-worktree' });
     this.notesHost = mountHost({ tag: 'section', className: 'room-notes', labelledBy: 'room-notes-title' });
     this.memoryHost = mountHost({ tag: 'section', className: 'room-memory-setting' });
