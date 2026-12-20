@@ -125,7 +125,7 @@ func TestMigration175UpdatesOnlyUneditedSpawningRoles(t *testing.T) {
 		rev                 int
 	}{
 		{"leader", "role_leader_default", structuredApprovalLeadRoleBody, markerLeadRoleBody, 1},
-		{"dispatcher", "role_dispatcher_default", structuredApprovalDispatcherRoleBody, dispatcherStallRoleBody, 1},
+		{"dispatcher", "role_dispatcher_default", structuredApprovalDispatcherRoleBody, dispatcherTrackRoleBody, 1},
 		{"edited leader", "role_leader_default", structuredApprovalLeadRoleBody + " owner edit", structuredApprovalLeadRoleBody + " owner edit", 2},
 		{"edited dispatcher", "role_dispatcher_default", structuredApprovalDispatcherRoleBody + " owner edit", structuredApprovalDispatcherRoleBody + " owner edit", 2},
 	} {

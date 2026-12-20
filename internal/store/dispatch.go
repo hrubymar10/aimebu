@@ -63,7 +63,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		// The instructions are the delivered role body: the flow's override or the role's resolved body, the role's extensions,
 		// then the flow- and settings-driven additions.
 		var lead bool
-		if roleBody, lead, err = tx.deliveredRoleBody(roleID, projectID); err != nil {
+		if roleBody, lead, err = tx.dispatchedRoleBody(roleID, projectID, agentID); err != nil {
 			return err
 		}
 		reviewer, err := tx.roleIDIsReviewer(roleID)

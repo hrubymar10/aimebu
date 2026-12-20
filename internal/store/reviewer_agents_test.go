@@ -106,7 +106,7 @@ func TestWithoutReviewerStaffing(t *testing.T) {
 	if !reviewerEnabled("1", "inherit") || reviewerEnabled("0", "inherit") || !reviewerEnabled("0", "on") || reviewerEnabled("1", "off") {
 		t.Fatal("reviewer setting inheritance changed")
 	}
-	bodies := []string{leadRoleBody, dispatcherRoleBody, flowMigrationNotice("custom", "leader-dispatcher", "dispatcher", true, true)}
+	bodies := []string{leadRoleBody, dispatcherRoleBody, dispatcherTrackRoleBody, flowMigrationNotice("custom", "leader-dispatcher", "dispatcher", true, true)}
 	for _, flow := range TeamFlowTemplates() {
 		for _, role := range []string{"leader", "dispatcher"} {
 			if body := flow.RoleTextOverrides[role]; body != "" {

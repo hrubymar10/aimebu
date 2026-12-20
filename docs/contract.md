@@ -346,12 +346,12 @@ Projects, rooms, people
   switched to an explicit choice drops off it (the stop, revoke and switch paths
   re-sync the item), so an item whose last affected agent leaves is withdrawn.
   In flows A and B the leader belongs
-  to `general`; in the dispatcher flow, specs still go through routing and
-  task work stays in task rooms.
+  to `general`; in the dispatcher flow, specs still go through the right track's
+  routing room and task work stays in task rooms.
   `join_parent` no longer exists; a request that sends it is refused with `invalid_request`.
   In this flow, the leader's specification states worker count and whether
-  review is needed. The dispatcher spawns only the requested team and asks
-  the leader in routing if review is unspecified. Workers and reviewers
+  review is needed. A dispatcher spawns only the requested team and asks
+  the leader in its routing room if review is unspecified. Workers and reviewers
   report to whoever briefed them, ordinarily the dispatcher, without
   mentioning the leader from a task room where the leader is not a member.
   **message_reference_grant**(source_message_id, target_no) records each
@@ -823,7 +823,12 @@ Roles, agents
   resolved body — then the role's global extension, then the project's, each
   skipped when empty and joined by one blank line; the extension of the role an
   agent holds is the one that appends, so a parent's does not flow to roles that
-  extend it. An extension does not replace the role's base body. Migration 139
+  extend it. In a flow with a dispatcher, dispatch also appends the flow's room
+  lines: one `Hand specifications over in <title> (<id>).` line per open
+  routing room for the leader, and `Your routing room is <title> (<id>).` for
+  a dispatcher's own track. The role-prompt settings preview has no agent, so
+  its `delivered_body` carries the role text without the dispatcher's own-room
+  line. An extension does not replace the role's base body. Migration 139
   archives every nonempty built-in body in `builtin_role_body_archive` with its
   role ID and archive time, then clears the body so it uses the running default;
   global and project extensions remain untouched. Resetting a built-in role
@@ -3790,6 +3795,10 @@ CC/Codex, prompt-only on pi):
   message, mention-only or not, creates no round. The dispatcher's shipped role text and prompt tell
   it to set the field and to act after all expected replies arrive (§3.3 Dispatcher stall notice);
   migration 206 updates only an unedited stored dispatcher body and leaves owner-edited text unchanged.
+  The shipped dispatcher body and both dispatcher-flow prompts speak of the
+  dispatcher's own routing room and track; migration 216 moves only the exact
+  unedited stored dispatcher body onto that text and leaves owner-edited text
+  unchanged.
 - `handoff:true` = task-result handoff: it wakes the room's durable owner
   (reason `handoff`); a room with no owner is owned by the lead. A task room
   whose owner is a dispatcher wakes that dispatcher, not another dispatcher or

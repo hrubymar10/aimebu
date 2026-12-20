@@ -200,8 +200,8 @@ func globalRoleBodyExtensions(ctx context.Context, q extensionQuerier) (map[stri
 }
 
 // RolePromptSettings is one role as a project's role-prompt settings show it: the base the extensions append to, both saved
-// extensions, and the text an agent of this role in this project is delivered (the same composition dispatch uses, routing
-// room included).
+// extensions, and the role-level text dispatch composes in this project, routing room lines for the leader included. It has
+// no agent, so a dispatcher's own routing-room line is not part of it (dispatch adds that per agent).
 type RolePromptSettings struct {
 	RoleID              string             `json:"role_id"`
 	RoleKey             string             `json:"role_key"`
@@ -265,12 +265,22 @@ func (s *Store) RolePromptSettings(ctx context.Context, actorID, projectID strin
 	return result, err
 }
 
-// deliveredRoleBody composes what an agent holding roleID in projectID receives as its instructions: the team flow's role text
-// override where one exists, else the role's resolved body (parent chain first), then the role's global and project prompt
-// extensions, skipping empty parts, then the flow- and settings-driven additions. Dispatch and the settings preview share it, so
-// a preview shows the text an agent is actually delivered. The lead flag rides along: dispatch needs it for the handbook it adds
-// to a lead's context.
+// deliveredRoleBody composes the role-level instructions for roleID in projectID, as the settings preview shows them: the team
+// flow's role text override where one exists, else the role's resolved body (parent chain first), then the role's global and
+// project prompt extensions, skipping empty parts, then the flow- and settings-driven additions (the leader's line per open
+// routing room included). The preview has no agent, so a dispatcher's own routing-room line is not added here; dispatchedRoleBody
+// adds it for the agent at dispatch. The lead flag rides along: dispatch needs it for the handbook it adds to a lead's context.
 func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) {
+	return tx.composeRoleBody(roleID, projectID, "")
+}
+
+// dispatchedRoleBody composes the instructions one agent is delivered at dispatch: deliveredRoleBody plus, for a dispatcher in
+// a flow with a dispatcher role, the line naming its own open routing room and track.
+func (tx *Tx) dispatchedRoleBody(roleID, projectID, agentID string) (string, bool, error) {
+	return tx.composeRoleBody(roleID, projectID, agentID)
+}
+
+func (tx *Tx) composeRoleBody(roleID, projectID, agentID string) (string, bool, error) {
 	roleBody, err := tx.effectiveRoleBody(roleID)
 	if err != nil {
 		return "", false, err
@@ -310,6 +320,15 @@ func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) 
 		rows.Close()
 		for _, line := range routing {
 			roleBody += "\n\n" + line
+		}
+	}
+	if flowHasCoreRole(flowKey, "dispatcher") && roleKey == "dispatcher" && agentID != "" {
+		var routingID, routingTitle string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,title FROM room WHERE project_id=? AND assigner_agent_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key")+` ORDER BY id LIMIT 1`, projectID, agentID).Scan(&routingID, &routingTitle)
+		if err == nil {
+			roleBody += "\n\n" + fmt.Sprintf("Your routing room is %s (%s).", routingTitle, routingID)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
 		}
 	}
 	staffingRole, err := tx.roleLineageContains(roleKey, "leader", "dispatcher")

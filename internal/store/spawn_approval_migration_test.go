@@ -28,7 +28,7 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	if strings.Contains(strings.TrimSuffix(bodies["leader"], "\n\n"+compactLeadGuidance), "dispatcher") {
 		t.Error("the base leader body mentions the dispatcher")
 	}
-	if bodies["leader"] != markerLeadRoleBody || bodies["dispatcher"] != dispatcherStallRoleBody {
+	if bodies["leader"] != markerLeadRoleBody || bodies["dispatcher"] != dispatcherTrackRoleBody {
 		t.Error("fresh built-in bodies differ from the shipped definitions")
 	}
 	for _, flow := range TeamFlowTemplates() {
@@ -107,8 +107,8 @@ func TestRoleResumeMigrationChainsAfterCloseout(t *testing.T) {
 		name, oldLead, oldDispatcher, afterCloseout, wantLead, wantDispatcher string
 		leadRev                                                               int
 	}{
-		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, markerLeadRoleBody, dispatcherStallRoleBody, 1},
-		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", dispatcherStallRoleBody, 2},
+		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, markerLeadRoleBody, dispatcherTrackRoleBody, 1},
+		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", dispatcherTrackRoleBody, 2},
 		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, markerLeadRoleBody, "owner dispatcher text", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

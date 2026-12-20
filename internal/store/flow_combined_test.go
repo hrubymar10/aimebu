@@ -86,7 +86,7 @@ func TestCombinedFlowTemplateAndSetup(t *testing.T) {
 			t.Fatalf("%s must be restricted", key)
 		}
 	}
-	if body := combined.RoleTextOverrides["leader"]; !strings.Contains(body, "Dispatchers escalate blockers and decisions to you in routing") || !strings.Contains(body, "Only you may consult the advisor; dispatchers and workers cannot") || !strings.Contains(body, leadSafety) || !strings.Contains(body, roleCommunication) {
+	if body := combined.RoleTextOverrides["leader"]; !strings.Contains(body, "Each dispatcher works only in its own track and escalates blockers and decisions to you in its own routing room") || !strings.Contains(body, "Only you may consult the advisor; dispatchers and workers cannot") || !strings.Contains(body, leadSafety) || !strings.Contains(body, roleCommunication) {
 		t.Fatalf("combined leader override missing required text")
 	}
 	if body := combined.RoleTextOverrides["advisor"]; !strings.Contains(body, "Only the leader consults you; dispatchers and workers cannot, and you stay out of routing, general and task rooms.") || !strings.Contains(body, roleSafety) || !strings.Contains(body, roleCommunication) {

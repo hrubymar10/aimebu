@@ -114,7 +114,7 @@ var reviewerStaffingClauses = [][2]string{
 	{"how many workers and whether a reviewer is needed", "how many workers are needed"},
 	{"Do not spawn or manage workers and reviewers.", "Do not spawn or manage workers."},
 	{"spawn and brief workers and reviewers, run review, gate, and fix rounds", "spawn and brief workers, run gate and fix rounds"},
-	{"Spawn only the workers and reviewers called for by the specification or the leader. Add a reviewer only when the specification or leader asks for one; if the specification does not say, ask the leader in routing before spawning a reviewer.", "Spawn only the workers called for by the specification or the leader."},
+	{"Spawn only the workers and reviewers called for by the specification or the leader. Add a reviewer only when the specification or leader asks for one; if the specification does not say, ask the leader in your own routing room before spawning a reviewer.", "Spawn only the workers called for by the specification or the leader."},
 	{"Manage workers and reviewers in task rooms.", "Manage workers in task rooms."},
 }
 

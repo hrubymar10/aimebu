@@ -661,7 +661,7 @@ inline, without exposing the routing conversation.
 In A, B, C and D, `general` is the project-wide room for announcements and
 coordination: the leader belongs to it in every flow, a dispatcher also
 belongs to it in B and D while the advisor belongs to it in C only.
-Specifications still pass through routing, while task work stays in task rooms.
+Specifications still pass through the right track's routing room, while task work stays in task rooms.
 In C and D, a restricted `advice` room connects the leader with the advisor:
 the advisor joins advice and general in C and advice only in D; in both it may
 join home explicitly.
@@ -1000,7 +1000,9 @@ Project settings → Agents also has **Role prompt extensions** (owner or
 operator): an extension textarea per role, added after the role's instructions
 without replacing them, and the same **Show final prompt** preview, composed by
 the server exactly as dispatch delivers it — a team flow's role text override
-replaces the base, and the global and project extensions still append.
+replaces the base, and the global and project extensions still append (a
+dispatcher's own routing-room line is added per agent at dispatch, so the role
+preview does not name it).
 Each role is a card; Edit opens it in the editor below, and Cancel, Esc or the
 card's close button shut the editor without saving (asking first when it holds
 changes).

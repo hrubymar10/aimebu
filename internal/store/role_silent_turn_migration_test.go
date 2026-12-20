@@ -15,8 +15,8 @@ func TestDispatcherSilentTurnRuleInShippedBody(t *testing.T) {
 	if !strings.Contains(body, dispatcherSilentTurnRule) {
 		t.Error("the shipped dispatcher body lacks the silent-turn etiquette paragraph")
 	}
-	if body != dispatcherStallRoleBody {
-		t.Error("builtinRoles does not serve dispatcherStallRoleBody for the dispatcher")
+	if body != dispatcherTrackRoleBody {
+		t.Error("builtinRoles does not serve dispatcherTrackRoleBody for the dispatcher")
 	}
 	if !strings.Contains(markerDispatcherRoleBody, compactDispatcherGuidance) || strings.Contains(markerDispatcherRoleBody, priorDispatcherSilentTurnRule) {
 		t.Error("markerDispatcherRoleBody is not the previously shipped default migration 204 matches")

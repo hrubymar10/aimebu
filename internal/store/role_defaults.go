@@ -227,7 +227,7 @@ type builtinRole struct {
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherStallRoleBody, Cardinality: "multi", CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherTrackRoleBody, Cardinality: "multi", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: etiquetteWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
@@ -241,6 +241,12 @@ func builtinRoles() map[string]builtinRole {
 }
 
 const dispatcherRoleBody = `Take specifications from the leader in routing. Create task rooms, spawn and brief workers and reviewers, run review, gate, and fix rounds. Report to the leader in routing only: done <what, SHA, how verified>; blocked <why>; or needs decision <question>. Do not send routine worker traffic to the home room.`
+
+// dispatcherTrackRoleIntro is the dispatcher's opening paragraph when a project may have several dispatcher tracks: one
+// routing room per dispatcher, the dispatcher works only in its own track and reports in its own routing room. It replaces
+// the earlier dispatcherRoleBody paragraph in the shipped body and the dispatcher-flow overrides; dispatcherRoleBody stays
+// frozen as migrations 204-215 left it.
+const dispatcherTrackRoleIntro = `Take specifications from the leader in your own routing room. Work only in your own track. Create task rooms, spawn and brief workers and reviewers, run review, gate, and fix rounds. Report to the leader in your own routing room only: done <what, SHA, how verified>; blocked <why>; or needs decision <question>. Do not send routine worker traffic to the home room.`
 
 // spawnApprovalRules are the model-approval sentences (A10-2): an agent spawns
 // from the role's default pool, and a harness or model outside it needs a
@@ -376,11 +382,14 @@ const priorDispatcherSilentTurnRule = `On the final expected handoff or an actio
 const dispatcherSilentTurnRule = `A dispatcher assigning work that expects replies sets expects_replies to the distinct agent IDs it addresses in that message; after every expected reply arrives, take the next action, hand off, report to the lead, or record a concrete wait in that turn, because a reaction or an empty turn does not advance the assignment. On the final expected handoff or an actionable direct request, take the next action or escalate a concrete blocker in that turn; preserve legitimate waiting for more responses or a running command, and a reaction is enough when no replies are expected and an acknowledgement is all that is needed.`
 
 // priorSilentTurnDispatcherRoleBody is the dispatcher body the earlier migrations left, which migration 204 rewrites;
-// silentTurnDispatcherRoleBody is the frozen body migration 204 wrote, and dispatcherStallRoleBody is the shipped default
-// with the expects_replies and stall-after-replies rule.
+// silentTurnDispatcherRoleBody is the frozen body migration 204 wrote, dispatcherStallRoleBody is the frozen body
+// migration 206 wrote with the expects_replies and stall-after-replies rule, and dispatcherTrackRoleBody is the shipped
+// default with the own-track and own-routing-room wording.
 var priorSilentTurnDispatcherRoleBody = markerDispatcherRoleBody
 var silentTurnDispatcherRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + priorDispatcherSilentTurnRule
 var dispatcherStallRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + dispatcherSilentTurnRule
+var priorTrackDispatcherRoleBody = dispatcherStallRoleBody
+var dispatcherTrackRoleBody = strings.Replace(priorTrackDispatcherRoleBody, dispatcherRoleBody, dispatcherTrackRoleIntro, 1)
 
 // roleSilentTurnDispatcherMigration moves a stored built-in dispatcher body that still carries exactly the previously shipped
 // default onto the body with the silent-turn etiquette paragraph; an owner's edit, however small, stays untouched. It
@@ -399,6 +408,17 @@ func roleDispatcherStallMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
 		quote(dispatcherStallRoleBody), quote(silentTurnDispatcherRoleBody))
+}
+
+// roleDispatcherTrackMigration moves a stored built-in dispatcher body that still carries exactly the body migration 206
+// wrote onto the shipped default with the own-track and own-routing-room wording; an owner's edit, however small, stays
+// untouched and the existing default-fingerprint banner reports the changed default. The replaced body is archived once
+// (INSERT OR IGNORE keeps an earlier archive row and a replay). Numbered 216 after the dispatcher worker quota (215).
+func roleDispatcherTrackMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(priorTrackDispatcherRoleBody), quote(dispatcherTrackRoleBody), quote(priorTrackDispatcherRoleBody))
 }
 
 func roleSelfCompactGuidanceMigration() string {
