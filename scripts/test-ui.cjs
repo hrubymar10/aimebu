@@ -4975,12 +4975,29 @@ async function main() {
     const ageBefore = await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-state-age', el => el.textContent);
     await agentPage.waitForFunction(before => document.querySelector('[data-agent-id="agt_mock_worker"] .agent-state-age').textContent !== before, { timeout: 5000 }, ageBefore);
     // A long-lived state reads "4d", never a clock that runs past the card: 104 h 40 min ago, whole and untruncated at both widths.
+    // On a phone the profile is reached the way a person reaches it: the Agents tab opens the members drawer (the toggle shows the
+    // members, so a profile left open from the desktop panel is closed by it), then a tap on the member opens the profile inside the
+    // drawer. The read waits for the drawer's slide to settle: a resize to a phone width leaves the drawer sliding out through its
+    // .18s transform transition, and a panel that is still moving (or hidden, off-screen by design) is not a cut-off pill.
+    const panelSettled = () => agentPage.waitForFunction(() => {
+      const panel = document.querySelector('#agents-panel');
+      if (!panel) return false;
+      const cs = getComputedStyle(panel);
+      return cs.visibility === 'visible' && (cs.transform === 'none' || cs.transform === 'matrix(1, 0, 0, 1, 0, 0)');
+    }, { timeout: 5000 });
     for (const width of [1440, 390]) {
       await agentPage.setViewport({ width, height: 900 });
+      if (width === 390) {
+        await domClick(agentPage, '.mobile-tab[data-tab="agents"]');
+        await domClick(agentPage, '[data-agent-id="agt_mock_worker"] .agent-name');
+      }
+      await panelSettled();
       await agentPage.evaluate(since => { const panel = window.__mockAgentsPanel; panel.source.agents.get('agt_mock_worker').activity_at = since; panel.source.notify(); }, new Date(Date.now() - (104 * 3600 + 40 * 60) * 1000).toISOString());
       await agentPage.waitForFunction(() => document.querySelector('[data-agent-id="agt_mock_worker"] .agent-state-age')?.textContent === '4d', { timeout: 5000 });
-      assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-state-pill', el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth), true, `the state age is cut off at ${width}px`);
+      assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-state-pill', el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth), true, `the state age is cut off at ${width}px`);
     }
+    await domClick(agentPage, '.mobile-tab[data-tab="chat"]'); // the tab closes the drawer again (it keeps the profile) before the desktop checks
+    await agentPage.waitForFunction(() => !document.querySelector('#agents-panel').classList.contains('mobile-open'), { timeout: 10000 });
     await agentPage.setViewport({ width: 1100, height: 720 });
     // The profile's actions are labelled buttons (Show agent's logs first, for the owner); Stop is the danger one, Pause a plain one, and the row's hover icons are not repeated.
     assert.deepEqual(await agentPage.$$eval('[data-agent-id="agt_mock_worker"] .agent-actions button', els => els.map(el => [el.getAttribute('aria-label'), el.textContent, el.classList.contains('btn-icon'), el.classList.contains('icon-btn-danger')])), [["Show agent's logs", '', true, false], ['Message', '', true, false], ['Pause', '', true, false], ['Stop', '', true, true], ['Switch', '', true, false], ['Start is unavailable: it is already active', '', true, false], ['Start fresh is unavailable: stop this agent first', '', true, false], ['Clear context', '', true, false], ['Remove is unavailable: stop it first', '', true, true]], 'the agent actions are icon buttons named by aria-label, with no text');
