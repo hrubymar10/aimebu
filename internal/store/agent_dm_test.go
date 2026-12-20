@@ -1051,6 +1051,7 @@ func TestAgentDMRefusalTextsMatchTheToolErrors(t *testing.T) {
 	}{
 		"forbidden":           {ErrForbidden, dmForbiddenText},
 		"cross-project lead":  {ErrCrossProjectLeadOnly, dmCrossProjectLeadText},
+		"advisor consult":     {ErrAdvisorConsultLeadOnly, dmAdvisorConsultText},
 		"unavailable":         {ErrAgentUnavailable, dmUnavailableText},
 		"archived":            {ErrProjectArchived, dmArchivedText},
 		"turn cap":            {ErrDMTurnCap, dmTurnCapText},

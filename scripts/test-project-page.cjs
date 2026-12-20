@@ -35,6 +35,7 @@ const flows = [
   { key: 'leader-workers', label: 'Leader and workers', description: 'Leader coordinates workers.', core_roles: ['leader'], spawn_rules: [{ actor_role: 'leader', allowed_roles: ['worker', 'reviewer'] }], diagram: { rooms: [{ key: 'home', label: 'Home', roles: ['leader'] }, { key: 'general', label: 'General', roles: ['worker'] }], edges: [{ from: 'home', to: 'general' }] } },
   { key: 'leader-dispatcher', label: 'Leader and dispatcher', description: 'Dispatcher coordinates workers.', core_roles: ['leader', 'dispatcher'], spawn_rules: [{ actor_role: 'leader', allowed_roles: ['dispatcher'] }, { actor_role: 'dispatcher', allowed_roles: ['worker', 'reviewer'] }], diagram: { rooms: [{ key: 'home', label: 'Home', roles: ['leader'] }, { key: 'routing', label: 'Routing', roles: ['leader', 'dispatcher'] }], edges: [{ from: 'home', to: 'routing' }] } },
   { key: 'leader-advisor', label: 'Leader and advisor', description: 'A fast leader consults a stronger advisor.', core_roles: ['leader', 'advisor'], spawn_rules: [{ actor_role: 'leader', allowed_roles: ['worker', 'reviewer'] }], diagram: { rooms: [], edges: [] } },
+  { key: 'leader-advisor-dispatcher', label: 'Leader, advisor and dispatcher', description: 'The leader writes specs and consults an advisor; the dispatcher runs workers and reviews.', core_roles: ['leader', 'dispatcher', 'advisor'], spawn_rules: [{ actor_role: 'leader', allowed_roles: ['dispatcher', 'researcher'] }, { actor_role: 'dispatcher', allowed_roles: ['worker', 'reviewer', 'researcher'] }], diagram: { rooms: [{ key: 'home', label: 'Home', roles: ['leader'] }, { key: 'routing', label: 'Routing', roles: ['leader', 'dispatcher'] }, { key: 'advice', label: 'Advice', roles: ['leader', 'advisor'] }], edges: [{ from: 'home', to: 'routing' }, { from: 'home', to: 'advice' }] } },
   { key: 'custom', label: 'Custom', description: 'Choose your own team.', core_roles: ['leader'], spawn_rules: [], diagram: { rooms: [], edges: [] } },
 ];
 const rule = (status, body) => ({ status, body });
@@ -48,7 +49,7 @@ const base = () => ({
   'GET /api/machines?project_id=p1': { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }] },
   'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus', default: true, effort_levels: ['low', 'high'] }, { id: 'm2', label: 'Sonnet', effort_levels: [] }] }] },
   'GET /api/team-flows': { templates: flows },
-  'GET /api/projects/p1/team-flow': { key: 'custom', rev: 1, review_pending: false, template: flows[3], conflicts: [] },
+  'GET /api/projects/p1/team-flow': { key: 'custom', rev: 1, review_pending: false, template: flows[4], conflicts: [] },
   'POST /api/projects/p1/team-flow/preview': { key: 'custom', create_rooms: [], role_changes: [], conflicts: [] },
   'POST /api/projects/p1/team-setup/preview': { can_create: true, settings: { worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: true }, created_rooms: [], conflicts: [] },
 });
@@ -256,7 +257,7 @@ async function main() {
       await page.evaluate(() => { const settings = document.querySelector('#room-info-dialog'); settings.close(); settings.showModal(); });
       await ready(page);
       await page.waitForSelector('#project-team-flow .team-flow-current');
-      assert.deepEqual(await page.$eval('#project-team-flow', node => [node.querySelector('.team-flow-current').textContent, node.querySelectorAll('.team-flow-card').length, node.querySelector('.btn-primary').textContent.trim()]), ['Current: D · Custom', 0, 'Change team flow'], 'settings show the current flow and one button; the wizard opens on demand');
+      assert.deepEqual(await page.$eval('#project-team-flow', node => [node.querySelector('.team-flow-current').textContent, node.querySelectorAll('.team-flow-card').length, node.querySelector('.btn-primary').textContent.trim()]), ['Current: E · Custom', 0, 'Change team flow'], 'settings show the current flow and one button; the wizard opens on demand');
       await page.$eval('#project-team-flow .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-modal .team-flow-card').length === 5);
       await page.waitForFunction(() => document.querySelector('.team-flow-modal')?.matches(':modal'));
@@ -268,17 +269,17 @@ async function main() {
       assert.equal(await page.$eval('#room-info-dialog', node => node.open), true, 'closing the wizard returns to settings');
       await page.$eval('#project-team-flow .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-modal .team-flow-card').length === 5);
-      // The expand label must still sit below every diagram node (D included), and no node may be clipped.
+      // The expand label must still sit below every diagram node (A-D included), and no node may be clipped.
       for (const width of [1280, 600, 390]) {
         await page.setViewport({ width, height: 1000 });
-        await page.waitForFunction(() => document.querySelectorAll('#team-flow-modal .team-flow-thumbnail').length === 3);
+        await page.waitForFunction(() => document.querySelectorAll('#team-flow-modal .team-flow-thumbnail').length === 4);
         if (width === 390) assert.equal(await page.$eval('.team-flow-modal', node => Math.abs(node.getBoundingClientRect().width - innerWidth) <= 1), true, 'the wizard fills a phone screen');
         assert.deepEqual(await page.$$eval('#team-flow-modal .team-flow-option', options => options.filter(option => option.querySelector('.team-flow-thumbnail')).map(option => {
           const label = option.querySelector('.team-flow-diagram-open span').getBoundingClientRect(), frame = option.querySelector('.team-flow-thumbnail').getBoundingClientRect();
           const nodes = [...option.querySelectorAll('.team-flow-thumbnail-agent rect')].map(node => node.getBoundingClientRect());
           return [nodes.filter(node => node.left < label.right && node.right > label.left && node.top < label.bottom && node.bottom > label.top).length,
             nodes.filter(node => node.left < frame.left - .5 || node.right > frame.right + .5 || node.top < frame.top - .5 || node.bottom > frame.bottom + .5).length];
-        })), [[0, 0], [0, 0], [0, 0]], `no diagram node is covered by the expand label or clipped at ${width}px`);
+        })), [[0, 0], [0, 0], [0, 0], [0, 0]], `no diagram node is covered by the expand label or clipped at ${width}px`);
       }
       await page.evaluate(() => { window.__auto['POST /api/projects/p1/team-flow/migration/preview'] = undefined; delete window.__auto['POST /api/projects/p1/team-flow/migration/preview']; });
       assert.equal(await page.$eval('#team-flow-modal .btn-primary', node => node.disabled), true, 'the current flow cannot be "changed" to itself');
@@ -292,7 +293,7 @@ async function main() {
       const banner = () => page.$eval('#team-flow-modal .team-wizard-banner', node => node.textContent);
       const next = async expected => { await page.$eval('#team-flow-modal .team-flow-actions .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-modal #team-flow-home-title')?.textContent === text, {}, expected); };
       await page.waitForFunction(() => document.querySelector('#team-flow-modal #team-flow-home-title')?.textContent === 'Leader');
-      assert.equal(await banner(), 'Leader is kept between D → B migration');
+      assert.equal(await banner(), 'Leader is kept between E → B migration');
       assert.match(await page.$eval('#team-flow-modal .team-wizard-kept', node => node.textContent), /ada · Box · Claude · Opus \(current\)/);
       assert.equal(await page.$('#team-flow-modal .team-setup-name'), null, 'a kept agent keeps its name');
       await page.$eval('#team-flow-modal .team-wizard-kept .btn', node => node.click());
@@ -307,7 +308,7 @@ async function main() {
       const refreshedFlow = await waitRequest(page, 'GET', '/api/projects/p1/team-flow');
       await page.waitForFunction(() => document.querySelector('#team-flow-modal .team-flow-modal-status')?.textContent.includes('Loading team flows'));
       assert.deepEqual(await page.$eval('#team-flow-modal', node => [node.open, !!node.querySelector('.team-flow-modal-close'), !!node.querySelector('.team-setup-wizard')]), [true, true, false], 'a flow refresh keeps an exit in the open dialog');
-      await answer(page, refreshedFlow, 200, { key: 'custom', rev: 1, review_pending: false, template: flows[3], conflicts: [] });
+      await answer(page, refreshedFlow, 200, { key: 'custom', rev: 1, review_pending: false, template: flows[4], conflicts: [] });
       await page.waitForFunction(() => document.querySelector('#team-flow-modal #team-flow-home-title')?.textContent === 'Dispatcher');
       await page.$eval('#team-flow-modal .team-flow-actions .btn:not(.btn-primary)', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-modal #team-flow-home-title')?.textContent === 'Leader');
@@ -315,7 +316,7 @@ async function main() {
       await next('Dispatcher');
       assert.match(await page.$eval('#team-flow-modal .team-wizard-recommended', node => node.textContent), /^💡 Recommended modelsClaude · SelectedSonnet — cheap and quick routing$/, 'the live catalog filters recommendations under the selected harness label');
       await next('Workers and reviewers');
-      assert.equal(await banner(), 'Workers are kept between D → B migration');
+      assert.equal(await banner(), 'Workers are kept between E → B migration');
       assert.match(await page.$eval('#team-flow-modal .team-wizard-kept-list', node => node.textContent), /Workers.*bo · Box · Claude · Opus/s);
       // Stopped agents are not listed one by one: the active ones are, and the stopped ones are one line.
       assert.deepEqual(await page.$$eval('#team-flow-modal .team-wizard-kept-list .team-wizard-kept', rows => rows.map(row => row.textContent.split(' · ')[0])), ['bo'], 'only the active worker is listed');
@@ -339,7 +340,7 @@ async function main() {
       await answer(page, finalPlan, 200, { ...plan, can_apply: true, created_rooms: [{ key: 'routing', title: 'routing' }], conflicts: [{ agent_id: 'agt_old', slug: 'ian', role_key: 'leader', role_label: 'Leader', room_id: 'rm_general', room_title: 'general', reason: 'Leader in task room' }] });
       await page.waitForFunction(() => document.querySelector('#team-flow-modal #team-flow-home-title')?.textContent === 'Summary' && document.querySelector('#team-flow-modal .team-wizard-notice'));
       const summary = await page.$eval('#team-flow-modal .team-setup-summary', node => node.textContent);
-      assert.match(summary, /D · Custom → B · Leader and dispatcher/);
+      assert.match(summary, /E · Custom → B · Leader and dispatcher/);
       assert.match(summary, /Leader.*ada: switches to the chosen model after its current turn \(Box · Claude · Sonnet\)/s);
       assert.match(summary, /Dispatcher.*cy · Box · Claude · Opus is added/s);
       assert.match(summary, /Worker.*bo: keeps running with the new rules \(not restarted\)/s);
@@ -526,7 +527,7 @@ async function main() {
         { agent_id: 'agt_d', slug: 'cy', role_key: 'dispatcher', action: 'reactivate', state: 'done' }] } }; window.__auto['GET /api/projects/p1/team-flow'] = { key: 'leader-dispatcher', rev: 2, review_pending: false, conflicts: [] }; });
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Team flow changed');
       assert.match(await page.$eval('#team-flow-modal .team-wizard-progress', node => node.textContent), /Team flow changed\..*ada \(leader\) keeps running with the new rules: Done.*cy \(dispatcher\) is started again: Done/s);
-      assert.match(await page.$eval('#project-team-flow .team-flow-current', node => node.textContent), /D · Custom/, 'the completed summary remains until Done');
+      assert.match(await page.$eval('#project-team-flow .team-flow-current', node => node.textContent), /E · Custom/, 'the completed summary remains until Done');
       await page.$eval('#team-flow-modal .team-flow-actions .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#project-team-flow .team-flow-current')?.textContent.includes('B · Leader and dispatcher') && !document.querySelector('#team-flow-modal .team-wizard-progress'), { timeout: 8000 });
       assert.equal(await page.$eval('.team-flow-modal', node => node.open), false, 'Done closes the wizard and returns to settings');
@@ -552,7 +553,7 @@ async function main() {
       assert.equal(await page.$eval('#team-flow-modal .team-wizard-progress [role=alert]', node => node.classList.contains('error')), true, 'a settled change shows no stalled warning, only its error');
       await page.close();
     }
-    // Leaving a role: the banner says what happens to it and nothing asks for a model; the disabled combined flow cannot be chosen.
+    // Leaving a role: the banner says what happens to it and nothing asks for a model; the combined flow can be chosen.
     {
       const agent = (id, slug, extra = {}) => ({ agent_id: id, slug, machine_id: 'm1', tool: 'claude', variant: 'native', launcher_id: 'l1', launcher_label: 'Claude', model: 'm1', ...extra });
       const auto = base();
@@ -564,9 +565,9 @@ async function main() {
       await page.waitForSelector('#project-team-flow .btn-primary');
       await page.$eval('#project-team-flow .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-modal .team-flow-card').length === 5);
-      assert.equal(await page.$eval('#team-flow-modal .team-flow-coming .team-flow-card', node => node.disabled), true);
-      await page.$eval('#team-flow-modal .team-flow-coming .team-flow-card', node => node.click());
-      assert.equal(await page.$eval('#team-flow-modal .team-flow-option.selected', node => node.dataset.flowKey), 'leader-dispatcher', 'the coming-later card cannot be selected');
+      assert.equal(await page.$eval('#team-flow-modal .team-flow-option[data-flow-key="leader-advisor-dispatcher"] .team-flow-card', node => node.disabled), false);
+      await page.$eval('#team-flow-modal .team-flow-option[data-flow-key="leader-advisor-dispatcher"] .team-flow-card', node => node.click());
+      assert.equal(await page.$eval('#team-flow-modal .team-flow-option.selected', node => node.dataset.flowKey), 'leader-advisor-dispatcher', 'the combined flow can be selected');
       await page.$eval('#team-flow-modal .team-flow-option[data-flow-key="leader-workers"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => !document.querySelector('#team-flow-modal .team-flow-actions .btn-primary').disabled);
       const next = async expected => { await page.$eval('#team-flow-modal .team-flow-actions .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-modal #team-flow-home-title')?.textContent === text, {}, expected); };
@@ -659,7 +660,7 @@ async function main() {
       await answer(page, reads[0], 200, { key: '', rev: 0, review_pending: true });
       await page.evaluate(() => window.__firstLoad);
       assert.deepEqual(await page.evaluate(() => window.__setupChanges), [], 'a superseded read cannot mark setup pending');
-      await answer(page, reads[1], 200, { key: 'custom', rev: 1, review_pending: false, template: flows[3] });
+      await answer(page, reads[1], 200, { key: 'custom', rev: 1, review_pending: false, template: flows[4] });
       await page.evaluate(() => window.__secondLoad);
       assert.deepEqual(await page.evaluate(() => window.__setupChanges), [false], 'the current flow read enables the composer');
       await page.close();
@@ -685,15 +686,15 @@ async function main() {
         return [getComputedStyle(document.querySelector('#messages')).display, getComputedStyle(document.querySelector('.send-bar')).display,
           host.clientHeight > 600, Math.abs(card.clientWidth - host.clientWidth + 32) < 3];
       }), ['none', 'block', true, true], 'setup fills the message area while the composer stays visible');
-      assert.deepEqual(await page.$$eval('#team-flow-home .team-flow-card', cards => cards.map(card => card.disabled)), [false, false, false, true, false], 'owner permission is read after the home page mounts');
+      assert.deepEqual(await page.$$eval('#team-flow-home .team-flow-card', cards => cards.map(card => card.disabled)), [false, false, false, false, false], 'owner permission is read after the home page mounts');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#team-flow-home .team-flow-card')].map(node => [node.getAttribute('aria-checked'), [...node.querySelectorAll('.team-flow-thumbnail-agent text')].map(text => text.textContent)])),
-        [['true', ['Leader', 'Worker', 'Worker', 'Worker']], ['false', ['Leader', 'Dispatcher', 'Worker', 'Worker', 'Worker']], ['false', ['Leader', 'Worker', 'Worker', 'Worker', 'Advisor']], ['false', []], ['false', []]], 'the topology comes from spawn rules, not the room diagram; core roles outside the spawn path attach to the leader');
+        [['true', ['Leader', 'Worker', 'Worker', 'Worker']], ['false', ['Leader', 'Dispatcher', 'Worker', 'Worker', 'Worker']], ['false', ['Leader', 'Worker', 'Worker', 'Worker', 'Advisor']], ['false', ['Leader', 'Dispatcher', 'Worker', 'Worker', 'Worker', 'Advisor']], ['false', []]], 'the topology comes from spawn rules, not the room diagram; core roles outside the spawn path attach to the leader');
       assert.equal(await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor"] .team-flow-thumbnail-consults title', node => node.textContent), 'consults', 'the advisor hangs off the leader with a dashed edge named consults');
       assert.equal(await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor"] .team-flow-thumbnail-consults line', node => getComputedStyle(node).strokeDasharray !== 'none'), true);
       assert.equal(await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor"] .team-flow-letter', node => node.textContent), 'C', 'letters follow the display order');
-      assert.deepEqual(await page.$$eval('#team-flow-home .team-flow-option', options => [options.map(option => option.dataset.flowKey), options.map(option => option.querySelector('.team-flow-letter').textContent)]), [['leader-workers', 'leader-dispatcher', 'leader-advisor', 'coming-later', 'custom'], ['A', 'B', 'C', '·', 'D']], 'the "coming later" card sits right before Custom, which is always the last option');
-      assert.deepEqual(await page.$$eval('#team-flow-home .team-flow-option', options => options.map(option => option.querySelector('.team-flow-recommendation')?.textContent || '')), ['Recommended for small to medium projects.', "Recommended for large projects; the dispatcher handles routing so the leader's context stays lean.", "Recommended when a fast, cheaper leader should get a stronger model's judgment on key decisions.", '', 'For setting up rooms and roles yourself.'], 'each flow says when it fits');
-      assert.deepEqual(await page.$eval('#team-flow-home .team-flow-coming .team-flow-card', card => [card.disabled, card.getAttribute('aria-disabled'), card.textContent.includes('Leader, advisor and dispatcher')]), [true, 'true', true], 'the combined flow is shown but cannot be chosen');
+      assert.deepEqual(await page.$$eval('#team-flow-home .team-flow-option', options => [options.map(option => option.dataset.flowKey), options.map(option => option.querySelector('.team-flow-letter').textContent)]), [['leader-workers', 'leader-dispatcher', 'leader-advisor', 'leader-advisor-dispatcher', 'custom'], ['A', 'B', 'C', 'D', 'E']], 'the combined flow sits right before Custom, which is always the last option');
+      assert.deepEqual(await page.$$eval('#team-flow-home .team-flow-option', options => options.map(option => option.querySelector('.team-flow-recommendation')?.textContent || '')), ['Recommended for small to medium projects.', "Recommended for large projects; the dispatcher handles routing so the leader's context stays lean.", "Recommended when a fast, cheaper leader should get a stronger model's judgment on key decisions.", "Recommended for large projects that also want a stronger model's judgment on plans and decisions.", 'For setting up rooms and roles yourself.'], 'each flow says when it fits');
+      assert.deepEqual(await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor-dispatcher"] .team-flow-card', card => [card.disabled, card.getAttribute('aria-disabled'), card.textContent.includes('Leader, advisor and dispatcher')]), [false, null, true], 'the combined flow is shown and can be chosen');
       // Rows stay compact so many variants fit on one screen: every card is at most 125px tall on a desktop width, and the first four fit well inside the setup area.
       assert.equal(await page.$$eval('#team-flow-home .team-flow-option', options => Math.max(...options.map(option => option.getBoundingClientRect().height)) <= 125), true, 'each flow card is compact');
       const fitted = () => page.$$eval('#team-flow-home .team-flow-option:nth-child(-n+2)', options => options.map(option => {
@@ -777,7 +778,7 @@ async function main() {
       await answer(page, create, 200, { flow: { key: 'leader-dispatcher', rev: 1, review_pending: false }, agents: [{ role: 'leader', agent_id: 'agt_1' }, { role: 'dispatcher', agent_id: 'agt_2' }], created_rooms: [{ key: 'routing' }] });
       await page.waitForFunction(() => !document.querySelector('#team-flow-home .team-flow-home-card'));
       await page.close();
-      const migrated = base(); migrated['GET /api/projects/p1/team-flow'] = { key: 'custom', rev: 4, review_pending: true, template: flows[3] };
+      const migrated = base(); migrated['GET /api/projects/p1/team-flow'] = { key: 'custom', rev: 4, review_pending: true, template: flows[4] };
       const kept = await mount({ auto: migrated });
       await kept.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
       await kept.waitForFunction(() => document.querySelector('#team-flow-home .team-flow-option.selected')?.textContent.includes('Custom'));
@@ -840,6 +841,44 @@ async function main() {
       await answer(page, setupPreview, 200, { can_create: true, created_rooms: [{ key: 'advice', title: 'advice' }], conflicts: [] });
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Summary' && !document.querySelector('#team-flow-home .btn-primary')?.disabled);
       assert.match(await page.$eval('.team-setup-summary', node => node.textContent), /C · Leader and advisor.*Leader: zed · .*Strong.*Advisor: cy · .*Strong.*Rooms to create: advice/s);
+      assert.equal(await title(), 'Summary');
+      await page.close();
+    }
+    // Flow D: the combined flow asks for leader, dispatcher and advisor and sends both second targets.
+    {
+      const auto = base(); auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'bea' };
+      auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'advisor', inherited: false, global_agents: [], default_agents: [{ launcher_id: 'l1', model: 'strong' }], pick_mode: 'in_turn' }];
+      auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'strong', label: 'Strong' }, { id: 'fast', label: 'Fast', default: true }] }] };
+      const page = await mount({ auto });
+      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor-dispatcher"] .team-flow-card', node => node.click());
+      await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      const title = () => page.$eval('#team-flow-home-title', node => node.textContent);
+      const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
+      await next('Leader');
+      await page.waitForFunction(() => document.querySelector('#team-setup-leader-name')?.value === 'ada');
+      await next('Dispatcher');
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'bea');
+      await next('Advisor');
+      await page.waitForFunction(() => document.querySelector('#team-setup-advisor-name')?.value === 'bea');
+      assert.equal(await page.$eval('#team-flow-home .team-setup-hint', node => node.textContent), "Pick a stronger model than the leader's.");
+      await next('Workers and reviewers');
+      await next('Reviewer agents');
+      await next('Project settings');
+      assert.equal(await page.$eval('#team-flow-home .team-setup-limit-hint', node => node.textContent), 'Leader and dispatcher and advisor are not counted.');
+      await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      const setupPreview = await waitRequest(page, 'POST', '/api/projects/p1/team-setup/preview');
+      const draft = await page.evaluate(index => window.__requests[index].body, setupPreview);
+      assert.deepEqual([draft.flow_key, draft.leader?.name, draft.dispatcher?.name, draft.advisor?.name], ['leader-advisor-dispatcher', 'ada', 'bea', 'bea']);
+      await answer(page, setupPreview, 200, { can_create: true, created_rooms: [{ key: 'routing', title: 'routing' }, { key: 'advice', title: 'advice' }], conflicts: [] });
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Summary' && !document.querySelector('#team-flow-home .btn-primary')?.disabled);
+      const summary = await page.$eval('.team-setup-summary', node => node.textContent);
+      assert.match(summary, /D · Leader, advisor and dispatcher/);
+      assert.match(summary, /Rooms to create: routing, advice/);
       assert.equal(await title(), 'Summary');
       await page.close();
     }

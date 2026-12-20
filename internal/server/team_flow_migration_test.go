@@ -47,7 +47,7 @@ func TestTeamFlowMigrationHTTPPreviewApplyCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	recommendations.Body.Close()
-	if recommendations.StatusCode != 200 || len(models.Rows) != 22 {
+	if recommendations.StatusCode != 200 || len(models.Rows) != 32 {
 		t.Fatalf("recommendations: %d %+v", recommendations.StatusCode, models)
 	}
 	claude := f.harness(t, "claude", "native")
@@ -70,7 +70,7 @@ func TestTeamFlowMigrationHTTPPreviewApplyCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	filtered.Body.Close()
-	if filtered.StatusCode != 200 || len(available.Rows) != 11 {
+	if filtered.StatusCode != 200 || len(available.Rows) != 16 {
 		t.Fatalf("filtered recommendations: %d %+v", filtered.StatusCode, available)
 	}
 	for _, row := range available.Rows {

@@ -289,7 +289,7 @@ func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) 
 		return "", false, err
 	}
 	roleBody = joinBodyParts(roleBody, global, project)
-	if flowKey == "leader-dispatcher" && roleKey == "leader" {
+	if flowHasCoreRole(flowKey, "dispatcher") && roleKey == "leader" {
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,title FROM room WHERE project_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND lifecycle='open' ORDER BY id`, projectID)
 		if err != nil {
 			return "", false, err
@@ -324,7 +324,7 @@ func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) 
 			roleBody = withoutReviewerStaffing(roleBody)
 		}
 	}
-	if flowKey == "leader-dispatcher" && (roleKey == "worker" || roleKey == "reviewer" || strings.HasSuffix(roleKey, "-reviewer")) {
+	if flowHasCoreRole(flowKey, "dispatcher") && (roleKey == "worker" || roleKey == "reviewer" || strings.HasSuffix(roleKey, "-reviewer")) {
 		roleBody += "\n\nIn a task room, report to the agent who briefed you (normally the dispatcher) and @mention them; a handoff reaches the dispatcher. Do not @mention the leader there; the leader is not a member of task rooms in this flow."
 	}
 	if reviewer, err := tx.roleLineageContains(roleKey, "reviewer"); err != nil {

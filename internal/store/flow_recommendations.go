@@ -45,6 +45,11 @@ var flowRecommendationRules = []flowRecommendationRule{
 	{"leader-advisor", "advisor", []string{"strong", "top"}},
 	{"leader-advisor", "worker", []string{"fast"}},
 	{"leader-advisor", "reviewer", []string{"strong"}},
+	{"leader-advisor-dispatcher", "leader", []string{"fast"}},
+	{"leader-advisor-dispatcher", "dispatcher", []string{"fast"}},
+	{"leader-advisor-dispatcher", "advisor", []string{"strong", "top"}},
+	{"leader-advisor-dispatcher", "worker", []string{"fast"}},
+	{"leader-advisor-dispatcher", "reviewer", []string{"strong"}},
 }
 
 func TeamFlowRecommendedModels() []FlowModelRecommendationRow {

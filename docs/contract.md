@@ -79,7 +79,7 @@ snapshot and append-only revision snapshots, including section, operation,
 author, time, per-section last-update timestamps, and a textual diff. Prose
 `Updated ...` lines are never parsed for dates. No existing file is imported. A lead role
 identified by `cap_is_lead` can read and update it by section using optimistic
-revisions. Only a dispatcher in the leader-dispatcher flow can read Current
+revisions. Only a dispatcher in a flow with a dispatcher role can read Current
 state and Open backlog; workers and reviewers cannot access it. Any project
 member can read the document, snapshots, and paginated history through the
 user API, with no human write route. The first delivery of each new native
@@ -180,7 +180,8 @@ Projects, rooms, people
   task room 1); the room-depth setting and the schema's depth cap of 5 still
   apply to it.
 - **team flow** (migration 106): new projects start with an empty key and must
-  choose `leader-workers`, `leader-dispatcher`, `custom`, or `leader-advisor`; existing projects
+  choose `leader-workers`, `leader-dispatcher`, `leader-advisor`,
+  `leader-advisor-dispatcher`, or `custom`; existing projects
   start `custom` with review pending. Revision guards apply. The template
   catalog carries room, spawn, join, diagram, and `core_roles` data. Applying a flow creates
   missing rooms and preserves agents, messages, and rooms. Conflicting agent
@@ -204,8 +205,8 @@ Projects, rooms, people
   agent reads and viewer access; project owners and operators can read it for
   oversight without room membership. Private chats still require human room
   membership. For agents, restricted history and uncited message reads require membership;
-  the dispatcher flow marks routing rooms (`routing` and every `routing-<name>`)
-  restricted. The dispatcher is a spawn-capable role without lead capability;
+  flows with a dispatcher mark routing rooms (`routing` and every `routing-<name>`)
+  restricted, and flows with an advisor mark `advice` restricted. The dispatcher is a spawn-capable role without lead capability;
   its cardinality is flow policy (`multi`), and a project has at most 8
   non-revoked dispatchers (the ninth answers 409 `dispatcher_limit`). Each
   dispatcher owns one track: its routing room (`routing` or `routing-<name>`,
@@ -214,8 +215,8 @@ Projects, rooms, people
   routing room admits only its owner dispatcher and the project lead (plus
   people); another dispatcher is never auto-joined to it, workers and reviewers
   never auto-join routing, and all dispatchers may share `general`. A flow's spawn
-  rules grant its task-room and agent-management authority. In the dispatcher
-  flow the leader spawns only the dispatcher and researchers, and the
+  rules grant its task-room and agent-management authority. In a flow with a
+  dispatcher the leader spawns only the dispatcher and researchers, and the
   dispatcher spawns workers, reviewers and researchers; the leader may also
   create rooms with purpose research (`create_room`), and other purposes stay
   with the dispatcher; the division of labour
@@ -348,10 +349,10 @@ Projects, rooms, people
   to the addressed agent, while project owners and operators can inspect it.
   No grant opens the target room history. The source must remain readable; the
   grant vanishes when the source message is deleted.
-  Initial team setup for A, B, or C uses an idempotent request. Machine and
+  Initial team setup for A, B, C, or D uses an idempotent request. Machine and
   launcher choices are checked before the transaction; applying the flow,
   saving per-project spawn defaults and settings, and creating the leader
-  (plus dispatcher for B or advisor for C) are one transaction. The supervisor receives spawn
+  (plus dispatcher for B, advisor for C, or dispatcher and advisor for D) are one transaction. The supervisor receives spawn
   requests after commit, and a keyed retry can redeliver them. The setup
   accepts an optional name for each initial agent; names use the same syntax,
   project-wide collision check, and random fallback as ordinary spawn.
@@ -369,8 +370,32 @@ Projects, rooms, people
   including a human addressing it in home or general, and when a human sends
   it a direct message. Other unaddressed traffic does not wake it. Its role
   text requires read-only repo access,
-  recommendations, and no implementation or spawning. The leader may cite a
+  recommendations, and no implementation or spawning. Only the leader
+  consults the advisor; any other agent asking to message it is refused with
+  403 `forbidden` ("only the project leader may consult the advisor; bring the
+  question to the leader instead"). The leader may cite a
   task-room message in advice to grant the advisor access to that one message.
+  The `leader-advisor-dispatcher` flow combines the dispatcher routing of
+  `leader-dispatcher` with the advisor of `leader-advisor`: rooms `home`,
+  restricted `routing` (one per dispatcher track, `routing` or `routing-*`),
+  restricted `advice`, and `general`. The leader, advisor and dispatchers are
+  core roles excluded from the live-agent cap. Setup requires the leader, one
+  dispatcher and the advisor, and starts all three in one transaction. Join
+  rules keep the two axes apart: `home` admits the leader and advisor;
+  `routing` admits the leader and dispatchers; `advice` admits the leader and
+  advisor; `general` admits the leader, dispatchers, workers, reviewers and
+  researchers; research rooms admit the leader, dispatchers and researchers;
+  task rooms admit only dispatchers, workers, reviewers and researchers, never
+  the leader or the advisor. The leader joins home, all routing rooms, advice
+  and general automatically; a dispatcher joins its own routing room and
+  general; the advisor joins advice only and may explicitly join home. Only
+  the leader consults the advisor, as in `leader-advisor`. The leader spawns
+  the dispatcher and its researchers; dispatchers spawn workers, reviewers and
+  researchers; no role spawns the advisor. Dispatchers escalate blockers and
+  decisions to the leader, and failover to the leader works as in
+  `leader-dispatcher`. Migrating from `leader-advisor` lists existing leader
+  task-room memberships and the advisor's `general` membership as conflicts to
+  remove.
   Migration 112 seeds the built-in advisor; if a custom global role already
   uses that key, it keeps its identity, body, and agents under a free
   `advisor-v1` style key, and roles extending it follow the renamed key.
@@ -1281,7 +1306,10 @@ Execution
   message to an agent, named by agent ID or `slug@project`: a lead to an agent of its own project or the lead of another
   project, the dispatcher to an agent of its project it manages (its durable owner),
   any other agent to its own project's lead or its durable owner dispatcher (or
-  the sole live dispatcher when the project has exactly one);
+  the sole live dispatcher when the project has exactly one); a non-leader
+  message to the project's advisor is refused with 403 `forbidden` ("only the
+  project leader may consult the advisor; bring the question to the leader
+  instead");
   `dm_agent` from an agent to another agent of its own project with which it shares an open non-DM room (home, task or general) is refused with 409 `shared_room_exists`. The error names those rooms (id and title) and tells the caller to post there. `force:true` bypasses it. A chat that already exists between the two still receives a forced message. Cross-project lead chats are unaffected;
   the name resolves only among projects the people behind the
   turn may reach, `not_found` is answered only for a reachable project, and a note from an agent of another project carries its agent ID), dm_human (an agent's private message to a person of
@@ -1929,7 +1957,7 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   `agent_stopped_to_lead` names the worker, its last turn, `lead_id` and
   `message_id`. The line names the person who stopped the worker as
   `A person (<login>)`; an agent-initiated stop that notes another agent uses
-  the stopping agent's name. In the leader-dispatcher flow the same stop also
+  the stopping agent's name. In a flow with a dispatcher the same stop also
   copies the message and output note to the worker's durable owner dispatcher
   when it is active and healthy, else the sole live dispatcher, in an open room
   it is seated in; event `agent_stopped_to_dispatcher` names `dispatcher_id`
@@ -3500,7 +3528,7 @@ CLI takes that same lock before opening the database to snapshot it.
   agent_shared_notes[], task_notes[]},
   control_changes?, recovery_evidence?, correction_error?}, desired_rev,
   allowed_tools?, agent:{id, tool, variant, model, provider},
-  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In the dispatcher flow, the leader's role body names each live routing room's title and ID (one line per open routing room). `quiet_hours` is present only when a
+  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In a flow with a dispatcher, the leader's role body names each live routing room's title and ID (one line per open routing room). `quiet_hours` is present only when a
   saved row of the agent's machine is active at the dispatch instant:
   `{active:true, schedule, until, core_limit}`, evaluated from the machine's
   SAVED rows by the same rules `scripts/test-lock.sh` applies (a window
@@ -4181,10 +4209,11 @@ room-name reference ever did.
 Adapter-listed (tool, variant, model, provider) with provider pinned; actor
 authorised (owner/operator, or an agent whose role has `cap_can_spawn`);
 `max_live_agents` counts live workers and reviewers, excluding the
-template's core roles (leader for A, leader and every dispatcher for B).
+template's core roles (leader for A and E, leader and every dispatcher for B,
+leader and advisor for C, leader, every dispatcher and advisor for D).
 `live_agents` and `live_slots_left` in the `usage_left` result count only
 metered agents (workers and reviewers), excluding the flow's core roles
-(lead, all dispatchers), as `max_live_agents` does. Custom projects exclude
+(its leader, dispatchers and advisor), as `max_live_agents` does. Custom projects exclude
 singleton roles with lead capability; multi-instance lead roles use worker
 slots. The spawn rate still counts every new agent; depth cap, singleton role
 cardinality and the fixed bound of 8 non-revoked dispatchers also apply.

@@ -25,21 +25,22 @@ func TestDispatcherSilentTurnRuleInShippedBody(t *testing.T) {
 
 // The leader-dispatcher flow's dispatcher text carries the paragraph too, after the shipped body pieces.
 func TestDispatcherSilentTurnRuleInFlowText(t *testing.T) {
-	var text string
 	found := false
 	for _, flow := range TeamFlowTemplates() {
-		if override, ok := flow.RoleTextOverrides["dispatcher"]; ok && flow.Key == "leader-dispatcher" {
-			text, found = override, true
+		override, ok := flow.RoleTextOverrides["dispatcher"]
+		if !ok || !flowHasCoreRole(flow.Key, "dispatcher") {
+			continue
+		}
+		found = true
+		if !strings.Contains(override, dispatcherSilentTurnRule) {
+			t.Errorf("the %s dispatcher text lacks the silent-turn etiquette paragraph", flow.Key)
+		}
+		if !strings.Contains(override, compactDispatcherGuidance) || !strings.Contains(override, councilDispatcherDuties) {
+			t.Errorf("the %s dispatcher text lost its shipped body pieces", flow.Key)
 		}
 	}
 	if !found {
-		t.Fatal("the leader-dispatcher flow overrides no dispatcher text")
-	}
-	if !strings.Contains(text, dispatcherSilentTurnRule) {
-		t.Error("the flow's dispatcher text lacks the silent-turn etiquette paragraph")
-	}
-	if !strings.Contains(text, compactDispatcherGuidance) || !strings.Contains(text, councilDispatcherDuties) {
-		t.Error("the flow's dispatcher text lost its shipped body pieces")
+		t.Fatal("no dispatcher flow overrides its dispatcher text")
 	}
 }
 

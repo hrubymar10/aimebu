@@ -122,8 +122,8 @@ harness-reported compactions appear in the system-event bell and room history.
 A project handbook keeps the lead's durable working state across restarts and
 lead switches. Its five Markdown sections are Current state, Open backlog,
 Conventions, Gotchas, and Timeline. A lead maintains it through the agent
-`handbook_get` and `handbook_update` tools; a dispatcher in the
-leader-dispatcher flow can read the first two sections. People can read the
+`handbook_get` and `handbook_update` tools; a dispatcher in a flow with a
+dispatcher can read the first two sections. People can read the
 handbook and its revision history in the project API; they cannot edit it.
 A new lead session receives the prior handbook with an instruction to verify
 it against current evidence. A `handbook_update` patch is raw text added to
@@ -535,26 +535,28 @@ restart`); `aimebu doctor` warns when it sees that.
 A new project starts with its home room and a `general` task room beneath it.
 The home room shows a team-flow setup card until a project owner or operator
 chooses a flow: **A · Leader and workers**, **B · Leader and dispatcher**,
-**C · Leader and advisor**, or **D · Custom**. A vertical list shows each flow's
+**C · Leader and advisor**, **D · Leader, advisor and dispatcher**, or
+**E · Custom**. A vertical list shows each flow's
 description beside an agent topology drawn from who may spawn whom (three
-worker positions; C also draws the advisor under the leader with a dashed
+worker positions; C and D also draw the advisor under the leader with a dashed
 "consults" edge); the diagram opens at full size. Rooms to create appear in
-the change preview. Choosing A, B, or C starts a wizard for the leader's
-machine, harness, and model, a dispatcher for B or an advisor for C, worker
-and reviewer defaults when enabled, and project settings. The Advisor step asks for a
-stronger model than the leader's; both steps preselect the role's saved
-default, else the harness default. A summary previews
+the change preview. Choosing A, B, C, or D starts a wizard for the leader's
+machine, harness, and model, a dispatcher for B or D, an advisor for C or D,
+worker and reviewer defaults when enabled, and project settings. Each role
+step preselects the role's saved default, else the harness default; the
+Advisor step asks for a stronger model than the leader's. A summary previews
 the changes; **Create team** applies them and starts the leader (and B's
-dispatcher or C's advisor) together. Back keeps the unsaved choices. D ends with **Keep
-current**. Existing projects start on D; saving it closes the setup prompt.
+dispatcher, C's advisor, or D's dispatcher and advisor) together. Back keeps
+the unsaved choices. E ends with **Keep
+current**. Existing projects start on E; saving it closes the setup prompt.
 The "Maximum workers and reviewers" setting counts task roles; the flow's
 leader and optional dispatcher or advisor are excluded, as the wizard's hint explains.
 While setup is open, the wizard fills the message area and scrolls within it;
 the composer remains visible but disabled with a setup hint. Choosing a flow
 enables it without a reload, and the room's messages return when setup closes.
 If the flow list fails to load, the composer remains usable and the card offers Retry.
-Each card also says when its flow fits, and a disabled "Leader, advisor and
-dispatcher" card (coming later) sits before Custom, which is always last.
+Each card also says when its flow fits, and Custom, always last, follows the
+four flows.
 Settings → Agents → Agent runtime has an instance-wide **Reviewer agents**
 switch, off by default on a new install (the bootstrap seeds it off; an
 install that already stored a value keeps it). Initial team setup asks about
@@ -646,10 +648,26 @@ member of them; every other purpose stays with the dispatcher (409
 `team_flow_rule` for the leader). A task-room message can reference a
 routing brief by `#N`; the worker-room chat shows the one granted message
 inline, without exposing the routing conversation.
-In A and B, `general` is the project-wide room for announcements and
-coordination: the leader belongs to it in both flows, and the dispatcher also
-belongs to it in B. Specifications still pass through routing, while task work
-stays in task rooms.
+In A, B, C and D, `general` is the project-wide room for announcements and
+coordination: the leader belongs to it in every flow, a dispatcher also
+belongs to it in B and D while the advisor belongs to it in C only.
+Specifications still pass through routing, while task work stays in task rooms.
+In C and D, a restricted `advice` room connects the leader with the advisor:
+the advisor joins advice and general in C and advice only in D; in both it may
+join home explicitly.
+The advisor is a singleton core role excluded from the live-agent cap, wakes
+on addressed messages and human direct messages, and never edits, implements
+or spawns. Only the leader consults the advisor; any other agent asking to
+message it is refused with 403 `forbidden` ("only the project leader may
+consult the advisor; bring the question to the leader instead"). The leader
+may cite a task-room message in advice to grant the advisor that one message.
+In D, the leader writes specifications and consults the advisor, every
+dispatcher manages its own routing room and task track, and the leader is
+never a member of a task room. The leader joins home, routing rooms, advice
+and general automatically; the advisor joins advice only and stays out of
+routing, general and task rooms. Migrating from C lists existing leader
+task-room memberships and the advisor's `general` membership as conflicts to
+remove.
 Flow-created `routing` and `general` rooms sit beneath the project's home
 room in the sidebar. Existing flow rooms at the project root are moved beneath
 the home room when the database upgrades.
@@ -664,9 +682,9 @@ home: with a NULL home it is skipped by bulk control, and once stopped it still
 holds its name (a NULL home is treated as open, so the 24-hour name-free rule
 never fires) — accepted, since a stopped coordinator cannot be resumed anyway.
 Owners and operators see restricted rooms in the sidebar with a lock icon.
-Initial A/B/C setup also has a keyed team-setup API that commits the flow,
+Initial A/B/C/D setup also has a keyed team-setup API that commits the flow,
 project settings, role defaults, and the initial leader (plus dispatcher for
-B, advisor for C) together before requesting their supervisor spawns.
+B, advisor for C, dispatcher and advisor for D) together before requesting their supervisor spawns.
 The home room is the lead's: with the project setting **Home room: lead only**
 (on by default, in the home room's Project section) the spawn dialog there
 offers only lead roles and the server refuses others with `home_is_lead_only`;
@@ -1018,7 +1036,7 @@ to the leader.
 Assignments to spawned agents need a live mention in ordinary prose to wake
 them. Agent replies to other agents keep their thread link without waking the
 parent author; an explicit mention or handoff wakes the intended agent. A
-handoff wakes the room's lead, or in a task room of the leader-dispatcher flow
+handoff wakes the room's lead, or in a task room of a flow with a dispatcher
 (which has no lead) the dispatcher. Every handoff carries an outcome, `done`,
 `partial` or `failed`, which the woken lead or dispatcher reads on the note,
 in room history and in `message_get`; a handoff without one is held and its
@@ -1673,8 +1691,8 @@ project is refused with 403 instead of being answered with
 the caller's own project. `memory_remove` answers the removed record itself with its fields flat, `active:false` and
 `deleted:true`, not wrapped. An error a tool returns ends, unless its error code is one the agent corrects itself, with this line: "If this looks wrong, or it blocks you and no tool can fix it, it may be an aimebu bug: tell the person in your home room what you called, the result and what you expected.". Its HTTP routes use the agent's key and scope
 reads and mutations to that agent's project; only an active lead, or an
-active coordinator the flow lets manage agents (the dispatcher in the
-leader-dispatcher flow), can manage rooms, schedules or agents. The
+active coordinator the flow lets manage agents (a dispatcher in a flow with a
+dispatcher), can manage rooms, schedules or agents. The
 coordinator can close a completed worker's task room to stop its workers; the
 close holds a 30-second grace period before the room fully closes (the close
 answer carries the room's fields with `grace_seconds` and `closes_at` (the

@@ -88,15 +88,15 @@ func migrateDispatcherTracks(ctx context.Context, tx *sql.Tx) ([]string, error) 
 }
 
 // migrateLegacyRoutingRoomKeys (migration 214) fills the stored routing key of
-// open task rooms in a leader-dispatcher project that predate routing keys and
-// still have only the hard routing-<name> title. A room whose target key is
-// already used by another room in the project keeps its empty key and is
-// reported. Replay-safe: filled rooms no longer have an empty key, and
-// conflicts stay untouched.
+// open task rooms in a project whose flow has a dispatcher role and that
+// predate routing keys and still have only the hard routing-<name> title. A
+// room whose target key is already used by another room in the project keeps
+// its empty key and is reported. Replay-safe: filled rooms no longer have an
+// empty key, and conflicts stay untouched.
 func migrateLegacyRoutingRoomKeys(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.project_id,r.title
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.project_id,r.title,p.team_flow_key
 		FROM room r JOIN project p ON p.id=r.project_id
-		WHERE p.system=0 AND p.team_flow_key='leader-dispatcher'
+		WHERE p.system=0
 			AND r.kind='task' AND r.lifecycle='open'
 			AND COALESCE(r.team_flow_room_key,'')=''
 			AND LOWER(TRIM(r.title)) LIKE 'routing-%'
@@ -108,9 +108,13 @@ func migrateLegacyRoutingRoomKeys(ctx context.Context, tx *sql.Tx) ([]string, er
 	var rooms []legacyRoom
 	for rows.Next() {
 		var r legacyRoom
-		if err := rows.Scan(&r.id, &r.projectID, &r.title); err != nil {
+		var flowKey string
+		if err := rows.Scan(&r.id, &r.projectID, &r.title, &flowKey); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if !flowHasCoreRole(flowKey, "dispatcher") {
+			continue
 		}
 		rooms = append(rooms, r)
 	}

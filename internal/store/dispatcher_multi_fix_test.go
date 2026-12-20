@@ -269,6 +269,7 @@ func TestMigration214LegacyRoutingRoomKeys(t *testing.T) {
 	statements := []string{
 		`INSERT INTO project(id,name,folder,created_at,team_flow_key) VALUES
 			('p_route','route','/tmp/route','2026-01-01T00:00:00Z','leader-dispatcher'),
+			('p_combined','combined','/tmp/combined','2026-01-01T00:00:00Z','leader-advisor-dispatcher'),
 			('p_base','base','/tmp/base','2026-01-01T00:00:00Z','leader-workers'),
 			('p_sys','sys','/tmp/sys','2026-01-01T00:00:00Z','leader-dispatcher')`,
 		`UPDATE project SET system=1 WHERE id='p_sys'`,
@@ -280,6 +281,7 @@ func TestMigration214LegacyRoutingRoomKeys(t *testing.T) {
 			('r_plain','p_route','task','routing',1,'','task',0,'owner','2026-01-01T00:00:00Z','open'),
 			('r_upper','p_route','task','Routing-Zeta',1,'','general',1,'owner','2026-01-01T00:00:00Z','open'),
 			('r_bad','p_route','task','routing-',1,'','task',0,'owner','2026-01-01T00:00:00Z','open'),
+			('r_combined','p_combined','task','routing-combined',1,'','general',1,'owner','2026-01-01T00:00:00Z','open'),
 			('r_base','p_base','task','routing-delta',1,'','general',1,'owner','2026-01-01T00:00:00Z','open'),
 			('r_sys','p_sys','task','routing-eps',1,'','general',1,'owner','2026-01-01T00:00:00Z','open')`,
 	}
@@ -304,6 +306,7 @@ func TestMigration214LegacyRoutingRoomKeys(t *testing.T) {
 		{"r_plain", ""},
 		{"r_upper", "routing-zeta"},
 		{"r_bad", ""},
+		{"r_combined", "routing-combined"},
 		{"r_base", ""},
 		{"r_sys", ""},
 	} {
@@ -314,7 +317,7 @@ func TestMigration214LegacyRoutingRoomKeys(t *testing.T) {
 	}
 	for _, want := range []string{
 		`migration 214: room r_legacy_b titled "routing-beta" left without routing key routing-beta: the project already uses that key`,
-		`migration 214: legacy routing room keys: 2 filled; 1 left over a key conflict`,
+		`migration 214: legacy routing room keys: 3 filled; 1 left over a key conflict`,
 	} {
 		if !strings.Contains(logOutput.String(), want) {
 			t.Fatalf("migration 214 report missing %q in:\n%s", want, logOutput.String())

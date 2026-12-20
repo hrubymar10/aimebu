@@ -11,7 +11,7 @@ import (
 
 func TestAdvisorFlowTemplateAndSetup(t *testing.T) {
 	templates := TeamFlowTemplates()
-	if len(templates) != 4 || templates[2].Key != "leader-advisor" {
+	if len(templates) != 5 || templates[2].Key != "leader-advisor" || templates[3].Key != "leader-advisor-dispatcher" {
 		t.Fatalf("template order: %+v", templates)
 	}
 	flow := templates[2]
@@ -24,17 +24,17 @@ func TestAdvisorFlowTemplateAndSetup(t *testing.T) {
 	if flowRoomKind("task", "advice", "advice", "task") != "advice" {
 		t.Fatal("advice room classification")
 	}
-	// Only the leader-dispatcher flow has a research rule; the others treat a
-	// research room as a task room.
+	// Flows with a dispatcher core role have a research rule; the others treat
+	// a research room as a task room.
 	if flowRoomKind("task", "", "x", "research") != "research" || flowRoomKind("task", "general", "x", "research") != "general" {
 		t.Fatal("research room classification")
 	}
 	for _, template := range templates {
 		rule, ok := flowJoinRule(template, "research")
 		taskRule, taskOK := flowJoinRule(template, "task")
-		if template.Key == "leader-dispatcher" {
+		if flowHasCoreRole(template.Key, "dispatcher") {
 			if !ok || !flowAllows(rule.AllowedRoles, "leader") || flowAllows(taskRule.AllowedRoles, "leader") {
-				t.Fatalf("leader-dispatcher research rule: %+v", rule)
+				t.Fatalf("%s research rule: %+v", template.Key, rule)
 			}
 		} else if ok != taskOK || !equalStrings(rule.AllowedRoles, taskRule.AllowedRoles) {
 			t.Fatalf("%s: research room does not follow its task rule: %+v vs %+v", template.Key, rule, taskRule)

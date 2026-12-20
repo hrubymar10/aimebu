@@ -25,7 +25,7 @@ func TestDispatcherPoolRuleIsInTheDefaultAndTheFlowText(t *testing.T) {
 		if body == "" {
 			continue
 		}
-		if flow.Key != "leader-dispatcher" {
+		if !flowHasCoreRole(flow.Key, "dispatcher") {
 			t.Errorf("%s carries a dispatcher text without a dispatcher role", flow.Key)
 			continue
 		}

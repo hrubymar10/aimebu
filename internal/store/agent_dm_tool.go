@@ -25,6 +25,8 @@ var (
 	ErrDMFanOutCap = errors.New("dm_fanout_cap")
 	// ErrCrossProjectLeadOnly is a lead's chat with an agent of another project that is not that project's lead.
 	ErrCrossProjectLeadOnly = errors.New("across projects you may message only that project's lead")
+	// ErrAdvisorConsultLeadOnly is any non-leader asking to message the project's advisor: only the leader consults the advisor.
+	ErrAdvisorConsultLeadOnly = errors.New("only the project leader may consult the advisor; bring the question to the leader instead")
 )
 
 // SharedRoom is an open non-DM room two agents of one project are both in.
@@ -174,6 +176,7 @@ const (
 	dmTurnCapText          = "this chat used its agent turns for the hour; try again later or ask a person to write in it"
 	dmFanOutCapText        = "you opened as many new chats this hour as allowed"
 	dmSelfText             = "you cannot message yourself, and a closed chat takes no messages"
+	dmAdvisorConsultText   = "only the project leader may consult the advisor; bring the question to the leader instead"
 )
 
 // AgentDMRefusalText is the refusal a dm_agent call answers with for err, which a held answer carries when dm_agent's rules refuse a final
@@ -190,6 +193,8 @@ func AgentDMRefusalText(err error) string {
 		return dmForbiddenText
 	case errors.Is(err, ErrCrossProjectLeadOnly):
 		return dmCrossProjectLeadText
+	case errors.Is(err, ErrAdvisorConsultLeadOnly):
+		return dmAdvisorConsultText
 	case errors.Is(err, ErrAgentUnavailable):
 		return dmUnavailableText
 	case errors.Is(err, ErrProjectArchived):
@@ -207,7 +212,7 @@ func AgentDMRefusalText(err error) string {
 // IsAgentDMRefusal says whether text is one of dm_agent's own refusal texts, which a held answer into a chat between agents carries.
 func IsAgentDMRefusal(text string) bool {
 	switch text {
-	case dmForbiddenText, dmCrossProjectLeadText, dmUnavailableText, dmArchivedText, dmTurnCapText, dmFanOutCapText, dmSelfText:
+	case dmForbiddenText, dmCrossProjectLeadText, dmAdvisorConsultText, dmUnavailableText, dmArchivedText, dmTurnCapText, dmFanOutCapText, dmSelfText:
 		return true
 	}
 	return false
@@ -221,7 +226,7 @@ type agentDMCaller struct {
 }
 
 // agentDMCallerClass classifies the caller of a write into a chat between agents: a lead (its own project's agents, and another project's
-// lead); a coordinator the flow lets manage agents (the dispatcher in the leader-dispatcher flow), which may message agents of its own
+// lead); a coordinator the flow lets manage agents (the dispatcher in a flow with a dispatcher role), which may message agents of its own
 // project that it may manage; or any other agent, which may message only its own project's lead or dispatcher. dm_agent and a final answer
 // into a chat between agents share it.
 func (tx *Tx) agentDMCallerClass(callerID string) (agentDMCaller, error) {
@@ -269,6 +274,12 @@ func (tx *Tx) agentDMGateForTurn(c agentDMCaller, targetID, answeringTurnID stri
 			return "", ErrForbidden
 		}
 		return "", err
+	}
+	// Only the project leader consults its advisor; every other caller
+	// (a worker, a dispatcher or any other coordinator) is refused clearly
+	// before the generic membership and management rules.
+	if !c.lead && targetProject == c.project && targetRole == "advisor" {
+		return "", ErrAdvisorConsultLeadOnly
 	}
 	if c.member {
 		if targetProject != c.project || !targetLead && targetRole != "dispatcher" {

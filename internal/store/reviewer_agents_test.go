@@ -134,7 +134,7 @@ func TestWithoutReviewerStaffing(t *testing.T) {
 			}
 		}
 	}
-	for _, flow := range []string{"leader-workers", "leader-dispatcher", "leader-advisor"} {
+	for _, flow := range []string{"leader-workers", "leader-dispatcher", "leader-advisor", "leader-advisor-dispatcher"} {
 		for _, role := range []string{"leader", "dispatcher"} {
 			notice := flowMigrationNotice("custom", flow, role, false, true)
 			if strings.Contains(notice, "reviewer") || strings.Contains(notice, "independent review") {

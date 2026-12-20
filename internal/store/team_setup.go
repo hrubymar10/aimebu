@@ -107,14 +107,21 @@ func (s *Store) TeamSetupRequestResult(ctx context.Context, actorID, key, digest
 }
 
 func validateTeamSetupShape(in TeamSetupInput) error {
-	if in.FlowKey != "leader-workers" && in.FlowKey != "leader-dispatcher" && in.FlowKey != "leader-advisor" || in.Leader.Tool == "" || in.Leader.Model == "" {
+	if _, ok := teamFlowTemplate(in.FlowKey); !ok || in.FlowKey == "custom" || in.Leader.Tool == "" || in.Leader.Model == "" {
 		return ErrTeamSetupInvalid
 	}
-	if (in.FlowKey == "leader-dispatcher") != (in.Dispatcher != nil) {
-		return fmt.Errorf("%w: dispatcher required only for leader-dispatcher", ErrTeamSetupInvalid)
+	hasDispatcher, hasAdvisor := flowHasCoreRole(in.FlowKey, "dispatcher"), flowHasCoreRole(in.FlowKey, "advisor")
+	if hasDispatcher != (in.Dispatcher != nil) {
+		if hasDispatcher {
+			return fmt.Errorf("%w: dispatcher required for this flow", ErrTeamSetupInvalid)
+		}
+		return fmt.Errorf("%w: dispatcher is not used in this flow", ErrTeamSetupInvalid)
 	}
-	if (in.FlowKey == "leader-advisor") != (in.Advisor != nil) {
-		return fmt.Errorf("%w: advisor required only for leader-advisor", ErrTeamSetupInvalid)
+	if hasAdvisor != (in.Advisor != nil) {
+		if hasAdvisor {
+			return fmt.Errorf("%w: advisor required for this flow", ErrTeamSetupInvalid)
+		}
+		return fmt.Errorf("%w: advisor is not used in this flow", ErrTeamSetupInvalid)
 	}
 	for _, target := range []*TeamSetupTarget{&in.Leader, in.Dispatcher, in.Advisor} {
 		if target != nil && target.Name != "" && !ValidAgentSlug(target.Name) {
@@ -137,8 +144,8 @@ func validateTeamSetupShape(in TeamSetupInput) error {
 		if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" {
 			return fmt.Errorf("%w: unknown role default %s", ErrTeamSetupInvalid, role)
 		}
-		if role == "advisor" && in.FlowKey != "leader-advisor" {
-			return fmt.Errorf("%w: advisor default requires leader-advisor", ErrTeamSetupInvalid)
+		if role == "advisor" && !flowHasCoreRole(in.FlowKey, "advisor") {
+			return fmt.Errorf("%w: advisor default requires a flow with an advisor role", ErrTeamSetupInvalid)
 		}
 	}
 	return nil

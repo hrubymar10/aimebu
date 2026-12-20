@@ -248,7 +248,7 @@ func (s *Store) HandbookAgentAccess(ctx context.Context, projectID, agentID stri
 	if lead {
 		return "full", nil
 	}
-	if flow == "leader-dispatcher" && role == "dispatcher" {
+	if flowHasCoreRole(flow, "dispatcher") && role == "dispatcher" {
 		return "limited", nil
 	}
 	return "", ErrForbidden

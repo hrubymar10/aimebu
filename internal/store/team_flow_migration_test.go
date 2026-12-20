@@ -16,10 +16,10 @@ func flowMigrationFixture(t *testing.T, key string) (*membersFixture, TeamSetupR
 	f := newMembersFixture(t)
 	target := TeamSetupTarget{MachineID: "mch_members", Path: f.project.Folder, Tool: "fake", Variant: "test", Model: "test", Provider: "fake"}
 	in := TeamSetupInput{FlowKey: key, Leader: target}
-	if key == "leader-dispatcher" {
+	if flowHasCoreRole(key, "dispatcher") {
 		in.Dispatcher = &target
 	}
-	if key == "leader-advisor" {
+	if flowHasCoreRole(key, "advisor") {
 		in.Advisor = &target
 	}
 	var result TeamSetupResult
@@ -939,7 +939,7 @@ func TestFlowMigrationFailedApplyLeavesFlowUnchanged(t *testing.T) {
 
 func TestFlowModelRecommendationShape(t *testing.T) {
 	rows := TeamFlowRecommendedModels()
-	if len(rows) != 22 {
+	if len(rows) != 32 {
 		t.Fatalf("recommendation rows: %d", len(rows))
 	}
 	for _, row := range rows {
@@ -951,7 +951,7 @@ func TestFlowModelRecommendationShape(t *testing.T) {
 				t.Fatalf("invalid model: %+v", model)
 			}
 		}
-		if row.FlowKey == "leader-advisor" && row.RoleKey == "advisor" && len(row.Models) != 2 {
+		if flowHasCoreRole(row.FlowKey, "advisor") && row.RoleKey == "advisor" && len(row.Models) != 2 {
 			t.Fatalf("advisor should show both catalog models: %+v", row)
 		}
 	}

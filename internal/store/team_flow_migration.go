@@ -230,16 +230,15 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 				return ErrTeamFlowMigration
 			}
 			seen[change.AgentID] = true
-			if roleByID[change.AgentID] == "dispatcher" && in.FlowKey != "leader-dispatcher" || roleByID[change.AgentID] == "advisor" && in.FlowKey != "leader-advisor" {
+			if roleByID[change.AgentID] == "dispatcher" && !flowHasCoreRole(in.FlowKey, "dispatcher") || roleByID[change.AgentID] == "advisor" && !flowHasCoreRole(in.FlowKey, "advisor") {
 				return ErrTeamFlowMigration
 			}
 		}
 		targetRoles := map[string]bool{"leader": true, "worker": true, "reviewer": true}
-		if in.FlowKey == "leader-dispatcher" {
-			targetRoles["dispatcher"] = true
-		}
-		if in.FlowKey == "leader-advisor" {
-			targetRoles["advisor"] = true
+		for _, role := range []string{"dispatcher", "advisor"} {
+			if flowHasCoreRole(in.FlowKey, role) {
+				targetRoles[role] = true
+			}
 		}
 		if in.FlowKey == "custom" {
 			targetRoles["dispatcher"], targetRoles["advisor"] = true, true
@@ -309,7 +308,7 @@ func (s *Store) PreviewTeamFlowMigration(ctx context.Context, projectID, actorID
 			return ErrTeamFlowMigration
 		}
 		for role, config := range in.RoleDefaults {
-			if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" || role == "advisor" && in.FlowKey != "leader-advisor" {
+			if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" || role == "advisor" && !flowHasCoreRole(in.FlowKey, "advisor") {
 				return ErrTeamFlowMigration
 			}
 			mode := config.PickMode
@@ -451,8 +450,16 @@ func (tx *Tx) appendFlowMigrationEvent(projectID, id string) error {
 	return err
 }
 
+// flowMigrationNeedsRole reports whether the target flow needs roleKey at
+// launch: the leader always, and the dispatcher or advisor when that role is
+// one of the target template's core roles.
+func flowMigrationNeedsRole(flowKey, role string) bool {
+	return role == "leader" || (role == "dispatcher" || role == "advisor") && flowHasCoreRole(flowKey, role)
+}
+
 func flowMigrationAction(role, toKey string, changed bool) string {
-	if role == "dispatcher" && toKey != "leader-dispatcher" && toKey != "custom" || role == "advisor" && toKey != "leader-advisor" && toKey != "custom" {
+	if (role == "dispatcher" && toKey != "custom" && !flowHasCoreRole(toKey, "dispatcher")) ||
+		(role == "advisor" && toKey != "custom" && !flowHasCoreRole(toKey, "advisor")) {
 		return "handoff_stop"
 	}
 	if changed {
@@ -509,7 +516,7 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 		return out, err
 	}
 	for role, config := range in.RoleDefaults {
-		if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" || role == "advisor" && in.FlowKey != "leader-advisor" {
+		if role != "worker" && role != "reviewer" && role != "leader" && role != "advisor" || role == "advisor" && !flowHasCoreRole(in.FlowKey, "advisor") {
 			return out, ErrTeamFlowMigration
 		}
 		mode := config.PickMode
@@ -592,7 +599,7 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 		}
 	}
 	for _, role := range []string{"leader", "dispatcher", "advisor"} {
-		needed := role == "leader" || role == "dispatcher" && in.FlowKey == "leader-dispatcher" || role == "advisor" && in.FlowKey == "leader-advisor"
+		needed := flowMigrationNeedsRole(in.FlowKey, role)
 		target := flowMigrationTarget(in, role)
 		if needed && counts[role] == 0 {
 			if target == nil || target.MachineID == "" || target.Tool == "" || target.Model == "" || target.Path == "" {
@@ -611,7 +618,7 @@ func (tx *Tx) BeginTeamFlowMigration(projectID, actorID string, in TeamFlowMigra
 			}
 			seenChanges[item.id] = true
 		}
-		if counts[item.role] == 0 && stoppedCore[item.role] == item.id && (item.role == "leader" || item.role == "dispatcher" && in.FlowKey == "leader-dispatcher" || item.role == "advisor" && in.FlowKey == "leader-advisor") {
+		if counts[item.role] == 0 && stoppedCore[item.role] == item.id && flowMigrationNeedsRole(in.FlowKey, item.role) {
 			action = "reactivate"
 		}
 		if item.desired == "stopped" && action != "reactivate" {
@@ -1331,10 +1338,13 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 
 func flowMigrationNotice(fromKey, toKey, role string, reviewersEnabled, staffingRole bool) string {
 	assignment := "Report to the leader. Use general and your task rooms."
+	hasDispatcher, hasAdvisor := flowHasCoreRole(toKey, "dispatcher"), flowHasCoreRole(toKey, "advisor")
 	switch {
-	case role == "leader" && toKey == "leader-dispatcher":
+	case role == "leader" && hasDispatcher && hasAdvisor:
+		assignment = "You remain the project leader. Use home, routing and advice; the dispatchers manage task rooms and only you consult the advisor."
+	case role == "leader" && hasDispatcher:
 		assignment = "You remain the project leader. Use home and routing; the dispatcher manages task rooms."
-	case role == "leader" && toKey == "leader-advisor":
+	case role == "leader" && hasAdvisor:
 		assignment = "You remain the project leader. Use home and advice; consult the advisor and manage task rooms."
 	case role == "leader":
 		assignment = "You remain the project leader. Use home, general, and task rooms."
@@ -1342,7 +1352,7 @@ func flowMigrationNotice(fromKey, toKey, role string, reviewersEnabled, staffing
 		assignment = "Report to the leader in routing. Manage workers and reviewers in task rooms."
 	case role == "advisor":
 		assignment = "Report to the leader in advice. Use advice and general for consultation."
-	case toKey == "leader-dispatcher":
+	case hasDispatcher:
 		assignment = "Report to the dispatcher. Use general and your task rooms."
 	}
 	rules := ""

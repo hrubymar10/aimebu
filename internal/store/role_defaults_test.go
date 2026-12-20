@@ -534,13 +534,20 @@ func TestResearcherRoleMigrationIsFrozenAndKeepsOwnersRow(t *testing.T) {
 // the delivered text and that every replace actually changed something.
 func TestCouncilLessonsAreInTheShippedBodies(t *testing.T) {
 	t.Parallel()
-	// (1) every rule appears in the body it belongs to. The leader-dispatcher
-	// flow's leader text is its own specification-focused body, not the shared
-	// lead paragraphs, so the shared rules live only in the leader-workers and
-	// leader-advisor flows and the leader default.
+	// (1) every rule appears in the body it belongs to. A flow whose leader
+	// does not spawn workers (leader-dispatcher, leader-advisor-dispatcher)
+	// uses its own specification-focused leader body, not the shared lead
+	// paragraphs, so the shared rules live only in flows where the leader
+	// spawns workers and in the leader default.
 	for _, flow := range TeamFlowTemplates() {
 		leader, ok := flow.RoleTextOverrides["leader"]
-		if !ok || flow.Key == "leader-dispatcher" || flow.Key == "custom" {
+		leaderSpawnsWorkers := false
+		for _, rule := range flow.SpawnRules {
+			if rule.ActorRole == "leader" && flowAllows(rule.AllowedRoles, "worker") {
+				leaderSpawnsWorkers = true
+			}
+		}
+		if !ok || !leaderSpawnsWorkers || flow.Key == "custom" {
 			continue
 		}
 		for _, rule := range []string{councilExistingFixRule, councilIntegrationRule, councilUnverifiedRule} {

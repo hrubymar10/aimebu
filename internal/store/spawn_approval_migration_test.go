@@ -32,10 +32,16 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 		t.Error("fresh built-in bodies differ from the shipped definitions")
 	}
 	for _, flow := range TeamFlowTemplates() {
+		leaderSpawnsWorkers := false
+		for _, rule := range flow.SpawnRules {
+			if rule.ActorRole == "leader" && flowAllows(rule.AllowedRoles, "worker") {
+				leaderSpawnsWorkers = true
+			}
+		}
 		for _, role := range []string{"leader", "dispatcher"} {
-			if flow.Key == "leader-dispatcher" && role == "leader" {
+			if !leaderSpawnsWorkers && role == "leader" {
 				if strings.Contains(flow.RoleTextOverrides[role], "resume_agent") {
-					t.Error("routed leader must not be instructed to resume workers")
+					t.Errorf("%s leader must not be instructed to resume workers", flow.Key)
 				}
 				continue
 			}

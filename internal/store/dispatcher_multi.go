@@ -174,9 +174,6 @@ func (tx *Tx) flowRequiresDispatcher(projectID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if flowKey == "leader-dispatcher" {
-		return true, nil
-	}
 	if flowKey == "" || flowKey == "custom" {
 		return false, nil
 	}

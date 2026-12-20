@@ -12,7 +12,9 @@ import { ROLE_DEFAULTS_CHANGED } from '../../role-defaults.js';
 import { captureError } from '../../telemetry.js';
 import { OFFERED_ROLES, LegacyOffer, legacyOptions, legacyTarget, withLegacy, legacyBlocked } from './legacy-offer.js';
 
-const SECOND_ROLE = { 'leader-dispatcher': 'Dispatcher', 'leader-advisor': 'Advisor' };
+const SECOND_ROLES = { 'leader-dispatcher': ['dispatcher', 'Dispatcher'], 'leader-advisor': ['advisor', 'Advisor'], 'leader-advisor-dispatcher': ['dispatcher', 'Dispatcher', 'advisor', 'Advisor'] };
+const secondRoleOf = key => (SECOND_ROLES[key] || []).filter((_, index) => index % 2 === 0);
+const secondLabelsOf = key => (SECOND_ROLES[key] || []).filter((_, index) => index % 2 === 1);
 const CORE = ['leader', 'worker', 'reviewer'];
 const TERMINAL = MIGRATION_TERMINAL;
 
@@ -113,8 +115,8 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         request(`${projectPath(id)}/team-setup/preview`, { method: 'POST', body: {
           flow_key: key, flow_rev: current.rev,
           leader: initialTarget(result.options, result.defaults, 'leader'),
-          ...(key === 'leader-dispatcher' ? { dispatcher: initialTarget(result.options, result.defaults, 'dispatcher') } : {}),
-          ...(key === 'leader-advisor' ? { advisor: initialTarget(result.options, result.defaults, 'advisor') } : {}),
+          ...(secondRoleOf(key).includes('dispatcher') ? { dispatcher: initialTarget(result.options, result.defaults, 'dispatcher') } : {}),
+          ...(secondRoleOf(key).includes('advisor') ? { advisor: initialTarget(result.options, result.defaults, 'advisor') } : {}),
           role_defaults: {
             worker: { default_agents: initialDefaults(result.options, result.defaults, 'worker').items, pick_mode: initialDefaults(result.options, result.defaults, 'worker').mode },
           },
@@ -144,11 +146,11 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const roleEntries = plan?.roles || [];
   const entryOf = role => roleEntries.find(item => item.role_key === role);
   const secondRoles = roleEntries.filter(item => !CORE.includes(item.role_key));
-  const second = SECOND_ROLE[selected];
+  const setupSeconds = secondLabelsOf(selected);
   const reviewersEnabled = settings.reviewer_agents === 'on' || (settings.reviewer_agents !== 'off' && settings.reviewer_agents_global_enabled !== false);
   const staffingStep = reviewersEnabled ? 'Workers and reviewers' : 'Workers';
   const steps = setupMode
-    ? (second ? ['Team flow', 'Leader', second, staffingStep, 'Reviewer agents', 'Project settings', 'Summary'] : ['Team flow', 'Leader', staffingStep, 'Reviewer agents', 'Project settings', 'Summary'])
+    ? (setupSeconds.length ? ['Team flow', 'Leader', ...setupSeconds, staffingStep, 'Reviewer agents', 'Project settings', 'Summary'] : ['Team flow', 'Leader', staffingStep, 'Reviewer agents', 'Project settings', 'Summary'])
     : selected === 'custom' || !plan ? ['Team flow'] : ['Team flow', 'Leader', ...secondRoles.map(item => roleLabel(item.role_key)), staffingStep, 'Summary'];
   const stepLabel = steps[step - 1], isLast = step === steps.length && steps.length > 1;
   const roleKey = { Leader: 'leader', Dispatcher: 'dispatcher', Advisor: 'advisor' }[stepLabel] || '';
@@ -212,7 +214,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const newTargets = Object.fromEntries(newRoles.map(role => [role, entryOf(role)?.agents?.length ? roleTargets[role] : named(roleTargets[role], role)]));
   const settingsPayload = { worktree_mode: settings.worktree_mode, memory_enabled: settings.memory_enabled, max_live_agents: settings.max_live_agents, ...(reviewerAgentsLoaded.current || reviewerAgentsTouched.current ? { reviewer_agents: settings.reviewer_agents || 'inherit' } : {}) };
   const body = setupMode
-    ? { flow_key: selected, flow_rev: state.rev, leader: named(leader, 'leader'), ...(selected === 'leader-dispatcher' ? { dispatcher: named(dispatcher, 'dispatcher') } : {}), ...(selected === 'leader-advisor' ? { advisor: named(advisor, 'advisor') } : {}), role_defaults: defaults, settings: settingsPayload, ...removals }
+    ? { flow_key: selected, flow_rev: state.rev, leader: named(leader, 'leader'), ...(secondRoleOf(selected).includes('dispatcher') ? { dispatcher: named(dispatcher, 'dispatcher') } : {}), ...(secondRoleOf(selected).includes('advisor') ? { advisor: named(advisor, 'advisor') } : {}), role_defaults: defaults, settings: settingsPayload, ...removals }
     : { flow_key: selected, flow_rev: state.rev, ...newTargets, changes: Object.entries(realChanges).map(([agent_id, target]) => ({ agent_id, target })), role_defaults: defaults, ...removals };
   const run = async (work, fail = true) => {
     const projectID = flow.projectID, turn = generation.current;

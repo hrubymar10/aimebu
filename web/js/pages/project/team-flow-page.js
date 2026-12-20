@@ -100,25 +100,18 @@ const RECOMMENDATIONS = {
   'leader-workers': 'Recommended for small to medium projects.',
   'leader-dispatcher': "Recommended for large projects; the dispatcher handles routing so the leader's context stays lean.",
   'leader-advisor': 'Recommended when a fast, cheaper leader should get a stronger model\'s judgment on key decisions.',
+  'leader-advisor-dispatcher': "Recommended for large projects that also want a stronger model's judgment on plans and decisions.",
   custom: 'For setting up rooms and roles yourself.',
 };
-const COMING_LATER = { key: 'coming-later', label: 'Leader, advisor and dispatcher', description: 'Coming later.' };
 
 export function TeamFlowCards({ templates, selected, currentKey = '', onSelect, disabled = false }) {
   const [openKey, setOpenKey] = useState(''), dialog = useRef(null);
   const opened = templates.find(template => template.key === openKey);
-  // Letters follow the display order; the "coming later" card has none, and sits right before Custom (always last).
-  const lettered = templates.map((template, index) => ({ template, letter: String.fromCharCode(65 + index) }));
-  const customAt = lettered.findIndex(item => item.template.key === 'custom');
-  const cards = customAt < 0 ? lettered : [...lettered.slice(0, customAt), { template: COMING_LATER, coming: true }, ...lettered.slice(customAt)];
+  // Letters follow the display order; Custom is always last.
+  const cards = templates.map((template, index) => ({ template, letter: String.fromCharCode(65 + index) }));
   useEffect(() => { if (opened && dialog.current && !dialog.current.open) dialog.current.showModal(); }, [openKey]);
   return html`<div class="team-flow-cards" role="radiogroup" aria-label="Team flow">
-    ${cards.map(({ template, letter, coming }) => coming ? html`<div key=${template.key} data-flow-key=${template.key} class="team-flow-option team-flow-coming">
-      <button type="button" class="btn team-flow-card" role="radio" aria-checked="false" aria-disabled="true" disabled>
-        <span class="team-flow-card-heading"><strong><span class="team-flow-letter" aria-hidden="true">·</span>${template.label}</strong><span>${template.description}</span></span>
-        <p class="team-flow-diagram team-flow-empty-diagram">Not available yet.</p>
-      </button>
-    </div>` : html`<div key=${template.key} data-flow-key=${template.key} class=${`team-flow-option${selected === template.key ? ' selected' : ''}`}>
+    ${cards.map(({ template, letter }) => html`<div key=${template.key} data-flow-key=${template.key} class=${`team-flow-option${selected === template.key ? ' selected' : ''}`}>
       <button type="button" class="btn team-flow-card" role="radio" aria-checked=${String(selected === template.key)} disabled=${disabled} onClick=${() => onSelect(template.key)}>
         <span class="team-flow-card-heading"><strong><span class="team-flow-letter" aria-hidden="true">${letter}</span>${template.label}</strong>${currentKey === template.key && html`<small class="team-flow-current-badge">Current</small>`}${!currentKey && template.key === 'leader-workers' && html`<small class="team-flow-current-badge team-flow-recommended-badge" data-recommended>(recommended)</small>`}<span>${template.description}</span>${(template.recommendation || RECOMMENDATIONS[template.key]) && html`<small class="team-flow-recommendation">${template.recommendation || RECOMMENDATIONS[template.key]}</small>`}</span>
         <${DiagramPreview} template=${template} />

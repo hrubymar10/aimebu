@@ -84,7 +84,7 @@ func TestTeamFlowAPISetupAndRoomKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 || len(catalog.Templates) != 4 {
+	if resp.StatusCode != 200 || len(catalog.Templates) != 5 {
 		t.Fatalf("catalog: %d %+v", resp.StatusCode, catalog)
 	}
 	path := "/api/projects/" + f.project.ID + "/team-flow"
