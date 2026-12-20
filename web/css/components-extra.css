@@ -1631,7 +1631,6 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 [data-theme="high-contrast-dark"] .insights .visual-plan-chart-grid { stroke: #3a3a3a; }
 [data-theme="high-contrast-light"] .insights .visual-plan-chart-grid { stroke: #b8b8b8; }
 [data-theme^="high-contrast"] .insights .visual-plan-chart-series-0 { stroke: var(--bg-primary); stroke-width: 1.5; stroke-dasharray: 3 3; }
-}
 .team-setup-dispatcher-tracks { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
 .team-setup-dispatcher-tracks > label { display: grid; gap: 5px; }
 .team-setup-dispatcher-tracks input, .team-setup-dispatcher-extra input { box-sizing: border-box; height: 40px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font: inherit; }
@@ -1639,4 +1638,4 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .team-setup-dispatcher-extra legend { padding: 0 5px; font-weight: 700; }
 .team-setup-dispatcher-extra > label { display: grid; gap: 5px; }
 .team-setup-dispatcher-extra .team-setup-target { padding: var(--space-5); }
-.team-setup-hint { color: var(--text-secondary); font-size: var(--font-sm); }
+}
