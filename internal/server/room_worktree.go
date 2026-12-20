@@ -37,24 +37,32 @@ func (s *Server) machineWorktree(ctx context.Context, machine store.Machine, roo
 	return s.machineWorktreeOp(ctx, machine, root, roomID, baseRef, action, force, nil)
 }
 
+func (s *Server) machineWorktreeBase(ctx context.Context, machine store.Machine, root, roomID, baseRef, baseCommit, action string, force bool) (worktree.Result, error) {
+	return s.machineWorktreeOpBase(ctx, machine, root, roomID, baseRef, baseCommit, action, force, nil)
+}
+
 // machineWorktreeOp is machineWorktree with the closed-room removal named: a non-nil reclaimable list (even an empty one) is the close
 // sweep's removal of a closed room's worktree, where those ignored build directories do not keep it; nil is every other call, including a
 // manual removal, which keeps every ignored file (see worktree.RemoveClosedRoom).
 func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, root, roomID, baseRef, action string, force bool, reclaimable []string) (worktree.Result, error) {
+	return s.machineWorktreeOpBase(ctx, machine, root, roomID, baseRef, "", action, force, reclaimable)
+}
+
+func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machine, root, roomID, baseRef, baseCommit, action string, force bool, reclaimable []string) (worktree.Result, error) {
 	if machine.IsHost {
 		if action == "validate" {
 			return worktree.Result{}, worktree.Validate(ctx, root)
 		}
 		if action == "remove" {
 			if reclaimable != nil {
-				return worktree.RemoveClosedRoomGuarded(ctx, root, roomID, baseRef, reclaimable, func(gctx context.Context, path string) (bool, bool, error) {
+				return worktree.RemoveClosedRoomGuardedWithBase(ctx, root, roomID, baseRef, baseCommit, reclaimable, func(gctx context.Context, path string) (bool, bool, error) {
 					return s.Store.WorktreeGuard(gctx, machine.ID, path, roomID)
 				})
 			}
-			return worktree.Remove(ctx, root, roomID, baseRef, force)
+			return worktree.RemoveWithBase(ctx, root, roomID, baseRef, baseCommit, force)
 		}
 		if action == "inspect" {
-			return worktree.Inspect(ctx, root, roomID, baseRef)
+			return worktree.InspectWithBase(ctx, root, roomID, baseRef, baseCommit)
 		}
 		if action == "retire" {
 			return worktree.Retire(ctx, root, roomID)
@@ -87,7 +95,7 @@ func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, r
 	conn.harnessMu.Unlock()
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
 	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: id,
-		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, WorktreeAction: action, WorktreeForce: force,
+		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, BaseCommit: baseCommit, WorktreeAction: action, WorktreeForce: force,
 		WorktreeClosed: reclaimable != nil, WorktreeReclaimable: reclaimable}); err != nil {
 		return worktree.Result{}, err
 	}
@@ -451,7 +459,7 @@ func (s *Server) roomWorktree(w http.ResponseWriter, r *http.Request) {
 		worktreeError(w, err)
 		return
 	}
-	result, err := s.machineWorktree(r.Context(), machine, root, room.ID, item.BaseRef, "remove", req.Force)
+	result, err := s.machineWorktreeBase(r.Context(), machine, root, room.ID, item.BaseRef, item.BaseCommit, "remove", req.Force)
 	if err != nil {
 		worktreeError(w, err)
 		return
@@ -492,7 +500,7 @@ func (s *Server) refreshMissingWorktree(ctx context.Context, room store.Room, ma
 		}
 		askCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		result, err := s.machineWorktree(askCtx, machine, root, room.ID, item.BaseRef, "inspect", false)
+		result, err := s.machineWorktreeBase(askCtx, machine, root, room.ID, item.BaseRef, item.BaseCommit, "inspect", false)
 		missing = err == nil && result.State == "removed"
 	}
 	if !missing {
@@ -632,7 +640,7 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		if err != nil {
 			continue
 		}
-		result, err := s.machineWorktreeOp(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false, reclaimable)
+		result, err := s.machineWorktreeOpBase(ctx, machine, root, item.RoomID, item.BaseRef, item.BaseCommit, "remove", false, reclaimable)
 		if err != nil {
 			// A removal that preserved the worktree may still have reclaimed part of the build output before it stopped: what
 			// was removed and what stayed still reach the log and the sweep's own output, so the partial answer is not lost to
@@ -713,7 +721,7 @@ func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		result, err := s.machineWorktreeOp(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false, reclaimable)
+		result, err := s.machineWorktreeOpBase(ctx, machine, root, item.RoomID, item.BaseRef, item.BaseCommit, "remove", false, reclaimable)
 		if err != nil {
 			// The same partial answer as the sweep's: what a stopped reclaim removed is still logged.
 			if len(result.Reclaimed) > 0 {

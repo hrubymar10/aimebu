@@ -765,9 +765,110 @@ func TestRemovePreservesASquashedBranch(t *testing.T) {
 	}
 	gitIn(t, root, "merge", "--squash", item.Branch)
 	gitIn(t, root, "commit", "-qm", "squashed the room")
+	// The base moves on after the squash, so its tree no longer equals the branch tree: only the patch-id check decides, and the
+	// squash's patch matches neither branch commit.
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base moved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", "tracked.txt")
+	gitIn(t, root, "commit", "-qm", "base moves on")
 	kept, err := Remove(ctx, root, "room_squash", item.BaseRef, false)
 	if err != nil || kept.State != "preserved" || kept.Reason != "room branch has unmerged commits" {
 		t.Fatalf("squashed=%+v err=%v", kept, err)
+	}
+}
+
+// A squash whose resulting tree is exactly the base tip's tree introduced no net change: tree equality counts it as landed even though
+// none of the branch's commit patches matches the squash commit.
+func TestRemoveCountsASquashedBranchWithTheBaseTreeAsMerged(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_squash_tree", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, content := range []string{"one\n", "two\n"} {
+		if err := os.WriteFile(filepath.Join(item.Path, fmt.Sprintf("file%d.txt", i)), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, item.Path, "add", ".")
+		gitIn(t, item.Path, "commit", "-qm", fmt.Sprintf("room %d", i))
+	}
+	gitIn(t, root, "merge", "--squash", item.Branch)
+	gitIn(t, root, "commit", "-qm", "squashed the room")
+	removed, err := Remove(ctx, root, "room_squash_tree", item.BaseRef, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("squashed to base tree=%+v err=%v", removed, err)
+	}
+}
+
+// A branch that commits work and then reverts it has the base tree again, even
+// though git cherry still lists both commits as unlanded: exact tree equality
+// counts it as landed.
+func TestRemoveCountsABranchThatRevertsToItsBaseTreeAsMerged(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_revert", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "change")
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "revert")
+	removed, err := Remove(ctx, root, "room_revert", item.BaseRef, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("reverted-to-base=%+v err=%v", removed, err)
+	}
+}
+
+// A branch with only an empty commit changes nothing, so its tree equals the
+// base tree; git cherry calls the empty commit unlanded, tree equality does not.
+func TestRemoveCountsAnEmptyCommitBranchAsMerged(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_empty", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "commit", "-q", "--allow-empty", "-m", "nothing changes")
+	removed, err := Remove(ctx, root, "room_empty", item.BaseRef, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("empty-commit=%+v err=%v", removed, err)
+	}
+}
+
+// The branch reached the current base tip's tree by different commits, so
+// none of its patches match the base's single commit: exact tree equality
+// with the resolved base tip counts it as landed before the patch-id check.
+func TestRemoveCountsABranchWithTheCurrentBaseTreeAsMerged(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_tree", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"one\n", "two\n"} {
+		if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, item.Path, "add", "tracked.txt")
+		gitIn(t, item.Path, "commit", "-qm", "room step")
+	}
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", "tracked.txt")
+	gitIn(t, root, "commit", "-qm", "base reaches the same tree")
+	removed, err := Remove(ctx, root, "room_tree", item.BaseRef, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("same-tree=%+v err=%v", removed, err)
 	}
 }
 

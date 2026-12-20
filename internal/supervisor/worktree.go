@@ -135,12 +135,12 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 		info, opErr = worktree.Ensure(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
 	case "remove":
 		if frame.WorktreeClosed {
-			info, opErr = worktree.RemoveClosedRoomGuarded(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeReclaimable, guard)
+			info, opErr = worktree.RemoveClosedRoomGuardedWithBase(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit, frame.WorktreeReclaimable, guard)
 		} else {
-			info, opErr = worktree.Remove(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeForce)
+			info, opErr = worktree.RemoveWithBase(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit, frame.WorktreeForce)
 		}
 	case "inspect":
-		info, opErr = worktree.Inspect(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
+		info, opErr = worktree.InspectWithBase(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit)
 	case "retire":
 		info, opErr = worktree.Retire(opCtx, frame.CheckoutPath, frame.RoomID)
 	case "orphans":

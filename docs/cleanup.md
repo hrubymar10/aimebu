@@ -95,10 +95,22 @@ including a loose scratch file directly under `.aimebu/`, keeps it, and the
 preserved reason names those files' size and first paths so a person can clean
 them up by hand. The branch is merged when every commit the branch has that
 the base lacks has a patch-equivalent commit in the base (`git cherry` prints
-no `+` line), so a cherry-picked or re-created pin counts and a squash of
-several commits does not; the check passes when `git cherry` prints no `+` line
-against any of the recorded base (when it still names a local branch), the
-branch the project folder has checked out, or origin's default branch.
+no `+` line), so a cherry-picked or re-created pin counts; the check passes
+when `git cherry` prints no `+` line against any of the recorded base (when it
+still names a local branch), the branch the project folder has checked out, or
+origin's default branch. Before the patch-id check, exact tree-SHA equality
+(`git rev-parse <rev>^{tree}`) counts the branch as merged when its tree is the
+tree of the recorded base commit or of any resolved base tip: a branch that
+reverts its changes, carries only an empty commit, or reaches the same tree as
+the base by different commits counts, and comparing with the recorded base
+commit also catches a branch with no net change after the base has moved on.
+The server sends the room's recorded base commit with the removal call (and
+the supervisor `worktree_op` frame as optional `base_commit`); a supervisor
+that predates the field ignores it and keeps the worktree, which is safe. A
+squash of several commits still has no matching patch-id, so it stays kept
+unless its resulting tree equals the base tree; a branch that merged the base
+into itself after its patch landed can likewise still show a `+` line. Those
+patch-id limits stay documented rather than guessed at from commit subjects.
 What the removal cannot prove clean, or cannot decide (a machine away, a
 supervisor too old for worktree operations), stays for a later pass, recorded
 as `preserved` with its reason or left `ready`. A worktree the removal refuses

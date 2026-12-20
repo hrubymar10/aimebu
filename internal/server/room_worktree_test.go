@@ -496,6 +496,48 @@ func TestCloseSweepRemovesMergedCleanWorktree(t *testing.T) {
 	gitTest(t, root, "rev-parse", "--verify", item.Branch)
 }
 
+// A branch whose tree is still its recorded base commit's tree is landed even after the base branch has moved on: the sweep passes the
+// recorded base commit so the tree-equality check can compare against it, not only against the moved base tip.
+func TestCloseSweepCountsABranchWithTheRecordedBaseTreeAfterTheBaseMoves(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" || item.BaseCommit == "" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "tracked.txt")
+	gitTest(t, item.Path, "commit", "-qm", "room change")
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "tracked.txt")
+	gitTest(t, item.Path, "commit", "-qm", "revert to base")
+	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("base moved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", "later.txt")
+	gitTest(t, root, "commit", "-qm", "base moves on")
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("branch matching its recorded base tree survived the sweep: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+}
+
 // What the removal keeps, the sweep keeps: a dirty worktree is preserved with its reason and the room notice, and a checkout an agent still
 // holds is left for a later pass. An open room's worktree is never a candidate.
 func TestCloseSweepPreservesWhatTheRemovalKeeps(t *testing.T) {

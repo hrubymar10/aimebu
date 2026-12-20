@@ -370,8 +370,11 @@ type Frame struct {
 	DirectoryPrefix string   `json:"directory_prefix,omitempty"`
 	RoomID          string   `json:"room_id,omitempty"`
 	BaseRef         string   `json:"base_ref,omitempty"`
-	WorktreeAction  string   `json:"worktree_action,omitempty"`
-	WorktreeForce   bool     `json:"worktree_force,omitempty"`
+	// BaseCommit, on a worktree remove or inspect action, is the room's recorded base commit: the merged rule also counts a branch
+	// whose tree is exactly that commit's tree. An older supervisor ignores the field and keeps more worktrees.
+	BaseCommit     string `json:"base_commit,omitempty"`
+	WorktreeAction string `json:"worktree_action,omitempty"`
+	WorktreeForce  bool   `json:"worktree_force,omitempty"`
 	// WorktreeClosed, on a remove action, marks the close sweep's removal of a closed room's worktree: its reclaimable ignored build
 	// directories, named in WorktreeReclaimable, do not keep the worktree. A manual removal leaves it false and keeps every ignored file.
 	// An older supervisor ignores both fields and keeps the worktree for any ignored file, which is safe (a later pass with a newer

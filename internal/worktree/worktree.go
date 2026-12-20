@@ -476,6 +476,34 @@ func removalBases(ctx context.Context, root, baseRef string) []string {
 	return bases
 }
 
+// treeMatchesAnyBase reports whether the room branch's tree is exactly the tree of the recorded base commit or any resolved base tip.
+// An exact tree match is stronger than a patch-id match for the net result: a branch whose commits cancel out, or that is only an empty
+// commit, has the same tree as its base although `git cherry` still sees unlanded commits. Comparing against the recorded base commit also
+// catches a branch with no net change after the base has moved on. A base that does not resolve (a raw commit that is gone, or a candidate
+// skipped by removalBases) is skipped; an unreadable branch is an error.
+func treeMatchesAnyBase(ctx context.Context, root, branch, baseCommit string, bases []string) (bool, error) {
+	branchTree, err := git(ctx, root, "rev-parse", "--verify", "--end-of-options", branch+"^{tree}")
+	if err != nil {
+		return false, err
+	}
+	matches := func(rev string) bool {
+		if rev == "" {
+			return false
+		}
+		tree, err := git(ctx, root, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
+		return err == nil && tree == branchTree
+	}
+	if matches(baseCommit) {
+		return true, nil
+	}
+	for _, base := range bases {
+		if matches(base) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // mergedIntoAny reports whether the room branch is merged into any of the bases (see removalBases): a project whose rooms are cut from a
 // local, never pushed branch is merged once that branch carries the room's commits, even when the remote's default branch does not. A base
 // `git cherry` cannot read is skipped; when every candidate failed, the last error is returned so the removal reports it rather than guesses.
@@ -624,7 +652,13 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 }
 
 func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Result, error) {
-	return remove(ctx, root, roomID, baseRef, force, false, nil, nil)
+	return remove(ctx, root, roomID, baseRef, "", force, false, nil, nil)
+}
+
+// RemoveWithBase is Remove with the room's recorded base commit named: the merged rule also counts a branch whose tree is exactly that
+// commit's tree, even after the base branch has moved on. An empty baseCommit keeps the older rule.
+func RemoveWithBase(ctx context.Context, root, roomID, baseRef, baseCommit string, force bool) (Result, error) {
+	return remove(ctx, root, roomID, baseRef, baseCommit, force, false, nil, nil)
 }
 
 // RemoveClosedRoom removes a closed task room's worktree the way the close sweep does. It applies the same safety checks as Remove, with
@@ -634,7 +668,12 @@ func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Resu
 // ignored files names their size and first paths, so a person can clean them up by hand. A live room's manual removal keeps Remove's
 // stricter rule and preserves every ignored file.
 func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaimable []string) (Result, error) {
-	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, nil)
+	return remove(ctx, root, roomID, baseRef, "", false, true, reclaimable, nil)
+}
+
+// RemoveClosedRoomWithBase is RemoveClosedRoom with the room's recorded base commit named (see RemoveWithBase).
+func RemoveClosedRoomWithBase(ctx context.Context, root, roomID, baseRef, baseCommit string, reclaimable []string) (Result, error) {
+	return remove(ctx, root, roomID, baseRef, baseCommit, false, true, reclaimable, nil)
 }
 
 // RemoveClosedRoomGuarded is RemoveClosedRoom with the supervisor's last look: when the guard reports an active agent or command in
@@ -643,10 +682,15 @@ func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaim
 // the folder blocks the removal even though the keep rules would accept it: they can only prove what is on disk, and a live process the
 // records name is not on disk.
 func RemoveClosedRoomGuarded(ctx context.Context, root, roomID, baseRef string, reclaimable []string, guard Guard) (Result, error) {
-	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, guard)
+	return remove(ctx, root, roomID, baseRef, "", false, true, reclaimable, guard)
 }
 
-func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom bool, reclaimable []string, guard Guard) (Result, error) {
+// RemoveClosedRoomGuardedWithBase is RemoveClosedRoomGuarded with the room's recorded base commit named (see RemoveWithBase).
+func RemoveClosedRoomGuardedWithBase(ctx context.Context, root, roomID, baseRef, baseCommit string, reclaimable []string, guard Guard) (Result, error) {
+	return remove(ctx, root, roomID, baseRef, baseCommit, false, true, reclaimable, guard)
+}
+
+func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force, closedRoom bool, reclaimable []string, guard Guard) (Result, error) {
 	root, exclude, err := repo(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -664,7 +708,7 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 		if err := checkActiveOperations(filepath.Join(root, ".aimebu", "worktrees", operationMarkerDir), marker); err != nil {
 			return Result{}, err
 		}
-		result := Result{Path: path, Branch: branch, BaseRef: baseRef, State: "removed"}
+		result := Result{Path: path, Branch: branch, BaseRef: baseRef, BaseCommit: baseCommit, State: "removed"}
 		// keepPreserved keeps the worktree with its reason and still reclaims the build output it safely can, so the preserved
 		// state and what it did reclaim both survive a reclaim that cannot finish (the issues name what stayed and why).
 		// skipReclaim leaves the build output alone entirely: the keep reason is itself a nested repository, so every candidate
@@ -731,12 +775,18 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 				}
 			}
 			bases := removalBases(ctx, root, baseRef)
-			if len(bases) == 0 {
-				return keepPreserved("base branch is unknown", false)
-			}
-			merged, err := mergedIntoAny(ctx, root, branch, bases)
+			merged, err := treeMatchesAnyBase(ctx, root, branch, baseCommit, bases)
 			if err != nil {
 				return Result{}, err
+			}
+			if !merged && len(bases) > 0 {
+				merged, err = mergedIntoAny(ctx, root, branch, bases)
+				if err != nil {
+					return Result{}, err
+				}
+			}
+			if !merged && len(bases) == 0 {
+				return keepPreserved("base branch is unknown", false)
 			}
 			if !merged {
 				return keepPreserved("room branch has unmerged commits", false)
@@ -802,6 +852,11 @@ func Retire(ctx context.Context, root, roomID string) (Result, error) {
 // Inspect reports a room worktree without changing anything: whether it exists, how big it is, whether it has uncommitted or generated
 // files, where its branch stands against baseRef, and when it was last touched. It is what the cleanup decides on.
 func Inspect(ctx context.Context, root, roomID, baseRef string) (Result, error) {
+	return InspectWithBase(ctx, root, roomID, baseRef, "")
+}
+
+// InspectWithBase is Inspect with the room's recorded base commit named, so the merge state also counts an exact tree match with it.
+func InspectWithBase(ctx context.Context, root, roomID, baseRef, baseCommit string) (Result, error) {
 	root, _, err := repo(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -836,7 +891,11 @@ func Inspect(ctx context.Context, root, roomID, baseRef string) (Result, error) 
 	if result.DirtyFiles, err = dirtyCount(ctx, path, true); err != nil {
 		return Result{}, err
 	}
-	if bases := removalBases(ctx, root, baseRef); len(bases) > 0 {
+	bases := removalBases(ctx, root, baseRef)
+	if merged, err := treeMatchesAnyBase(ctx, root, branch, baseCommit, bases); err == nil {
+		result.Merged = merged
+	}
+	if !result.Merged && len(bases) > 0 {
 		result.Merged, _ = mergedIntoAny(ctx, root, branch, bases)
 	}
 	latest := time.Time{}

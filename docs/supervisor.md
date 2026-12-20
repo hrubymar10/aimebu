@@ -795,12 +795,19 @@ it that the base lacks has a patch-equivalent commit in the base (`git
 cherry <base> <branch>` prints no `+` line, patch-id based, no filter runs),
 so a pin cherry-picked into the base, or one re-created there with a
 different message or committer, counts as landed, while a squash of several
-commits does not. The bases are resolved when the removal runs, and the branch
-counts as merged when any one of them carries every commit: the recorded base
-when it still names a local branch (that branch's current tip); the branch the
-project folder has checked out; and origin's default branch (the
-`origin/HEAD` ref, so it resolves with no local branch of that name). The list
-is deduplicated and a candidate that does not resolve is skipped. A project
+commits does not by patch-id. Before the patch-id check, exact tree-SHA
+equality (`git rev-parse <rev>^{tree}`) counts the branch as merged when its
+tree is the tree of the recorded base commit or of any resolved base tip: a
+branch that reverts its changes, carries only an empty commit, or reaches the
+same tree as the base by different commits counts. The bases are resolved
+when the removal runs, and patch-id counts as merged when any one of them
+carries every commit: the recorded base when it still names a local branch
+(that branch's current tip); the branch the project folder has checked out;
+and origin's default branch (the `origin/HEAD` ref, so it resolves with no
+local branch of that name). The list is deduplicated and a candidate that does
+not resolve is skipped. The server sends the room's recorded base commit as
+`base_commit` on the removal and inspect frames; a supervisor that predates
+the field ignores it and keeps the worktree. A project
 whose rooms are cut from a local, never pushed branch (say `rust`, while
 origin's default is `main`) is therefore merged once `rust` carries the room's
 commits, even when `main` never sees them. When

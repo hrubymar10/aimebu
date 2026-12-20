@@ -2309,16 +2309,21 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   ignores the field keeps every ignored file, as before. The
   dispatcher's sweep runs it after the close, at most once a minute and a few
   rooms at a time. It removes only when no active agent checkout uses the
-  worktree and the room branch is merged into its base: every commit on the
-  branch that the base lacks has a patch-equivalent commit in the base (`git
-  cherry` prints no `+` line; a cherry-picked or re-created commit counts, a
-  squash of several commits does not). The branch counts as merged when `git
-  cherry` prints no `+` line against any of: the recorded base when it still
-  names a local branch; the branch the project folder has checked out;
-  origin's default branch. The list is deduplicated and a candidate that does
-  not resolve is skipped, so a project whose rooms are cut from a local, never
-  pushed branch is merged once that branch carries the room's commits even
-  when origin's default branch does not.
+  worktree and the room branch is merged into its base. The branch counts as
+  merged when its tree is exactly the tree of the recorded base commit or of
+  any resolved base tip (`git rev-parse <rev>^{tree}` equality, checked before
+  `git cherry`); otherwise every commit on the branch that the base lacks has
+  a patch-equivalent commit in the base (`git cherry` prints no `+` line; a
+  cherry-picked or re-created commit counts, a squash of several commits does
+  not). Patch-id equality passes when `git cherry` prints no `+` line against
+  any of: the recorded base when it still names a local branch; the branch the
+  project folder has checked out; origin's default branch. The list is
+  deduplicated and a candidate that does not resolve is skipped, so a project
+  whose rooms are cut from a local, never pushed branch is merged once that
+  branch carries the room's commits even when origin's default branch does
+  not. The server sends the room's recorded base commit with the removal call
+  (and the `worktree_op` frame's optional `base_commit`); a supervisor that
+  predates the field ignores it and keeps the worktree, which is safe.
   Anything the removal would keep is recorded as `preserved` with the reason
   and the room notice, like a manual removal; a machine that cannot be asked,
   or one whose supervisor predates `supports_worktree`, keeps the worktree
@@ -3157,16 +3162,21 @@ CLI takes that same lock before opening the database to snapshot it.
   says a live process registered the session in `<config>/sessions/<pid>.json`;
   it is advisory. The server sends this frame only to supervisors that
   advertised `supports_session_scan`.
-- S→M `worktree_op{v,req_id,checkout_path,room_id,base_ref,
-  worktree_action,worktree_force}`; M→S `worktree_result{v,req_id,
-  details?,code?,message?}`. The supervisor runs bounded Git operations in
-  the mapped project root and reports the canonical worktree path. The server
-  sends this frame only when the hello advertised `supports_worktree`.
+- S→M `worktree_op{v,req_id,checkout_path,room_id,base_ref,base_commit?,
+  worktree_action,worktree_force}`; M→S
+  `worktree_result{v,req_id,details?,code?,message?}`. The supervisor runs
+  bounded Git operations in the mapped project root and reports the canonical
+  worktree path. The server sends this frame only when the hello advertised
+  `supports_worktree`.
   Actions are `validate`, `ensure`, `remove`, `retire` (renames the kept branch of a removed
   worktree to `<branch>-removed-<n>`, so the name is free; refused while a worktree stands
   there; a supervisor that does not know it answers an unknown-action error, and the removal of the agent that asked stops there until the machine is updated), and `inspect` (read-only: size,
   uncommitted file count, merge state, head commit and last activity, used by
   the cleanup); typed Git error codes are preserved in `worktree_result`.
+  `base_commit`, when present and non-empty, is the room's recorded base
+  commit: the merged test also counts a branch whose tree equals its tree (and
+  the tree of any resolved base tip), checked before `git cherry`; a
+  supervisor that predates the field ignores it and keeps the worktree.
   A supervisor that also advertised `supports_worktree_orphans` accepts
   `orphans` (lists unowned worktree folders under the project's
   `.aimebu/worktrees/`), `reclaim` (removes ignored

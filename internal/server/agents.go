@@ -2319,7 +2319,7 @@ func (s *Server) discardAgentWorktree(ctx context.Context, own *store.AgentWorkt
 	}
 	// The branch is kept, as for every removal, and so is the copy of a Claude Code session made for a request that then failed: a failed
 	// new-room copy can leave an unused branch and a session copy behind. Both are small, and nothing here may delete work.
-	if _, err := s.machineWorktree(ctx, machine, root, own.Name, "", "remove", true); err != nil {
+	if _, err := s.machineWorktreeBase(ctx, machine, root, own.Name, "", own.BaseCommit, "remove", true); err != nil {
 		log.Printf("agent worktree %s: could not remove it after a failed request: %v", own.Name, err)
 	}
 }
@@ -2389,7 +2389,7 @@ func (s *Server) agentWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 		worktreeError(w, err)
 		return
 	}
-	result, err := s.machineWorktree(r.Context(), machine, root, own.Name, own.BaseRef, "remove", req.Force)
+	result, err := s.machineWorktreeBase(r.Context(), machine, root, own.Name, own.BaseRef, own.BaseCommit, "remove", req.Force)
 	if err != nil {
 		worktreeError(w, err)
 		return

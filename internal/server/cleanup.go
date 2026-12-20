@@ -84,7 +84,7 @@ func (s *Server) inspectWorktrees(ctx context.Context) ([]worktreeFacts, error) 
 			out = append(out, facts)
 			continue
 		}
-		result, err := s.machineWorktree(ctx, machine, root, item.Name, item.BaseRef, "inspect", false)
+		result, err := s.machineWorktreeBase(ctx, machine, root, item.Name, item.BaseRef, item.BaseCommit, "inspect", false)
 		if err != nil {
 			facts.Error = err.Error()
 			out = append(out, facts)

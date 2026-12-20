@@ -100,7 +100,7 @@ func (s *Server) removeOwnWorktree(w http.ResponseWriter, r *http.Request, own s
 		worktreeError(w, err)
 		return none, false
 	}
-	result, err := s.machineWorktree(r.Context(), machine, root, own.Name, own.BaseRef, "remove", false)
+	result, err := s.machineWorktreeBase(r.Context(), machine, root, own.Name, own.BaseRef, own.BaseCommit, "remove", false)
 	if err != nil {
 		worktreeError(w, err)
 		return none, false
