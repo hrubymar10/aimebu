@@ -472,11 +472,6 @@ func flowRoomKind(kind, key, title, purpose string) string {
 	if isRoutingRoomKey(key) {
 		return "routing"
 	}
-	if kind == "task" {
-		if _, ok := routingRoomKeyFromTitle(title); ok {
-			return "routing"
-		}
-	}
 	if key == "advice" {
 		return "advice"
 	}

@@ -1224,14 +1224,8 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 		if err != nil {
 			return "", err
 		}
-		if owner != "" && !strings.EqualFold(owner, turn.agentID) {
-			var ownerRole string
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, owner).Scan(&ownerRole); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return "", err
-			}
-			if ownerRole == "dispatcher" {
-				return fmt.Sprintf("message %d: expects_replies recipient %s is not in this dispatcher's track", index, answer.SafeToken(id)), nil
-			}
+		if !strings.EqualFold(owner, turn.agentID) {
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not in this dispatcher's track", index, answer.SafeToken(id)), nil
 		}
 	}
 	targetMessage := Message{RoomID: item.Room, AuthorKind: "agent", AuthorID: turn.agentID, Body: item.Body, ReplyTo: item.ReplyTo, Handoff: item.Handoff}

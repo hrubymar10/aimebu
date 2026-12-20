@@ -278,14 +278,9 @@ func (s *Server) roomRemoveError(w http.ResponseWriter, ctx context.Context, roo
 	}
 }
 
-// roomTitleIsRouting recognizes the hard routing prefix in a room title.
-func roomTitleIsRouting(title string) bool {
-	t := strings.ToLower(strings.TrimSpace(title))
-	return t == "routing" || strings.HasPrefix(t, "routing-")
-}
-
-// roomKindIsRouting says whether a room is a routing room: its key is routing
-// or routing-*, or its title carries the hard routing prefix.
+// roomKindIsRouting says whether a room is a routing room: its stored flow
+// key is routing or routing-*. A task room titled "routing" or routing-<name>
+// without that key is an ordinary task room.
 func roomKindIsRouting(room store.Room) bool {
-	return room.TeamFlowRoomKey == "routing" || strings.HasPrefix(room.TeamFlowRoomKey, "routing-") || roomTitleIsRouting(room.Title)
+	return room.TeamFlowRoomKey == "routing" || strings.HasPrefix(room.TeamFlowRoomKey, "routing-")
 }

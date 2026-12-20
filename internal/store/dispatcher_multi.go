@@ -321,12 +321,12 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	// the pair's own room and stays with its dispatcher (open until the pair is
 	// closed) so a later delete still finds exactly that track's room.
 	roomRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND kind='task'
-		AND NOT (`+routingRoomKeySQL("team_flow_room_key")+` OR LOWER(title) LIKE 'routing-%') ORDER BY id`, projectID, dispatcherID)
+		AND NOT `+routingRoomKeySQL("team_flow_room_key")+` ORDER BY id`, projectID, dispatcherID)
 	if err != nil {
 		return out, err
 	}
 	var failoverRoutingRoom string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND (`+routingRoomKeySQL("team_flow_room_key")+` OR LOWER(title) LIKE 'routing-%') ORDER BY id LIMIT 1`, projectID, dispatcherID).Scan(&failoverRoutingRoom); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND `+routingRoomKeySQL("team_flow_room_key")+` ORDER BY id LIMIT 1`, projectID, dispatcherID).Scan(&failoverRoutingRoom); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	var roomIDs []string
@@ -519,7 +519,7 @@ func (tx *Tx) FailoverDispatcherOnTransition(dispatcherID, trigger string) (Disp
 func (s *Store) SweepDispatcherFailovers(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.id FROM agent a JOIN role r ON r.id=a.role_id
 		WHERE r.role_key='dispatcher' AND (a.desired='stopped' OR a.observed='lost' OR a.revoked_at IS NOT NULL)
-		AND (EXISTS(SELECT 1 FROM room ro WHERE ro.assigner_agent_id=a.id AND NOT (`+routingRoomKeySQL("ro.team_flow_room_key")+` OR LOWER(ro.title) LIKE 'routing-%'))
+		AND (EXISTS(SELECT 1 FROM room ro WHERE ro.assigner_agent_id=a.id AND NOT `+routingRoomKeySQL("ro.team_flow_room_key")+`)
 			OR EXISTS(SELECT 1 FROM agent ag WHERE ag.assigner_agent_id=a.id)
 			OR EXISTS(SELECT 1 FROM inbox_item i WHERE i.state='open' AND i.recovery_lead_id=a.id)
 			OR EXISTS(SELECT 1 FROM dispatcher_round dr WHERE dr.dispatcher_id=a.id AND dr.superseded_at IS NULL AND dr.canceled_at IS NULL))
@@ -632,7 +632,7 @@ func (s *Store) DispatcherLastBlocked(ctx context.Context, dispatcherID string) 
 // record the audit event and notice. The routing room is closed inside this
 // same transaction and its history is kept. When skipPermission is true the
 // caller already authorized the actor (DELETE's owner check).
-func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermission bool) (DispatcherPairClose, error) {
+func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermission bool, preferredRoutingRoom string) (DispatcherPairClose, error) {
 	out := DispatcherPairClose{DispatcherID: dispatcherID, Failover: DispatcherFailover{DispatcherID: dispatcherID}}
 	var projectID, slug, roleKey, desired, observed string
 	var revoked bool
@@ -704,6 +704,25 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 	if err != nil {
 		return out, err
 	}
+	if preferredRoutingRoom != "" {
+		// A dispatcher can own more than one routing room. The room route names
+		// which one the caller is closing; keep it first so the answer, notice
+		// link and event name the requested room.
+		for _, id := range routingIDs {
+			if id != preferredRoutingRoom {
+				continue
+			}
+			ordered := make([]string, 0, len(routingIDs))
+			ordered = append(ordered, preferredRoutingRoom)
+			for _, other := range routingIDs {
+				if other != preferredRoutingRoom {
+					ordered = append(ordered, other)
+				}
+			}
+			routingIDs = ordered
+			break
+		}
+	}
 	for _, roomID := range routingIDs {
 		if out.RoutingRoomID == "" {
 			out.RoutingRoomID = roomID
@@ -727,14 +746,13 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 				return out, err
 			}
 		}
-		if out.RoutingRoomID == roomID {
-			// Release the owner's home so it is not stranded on a closed room.
-			if _, err := tx.Exec(`UPDATE agent SET home_room_id=NULL WHERE id=? AND home_room_id=?`, dispatcherID, roomID); err != nil {
-				return out, err
-			}
-			if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=NULL WHERE id=?`, roomID); err != nil {
-				return out, err
-			}
+		// Release the owner's home and owner reference so no closed routing
+		// room strands the dispatcher or keeps a stale track owner.
+		if _, err := tx.Exec(`UPDATE agent SET home_room_id=NULL WHERE id=? AND home_room_id=?`, dispatcherID, roomID); err != nil {
+			return out, err
+		}
+		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=NULL WHERE id=?`, roomID); err != nil {
+			return out, err
 		}
 	}
 	// Audit notice in the lead's room.
@@ -747,7 +765,11 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 		return out, err
 	}
 	if noticeRoom != "" {
-		body := fmt.Sprintf("Dispatcher @%s and its track closed (%s). Its task rooms, workers and open items failed over to the lead; the routing room history is kept.", dispatcherID, actor)
+		routingHistory := "the routing room history is kept"
+		if len(routingIDs) > 1 {
+			routingHistory = "the routing room histories are kept"
+		}
+		body := fmt.Sprintf("Dispatcher @%s and its track closed (%s). Its task rooms, workers and open items failed over to the lead; %s.", dispatcherID, actor, routingHistory)
 		msg := Message{RoomID: noticeRoom, AuthorKind: "system", AuthorID: "system", Body: body, Summary: "Dispatcher track closed", OnlyTargets: []string{}}
 		if out.RoutingRoomID != "" {
 			msg.SummaryLink = "/#" + out.RoutingRoomID
@@ -793,7 +815,7 @@ func (s *Store) CloseDispatcherPairDetailed(ctx context.Context, dispatcherID, a
 	var out DispatcherPairClose
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		out, err = tx.closeDispatcherPairLocked(dispatcherID, actor, false)
+		out, err = tx.closeDispatcherPairLocked(dispatcherID, actor, false, "")
 		return err
 	})
 	if err != nil {
@@ -988,8 +1010,8 @@ func (tx *Tx) seatNewDispatcherForSpawn(projectID, dispatcherID, preferredRoomID
 		return out, rows.Err()
 	}
 	rooms, err := read(`SELECT id,COALESCE(team_flow_room_key,''),title,purpose,assigner_agent_id FROM room
-		WHERE project_id=? AND lifecycle='open' AND kind='task' AND (`+routingRoomKeySQL("team_flow_room_key")+` OR LOWER(title) LIKE 'routing-%')
-		ORDER BY CASE WHEN `+routingRoomKeySQL("team_flow_room_key")+` THEN 0 ELSE 1 END,id`, projectID)
+		WHERE project_id=? AND lifecycle='open' AND kind='task' AND `+routingRoomKeySQL("team_flow_room_key")+`
+		ORDER BY id`, projectID)
 	if err != nil {
 		return "", err
 	}
@@ -1050,22 +1072,13 @@ func (tx *Tx) seatNewDispatcherForSpawn(projectID, dispatcherID, preferredRoomID
 	return claim(freeRooms[0].id)
 }
 
-// routingRoomKeyFromRoom returns the canonical routing key of a room (stored
-// key or hard title prefix).
+// routingRoomKeyFromRoom returns the canonical routing key of a room from its
+// stored flow key.
 func routingRoomKeyFromRoom(kind, key, title, purpose string) string {
 	if flowRoomKind(kind, key, title, purpose) != "routing" {
 		return ""
 	}
-	if k, ok := routingRoomKeyFromTitle(key); ok {
-		return k
-	}
-	if k, ok := routingRoomKeyFromTitle(title); ok {
-		return k
-	}
-	if key != "" {
-		return strings.ToLower(key)
-	}
-	return routingRoomKey
+	return strings.ToLower(key)
 }
 
 // closeDispatcherPairForRoomLocked resolves the routing room's owner
@@ -1119,7 +1132,7 @@ func (tx *Tx) closeDispatcherPairForRoomLocked(roomID, actor string, rev int64) 
 		}
 		return out, nil
 	}
-	closed, err := tx.closeDispatcherPairLocked(dispatcherID, actor, true)
+	closed, err := tx.closeDispatcherPairLocked(dispatcherID, actor, true, roomID)
 	if err != nil {
 		return DispatcherPairClose{}, err
 	}

@@ -49,6 +49,14 @@ func isRoutingRoomKey(key string) bool {
 // columns are added only when absent, indexes use IF NOT EXISTS, and the
 // backfill never overwrites an owner already stored.
 func migrateDispatcherTracks(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	// Fill legacy routing keys before classifying rooms, so a title-only
+	// routing-<name> room becomes keyed and is backfilled as routing, not as
+	// an ordinary task room. Migration 214 repeats this for databases that
+	// already applied 212/213 before the key step existed.
+	keyFacts, err := migrateLegacyRoutingRoomKeys(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	for _, column := range []struct{ table, name, definition string }{
 		{"room", "assigner_agent_id", "TEXT"},
 		{"agent", "assigner_agent_id", "TEXT"},
@@ -72,7 +80,77 @@ func migrateDispatcherTracks(ctx context.Context, tx *sql.Tx) ([]string, error) 
 			return nil, err
 		}
 	}
-	return backfillDispatcherOwnership(ctx, tx)
+	ownerFacts, err := backfillDispatcherOwnership(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return append(keyFacts, ownerFacts...), nil
+}
+
+// migrateLegacyRoutingRoomKeys (migration 214) fills the stored routing key of
+// open task rooms in a leader-dispatcher project that predate routing keys and
+// still have only the hard routing-<name> title. A room whose target key is
+// already used by another room in the project keeps its empty key and is
+// reported. Replay-safe: filled rooms no longer have an empty key, and
+// conflicts stay untouched.
+func migrateLegacyRoutingRoomKeys(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.project_id,r.title
+		FROM room r JOIN project p ON p.id=r.project_id
+		WHERE p.system=0 AND p.team_flow_key='leader-dispatcher'
+			AND r.kind='task' AND r.lifecycle='open'
+			AND COALESCE(r.team_flow_room_key,'')=''
+			AND LOWER(TRIM(r.title)) LIKE 'routing-%'
+		ORDER BY r.project_id,r.id`)
+	if err != nil {
+		return nil, err
+	}
+	type legacyRoom struct{ id, projectID, title string }
+	var rooms []legacyRoom
+	for rows.Next() {
+		var r legacyRoom
+		if err := rows.Scan(&r.id, &r.projectID, &r.title); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rooms = append(rooms, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var lines []string
+	filled, conflicts := 0, 0
+	for _, r := range rooms {
+		key, ok := routingRoomKeyFromTitle(r.title)
+		if !ok {
+			continue
+		}
+		var used int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM room WHERE project_id=? AND team_flow_room_key=? AND id<>?`, r.projectID, key, r.id).Scan(&used); err != nil {
+			return nil, err
+		}
+		if used > 0 {
+			conflicts++
+			lines = append(lines, fmt.Sprintf("room %s titled %q left without routing key %s: the project already uses that key", r.id, r.title, key))
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE room SET team_flow_room_key=? WHERE id=? AND COALESCE(team_flow_room_key,'')=''`, key, r.id)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n == 1 {
+			filled++
+		}
+	}
+	if filled+conflicts > 0 {
+		lines = append(lines, fmt.Sprintf("legacy routing room keys: %d filled; %d left over a key conflict", filled, conflicts))
+	}
+	return lines, nil
 }
 
 // backfillDispatcherOwnership derives the durable owner of every existing open
