@@ -1740,7 +1740,7 @@ async function main() {
       hint, draft: await draftText(page), reply: await page.evaluate(() => window.__chat.reply?.id),
       focused: await page.evaluate(() => document.activeElement?.isContentEditable && document.activeElement.getAttribute('aria-label') === 'Message'),
       sent: await page.evaluate(() => window.__answered), posts: await posts(page),
-    }, { hint: 'Send answers (Shift-click to edit them in the composer first)', draft: '@zed Q1) a) A\nQ2) a) Now', reply: 'rm_a_m120', focused: true, sent: [], posts: [] }, 'Shift-click puts Open Questions answers in the composer with the reply link without sending');
+    }, { hint: 'Send answers (Shift-click or touch-and-hold to edit them in the composer first)', draft: '@zed Q1) a) A\nQ2) a) Now', reply: 'rm_a_m120', focused: true, sent: [], posts: [] }, 'Shift-click puts Open Questions answers in the composer with the reply link without sending');
     await page.evaluate(() => { window.__chat.setReply(null); window.__chat.setReply(window.__chat.messages.get('rm_a_m120')); });
     await typeDraft(page, '2) check the host architecture'); await submit(page); await page.evaluate(() => window.__sending); await settle(page);
     assert.deepEqual([await page.evaluate(() => window.__answered), (await posts(page)).at(-1), await page.$eval('#messages [data-message-id=rm_a_m120] .open-questions-open', button => button.disabled)],
