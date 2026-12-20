@@ -61,7 +61,7 @@ func (tx *Tx) reorientation(agentID string) (string, []string, error) {
 		fmt.Fprintf(&b, "Handbook Current state:\n%s\nOpen backlog:\n%s\n", excerptRunes(doc.Sections["current_state"], 1600), excerptRunes(doc.Sections["open_backlog"], 1600))
 	}
 	// Only rooms this agent currently belongs to are quoted in the hook.
-	historyRooms, err := tx.tx.QueryContext(ctx, `SELECT r.id,r.title FROM room r JOIN room_member rm ON rm.room_id=r.id AND rm.member_kind='agent' AND rm.member_id=? AND rm.left_at IS NULL WHERE r.project_id=? AND r.lifecycle='open' AND (r.kind='home' OR r.team_flow_room_key='routing') ORDER BY CASE r.kind WHEN 'home' THEN 0 ELSE 1 END,r.created_at LIMIT 2`, agentID, projectID)
+	historyRooms, err := tx.tx.QueryContext(ctx, `SELECT r.id,r.title FROM room r JOIN room_member rm ON rm.room_id=r.id AND rm.member_kind='agent' AND rm.member_id=? AND rm.left_at IS NULL WHERE r.project_id=? AND r.lifecycle='open' AND (r.kind='home' OR `+routingRoomKeySQL("r.team_flow_room_key")+`) ORDER BY CASE r.kind WHEN 'home' THEN 0 ELSE 1 END,r.id LIMIT 50`, agentID, projectID)
 	if err != nil {
 		return "", nil, err
 	}

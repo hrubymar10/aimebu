@@ -693,6 +693,14 @@ func TestModelApprovalThroughAnAskOptionAnswer(t *testing.T) {
 	lead, key := f.createToolAgent(t, "role_leader_default")
 	seedFakePool(t, f, "worker")
 	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+	// Keep the ask with the people: the person's option answer is what this
+	// test drives.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE settings_project SET worker_recovery_to_lead=0 WHERE project_id=?`, f.project.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	marker := "approve-model tool=fake variant=test model=model-b"
 	raw := `{"messages":[{"room":"` + f.room.ID + `","body":"May I use model-b?","ask":{"kind":"question","text":"Approve model-b?","options":["` + marker + `"]}}]}`

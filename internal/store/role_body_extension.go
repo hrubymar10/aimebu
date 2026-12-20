@@ -290,13 +290,26 @@ func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) 
 	}
 	roleBody = joinBodyParts(roleBody, global, project)
 	if flowKey == "leader-dispatcher" && roleKey == "leader" {
-		var routingID, routingTitle string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,title FROM room WHERE project_id=? AND team_flow_room_key='routing' AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID).Scan(&routingID, &routingTitle)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,title FROM room WHERE project_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND lifecycle='open' ORDER BY id`, projectID)
+		if err != nil {
 			return "", false, err
 		}
-		if err == nil {
-			roleBody += fmt.Sprintf("\n\nHand specifications over in %s (%s).", routingTitle, routingID)
+		var routing []string
+		for rows.Next() {
+			var routingID, routingTitle string
+			if err := rows.Scan(&routingID, &routingTitle); err != nil {
+				rows.Close()
+				return "", false, err
+			}
+			routing = append(routing, fmt.Sprintf("Hand specifications over in %s (%s).", routingTitle, routingID))
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", false, err
+		}
+		rows.Close()
+		for _, line := range routing {
+			roleBody += "\n\n" + line
 		}
 	}
 	staffingRole, err := tx.roleLineageContains(roleKey, "leader", "dispatcher")

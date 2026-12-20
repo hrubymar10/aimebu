@@ -59,19 +59,28 @@ func (tx *Tx) CreateAgent(agent Agent) (Agent, error) {
 	if poolOrigin == PoolOriginPool {
 		poolLauncher, poolModel = agent.LauncherID, agent.Model
 	}
-	var err error
-	agent.ID, err = newID("agt")
+	var roleKey string
+	var isLead bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT role_key,cap_is_lead FROM role WHERE id=?`, agent.RoleID).Scan(&roleKey, &isLead); err != nil {
+		return Agent{}, err
+	}
+	assigner, err := tx.inferAgentOwner(agent.ProjectID, agent.CreatedBy, roleKey, isLead)
 	if err != nil {
 		return Agent{}, err
 	}
+	var errID error
+	agent.ID, errID = newID("agt")
+	if errID != nil {
+		return Agent{}, errID
+	}
 	_, err = tx.Exec(`INSERT INTO agent
 		(id, slug, project_id, role_id, tool, variant, launcher_id, model, provider,
-		 machine_id, checkout_id, key_hash, key_machine_id, key_generation, created_by, created_at, approved_by, pool_origin, pool_launcher_id, pool_model, effort_preference)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, agent.ID, agent.Slug,
+		 machine_id, checkout_id, key_hash, key_machine_id, key_generation, created_by, created_at, approved_by, pool_origin, pool_launcher_id, pool_model, effort_preference, assigner_agent_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, agent.ID, agent.Slug,
 		agent.ProjectID, agent.RoleID, agent.Tool, agent.Variant, nullableString(agent.LauncherID), agent.Model,
 		agent.Provider, agent.MachineID, agent.CheckoutID, agent.KeyHash, agent.MachineID, 0,
 		agent.CreatedBy, timestamp(), nullableString(agent.ApprovedBy), poolOrigin,
-		nullableString(poolLauncher), nullableString(poolModel), agent.EffortPreference)
+		nullableString(poolLauncher), nullableString(poolModel), agent.EffortPreference, nullableString(assigner))
 	if err != nil {
 		return Agent{}, err
 	}

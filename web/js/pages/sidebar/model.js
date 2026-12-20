@@ -46,13 +46,16 @@ export function orderRooms(rooms, sort) {
   return [...rooms].sort((a, b) => (a.kind === 'home' ? 0 : 1) - (b.kind === 'home' ? 0 : 1) || compare(a, b));
 }
 
+// A routing room key is the default `routing` or a named track `routing-<name>`.
+export const isRoutingRoomKey = key => key === 'routing' || (typeof key === 'string' && key.startsWith('routing-'));
+
 // A project's system rooms: general, the routing room and any other flow room (advice, ...), as the server's `purpose` and `team_flow_room_key` say.
 // They lead a project's rooms in that fixed order: general, routing, then the other flow rooms; task and research rooms follow in their own order.
 export function systemRank(room) {
   if (room.kind === 'dm' || room.kind === 'home') return -1;
   // The server marks routing and advice rooms with purpose general too, so the general flow key must win before them.
   if (room.team_flow_room_key === 'general') return 0;
-  if (room.team_flow_room_key === 'routing') return 1;
+  if (isRoutingRoomKey(room.team_flow_room_key)) return 1;
   if (room.team_flow_room_key) return 2;
   return room.kind === 'lobby' || room.purpose === 'general' ? 0 : -1;
 }
@@ -105,7 +108,7 @@ export function placeTopLevel(sequence, id, targetID, after) {
 // The unread badge of a room row. Only a project's home room and a direct message carry one, and each counts only its own unread messages, folded
 // or not (no sum over the rooms nested under a home row). Every other room, at any depth (general, routing, advice, task and research rooms),
 // shows none: what happens there is told by its status and by the bell badge of Inbox items that wait on the person. The open room counts as read.
-export const tracksStatus = room => room.kind === 'task' && room.purpose !== 'general' && room.team_flow_room_key !== 'routing';
+export const tracksStatus = room => room.kind === 'task' && room.purpose !== 'general' && !isRoutingRoomKey(room.team_flow_room_key);
 export function roomUnread(room, activeID) {
   if (room.id === activeID || room.lifecycle === 'closed') return 0;
   if (room.kind !== 'home' && room.kind !== 'dm') return 0;
@@ -127,7 +130,7 @@ export function roomMentioned(room, activeID) {
 export function roomType(room) {
   if (room.kind === 'home') return { key: 'home', icon: 'house', label: 'Project home room' };
   if (room.kind === 'dm') return room.agent_chat ? { key: 'agent-chat', icon: 'switch', label: 'Chat between agents' } : { key: 'dm', icon: 'human', label: 'Direct message' };
-  if (room.team_flow_room_key === 'routing') return { key: 'routing', icon: 'route', label: 'Routing room' };
+  if (isRoutingRoomKey(room.team_flow_room_key)) return { key: 'routing', icon: 'route', label: 'Routing room' };
   if (room.kind === 'lobby' || room.purpose === 'general') return { key: 'general', icon: 'hash', label: 'General room' };
   if (room.purpose === 'research') return { key: 'research', icon: 'search', label: 'Research room' };
   return { key: 'task', icon: 'list-checks', label: 'Task room' };

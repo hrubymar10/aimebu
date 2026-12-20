@@ -270,11 +270,15 @@ func (tx *Tx) CreateRoom(room Room) (Room, error) {
 	if room.Purpose == "" || room.Kind != "task" {
 		room.Purpose = RoomPurposeTask // only a task room has another purpose
 	}
+	assigner, err := tx.inferTaskRoomOwner(room.ProjectID, room.CreatedBy, room.Kind, room.Purpose, room.Title)
+	if err != nil {
+		return Room{}, err
+	}
 	_, err = tx.Exec(`INSERT INTO room
-		(id, project_id, parent_id, depth, kind, dm_key, title, created_by, created_at, purpose)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, room.ID, room.ProjectID,
+		(id, project_id, parent_id, depth, kind, dm_key, title, created_by, created_at, purpose, assigner_agent_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, room.ID, room.ProjectID,
 		nullable(room.ParentID), room.Depth, room.Kind, nullable(room.DMKey),
-		room.Title, room.CreatedBy, timestamp(), room.Purpose)
+		room.Title, room.CreatedBy, timestamp(), room.Purpose, nullableString(assigner))
 	if err != nil {
 		return Room{}, err
 	}
@@ -356,6 +360,13 @@ func (tx *Tx) joinLeadsToRoom(roomID, projectID string) error {
 		if !allowed {
 			continue
 		}
+		roomOwned, err := tx.autoJoinRoutingAllowed(roomID, id, lead, kind, key, title, purpose)
+		if err != nil {
+			return err
+		}
+		if !roomOwned {
+			continue
+		}
 		if err := tx.addMemberOnly(roomID, "agent", id, true); err != nil {
 			return err
 		}
@@ -407,11 +418,32 @@ func (tx *Tx) joinLeadToProjectRooms(agentID string) error {
 		if !allowed {
 			continue
 		}
+		roomOwned, err := tx.autoJoinRoutingAllowed(id, agentID, lead, kind, key, title, purpose)
+		if err != nil {
+			return err
+		}
+		if !roomOwned {
+			continue
+		}
 		if err := tx.addMemberOnly(id, "agent", agentID, true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// autoJoinRoutingAllowed keeps a routing room to its own dispatcher and the
+// project's lead: a dispatcher auto-joins only the routing room its durable
+// assigner_agent_id owns.
+func (tx *Tx) autoJoinRoutingAllowed(roomID, agentID string, lead bool, kind, key, title, purpose string) (bool, error) {
+	if flowRoomKind(kind, key, title, purpose) != "routing" || lead {
+		return true, nil
+	}
+	owner, err := ownerOfRoom(tx.ctx, tx.tx, roomID)
+	if err != nil {
+		return false, err
+	}
+	return owner == agentID, nil
 }
 
 func (s *Store) AddMember(ctx context.Context, roomID, kind, memberID string) error {
@@ -423,6 +455,19 @@ func (tx *Tx) AddMember(roomID, kind, memberID string) error {
 		return err
 	}
 	if kind == "agent" {
+		var projectID string
+		var dispatcher bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, roomID).Scan(&projectID); err != nil {
+			return err
+		}
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND r.role_key='dispatcher')`, memberID).Scan(&dispatcher); err != nil {
+			return err
+		}
+		if dispatcher {
+			if err := tx.adoptUnownedTrack(projectID, memberID); err != nil {
+				return err
+			}
+		}
 		return tx.joinLeadToProjectRooms(memberID)
 	}
 	return nil
@@ -442,7 +487,7 @@ func (tx *Tx) setFlowRoomHome(roomID, memberID string) error {
 		AND EXISTS (SELECT 1 FROM agent a JOIN role ro ON ro.id=a.role_id
 			WHERE a.id=?
 				AND ((ro.cap_is_lead=1 AND (SELECT kind FROM room WHERE id=?)='home')
-					OR (ro.role_key='dispatcher' AND (SELECT COALESCE(team_flow_room_key,'') FROM room WHERE id=?)='routing'))
+					OR (ro.role_key='dispatcher' AND EXISTS (SELECT 1 FROM room rr WHERE rr.id=? AND `+routingRoomKeySQL("rr.team_flow_room_key")+`)))
 				AND (a.home_room_id IS NULL
 					OR (COALESCE((SELECT r.team_flow_room_key FROM room r WHERE r.id=a.home_room_id),'')=''
 						AND (SELECT r.kind FROM room r WHERE r.id=a.home_room_id)='task')))`,

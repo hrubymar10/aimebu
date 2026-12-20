@@ -274,13 +274,28 @@ func (tx *Tx) agentDMGateForTurn(c agentDMCaller, targetID, answeringTurnID stri
 		if targetProject != c.project || !targetLead && targetRole != "dispatcher" {
 			return "", ErrForbidden
 		}
+		if !targetLead {
+			owner, err := ownerOfAgent(tx.ctx, tx.tx, c.id)
+			if err != nil {
+				return "", err
+			}
+			if owner != targetID {
+				sole, err := tx.soleHealthyDispatcher(c.project)
+				if err != nil {
+					return "", err
+				}
+				if sole != targetID {
+					return "", ErrForbidden
+				}
+			}
+		}
 	}
 	if c.coordinator {
 		if targetProject != c.project {
 			return "", ErrForbidden
 		}
-		if err := tx.flowActorMayTargetAgent(c.project, c.id, targetID, targetRole, "message"); err != nil {
-			if errors.Is(err, ErrTeamFlowRule) {
+		if err := tx.agentMayManage(c.id, "agent", targetID, "message"); err != nil {
+			if errors.Is(err, ErrForbidden) || errors.Is(err, sql.ErrNoRows) {
 				return "", ErrForbidden
 			}
 			return "", err

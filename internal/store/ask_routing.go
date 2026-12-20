@@ -50,15 +50,12 @@ func (tx *Tx) workerAskManager(projectID, roomID, askerID string) (managerRoute,
 	if !enabled {
 		return managerRoute{}, nil
 	}
-	var managerID string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
-		WHERE a.id=(SELECT created_by FROM agent WHERE id=?) AND a.project_id=?
-		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL`, askerID, projectID).Scan(&managerID)
-	if err == sql.ErrNoRows {
-		return managerRoute{}, nil
-	}
+	managerID, err := tx.resolveManagerOwner(projectID, askerID, false)
 	if err != nil {
 		return managerRoute{}, err
+	}
+	if managerID == "" {
+		return managerRoute{}, nil
 	}
 	managerRoom, err := tx.leadRoomFor(projectID, roomID, managerID)
 	if err != nil || managerRoom == "" {
@@ -188,6 +185,19 @@ func (s *Store) AnswerAskAsAgent(ctx context.Context, itemID, managerID, key, bo
 		}
 		if !allowed {
 			return "", ErrForbidden
+		}
+		lead, err := tx.agentIsLead(managerID)
+		if err != nil {
+			return "", err
+		}
+		if !lead {
+			owner, err := ownerOfAgent(tx.ctx, tx.tx, requesterID)
+			if err != nil {
+				return "", err
+			}
+			if owner != managerID {
+				return "", ErrForbidden
+			}
 		}
 		if kind != "question" && kind != "approval" {
 			return "", ErrForbidden

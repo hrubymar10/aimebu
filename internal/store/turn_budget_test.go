@@ -21,7 +21,7 @@ func turnBudgetDispatcher(t *testing.T, s *Store, project Project, room Room, wo
 	if err := s.AddMember(ctx, room.ID, "agent", dispatcher.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE agent SET created_by=? WHERE id=?`, dispatcher.ID, worker); err != nil {
+	if _, err := s.db.Exec(`UPDATE agent SET created_by=?,assigner_agent_id=? WHERE id=?`, dispatcher.ID, dispatcher.ID, worker); err != nil {
 		t.Fatal(err)
 	}
 	return dispatcher

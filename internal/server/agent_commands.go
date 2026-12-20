@@ -297,8 +297,12 @@ func (s *Server) agentToolCommands(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "not_found", "no such agent")
 		return
 	}
-	if caller.Desired != "active" || !caller.IsLead && !caller.CanManage {
-		apiError(w, 403, "forbidden", "only an active lead or the flow's coordinator lists another agent's commands")
+	if err := s.Store.AgentMayManageAgent(r.Context(), caller.ID, agentID, "list commands"); err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			apiError(w, 403, "forbidden", "only the agent's owner or an active lead lists another agent's commands")
+			return
+		}
+		fail(w, err)
 		return
 	}
 	jobs, err := s.Store.CommandJobs(r.Context(), agentID)
@@ -412,14 +416,23 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 // Any other job answers 404, as an unknown id does.
 func (s *Server) cancellableCommand(w http.ResponseWriter, r *http.Request, caller store.AgentToolIdentity) (store.CommandJob, bool) {
 	job, err := s.Store.CommandJobByAnyAgent(r.Context(), r.PathValue("id"))
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && job.AgentID != caller.ID &&
-		!((caller.IsLead || caller.CanManage) && caller.Desired == "active" && job.ProjectID == caller.ProjectID)) {
+	if errors.Is(err, sql.ErrNoRows) {
 		apiError(w, 404, "not_found", "no such command")
 		return store.CommandJob{}, false
 	}
 	if err != nil {
 		fail(w, err)
 		return store.CommandJob{}, false
+	}
+	if job.AgentID != caller.ID {
+		if err := s.Store.AgentMayManageAgent(r.Context(), caller.ID, job.AgentID, "cancel commands"); err != nil {
+			if errors.Is(err, store.ErrForbidden) || errors.Is(err, sql.ErrNoRows) {
+				apiError(w, 404, "not_found", "no such command")
+				return store.CommandJob{}, false
+			}
+			fail(w, err)
+			return store.CommandJob{}, false
+		}
 	}
 	return job, true
 }

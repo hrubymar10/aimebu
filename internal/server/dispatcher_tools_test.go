@@ -248,11 +248,11 @@ func TestDispatcherCanDispatch(t *testing.T) {
 		t.Fatalf("a refused spawn joined the dispatcher: %v %v", joined, err)
 	}
 
-	// (4) The dispatcher may close a task room under home that the leader made before the switch, but may not close the
-	// flow's own rooms, and may not stop the leader's pre-switch worker. The leader keeps close and stop over what it
-	// started before the switch.
+	// (4) A task room under home that the leader made before the switch belongs to the leader, so the dispatcher may
+	// not close it or the flow's own rooms, and may not stop the leader's pre-switch worker. The leader keeps close and
+	// stop over what it started before the switch.
 	resp = f.toolPost(t, "/api/agent/rooms/"+otherRoom.ID+"/close", dispatcherKey, "close-lead-room", map[string]any{"lifecycle_rev": otherRoom.LifecycleRev})
-	if resp.StatusCode != http.StatusAccepted {
+	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("dispatcher close_room on a pre-switch room under home: %d", statusOf(resp))
 	}
 	resp.Body.Close()
@@ -260,7 +260,7 @@ func TestDispatcherCanDispatch(t *testing.T) {
 		if flowRoom.TeamFlowRoomKey == "" {
 			continue
 		}
-		if status := statusOf(f.toolPost(t, "/api/agent/rooms/"+flowRoom.ID+"/close", dispatcherKey, "close-flow-"+flowRoom.TeamFlowRoomKey, map[string]any{"lifecycle_rev": flowRoom.LifecycleRev})); status != 409 {
+		if status := statusOf(f.toolPost(t, "/api/agent/rooms/"+flowRoom.ID+"/close", dispatcherKey, "close-flow-"+flowRoom.TeamFlowRoomKey, map[string]any{"lifecycle_rev": flowRoom.LifecycleRev})); status != http.StatusForbidden && status != http.StatusConflict {
 			t.Fatalf("dispatcher closed flow room %s: %d", flowRoom.TeamFlowRoomKey, status)
 		}
 	}

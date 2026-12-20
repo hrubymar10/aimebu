@@ -158,7 +158,7 @@ func managerFixture(t *testing.T, s *Store, room Room, ctx context.Context) {
 		`INSERT INTO machine(id,name,key_hash,approved) VALUES ('m1','host','hash',1)`,
 		`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('c1','` + room.ProjectID + `','m1','/tmp/test')`,
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at) VALUES ('lead','lead','` + room.ProjectID + `','role_leader_default','fake','test','test','fake','m1','c1','hash','owner','now')`,
-		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at) VALUES ('worker','worker','` + room.ProjectID + `','role_worker_default','fake','test','test','fake','m1','c1','hash','lead','now')`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,assigner_agent_id) VALUES ('worker','worker','` + room.ProjectID + `','role_worker_default','fake','test','test','fake','m1','c1','hash','lead','now','lead')`,
 	} {
 		if _, err := s.db.Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

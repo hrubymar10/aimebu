@@ -78,6 +78,12 @@ func TestAgentRecoveryToolAbandonAndStopNeedsStopPermission(t *testing.T) {
 	}
 	manager, managerKey := f.createToolAgentNamed(t, "role_spawn_only", "spawnonly")
 	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "spawnworker")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=?`, manager.ID, worker.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.seedRecoveryItem(t, "inb_spawn_only", worker.ID, manager.ID)
 	path := "/api/agent/recoveries/inb_spawn_only/decision"
 	resp := f.toolPost(t, path, managerKey, "spawn-only-stop", map[string]string{"choice": "abandon_stop"})

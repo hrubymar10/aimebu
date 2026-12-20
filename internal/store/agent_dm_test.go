@@ -611,6 +611,11 @@ func TestAgentDMQuestionReachesTheAskingAgentsProject(t *testing.T) {
 	t.Parallel()
 	f := newDMFixture(t)
 	ctx := context.Background()
+	// These tests cover the people's Inbox path for an agent chat ask; keep the
+	// asking project's lead-owned worker ask with the people (routing off).
+	if _, err := f.s.db.Exec(`UPDATE settings_project SET worker_recovery_to_lead=0 WHERE project_id=?`, f.p2.ID); err != nil {
+		t.Fatal(err)
+	}
 	room := f.open(t, f.lead1, f.worker2)
 	ask := `{"messages":[{"room":"` + room.ID + `","body":"Which one?","ask":{"kind":"question","text":"Which one?","options":["A","B"],"free_text":true}}]}`
 	attention := `{"messages":[{"room":"` + room.ID + `","body":"May I proceed?","needs_attention":true,"proposed_answers":["Yes","No"]}]}`
@@ -736,6 +741,11 @@ func TestAgentDMApprovalNeedsAnOwnerOfTheAskingAgentsProject(t *testing.T) {
 	t.Parallel()
 	f := newDMFixture(t)
 	ctx := context.Background()
+	// These tests cover the people's Inbox path for an agent chat ask; keep the
+	// asking project's lead-owned worker ask with the people (routing off).
+	if _, err := f.s.db.Exec(`UPDATE settings_project SET worker_recovery_to_lead=0 WHERE project_id=?`, f.p2.ID); err != nil {
+		t.Fatal(err)
+	}
 	room := f.open(t, f.lead1, f.worker2)
 	approval := `{"messages":[{"room":"` + room.ID + `","body":"Ship it?","ask":{"kind":"approval","text":"Ship it?","options":["Approve","Deny"]}}]}`
 	f.join(t, room.ID, f.bob) // operator of the asking agent's project

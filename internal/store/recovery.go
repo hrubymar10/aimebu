@@ -789,24 +789,14 @@ func (tx *Tx) workerRecoveryLead(projectID, roomID, workerID string) (string, st
 	if !enabled {
 		return "", "", "", nil
 	}
-	// Whoever manages the worker gets its recovery: the agent that spawned it (a lead, or a role that can spawn, such as a flow's
-	// dispatcher) while it can act, otherwise an active project lead. A person's spawn (created_by is a user, not an agent) matches no
-	// agent row and falls through to the lead.
-	var managerID string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
-		WHERE a.id=(SELECT created_by FROM agent WHERE id=?) AND a.project_id=?
-		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND `+recoveryLeadHealthySQL("a"), workerID, projectID).Scan(&managerID)
-	if err != nil && err != sql.ErrNoRows {
+	// The worker's durable owner gets its recovery; when that owner cannot act,
+	// fail over to the project's healthy lead.
+	managerID, err := tx.resolveManagerOwner(projectID, workerID, false)
+	if err != nil {
 		return "", "", "", err
 	}
-	if err == sql.ErrNoRows {
-		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND `+recoveryLeadHealthySQL("a")+` ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&managerID)
-		if err == sql.ErrNoRows {
-			return "", "", "", nil
-		}
-		if err != nil {
-			return "", "", "", err
-		}
+	if managerID == "" {
+		return "", "", "", nil
 	}
 	leadRoom, err := tx.leadRoomFor(projectID, roomID, managerID)
 	if err != nil || leadRoom == "" {
@@ -1184,17 +1174,5 @@ func (tx *Tx) openLeadRoomFor(projectID, roomID, leadID string) (string, error) 
 // leadRoomFor is the room a notice about a worker of roomID reaches the lead in: roomID when the lead is seated there, else the project's
 // home room. It is empty when the lead outside the worker's room has no home room to be told in.
 func (tx *Tx) leadRoomFor(projectID, roomID, leadID string) (string, error) {
-	var joined bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`, roomID, leadID).Scan(&joined); err != nil {
-		return "", err
-	}
-	if joined {
-		return roomID, nil
-	}
-	var home string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' LIMIT 1`, projectID).Scan(&home)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return home, err
+	return tx.idleNoticeRoom(projectID, roomID, leadID)
 }

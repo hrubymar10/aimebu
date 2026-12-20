@@ -126,7 +126,7 @@ func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []A
 	if err := tx.authorizeSpawnActor(projectID, "agent", actorID, false); err != nil {
 		return AgentCard{}, nil, err
 	}
-	if err := tx.flowActorMayTargetAgent(projectID, actorID, agentID, roleKey, "resume"); err != nil {
+	if err := tx.agentMayManage(actorID, "agent", agentID, "resume"); err != nil {
 		return AgentCard{}, nil, err
 	}
 	// A worker whose checkout is the room worktree that was removed has no
@@ -240,7 +240,14 @@ func (tx *Tx) restoreRoomClosePausedAgents(projectID, roomID, actorID string) ([
 			continue
 		}
 		if err := tx.flowActorMayTargetAgent(projectID, actorID, p.agentID, roleKey, "resume"); err != nil {
-			if !errors.Is(err, ErrTeamFlowRule) {
+			if !errors.Is(err, ErrForbidden) && !errors.Is(err, ErrTeamFlowRule) {
+				return nil, err
+			}
+			unauthorized = append(unauthorized, slug)
+			continue
+		}
+		if err := tx.agentMayManage(actorID, "agent", p.agentID, "resume"); err != nil {
+			if !errors.Is(err, ErrForbidden) && !errors.Is(err, ErrTeamFlowRule) {
 				return nil, err
 			}
 			unauthorized = append(unauthorized, slug)
@@ -549,6 +556,9 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 	if err := tx.authorizeSpawnActor(projectID, "agent", actorID, false); err != nil {
 		return AgentCard{}, err
 	}
+	if err := tx.agentMayManage(actorID, "agent", agentID, "set the role of"); err != nil {
+		return AgentCard{}, err
+	}
 	if oldLead {
 		return AgentCard{}, ErrForbidden
 	}
@@ -641,17 +651,31 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 	// through AddMember), and until then the lead_home_room guard in close_room keeps a coordinator's task-room home from being closed
 	// under it.
 	if roleKey == "dispatcher" {
-		var routingID string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT m.room_id FROM room_member m JOIN room r ON r.id=m.room_id
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.room_id FROM room_member m JOIN room r ON r.id=m.room_id
 			WHERE m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL
-				AND r.project_id=? AND r.team_flow_room_key='routing' AND r.lifecycle='open'
-			ORDER BY r.created_at,r.id LIMIT 1`, agentID, projectID).Scan(&routingID)
-		if err == nil {
-			if err := tx.setFlowRoomHome(routingID, agentID); err != nil {
+				AND r.project_id=? AND `+routingRoomKeySQL("r.team_flow_room_key")+` AND r.lifecycle='open'
+			ORDER BY r.id`, agentID, projectID)
+		if err != nil {
+			return AgentCard{}, err
+		}
+		var routingIDs []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
 				return AgentCard{}, err
 			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
+			routingIDs = append(routingIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
 			return AgentCard{}, err
+		}
+		rows.Close()
+		if len(routingIDs) == 1 {
+			if err := tx.setFlowRoomHome(routingIDs[0], agentID); err != nil {
+				return AgentCard{}, err
+			}
 		}
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "agent_role_changed", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
@@ -762,8 +786,8 @@ func (tx *Tx) CreateTaskRoomAsTool(agentID, projectID, parentID, title, purpose 
 		// creating a task beneath it does not add it to that room.
 		var mayCreate bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role ro ON ro.id=a.role_id
-			JOIN project p ON p.id=a.project_id WHERE a.id=? AND a.project_id=?
-			AND p.team_flow_key='leader-dispatcher' AND ro.role_key='dispatcher' AND ?='home')`,
+			WHERE a.id=? AND a.project_id=?
+			AND (ro.cap_is_lead=1 OR ro.role_key='dispatcher') AND ?='home')`,
 			agentID, projectID, parentKind).Scan(&mayCreate); err != nil {
 			return Room{}, err
 		}
@@ -858,6 +882,9 @@ func (tx *Tx) AuthorizeAgentStopAsTool(agentID, actorID string) error {
 	}
 	if actorID != agentID {
 		if err := tx.flowActorMayTargetAgent(targetProjectID, actorID, agentID, targetRoleKey, "stop"); err != nil {
+			return err
+		}
+		if err := tx.agentMayManage(actorID, "agent", agentID, "stop"); err != nil {
 			return err
 		}
 	}

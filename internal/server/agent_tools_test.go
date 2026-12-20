@@ -1526,10 +1526,10 @@ func TestAgentToolStopNoticesTheLeadUnlessTheLeadStopped(t *testing.T) {
 		t.Fatalf("the dispatcher's stop left %d worker_stopped notes for the lead, want 1", got)
 	}
 	two := worker("stopworker2")
-	// This worker belongs to the lead from before the flow switch, so the
-	// lead retains authority to stop it under the dispatcher flow.
+	// This worker belongs to the lead from before the flow switch (its
+	// durable owner is the lead), so the lead retains authority to stop it.
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
-		_, err := tx.Exec(`UPDATE agent SET created_by=? WHERE id=?`, lead.ID, two.ID)
+		_, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=?`, lead.ID, two.ID)
 		return err
 	}); err != nil {
 		t.Fatal(err)

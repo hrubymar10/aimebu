@@ -24,12 +24,12 @@ func (tx *Tx) NotePersonAgentChange(agentID, actorID, action, before, after, roo
 	}
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
 		WHERE a.project_id=? AND a.id<>? AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
-		AND (r.cap_is_lead=1 OR (p.team_flow_key='leader-dispatcher' AND r.role_key='dispatcher'))
-		ORDER BY a.created_at,a.id`, projectID, agentID)
+		AND r.cap_is_lead=1 ORDER BY a.id`, projectID, agentID)
 	if err != nil {
 		return err
 	}
 	var recipients []string
+	seen := map[string]bool{}
 	for rows.Next() {
 		var recipient string
 		if err := rows.Scan(&recipient); err != nil {
@@ -37,11 +37,36 @@ func (tx *Tx) NotePersonAgentChange(agentID, actorID, action, before, after, roo
 			return err
 		}
 		recipients = append(recipients, recipient)
+		seen[recipient] = true
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
+	}
+	owner, err := ownerOfAgent(tx.ctx, tx.tx, agentID)
+	if err != nil {
+		return err
+	}
+	var ownerDispatcher bool
+	if owner != "" && owner != agentID && !seen[owner] {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
+			WHERE a.id=? AND a.project_id=? AND r.role_key='dispatcher' AND a.desired='active'
+			AND a.recovery_block=0 AND a.revoked_at IS NULL)`, owner, projectID).Scan(&ownerDispatcher); err != nil {
+			return err
+		}
+	}
+	if ownerDispatcher {
+		recipients = append(recipients, owner)
+		seen[owner] = true
+	} else {
+		sole, err := tx.soleHealthyDispatcher(projectID)
+		if err != nil {
+			return err
+		}
+		if sole != "" && sole != agentID && !seen[sole] {
+			recipients = append(recipients, sole)
+		}
 	}
 	for _, recipient := range recipients {
 		noticeRoom, err := tx.idleNoticeRoom(projectID, roomID, recipient)

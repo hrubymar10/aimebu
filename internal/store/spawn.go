@@ -301,6 +301,9 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		return AgentCard{}, err
 	}
 	if actorKind == "agent" {
+		if err := tx.agentMayManage(in.ActorID, "room", in.RoomID, "spawn"); err != nil {
+			return AgentCard{}, err
+		}
 		// A coordinator spawning into a task room under home or general it was never joined to (made before a flow switch) joins it, to brief
 		// there. It happens here, in the spawn transaction, so a refused spawn leaves no membership.
 		if _, err := tx.sharedTaskRoomAccess(projectID, in.RoomID, in.ActorID, true); err != nil {
@@ -484,12 +487,26 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	// seating sets it, and a project without the room yet leaves the home to the first seat. A lead's home follows the same rule from
 	// its join into the project home room (joinLeadToProjectRooms, below); no own home logic here.
 	if in.RoleKey == "dispatcher" {
-		var routingID string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key='routing' AND lifecycle='open' ORDER BY created_at,id LIMIT 1`, projectID).Scan(&routingID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND `+routingRoomKeySQL("room.team_flow_room_key")+` AND lifecycle='open' ORDER BY id`, projectID)
+		if err != nil {
 			return AgentCard{}, err
 		}
-		if routingID != "" {
-			if err := tx.AddMember(routingID, "agent", agent.ID); err != nil {
+		var routingIDs []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return AgentCard{}, err
+			}
+			routingIDs = append(routingIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return AgentCard{}, err
+		}
+		rows.Close()
+		if len(routingIDs) == 1 {
+			if err := tx.AddMember(routingIDs[0], "agent", agent.ID); err != nil {
 				return AgentCard{}, err
 			}
 		}
@@ -1014,6 +1031,9 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 				action = "pause"
 			}
 			if err := tx.flowActorMayTargetAgent(projectID, actorID, id, roleKey, action); err != nil {
+				return AgentCard{}, err
+			}
+			if err := tx.agentMayManage(actorID, "agent", id, action); err != nil {
 				return AgentCard{}, err
 			}
 		}

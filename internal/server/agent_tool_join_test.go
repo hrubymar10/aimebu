@@ -40,9 +40,9 @@ func TestAgentToolAddsExistingAgentToTaskRoomOnceWithoutWake(t *testing.T) {
 	if _, err := f.db.NoteForAgentMessage(t.Context(), target.ID, messages[0].ID); err != sql.ErrNoRows {
 		t.Fatalf("join notice woke target: %v", err)
 	}
-	_, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "joindispatcher")
+	dispatcher, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "joindispatcher")
 	secondTarget, _ := f.createToolAgentNamed(t, "role_reviewer_default", "joinreviewer")
-	secondRoom, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "second review", CreatedBy: lead.ID})
+	secondRoom, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "second review", CreatedBy: dispatcher.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

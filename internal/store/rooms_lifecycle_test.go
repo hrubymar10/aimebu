@@ -205,7 +205,7 @@ func TestResumeAgentCancelsOnlyClosurePauses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, task.ID, a.ID); err != nil {
+		if _, err := s.db.Exec(`UPDATE agent SET home_room_id=?,assigner_agent_id=? WHERE id=?`, task.ID, dispatcher.ID, a.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.AddMember(ctx, task.ID, "agent", a.ID); err != nil {

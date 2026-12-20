@@ -308,7 +308,7 @@ func (tx *Tx) noticeScheduleStopped(projectID string, item stoppedSchedule) erro
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.id FROM room r JOIN room_member m ON m.room_id=r.id AND m.member_kind='agent' AND m.left_at IS NULL
 		WHERE r.project_id=? AND r.lifecycle='open' AND m.member_id IN (`+placeholders+`)
 		GROUP BY r.id HAVING COUNT(DISTINCT m.member_id)=?
-		ORDER BY CASE WHEN r.team_flow_room_key='routing' THEN 0 WHEN r.team_flow_room_key='general' THEN 1 WHEN r.kind='home' THEN 2 ELSE 3 END,r.created_at,r.id LIMIT 1`, args...).Scan(&shared)
+		ORDER BY CASE WHEN `+routingRoomKeySQL("r.team_flow_room_key")+` THEN 0 WHEN r.team_flow_room_key='general' THEN 1 WHEN r.kind='home' THEN 2 ELSE 3 END,r.created_at,r.id LIMIT 1`, args...).Scan(&shared)
 	if err == nil {
 		_, err = tx.InsertMessage(Message{RoomID: shared, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: item.agents})
 		return err
@@ -459,30 +459,20 @@ func (tx *Tx) roomClosePermission(projectID, roomID, kind, actor string) error {
 		}
 		return nil
 	}
-	// An agent manages a task room it belongs to or one it created; a
-	// coordinator may have left a room it opened, or never been joined to it.
-	var joined, active bool
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT
-		EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=? AND m.member_kind='agent' AND m.member_id=a.id AND m.left_at IS NULL)
-			OR EXISTS(SELECT 1 FROM room x WHERE x.id=? AND x.created_by=a.id),
-		a.desired='active' AND a.revoked_at IS NULL
-		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, roomID, roomID, actor, projectID).
-		Scan(&joined, &active)
+	// An agent manages a task room through the durable ownership predicate:
+	// the lead project-wide, a dispatcher only a room its assigner owns.
+	var active bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.desired='active' AND a.revoked_at IS NULL
+		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, actor, projectID).Scan(&active)
 	if err == nil {
-		if kind == "task" && joined && active {
-			return tx.authorizeSpawnActor(projectID, "agent", actor, false)
-		}
-		// A flow coordinator may also close a task room directly under the home or a flow's general room: rooms made
-		// before a flow switch (by the leader) have no dispatcher member, and joining each would be a larger change.
-		// It joins the room as it does so, so it can follow up in it.
 		if kind == "task" && active {
-			joined, err := tx.sharedTaskRoomAccess(projectID, roomID, actor, true)
-			if err != nil {
+			if err := tx.agentMayManage(actor, "room", roomID, "close"); err != nil {
+				if errors.Is(err, ErrForbidden) {
+					return ErrForbidden
+				}
 				return err
 			}
-			if joined {
-				return nil
-			}
+			return nil
 		}
 		return ErrForbidden
 	}
@@ -780,6 +770,12 @@ func (tx *Tx) sharedTaskRoomAccess(projectID, roomID, actor string, join bool) (
 		return false, nil
 	}
 	if err := tx.authorizeSpawnActor(projectID, "agent", actor, false); err != nil {
+		if errors.Is(err, ErrForbidden) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := tx.agentMayManage(actor, "room", roomID, "join"); err != nil {
 		if errors.Is(err, ErrForbidden) {
 			return false, nil
 		}

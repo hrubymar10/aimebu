@@ -11,22 +11,21 @@ import (
 )
 
 // AuthorizeAgentOutputRead decides whether an agent may read another agent's conversation log through the agent_output tool, and says
-// where that log is kept. The reader must be allowed to manage the target under the stop_agent rule: an active lead may read any non-lead
-// agent of its project, the flow's coordinator (the dispatcher) only an agent its flow lets it manage, one it spawned or one in a room it
-// created. sql.ErrNoRows when the target is not an agent of the reader's project (another project's agent is not told apart from no agent
-// at all, as the person's log viewer does), ErrForbidden for a reader that may not read it (a worker, a stopped lead, a lead target, the
-// reader itself).
+// where that log is kept. An active lead may read any non-lead agent of its project; every other agent acts only on a target its durable
+// assigner_agent_id owns (agentMayManage). sql.ErrNoRows when the target is not an agent of the reader's project (another project's agent
+// is not told apart from no agent at all, as the person's log viewer does), ErrForbidden for a reader that may not read it (a worker, a
+// stopped lead, a lead target, the reader itself).
 func (s *Store) AuthorizeAgentOutputRead(ctx context.Context, readerID, targetID string) (machineID string, err error) {
 	err = s.Tx(ctx, func(tx *Tx) error {
-		var readerProject, readerDesired, targetProject, roleKey string
+		var readerProject, readerDesired, targetProject string
 		var readerLead, targetLead bool
 		var readerRevoked bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.desired,a.revoked_at IS NOT NULL,r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, readerID).
 			Scan(&readerProject, &readerDesired, &readerRevoked, &readerLead); err != nil {
 			return err
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.machine_id,r.role_key,r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, targetID).
-			Scan(&targetProject, &machineID, &roleKey, &targetLead); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.machine_id,r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, targetID).
+			Scan(&targetProject, &machineID, &targetLead); err != nil {
 			return err
 		}
 		if targetProject != readerProject {
@@ -46,7 +45,7 @@ func (s *Store) AuthorizeAgentOutputRead(ctx context.Context, readerID, targetID
 		if targetLead || targetID == readerID {
 			return ErrForbidden
 		}
-		return tx.flowActorMayTargetAgent(readerProject, readerID, targetID, roleKey, "read output from")
+		return tx.agentMayManage(readerID, "agent", targetID, "read output from")
 	})
 	if errors.Is(err, ErrTeamFlowRule) {
 		err = ErrForbidden

@@ -79,6 +79,20 @@ func (s *Store) AddExistingAgentToTaskRoom(ctx context.Context, actorID, roomID,
 		if desired == "stopped" || revoked {
 			return ErrAgentJoinAgentStopped
 		}
+		roomOwner, err := ownerOfRoom(tx.ctx, tx.tx, roomID)
+		if err != nil {
+			return err
+		}
+		agentOwner, err := ownerOfAgent(tx.ctx, tx.tx, agentID)
+		if err != nil {
+			return err
+		}
+		if err := tx.agentMayManage(actorID, "room", roomID, "join"); err != nil {
+			return ErrForbidden
+		}
+		if agentOwner != roomOwner {
+			return ErrForbidden
+		}
 		var already, wasAuto int
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(MAX(auto),0) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, agentID).Scan(&already, &wasAuto); err != nil {
 			return err

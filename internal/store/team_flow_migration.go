@@ -1175,6 +1175,16 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 			}
 			if roomKey == "home" {
 				err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' AND lifecycle='open' LIMIT 1`, projectID).Scan(&roomID)
+			} else if roomKey == "routing" {
+				ids, rerr := routeRoomIDs(tx, projectID)
+				if rerr != nil {
+					return nil, rerr
+				}
+				if len(ids) != 1 {
+					err = sql.ErrNoRows
+				} else {
+					roomID = ids[0]
+				}
 			} else {
 				err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' LIMIT 1`, projectID, roomKey).Scan(&roomID)
 			}
@@ -1278,7 +1288,16 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 			roomKey = "advice"
 		}
 		var roomID string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, roomKey).Scan(&roomID); err != nil {
+		if roomKey == "routing" {
+			ids, err := routeRoomIDs(tx, projectID)
+			if err != nil {
+				return nil, err
+			}
+			if len(ids) != 1 {
+				return nil, sql.ErrNoRows
+			}
+			roomID = ids[0]
+		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, roomKey).Scan(&roomID); err != nil {
 			return nil, err
 		}
 		legacy := target.setup()
@@ -1351,21 +1370,37 @@ func (tx *Tx) flowMigrationNoticeRoom(projectID, agentID string) (string, error)
 }
 
 func (tx *Tx) flowMigrationHandoffRoom(projectID, departingID, leaderID, role string) (string, error) {
-	key := "routing"
-	if role == "advisor" {
-		key = "advice"
-	}
-	var roomID string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.id FROM room r
+	query := `SELECT r.id FROM room r
 		JOIN room_member d ON d.room_id=r.id AND d.member_kind='agent' AND d.member_id=? AND d.left_at IS NULL
 		JOIN room_member l ON l.room_id=r.id AND l.member_kind='agent' AND l.member_id=? AND l.left_at IS NULL
-		WHERE r.project_id=? AND r.team_flow_room_key=? AND r.lifecycle='open' AND r.restricted=1 LIMIT 1`,
-		departingID, leaderID, projectID, key).Scan(&roomID)
-	if err == nil {
-		return roomID, nil
+		WHERE r.project_id=? AND ` + routingRoomKeySQL("r.team_flow_room_key") + ` AND r.lifecycle='open' AND r.restricted=1 ORDER BY r.id`
+	args := []any{departingID, leaderID, projectID}
+	if role == "advisor" {
+		query = `SELECT r.id FROM room r
+		JOIN room_member d ON d.room_id=r.id AND d.member_kind='agent' AND d.member_id=? AND d.left_at IS NULL
+		JOIN room_member l ON l.room_id=r.id AND l.member_kind='agent' AND l.member_id=? AND l.left_at IS NULL
+		WHERE r.project_id=? AND r.team_flow_room_key='advice' AND r.lifecycle='open' AND r.restricted=1 ORDER BY r.id`
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	rows, err := tx.tx.QueryContext(tx.ctx, query, args...)
+	if err != nil {
 		return "", err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", err
+	}
+	rows.Close()
+	if len(ids) == 1 {
+		return ids[0], nil
 	}
 	room, _, err := tx.OpenAgentDM(departingID, leaderID, "team_flow_migration")
 	return room.ID, err
@@ -1373,7 +1408,7 @@ func (tx *Tx) flowMigrationHandoffRoom(projectID, departingID, leaderID, role st
 
 func (tx *Tx) flowMigrationJoinTaskRooms(projectID, departingID, leaderID string) error {
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.id FROM room r JOIN room_member m ON m.room_id=r.id AND m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL
-		WHERE r.project_id=? AND r.kind='task' AND r.team_flow_room_key NOT IN ('routing','advice','general') AND r.title<>? AND r.lifecycle='open'`, departingID, projectID, GeneralRoomTitle)
+		WHERE r.project_id=? AND r.kind='task' AND NOT `+routingRoomKeySQL("r.team_flow_room_key")+` AND r.team_flow_room_key NOT IN ('advice','general') AND r.title<>? AND r.lifecycle='open'`, departingID, projectID, GeneralRoomTitle)
 	if err != nil {
 		return err
 	}
@@ -1396,7 +1431,7 @@ func (tx *Tx) flowMigrationJoinTaskRooms(projectID, departingID, leaderID string
 		// agent's task context even when the target flow normally delegates
 		// task-room membership to a dispatcher. The SELECT above (this
 		// function, team_flow_migration.go) filters r.kind='task' AND
-		// r.team_flow_room_key NOT IN ('routing','advice','general') AND
+		// routing predicate AND r.team_flow_room_key NOT IN ('advice','general') AND
 		// r.title<>GeneralRoomTitle, so a flow room can never be among the
 		// ids: no flow seat is granted here, so the seat rule deliberately
 		// does not apply (no addMemberOnly routing).

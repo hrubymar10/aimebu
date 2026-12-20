@@ -158,7 +158,9 @@ func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 const messageForPersonSQL = `(EXISTS (SELECT 1 FROM json_each(fm.targets_json) WHERE value=?)
 		OR (fm.needs_attention=1 AND (SELECT CASE WHEN COUNT(*)=0 THEN NOT EXISTS (SELECT 1 FROM agent author
 							JOIN role author_role ON author_role.id=author.role_id
-							JOIN agent manager ON manager.id=author.created_by AND manager.project_id=author.project_id
+							JOIN agent manager ON manager.id=COALESCE(author.assigner_agent_id,
+								(SELECT l.id FROM agent l JOIN role lr ON lr.id=l.role_id WHERE l.project_id=author.project_id AND lr.cap_is_lead=1 AND l.revoked_at IS NULL
+								 ORDER BY l.id LIMIT 1)) AND manager.project_id=author.project_id
 							JOIN role manager_role ON manager_role.id=manager.role_id
 							WHERE author.id=fm.author_id AND author_role.cap_is_lead=0
 								AND (manager_role.cap_is_lead=1 OR manager_role.cap_can_spawn=1)

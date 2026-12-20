@@ -32,7 +32,7 @@ func (s *Store) SweepIdleWorkers(ctx context.Context, now time.Time) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.project_id,COALESCE(a.home_room_id,''),p.team_flow_key,r.role_key,r.cap_is_lead,r.cap_can_spawn,sp.worker_idle_notice_minutes
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id JOIN settings_project sp ON sp.project_id=a.project_id
 		WHERE a.desired='active' AND a.observed='idle' AND a.recovery_block=0 AND a.revoked_at IS NULL
-		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by)
+		AND (a.assigner_agent_id IS NOT NULL OR EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by))
 		AND r.cap_is_lead=0 AND p.gate='open' ORDER BY a.id`)
 	if err != nil {
 		return err
@@ -81,7 +81,7 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.team_flow_key,r.role_key,r.cap_is_lead,r.cap_can_spawn
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
 		WHERE a.id=? AND a.project_id=? AND a.desired='active' AND a.observed='idle' AND a.recovery_block=0 AND a.revoked_at IS NULL
-		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by) AND r.cap_is_lead=0 AND p.gate='open'`, agentID, projectID).Scan(&flowKey, &roleKey, &lead, &spawn); err != nil {
+		AND (a.assigner_agent_id IS NOT NULL OR EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by)) AND r.cap_is_lead=0 AND p.gate='open'`, agentID, projectID).Scan(&flowKey, &roleKey, &lead, &spawn); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // no longer watched: stopped, in a turn, revoked, paused, or its spawner is gone
 		}
@@ -279,25 +279,7 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 // not-revoked conditions. A person's spawn (created_by is a user, not an agent) matches no agent row and falls through to the
 // lead. The same rule workerRecoveryLead applies, without its settings gate: the idle notice has its own interval and no off switch.
 func (tx *Tx) workerIdleManager(workerID, projectID string) (string, error) {
-	var managerID string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
-		WHERE a.id=(SELECT created_by FROM agent WHERE id=?) AND a.project_id=?
-		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
-		AND a.observed NOT IN ('stopped','lost')`, workerID, projectID).Scan(&managerID)
-	if err != nil && err != sql.ErrNoRows {
-		return "", err
-	}
-	if err == nil {
-		return managerID, nil
-	}
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL AND a.observed NOT IN ('stopped','lost') ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&managerID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return managerID, nil
+	return tx.resolveManagerOwner(projectID, workerID, true)
 }
 
 // idleNoticeRoom is the room an idle-worker notice reaches its manager in: the worker's room when the manager is seated there, else the

@@ -368,7 +368,7 @@ func (tx *Tx) flowAutoJoin(projectID, role string, lead bool, roomKind, roomKey 
 		return lead, nil
 	}
 	if key == "leader-dispatcher" && role == "dispatcher" {
-		return roomKind == "routing" || roomKey == "general", nil
+		return roomKind == "routing" || isRoutingRoomKey(roomKey) || roomKey == "general", nil
 	}
 	if key == "leader-advisor" {
 		if role == "leader" {
@@ -441,13 +441,25 @@ func (tx *Tx) flowActorMayTargetAgent(projectID, actorID, targetID, targetRole, 
 	if !errors.Is(err, ErrTeamFlowRule) {
 		return err
 	}
-	var own bool
-	if qerr := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a LEFT JOIN room r ON r.id=a.home_room_id
-		WHERE a.id=? AND a.project_id=? AND (a.created_by=? OR r.created_by=?))`, targetID, projectID, actorID, actorID).Scan(&own); qerr != nil {
+	owner, qerr := ownerOfAgent(tx.ctx, tx.tx, targetID)
+	if qerr != nil {
 		return qerr
 	}
-	if own {
+	if owner == actorID {
 		return nil
+	}
+	var homeRoom string
+	if qerr := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(home_room_id,'') FROM agent WHERE id=? AND project_id=?`, targetID, projectID).Scan(&homeRoom); qerr != nil {
+		return qerr
+	}
+	if homeRoom != "" {
+		roomOwner, qerr := ownerOfRoom(tx.ctx, tx.tx, homeRoom)
+		if qerr != nil {
+			return qerr
+		}
+		if roomOwner == actorID {
+			return nil
+		}
 	}
 	return err
 }
@@ -455,7 +467,7 @@ func flowRoomKind(kind, key, title, purpose string) string {
 	if kind == "home" {
 		return "home"
 	}
-	if key == "routing" {
+	if isRoutingRoomKey(key) {
 		return "routing"
 	}
 	if key == "advice" {
@@ -589,10 +601,18 @@ func (s *Store) PreviewTeamFlow(ctx context.Context, projectID, userID, key stri
 // apply. An explicit template key wins over a coincidental title match.
 func flowReuseRoomID(ctx context.Context, db rowQuerier, projectID string, spec FlowRoom) (string, error) {
 	var id string
-	err := db.QueryRowContext(ctx, `SELECT id FROM room WHERE project_id=? AND lifecycle='open' AND kind<>'dm'
-		AND (team_flow_room_key=? OR title=?)
-		ORDER BY CASE WHEN team_flow_room_key=? THEN 0 ELSE 1 END,created_at,id LIMIT 1`,
-		projectID, spec.Key, spec.Title, spec.Key).Scan(&id)
+	var err error
+	if isRoutingRoomKey(spec.Key) {
+		err = db.QueryRowContext(ctx, `SELECT id FROM room WHERE project_id=? AND lifecycle='open' AND kind<>'dm'
+			AND (`+routingRoomKeySQL("room.team_flow_room_key")+` OR title=?)
+			ORDER BY CASE WHEN team_flow_room_key=? THEN 0 WHEN team_flow_room_key='routing' THEN 1 ELSE 2 END,created_at,id LIMIT 1`,
+			projectID, spec.Title, spec.Key).Scan(&id)
+	} else {
+		err = db.QueryRowContext(ctx, `SELECT id FROM room WHERE project_id=? AND lifecycle='open' AND kind<>'dm'
+			AND (team_flow_room_key=? OR title=?)
+			ORDER BY CASE WHEN team_flow_room_key=? THEN 0 ELSE 1 END,created_at,id LIMIT 1`,
+			projectID, spec.Key, spec.Title, spec.Key).Scan(&id)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -628,6 +648,9 @@ func flowConflicts(ctx context.Context, db rowQuerier, projectID string, t TeamF
 			return out, err
 		}
 		selector := flowRoomKind(kind, key, title, purpose)
+		if isRoutingRoomKey(key) {
+			selector = "routing"
+		}
 		if kind != "home" {
 			for _, spec := range t.Rooms {
 				if spec.Key != "home" && roomID == selectedRooms[spec.Key] {
@@ -713,6 +736,23 @@ func (tx *Tx) reseatExistingFlowRoomSeats(roomID, projectID string) error {
 			return err
 		}
 	}
+	var routing bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT `+routingRoomKeySQL("r.team_flow_room_key")+` FROM room r WHERE r.id=?`, roomID).Scan(&routing); err != nil {
+		return err
+	}
+	if routing {
+		for _, id := range seated {
+			var dispatcher bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND r.role_key='dispatcher')`, id).Scan(&dispatcher); err != nil {
+				return err
+			}
+			if dispatcher {
+				if err := tx.adoptUnownedTrack(projectID, id); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -770,6 +810,9 @@ func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals [
 				if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=restricted OR ?,purpose=CASE WHEN ? THEN 'general' ELSE purpose END WHERE id=?`, spec.Key, spec.Restricted, flowRoomIsGeneral(spec.Key), id); err != nil {
 					return err
 				}
+				if err := tx.ensureRoutingRoomOwner(id, projectID); err != nil {
+					return err
+				}
 				// Keying an existing room makes it the flow room of the role it now belongs to: every live agent already seated there
 				// applies the seat rule (Tx.setFlowRoomHome), so a dispatcher seated in a room the apply turns into the keyed routing
 				// room is re-homed there instead of keeping a task-room home that bulk control would miss.
@@ -790,7 +833,17 @@ func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals [
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=? WHERE id=?`, spec.Key, spec.Restricted, room.ID); err != nil {
+			flowOwner := ""
+			if purpose != RoomPurposeGeneral && !isRoutingRoomKey(spec.Key) {
+				flowOwner, err = tx.inferTaskRoomOwner(projectID, userID, spec.Kind, purpose, spec.Title)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=?,assigner_agent_id=? WHERE id=?`, spec.Key, spec.Restricted, nullableString(flowOwner), room.ID); err != nil {
+				return err
+			}
+			if err := tx.ensureRoutingRoomOwner(room.ID, projectID); err != nil {
 				return err
 			}
 			room.TeamFlowRoomKey = spec.Key
@@ -831,5 +884,5 @@ func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals [
 // flowRoomIsGeneral says whether a team flow's room key names a project-wide or coordination room (general, routing or advice), which has
 // the general purpose rather than being a task room.
 func flowRoomIsGeneral(key string) bool {
-	return key == "general" || key == "routing" || key == "advice"
+	return key == "general" || isRoutingRoomKey(key) || key == "advice"
 }

@@ -1277,7 +1277,7 @@ func (tx *Tx) sharedMentionRoom(targetRoom, projectID, authorID, recipientID str
 		JOIN room_member recipient ON recipient.room_id=r.id AND recipient.member_kind='agent' AND recipient.member_id=? AND recipient.left_at IS NULL
 		WHERE r.project_id=? AND r.id<>? AND r.lifecycle='open' AND r.kind<>'dm'
 			AND EXISTS(SELECT 1 FROM room target WHERE target.id=? AND target.kind<>'dm')
-		ORDER BY CASE r.team_flow_room_key WHEN 'routing' THEN 0 WHEN 'advice' THEN 1 ELSE 2 END,
+		ORDER BY CASE WHEN `+routingRoomKeySQL("r.team_flow_room_key")+` THEN 0 WHEN r.team_flow_room_key='advice' THEN 1 ELSE 2 END,
 			(SELECT COUNT(*) FROM room_member member WHERE member.room_id=r.id AND member.left_at IS NULL),r.created_at,r.id LIMIT 1`,
 		authorID, recipientID, projectID, targetRoom, targetRoom).Scan(&id, &title)
 	if errors.Is(err, sql.ErrNoRows) {

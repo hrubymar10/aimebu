@@ -50,13 +50,25 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 	if err != nil {
 		return err
 	}
-	var leadID string
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&leadID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	owner, err := ownerOfAgent(tx.ctx, tx.tx, workerID)
 	if err != nil {
 		return err
+	}
+	var leadID string
+	if owner != "" && owner != workerID {
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL`, owner, projectID).Scan(&leadID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if leadID == "" {
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL ORDER BY a.id LIMIT 1`, projectID, workerID).Scan(&leadID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if actorID != "" && leadID == actorID {
 		return nil
@@ -99,22 +111,26 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 	if err != nil {
 		return err
 	}
-	var flowKey string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
-		return err
-	}
-	if flowKey != "leader-dispatcher" {
-		return nil
-	}
 	var dispatcherID string
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
-		WHERE a.project_id=? AND a.id<>? AND r.role_key='dispatcher' AND a.desired='active'
-		AND a.recovery_block=0 AND a.revoked_at IS NULL ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&dispatcherID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	if owner != "" && owner != workerID && owner != leadID {
+		var ownerDispatcher bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
+			WHERE a.id=? AND a.project_id=? AND r.role_key='dispatcher' AND a.desired='active'
+			AND a.recovery_block=0 AND a.revoked_at IS NULL)`, owner, projectID).Scan(&ownerDispatcher); err != nil {
+			return err
+		}
+		if ownerDispatcher {
+			dispatcherID = owner
+		}
 	}
-	if err != nil {
-		return err
+	if dispatcherID == "" {
+		dispatcherID, err = tx.soleHealthyDispatcher(projectID)
+		if err != nil {
+			return err
+		}
+	}
+	if dispatcherID == "" {
+		return nil
 	}
 	if dispatcherID == actorID {
 		return nil

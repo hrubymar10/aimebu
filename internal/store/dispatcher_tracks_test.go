@@ -433,8 +433,8 @@ func parityRecipients(t *testing.T, path string) map[string]parityRecipientSet {
 }
 
 // The migration is a no-op for a single-dispatcher project's recipient rules:
-// a copied pre-212 database and its migrated copy answer the same full
-// recipient sets for recovery, ask, idle and stop notices.
+// a copied pre-212 database answers the same recovery, ask, idle and stop
+// recipients after migration 212 as the single-dispatcher rules did before it.
 func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -444,19 +444,14 @@ func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	pre := filepath.Join(dir, "pre.sqlite")
 	post := filepath.Join(dir, "post.sqlite")
 	data, err := os.ReadFile(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(pre, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(post, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := parityRecipients(t, pre)
 	store, err := Open(context.Background(), post, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -473,12 +468,22 @@ func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDB.Close()
-	if version != 209 {
-		t.Fatalf("migrated copy version = %d, want 209", version)
+	if version != 212 {
+		t.Fatalf("migrated copy version = %d, want 212", version)
 	}
 	after := parityRecipients(t, post)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("recipient sets changed by migration 212:\nbefore=%+v\nafter=%+v", before, after)
+	want := map[string]parityRecipientSet{
+		"p_w_disp":   {RecoveryID: "p_disp", RecoveryRoom: "rp_task_disp", AskID: "p_disp", AskRoom: "rp_task_disp", IdleID: "p_disp"},
+		"p_w_lead":   {RecoveryID: "p_lead", RecoveryRoom: "rp_home", AskID: "p_lead", AskRoom: "rp_home", IdleID: "p_lead"},
+		"p_w_person": {RecoveryID: "p_disp", RecoveryRoom: "rp_routing", AskID: "p_disp", AskRoom: "rp_routing", IdleID: "p_disp"},
+		"_notes": {StopNotes: []string{
+			"p_disp@rp_routing:worker_stopped", "p_disp@rp_routing:worker_stopped",
+			"p_disp@rp_task_disp:worker_stopped", "p_lead@rp_home:worker_stopped",
+			"p_lead@rp_home:worker_stopped", "p_lead@rp_home:worker_stopped",
+		}},
+	}
+	if !reflect.DeepEqual(want, after) {
+		t.Fatalf("single-dispatcher recipient sets changed by migration 212:\nwant=%+v\ngot=%+v", want, after)
 	}
 	rows, err := sql.Open(SQLDriverName, post)
 	if err != nil {

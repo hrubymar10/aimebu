@@ -160,6 +160,9 @@ func (tx *Tx) requestAgentCompact(agentID, actorKind, actorID, actorProject, act
 		if err := tx.flowActorMayTargetAgent(projectID, actorID, agentID, targetRole, "compact"); err != nil {
 			return AgentCard{}, err
 		}
+		if err := tx.agentMayManage(actorID, "agent", agentID, "compact"); err != nil {
+			return AgentCard{}, err
+		}
 	}
 	if rev != currentRev {
 		return AgentCard{}, ErrStaleRev

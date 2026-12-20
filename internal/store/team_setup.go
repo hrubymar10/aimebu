@@ -251,7 +251,16 @@ func (tx *Tx) CreateTeamSetup(projectID, actorID string, in TeamSetupInput) (Tea
 			continue
 		}
 		var roomID string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, spec.roomKey).Scan(&roomID); err != nil {
+		if spec.roomKey == "routing" {
+			ids, err := routeRoomIDs(tx, projectID)
+			if err != nil {
+				return out, err
+			}
+			if len(ids) != 1 {
+				return out, ErrRoleOccupied
+			}
+			roomID = ids[0]
+		} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key=? AND lifecycle='open' ORDER BY created_at LIMIT 1`, projectID, spec.roomKey).Scan(&roomID); err != nil {
 			if !errors.Is(err, sql.ErrNoRows) || spec.roomKey != "home" {
 				return out, err
 			}

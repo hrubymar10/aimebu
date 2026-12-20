@@ -115,6 +115,19 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 			if !allowed {
 				return "", ErrForbidden
 			}
+			lead, err := tx.agentIsLead(actorID)
+			if err != nil {
+				return "", err
+			}
+			if !lead {
+				owner, err := ownerOfAgent(tx.ctx, tx.tx, agentID)
+				if err != nil {
+					return "", err
+				}
+				if owner != actorID {
+					return "", ErrForbidden
+				}
+			}
 			// Only the lead the item was assigned to learns how it ended (a late retry after the sweep handed it to people); any other lead
 			// gets the refusal it always got, so settled items leak no resolver or choice across leads. The handoff itself is the project's
 			// own information: on an open item, every active manager reads where it stands, assigned or not.

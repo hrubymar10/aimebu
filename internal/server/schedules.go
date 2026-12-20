@@ -162,21 +162,30 @@ func (s *Server) agentScheduleRoom(w http.ResponseWriter, r *http.Request, calle
 	return room, true
 }
 
-// scheduleManager is the active lead or an active flow coordinator (the dispatcher in the leader-dispatcher flow): the agents that may
-// create and delete schedules in the rooms they belong to.
-func scheduleManager(w http.ResponseWriter, caller store.AgentToolIdentity) bool {
-	if (caller.IsLead || caller.CanManage) && caller.Desired == "active" {
-		return true
+// scheduleManager checks the durable management predicate for the room: an
+// active lead may schedule in any room of its project, and any other actor
+// only in a room its assigner_agent_id owns.
+func (s *Server) scheduleManager(w http.ResponseWriter, r *http.Request, caller store.AgentToolIdentity, roomID string) bool {
+	if caller.Desired != "active" {
+		apiError(w, 403, "forbidden", "active lead or coordinator required")
+		return false
 	}
-	apiError(w, 403, "forbidden", "active lead or coordinator required")
-	return false
+	if err := s.Store.AgentMayManageRoom(r.Context(), caller.ID, roomID, "schedules"); err != nil {
+		if errors.Is(err, store.ErrForbidden) || errors.Is(err, sql.ErrNoRows) {
+			apiError(w, 403, "forbidden", "active lead or coordinator required")
+			return false
+		}
+		fail(w, err)
+		return false
+	}
+	return true
 }
 
 // agentToolDeleteSchedule is the delete_schedule tool. An agent removes only schedules agents created; a person's schedule stays theirs.
 func (s *Server) agentToolDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	room, ok := s.agentScheduleRoom(w, r, caller)
-	if !ok || !scheduleManager(w, caller) {
+	if !ok || !s.scheduleManager(w, r, caller, room.ID) {
 		return
 	}
 	id := r.PathValue("id")
@@ -207,7 +216,7 @@ func (s *Server) agentToolSchedules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"schedules": items})
 		return
 	}
-	if !scheduleManager(w, caller) {
+	if !s.scheduleManager(w, r, caller, roomID) {
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
