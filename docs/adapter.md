@@ -55,7 +55,14 @@ a member or a role key of the room resolves like the word it is), with the
 room's members listed as the
 alternatives, and treats a word that names a person who cannot read the room
 like an absent agent; code, an email-shaped `@`, a package-style name and a
-role key are not mentions. A message with `handoff:true`
+role key are not mentions. When such a held token is within an edit distance
+of two of exactly one live member's id (case-insensitively — the distance a
+one-character typo stays inside), the hold's repair note adds a did-you-mean
+sentence naming that member, for example "`@agt_…JQ1…` matches nobody; did you
+mean `@agt_…GQ1…` (hal2)?"; the token is echoed as written and nothing in the
+held answer is rewritten, the agent corrects it. A token with zero or several
+near matches, and a token equal to a member's id (which resolves instead of
+holding), gets no suggestion. A message with `handoff:true`
 needs `outcome`: `done` (the task is complete and verified), `partial` (some
 of it is done; the body names the rest) or `failed` (the task could not be
 done; the body says why). If a required command fails and prevents completion,

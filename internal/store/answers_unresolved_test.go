@@ -374,3 +374,108 @@ func TestPrefixedLoginMentionsResolve(t *testing.T) {
 		}
 	})
 }
+
+// A one-character typo in an id-shaped mention (the 2026-12-20 incident: a J
+// where a G belonged) is answered with the member the writer meant: the
+// rejection says the token matches nobody and names the one member id within
+// edit distance two — the exact one-character case the guard exists for: the
+// held token differs from the member's id in a single J/G character. The
+// token is echoed as written and no answer is rewritten; the agent corrects it.
+func TestUnresolvedMentionSuggestsTheNearbyMember(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "hal2", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-hal2", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	bad := []byte(peer.ID)
+	last := len(bad) - 1
+	if bad[last] == 'J' {
+		bad[last] = 'G'
+	} else {
+		bad[last] = 'J'
+	}
+	badToken := string(bad)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ping @%s please"}]}`, f.room.ID, badToken)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	for _, want := range []string{"@" + badToken + " matches nobody", "did you mean @" + peer.ID + " (hal2)?"} {
+		if !strings.Contains(receipt.Error, want) {
+			t.Fatalf("rejection %q lacks %q", receipt.Error, want)
+		}
+	}
+	if strings.Contains(receipt.Error, "does not name a member of this room") {
+		t.Fatalf("rejection keeps the plain list beside the suggestion: %q", receipt.Error)
+	}
+	if strings.Contains(receipt.Error, strings.ToLower(badToken)) {
+		t.Fatalf("rejection echoes the token lowercased instead of as written: %q", receipt.Error)
+	}
+	messages, err := s.ListMessagesAfter(context.Background(), f.room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The wake note renders a resolved mention as its name, so the suggestion
+	// reads with the member's slug there; the receipt carries the id.
+	if len(messages) != 2 || messages[1].AuthorKind != "system" || !strings.Contains(messages[1].Body, badToken+" matches nobody") || !strings.Contains(messages[1].Body, "did you mean @hal2 (hal2)?") || !strings.Contains(messages[1].Body, "valid mentions") {
+		t.Fatalf("wake note: %+v", messages)
+	}
+}
+
+// Zero or several near matches leave their token unsuggested, but the other
+// tokens' suggestions stand: the phrasing is per token, not all-or-nothing. A
+// token equal to a member's id is resolved, not a near miss of another one.
+func TestUnresolvedMentionSuggestionsNeedASingleNearMatch(t *testing.T) {
+	members := []roomRecipient{
+		{id: "agt_aaa1", slug: "one", kind: "agent"},
+		{id: "agt_qqq2", slug: "two", kind: "agent"},
+		{id: "usr_plain", slug: "carol", kind: "user"},
+	}
+	plain, got := unresolvedMentionSuggestions(members, []string{"@agt_aaq2", "@agt_aaa9", "@agt_zzzz", "@agt_aaa1"})
+	if len(got) != 1 || !strings.Contains(got[0], "@agt_aaa9 matches nobody; did you mean @agt_aaa1 (one)?") {
+		t.Fatalf("suggestions=%q, want only the single-near-match token's", got)
+	}
+	if len(plain) != 3 {
+		t.Fatalf("plain=%q, want the several-near-match, no-match and resolved tokens unsuggested", plain)
+	}
+}
+
+// Mixed tokens in one hold: the token with a single near match gets its
+// suggestion, the one without a near match is named without one, and the
+// member list follows either way.
+func TestUnresolvedMentionMixedTokensKeepTheList(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "hal2", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-hal2", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	bad := []byte(peer.ID)
+	last := len(bad) - 1
+	if bad[last] == 'J' {
+		bad[last] = 'G'
+	} else {
+		bad[last] = 'J'
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ping @%s and @agt_totally_unknown please"}]}`, f.room.ID, string(bad))
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	if !strings.Contains(receipt.Error, "@"+string(bad)+" matches nobody; did you mean @"+peer.ID+" (hal2)?") {
+		t.Fatalf("rejection lacks the near-match suggestion: %q", receipt.Error)
+	}
+	if !strings.Contains(receipt.Error, "@agt_totally_unknown does not name a member of this room") {
+		t.Fatalf("rejection lacks the plain phrasing for the unmatched token: %q", receipt.Error)
+	}
+	if !strings.Contains(receipt.Error, "valid mentions") {
+		t.Fatalf("rejection lacks the member list: %q", receipt.Error)
+	}
+}

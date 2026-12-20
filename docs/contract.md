@@ -48,7 +48,13 @@ An agent's final answer is also held when a live-prose id-shaped token
 login: it can only be a typo, so the hold lists each such token
 with the members the room's mentions may name, each as `@<id> (name)`, through
 the same held/correction path as the other validation errors (the wake note
-repeats the rejection). A prefixed token that is nevertheless an exact login
+repeats the rejection). For each unresolved token of a hold that sits within an
+edit distance of two of exactly one live member's id (case-insensitively; an
+exact match is not a near miss — it would have resolved), the rejection adds
+`@<token> matches nobody; did you mean @<member id> (<name>)?`; a token with
+zero or several near matches is named without a suggestion. The same member
+list follows either way. Nothing in the answer is ever rewritten — the agent
+corrects the token itself. A prefixed token that is nevertheless an exact login
 of a project member (a login beginning `usr_` or `agt_`) resolves like the
 unprefixed word it is, and so does a prefixed token that is a role key of the
 room (`roleKeyPattern` admits such keys; a real id that exists wins over a

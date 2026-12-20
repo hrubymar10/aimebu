@@ -757,6 +757,10 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 		// an agent whose slug is `agt_bot`), and such a name resolves like the
 		// unprefixed word it is instead of being held as an unresolved id. A
 		// truly unknown id still is.
+		// written keeps each parsed token's text as the body carries it: the
+		// parser lowercases tokens to a lookup key, but the rejection echoes the
+		// token as written.
+		written := map[string]string{}
 		fallThrough := func(token string) error {
 			userID, found, err := personByLogin(token)
 			if err != nil {
@@ -766,7 +770,7 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 				// A project agent already claimed this token by slug or ID.
 				// Its absent-room guidance runs after the person scan.
 				if !absentMatched[token] {
-					unresolved = append(unresolved, "@"+answer.SafeToken(token))
+					unresolved = append(unresolved, written[token])
 				}
 				return nil
 			}
@@ -779,6 +783,7 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 		}
 		for _, span := range spans {
 			token := span.Token
+			written[token] = strings.TrimRight(body[span.Start:span.End], "-_")
 			if judged[token] || groupTag(token) != "" || !mentionStartsToken(body, span.Start) {
 				continue
 			}
@@ -868,16 +873,47 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 	if len(ambiguousDispatchers) > 0 {
 		return fmt.Sprintf("@dispatcher is ambiguous here (%d dispatchers are active and this room has no single dispatcher owner); write the full ID of the dispatcher you mean: %s", len(ambiguousDispatchers), dispatcherAmbiguityList(ambiguousDispatchers)), "", nil
 	}
+	var members []roomRecipient
+	if len(unresolved) > 0 {
+		var err error
+		members, err = tx.roomRecipients(roomID)
+		if err != nil {
+			return "", "", err
+		}
+		// A token equal to a live member's id names that member: it counts as
+		// resolved, so it neither holds the reply nor reads as an unresolved
+		// near miss.
+		kept := unresolved[:0]
+		for _, token := range unresolved {
+			if unresolvedTokenResolves(members, token) {
+				continue
+			}
+			kept = append(kept, token)
+		}
+		unresolved = kept
+	}
 	if len(unresolved) > 0 {
 		candidates, err := tx.mentionCandidates(roomID)
 		if err != nil {
 			return "", "", err
 		}
-		verb := unresolved[0] + " does not name a member of this room"
-		if len(unresolved) > 1 {
-			verb = strings.Join(unresolved, ", ") + " do not name members of this room"
+		// A one-character typo in an id-shaped token is answered with the member
+		// the writer meant: each token within edit distance two of exactly one
+		// live member's id gets its did-you-mean sentence; a token with zero or
+		// several near matches is named without one. Nothing in the answer is
+		// ever rewritten — the agent corrects the token itself. A suggested
+		// token is named only by that sentence; the tokens without one keep
+		// today's phrasing, singular or plural.
+		plain, suggestions := unresolvedMentionSuggestions(members, unresolved)
+		var parts []string
+		switch {
+		case len(plain) == 1:
+			parts = append(parts, plain[0]+" does not name a member of this room")
+		case len(plain) > 1:
+			parts = append(parts, strings.Join(plain, ", ")+" do not name members of this room")
 		}
-		return verb + unresolvedMentionMarker + candidates, "", nil
+		parts = append(parts, suggestions...)
+		return strings.Join(parts, "; ") + unresolvedMentionMarker + candidates, "", nil
 	}
 	// A person who cannot read the room is reported like an absent agent, after
 	// the agents: one miss or warning at a time, the agent one first.
@@ -1544,4 +1580,85 @@ func (tx *Tx) undeliverableAgentNote(turn answerTurn, input AnswerInput, dropped
 	writeErrorHint(&b, held)
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), Summary: "Held: a message to another agent was not delivered", OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
+}
+
+// unresolvedMentionSuggestions splits the unresolved id-shaped tokens of a
+// hold by their near matches: a token within edit distance two of exactly one
+// live member's id (case-insensitively; an exact match is not a near miss, it
+// would have resolved) yields one did-you-mean sentence naming that member,
+// and a token with zero or several near matches comes back as plain, for the
+// caller to name with the plain phrasing it keeps today.
+func unresolvedMentionSuggestions(members []roomRecipient, unresolved []string) (plain, suggestions []string) {
+	for _, token := range unresolved {
+		id := strings.TrimPrefix(token, "@")
+		match, count := -1, 0
+		for i, member := range members {
+			if member.kind != "agent" && member.kind != "user" || member.revoked {
+				continue
+			}
+			if strings.EqualFold(id, member.id) {
+				count = 0
+				break
+			}
+			if mentionIDNearMatch(id, member.id) {
+				count++
+				match = i
+			}
+		}
+		if count != 1 {
+			plain = append(plain, token)
+			continue
+		}
+		member := members[match]
+		suggestions = append(suggestions, fmt.Sprintf("%s matches nobody; did you mean @%s (%s)?", token, answer.SafeToken(member.id), answer.SafeToken(member.slug)))
+	}
+	return plain, suggestions
+}
+
+// unresolvedTokenResolves says whether an unresolved id-shaped token is in
+// fact a live member's id, written in any case: such a token names that
+// member and counts as resolved, not as a miss.
+func unresolvedTokenResolves(members []roomRecipient, token string) bool {
+	id := strings.TrimPrefix(token, "@")
+	for _, member := range members {
+		if member.revoked || member.kind != "agent" && member.kind != "user" {
+			continue
+		}
+		if strings.EqualFold(id, member.id) {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionIDNearMatch says whether two mention ids are the same word up to two
+// edits (insertions, deletions or substitutions), case-insensitively — the
+// distance a one-character typo stays inside.
+func mentionIDNearMatch(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	if a == b || len(a) > len(b)+2 || len(b) > len(a)+2 {
+		return false
+	}
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := []int{i}
+		rowMin := i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			v := min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			cur = append(cur, v)
+			rowMin = min(rowMin, v)
+		}
+		if rowMin > 2 {
+			return false
+		}
+		prev = cur
+	}
+	return prev[len(b)] <= 2
 }
