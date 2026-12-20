@@ -904,6 +904,18 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 	return cards, nil
 }
 
+// AgentMachineID returns the machine an agent runs on without requiring an
+// active room membership, so a control card for a stopped agent whose rooms
+// were all released still reaches its machine.
+func (s *Store) AgentMachineID(ctx context.Context, id string) (string, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return "", err
+	}
+	var machineID string
+	err := s.readDB.QueryRowContext(ctx, `SELECT machine_id FROM agent WHERE id=?`, id).Scan(&machineID)
+	return machineID, err
+}
+
 func (s *Store) AgentCardByID(ctx context.Context, id string) (AgentCard, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return AgentCard{}, err

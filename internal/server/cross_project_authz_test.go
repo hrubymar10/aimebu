@@ -95,7 +95,7 @@ func init() {
 		"GET /api/agent/handbook", "PUT /api/agent/handbook", "POST /api/agent/human-dms", "POST /api/agent/commit-guard", "GET /api/agent/macros", "POST /api/agent/mcp",
 		"GET /api/agent/memory", "POST /api/agent/memory", "GET /api/agent/recall", "GET /api/agent/recoveries", "GET /api/agent/reorientation", "GET /api/agent/rooms",
 		"POST /api/agent/rooms", "GET /api/agent/usage-left",
-		"POST /api/agent/dispatcher-tracks",
+		"POST /api/agent/dispatcher-tracks", "POST /api/agent/dispatcher-tracks/close",
 		"POST /api/agent/inbox/withdraw")
 }
 
@@ -334,6 +334,12 @@ func newCrossWorld(t *testing.T) *crossWorld {
 	schedule := w.ownerJSON("POST", "/api/rooms/"+w.p2["room"]+"/schedules", map[string]any{"target_lead": true, "body": p2Mark + " schedule", "kind": "interval", "timezone": "UTC", "interval_seconds": 300}, 201)
 	w.p2["schedule"] = schedule["id"].(string)
 	w.p2["machine"] = f.machineID
+	// A P2 routing room so close_dispatcher_track's track/target are real P2 pointers.
+	routing, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: w.p2["project"], Kind: "task", Title: "routing-p2mark", Purpose: store.RoomPurposeGeneral, TeamFlowRoomKey: "routing-p2mark", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.p2["routing"] = routing.ID
 	return w
 }
 
@@ -798,35 +804,36 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 	}
 	listed := rpc("tools/list", map[string]any{})["result"].(map[string]any)["tools"].([]any)
 	byTool := map[string]map[string]any{
-		"add_agent_to_room": {"room_id": w.p2["room"], "agent_id": w.p2["agent"]},
-		"resolve_recovery":  {"item_id": w.p2["item"], "choice": "abandon"},
-		"answer_ask":        {"item_id": w.p2["item"], "body": "x"},
-		"room_history":      {"room_id": w.p2["room"]},
-		"list_schedules":    {"room_id": w.p2["room"]},
-		"create_schedule":   {"room_id": w.p2["room"], "body": "x", "kind": "interval", "timezone": "UTC", "interval_seconds": 300, "target_lead": true},
-		"delete_schedule":   {"room_id": w.p2["room"], "schedule_id": w.p2["schedule"]},
-		"run_command":       {"room_id": w.p2["room"], "cmd": "true"},
-		"command_log":       {"job_id": w.p2["command"]},
-		"cancel_command":    {"job_id": w.p2["command"]},
-		"create_room":       {"parent_id": w.p2["room"], "title": "x"},
-		"dm_agent":          {"target_agent_id": w.p2["agent"], "body": "x"},
-		"close_room":        {"room_id": w.p2["room"]},
-		"reassign_room":     {"room_id": w.p2["room"], "dispatcher": w.p2["agent"]},
-		"memory_add":        {"scope": "task", "room_id": w.p2["room"], "body": "x"},
-		"memory_list":       {"scope": "task", "room_id": w.p2["room"]},
-		"memory_update":     {"scope": "project", "id": w.p2["memory"], "body": "x"},
-		"memory_remove":     {"scope": "project", "id": w.p2["memory"]},
-		"message_get":       {"no": w.p2["no"]},
-		"attachment_get":    {"attachment_id": w.p2["attachment"]},
-		"attachment_put":    {"room_id": w.p2["room"], "path": "report.txt"},
-		"spawn_agent":       {"room_id": w.p2["room"], "role_key": "worker", "reason": "x"},
-		"stop_agent":        {"agent_id": w.p2["agent"]},
-		"compact_agent":     {"agent_id": w.p2["agent"], "rev": 1},
-		"resume_agent":      {"agent_id": w.p2["agent"]},
-		"agent_output":      {"agent_id": w.p2["agent"]},
-		"set_role":          {"agent_id": w.p2["agent"], "role_key": "worker"},
-		"react":             {"message_id": w.p2["message"], "emoji": "👍"},
-		"withdraw_ask":      {"item_id": w.p2["item"], "reason": "answered elsewhere"},
+		"add_agent_to_room":      {"room_id": w.p2["room"], "agent_id": w.p2["agent"]},
+		"resolve_recovery":       {"item_id": w.p2["item"], "choice": "abandon"},
+		"answer_ask":             {"item_id": w.p2["item"], "body": "x"},
+		"room_history":           {"room_id": w.p2["room"]},
+		"list_schedules":         {"room_id": w.p2["room"]},
+		"create_schedule":        {"room_id": w.p2["room"], "body": "x", "kind": "interval", "timezone": "UTC", "interval_seconds": 300, "target_lead": true},
+		"delete_schedule":        {"room_id": w.p2["room"], "schedule_id": w.p2["schedule"]},
+		"run_command":            {"room_id": w.p2["room"], "cmd": "true"},
+		"command_log":            {"job_id": w.p2["command"]},
+		"cancel_command":         {"job_id": w.p2["command"]},
+		"create_room":            {"parent_id": w.p2["room"], "title": "x"},
+		"dm_agent":               {"target_agent_id": w.p2["agent"], "body": "x"},
+		"close_room":             {"room_id": w.p2["room"]},
+		"reassign_room":          {"room_id": w.p2["room"], "dispatcher": w.p2["agent"]},
+		"close_dispatcher_track": {"track": w.p2["routing"], "target": w.p2["routing"]},
+		"memory_add":             {"scope": "task", "room_id": w.p2["room"], "body": "x"},
+		"memory_list":            {"scope": "task", "room_id": w.p2["room"]},
+		"memory_update":          {"scope": "project", "id": w.p2["memory"], "body": "x"},
+		"memory_remove":          {"scope": "project", "id": w.p2["memory"]},
+		"message_get":            {"no": w.p2["no"]},
+		"attachment_get":         {"attachment_id": w.p2["attachment"]},
+		"attachment_put":         {"room_id": w.p2["room"], "path": "report.txt"},
+		"spawn_agent":            {"room_id": w.p2["room"], "role_key": "worker", "reason": "x"},
+		"stop_agent":             {"agent_id": w.p2["agent"]},
+		"compact_agent":          {"agent_id": w.p2["agent"], "rev": 1},
+		"resume_agent":           {"agent_id": w.p2["agent"]},
+		"agent_output":           {"agent_id": w.p2["agent"]},
+		"set_role":               {"agent_id": w.p2["agent"], "role_key": "worker"},
+		"react":                  {"message_id": w.p2["message"], "emoji": "👍"},
+		"withdraw_ask":           {"item_id": w.p2["item"], "reason": "answered elsewhere"},
 	}
 	mcpToolsWithoutObjectID := map[string]string{
 		"submit_answer":         "ends the caller's own turn; no object",

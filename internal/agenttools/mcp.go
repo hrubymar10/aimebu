@@ -161,6 +161,12 @@ var catalog = []tool{
 		"approved_by": map[string]string{"type": "string", "description": "Number or id of a person's approval message for a harness choice outside the dispatcher role's default pool"},
 		"request_key": map[string]string{"type": "string"},
 	}, "required": []string{"request_key"}}},
+	{"close_dispatcher_track", "Active project lead only. Close a dispatcher track into another open track of the same project in one transaction: every open ordinary task room subtree and its workers move to the target with reassign_room semantics, remaining task rooms, agents, open stall rounds and open items held by the dispatcher move to the target (items about the dispatcher settle; routing-room asks withdraw), then the dispatcher stops and its routing room closes with history kept. track and target are each a routing key or routing room id. Refuses, in order: 403 forbidden; 404 track_not_found; 409 track_unowned (no dispatcher assigner); 409 last_dispatcher; 404 track_not_found / 409 same_track / 409 team_flow_rule for the target; 409 track_conflict; 409 agent_has_running_commands unless cancel_commands; 429 spawn_limit when the target's worker quota would be exceeded. Answers {dispatcher_id, routing_room_id, target_dispatcher_id, target_routing_room_id, moved_room_ids, moved_agent_ids, moved_item_ids, moved_round_ids, superseded_round_ids}. Idempotent by request_key. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+		"track":           map[string]string{"type": "string", "description": "The closing track: a routing key or routing room id"},
+		"target":          map[string]string{"type": "string", "description": "The target track that takes over: a routing key or routing room id of another active healthy dispatcher's open track"},
+		"cancel_commands": map[string]string{"type": "boolean", "description": "End the closing dispatcher's open run_command jobs with the close. Without it a close with an open job is refused (409 agent_has_running_commands, naming the jobs)"},
+		"request_key":     map[string]string{"type": "string"},
+	}, "required": []string{"track", "target", "request_key"}}},
 	{"handbook_get", "Read bounded handbook lines. Omit arguments for a section index and previews; use section, offset (1-based), limit, or grep to narrow the answer. The lead sees all sections; a dispatcher in a flow with a dispatcher role sees Current state and Open backlog only.", map[string]any{"type": "object", "properties": map[string]any{
 		"section": map[string]any{"type": "string", "description": "Handbook section to read: current_state, open_backlog, conventions, gotchas, or timeline", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
 		"offset":  map[string]string{"type": "integer", "description": "1-based line to start from within the section"},
@@ -626,6 +632,14 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if _, ok := args["effort"]; ok {
 			body.(map[string]any)["effort"] = getString("effort")
 		}
+	case "close_dispatcher_track":
+		track, target := strings.TrimSpace(getString("track")), strings.TrimSpace(getString("target"))
+		if track == "" || target == "" {
+			return toolResult("track and target are required", true)
+		}
+		method, path = http.MethodPost, "/api/agent/dispatcher-tracks/close"
+		requestKey = getString("request_key")
+		body = map[string]any{"track": track, "target": target, "cancel_commands": getBool("cancel_commands")}
 	case "handbook_get":
 		path = "/api/agent/handbook"
 		values := url.Values{}

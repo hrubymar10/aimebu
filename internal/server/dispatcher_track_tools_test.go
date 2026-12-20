@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -145,5 +146,217 @@ func TestOpenDispatcherTrackRefusesProjectWithoutDispatcherFlow(t *testing.T) {
 	body := string(mustBody(t, resp))
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"team_flow_rule"`) {
 		t.Fatalf("open without dispatcher flow = %d %s; want 409 team_flow_rule", resp.StatusCode, body)
+	}
+}
+
+func createManualTracker(t *testing.T, f *fixture, slug, key string) (store.Agent, string, store.Room) {
+	t.Helper()
+	agent, agentKey := f.createToolAgentNamed(t, "role_dispatcher_default", slug)
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE id=?`, agent.ID); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var room store.Room
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		room, err = tx.CreateRoom(store.Room{ProjectID: f.project.ID, Kind: "task", Title: key, Purpose: store.RoomPurposeGeneral, TeamFlowRoomKey: key, AssignerAgentID: agent.ID, CreatedBy: agent.ID})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return agent, agentKey, room
+}
+
+func installControlStub(t *testing.T, f *fixture) *machineConn {
+	t.Helper()
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	return machine
+}
+
+func TestCloseDispatcherTrackToolLifecycleControlAndReplay(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	ctx := t.Context()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "closetracklead")
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE id=?`, lead.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dispA, dispAKey, routeA := createManualTracker(t, f, "closetracka", "routing-a")
+	dispB, _, routeB := createManualTracker(t, f, "closetrackb", "routing-b")
+	stoppedLead, stoppedLeadKey := f.createToolAgentNamed(t, "role_leader_default", "stoppedcloselead")
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, stoppedLead.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	machine := installControlStub(t, f)
+	// Non-leads (dispatcher, worker, stopped lead) are refused 403.
+	_, workerKey := f.createToolAgentNamed(t, "role_worker_default", "closetrackworker")
+	for _, caller := range []struct{ key, keyName string }{{dispAKey, "dispatcher"}, {workerKey, "worker"}} {
+		body, failed := mcpToolCall(t, f, caller.key, "close_dispatcher_track", map[string]any{"track": "routing-a", "target": "routing-b", "request_key": "not-lead-" + caller.keyName})
+		if !failed || !strings.Contains(body, "HTTP 403") || !strings.Contains(body, "forbidden") {
+			t.Fatalf("%s close = failed=%v %s; want 403 forbidden", caller.keyName, failed, body)
+		}
+		resp := f.toolPost(t, "/api/agent/dispatcher-tracks", caller.key, "not-lead-open-"+caller.keyName, map[string]any{"track": "gamma"})
+		raw := string(mustBody(t, resp))
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, "forbidden") {
+			t.Fatalf("%s open = %d %s; want 403 forbidden", caller.keyName, resp.StatusCode, raw)
+		}
+	}
+	resp := f.toolPost(t, "/api/agent/dispatcher-tracks/close", stoppedLeadKey, "not-lead-stopped-lead", map[string]any{"track": "routing-a", "target": "routing-b"})
+	raw := string(mustBody(t, resp))
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, "forbidden") {
+		t.Fatalf("stopped lead close = %d %s; want 403 forbidden", resp.StatusCode, raw)
+	}
+	// Open run_command jobs refuse the close until cancel_commands is set.
+	seedOpenCommands(t, f, dispA.ID)
+	body, failed := mcpToolCall(t, f, leadKey, "close_dispatcher_track", map[string]any{"track": "routing-a", "target": "routing-b", "request_key": "close-guarded"})
+	if !failed || !strings.Contains(body, "agent_has_running_commands") || !strings.Contains(body, "j_running") {
+		t.Fatalf("guarded close = failed=%v %s; want agent_has_running_commands", failed, body)
+	}
+	if desired := agentDesired(t, f, dispA.ID); desired != "active" {
+		t.Fatalf("refused close changed dispatcher desired=%s", desired)
+	}
+	if room, err := f.db.RoomByID(ctx, routeA.ID); err != nil || room.Lifecycle != "open" {
+		t.Fatalf("refused close changed room lifecycle=%q err=%v", room.Lifecycle, err)
+	}
+	if len(machine.sendQueue) != 0 {
+		t.Fatalf("refused close sent %d control frames", len(machine.sendQueue))
+	}
+	args := map[string]any{"track": "routing-a", "target": "routing-b", "cancel_commands": true, "request_key": "close-track-1"}
+	text, failed := mcpToolCall(t, f, leadKey, "close_dispatcher_track", args)
+	if failed {
+		t.Fatalf("close_dispatcher_track failed: %s", text)
+	}
+	var answer store.DispatcherTrackClose
+	if err := json.Unmarshal([]byte(text), &answer); err != nil {
+		t.Fatalf("close answer %s: %v", text, err)
+	}
+	if answer.DispatcherID != dispA.ID || answer.RoutingRoomID != routeA.ID || answer.TargetDispatcherID != dispB.ID || answer.TargetRoutingRoomID != routeB.ID {
+		t.Fatalf("close answer = %+v", answer)
+	}
+	if answer.MovedRoomIDs == nil || answer.MovedAgentIDs == nil || answer.MovedItemIDs == nil || answer.MovedRoundIDs == nil || answer.SupersededRoundIDs == nil {
+		t.Fatalf("close answer has nil lists: %+v", answer)
+	}
+	if desired := agentDesired(t, f, dispA.ID); desired != "stopped" {
+		t.Fatalf("dispatcher desired = %s; want stopped", desired)
+	}
+	if room, err := f.db.RoomByID(ctx, routeA.ID); err != nil || room.Lifecycle != "closed" {
+		t.Fatalf("closed routing room = %+v err=%v", room, err)
+	}
+	if room, err := f.db.RoomByID(ctx, routeB.ID); err != nil || room.Lifecycle != "open" {
+		t.Fatalf("target routing room = %+v err=%v; want open", room, err)
+	}
+	if state := jobState(t, f, "j_queued"); state != "cancelled" {
+		t.Fatalf("closed track queued job state = %s", state)
+	}
+	if len(machine.sendQueue) != 1 {
+		t.Fatalf("close sent %d controls; want 1 stop control", len(machine.sendQueue))
+	}
+	control := <-machine.sendQueue
+	if control.Type != protocol.Control || control.AgentID != dispA.ID || control.DesiredState != "stopped" {
+		t.Fatalf("close control frame = %+v; want stop of %s", control, dispA.ID)
+	}
+	// Replay with the same key returns the same answer and sends no control.
+	replayText, failed := mcpToolCall(t, f, leadKey, "close_dispatcher_track", args)
+	if failed {
+		t.Fatalf("close replay failed: %s", replayText)
+	}
+	var replay store.DispatcherTrackClose
+	if err := json.Unmarshal([]byte(replayText), &replay); err != nil {
+		t.Fatal(err)
+	}
+	if replay.DispatcherID != answer.DispatcherID || replay.RoutingRoomID != answer.RoutingRoomID || replay.TargetDispatcherID != answer.TargetDispatcherID {
+		t.Fatalf("replay answer = %+v; want %+v", replay, answer)
+	}
+	if len(machine.sendQueue) != 0 {
+		t.Fatalf("close replay sent %d controls; want 0", len(machine.sendQueue))
+	}
+}
+
+func TestCloseRoomRoutingPathSendsStopControlOnce(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		person bool
+	}{
+		{name: "agent_close_room"},
+		{name: "person_close_room", person: true},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.seed()
+			ctx := t.Context()
+			_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "closeroomlead"+tc.name)
+			dispA, _, routeA := createManualTracker(t, f, "closerooma"+tc.name, "routing-a")
+			_, _, routeB := createManualTracker(t, f, "closeroomb"+tc.name, "routing-b")
+			_ = routeB
+			if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+				_, err := tx.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE role_id=(SELECT id FROM role WHERE role_key='leader' AND deleted_at IS NULL) AND project_id=?`, f.project.ID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			machine := installControlStub(t, f)
+			room, err := f.db.RoomByID(ctx, routeA.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.person {
+				resp := f.request(http.MethodPost, "/api/rooms/"+routeA.ID+"/close", map[string]any{"lifecycle_rev": room.LifecycleRev}, true)
+				body := string(mustBody(t, resp))
+				if resp.StatusCode != http.StatusAccepted {
+					t.Fatalf("person close routing room = %d %s; want 202", resp.StatusCode, body)
+				}
+			} else {
+				args := map[string]any{"room_id": routeA.ID, "lifecycle_rev": room.LifecycleRev, "request_key": "close-routing-room"}
+				if text, failed := mcpToolCall(t, f, leadKey, "close_room", args); failed {
+					t.Fatalf("close_room routing failed: %s", text)
+				}
+				if len(machine.sendQueue) != 1 {
+					t.Fatalf("close_room sent %d controls; want 1 stop control", len(machine.sendQueue))
+				}
+				control := <-machine.sendQueue
+				if control.Type != protocol.Control || control.AgentID != dispA.ID || control.DesiredState != "stopped" {
+					t.Fatalf("close_room control = %+v; want stop of %s", control, dispA.ID)
+				}
+				if text, failed := mcpToolCall(t, f, leadKey, "close_room", args); failed {
+					t.Fatalf("close_room replay failed: %s", text)
+				}
+				if len(machine.sendQueue) != 0 {
+					t.Fatalf("close_room replay sent %d controls; want 0", len(machine.sendQueue))
+				}
+			}
+			if tc.person {
+				if len(machine.sendQueue) != 1 {
+					t.Fatalf("person close sent %d controls; want 1 stop control", len(machine.sendQueue))
+				}
+				control := <-machine.sendQueue
+				if control.Type != protocol.Control || control.AgentID != dispA.ID || control.DesiredState != "stopped" {
+					t.Fatalf("person close control = %+v; want stop of %s", control, dispA.ID)
+				}
+			}
+			if desired := agentDesired(t, f, dispA.ID); desired != "stopped" {
+				t.Fatalf("dispatcher desired = %s; want stopped", desired)
+			}
+			if closed, err := f.db.RoomByID(ctx, routeA.ID); err != nil || closed.Lifecycle != "closed" {
+				t.Fatalf("routing room = %+v err=%v; want closed", closed, err)
+			}
+		})
 	}
 }

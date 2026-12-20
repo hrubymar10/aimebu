@@ -141,9 +141,15 @@ func roomLifecycleError(w http.ResponseWriter, err error) {
 // by the dispatcher as closure advances after an HTTP request or restart.
 func (s *Server) sendRoomControls(ctx context.Context, controls []store.AgentCard) {
 	for _, control := range controls {
-		card, err := s.Store.AgentCardByID(ctx, control.ID)
-		if err != nil {
-			continue
+		card := control
+		if card.MachineID == "" {
+			if fetched, err := s.Store.AgentCardByID(ctx, control.ID); err == nil {
+				card = fetched
+			} else if machineID, err := s.Store.AgentMachineID(ctx, control.ID); err == nil {
+				card.MachineID = machineID
+			} else {
+				continue
+			}
 		}
 		_ = s.sendMachineControl(card.MachineID, protocol.Frame{V: protocol.Version, Type: protocol.Control, AgentID: control.ID,
 			Generation: control.Generation, DesiredRev: control.DesiredRev, DesiredState: control.Desired})

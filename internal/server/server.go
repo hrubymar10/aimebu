@@ -568,6 +568,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/agent/rooms/{room}/close", s.requireAgentTool(http.HandlerFunc(s.agentToolCloseRoom)))
 	mux.Handle("POST /api/agent/rooms/{room}/reassign", s.requireAgentTool(http.HandlerFunc(s.agentToolReassignRoom)))
 	mux.Handle("POST /api/agent/dispatcher-tracks", s.requireAgentTool(http.HandlerFunc(s.agentToolOpenDispatcherTrack)))
+	mux.Handle("POST /api/agent/dispatcher-tracks/close", s.requireAgentTool(http.HandlerFunc(s.agentToolCloseDispatcherTrack)))
 	mux.Handle("POST /api/agent/rooms/{room}/agents", s.requireAgentTool(http.HandlerFunc(s.agentToolAddAgentToRoom)))
 	mux.Handle("POST /api/agent/mcp", s.requireAgentToolMCP(http.HandlerFunc(s.agentToolMCP)))
 	mux.Handle("GET /api/agent/attachments/{attachment}", s.requireAgentTool(http.HandlerFunc(s.agentAttachment)))

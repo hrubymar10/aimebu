@@ -636,7 +636,7 @@ func (s *Store) DispatcherLastBlocked(ctx context.Context, dispatcherID string) 
 // record the audit event and notice. The routing room is closed inside this
 // same transaction and its history is kept. When skipPermission is true the
 // caller already authorized the actor (DELETE's owner check).
-func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermission bool, preferredRoutingRoom string) (DispatcherPairClose, error) {
+func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermission bool, preferredRoutingRoom string, trackClose *trackCloseInfo) (DispatcherPairClose, error) {
 	out := DispatcherPairClose{DispatcherID: dispatcherID, Failover: DispatcherFailover{DispatcherID: dispatcherID}}
 	var projectID, slug, roleKey, desired, observed string
 	var revoked bool
@@ -685,22 +685,39 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 	if desired != "stopped" {
 		marker = fmt.Sprintf("stop:%d", rev+1)
 	}
+	stopDispatcher := func() error {
+		actorKind := "user"
+		var isAgent int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE id=?)`, actor).Scan(&isAgent); err != nil {
+			return err
+		}
+		if isAgent == 1 {
+			actorKind = "agent"
+		}
+		stopCard, err := tx.setAgentDesired(dispatcherID, actorKind, actor, "stopped", rev, false, false)
+		if err != nil {
+			return err
+		}
+		out.Controls = append(out.Controls, stopCard)
+		return nil
+	}
+	// On a track close the dispatcher's stop runs first so setAgentDesired
+	// settles its own open items before the empty failover marker is written;
+	// the marker is the same stop:<rev+1> the transition uses, so the failover
+	// call below is idempotent.
+	if trackClose != nil && desired != "stopped" {
+		if err := stopDispatcher(); err != nil {
+			return out, err
+		}
+	}
 	failover, err := tx.failoverDispatcherLocked(dispatcherID, "pair_close", marker)
 	if err != nil {
 		return out, err
 	}
 	out.Failover = failover
 	// Stop the dispatcher if it is still active/paused: its track is closing.
-	if desired != "stopped" {
-		actorKind := "user"
-		var isAgent int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE id=?)`, actor).Scan(&isAgent); err != nil {
-			return out, err
-		}
-		if isAgent == 1 {
-			actorKind = "agent"
-		}
-		if _, err := tx.setAgentDesired(dispatcherID, actorKind, actor, "stopped", rev, false, false); err != nil {
+	if desired != "stopped" && trackClose == nil {
+		if err := stopDispatcher(); err != nil {
 			return out, err
 		}
 	}
@@ -774,7 +791,14 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 			routingHistory = "the routing room histories are kept"
 		}
 		body := fmt.Sprintf("Dispatcher @%s and its track closed (%s). Its task rooms, workers and open items failed over to the lead; %s.", dispatcherID, actor, routingHistory)
-		msg := Message{RoomID: noticeRoom, AuthorKind: "system", AuthorID: "system", Body: body, Summary: "Dispatcher track closed", OnlyTargets: []string{}}
+		summary := "Dispatcher track closed"
+		if trackClose != nil {
+			body = fmt.Sprintf("Dispatcher @%s's track #%s was closed by @%s: %d task room(s), %d worker(s), %d open item(s) and %d stall round(s) moved to @%s's track #%s. %s.",
+				dispatcherID, out.RoutingRoomID, actor, trackClose.rooms, trackClose.agents, trackClose.items, trackClose.rounds,
+				trackClose.targetID, trackClose.targetRoomID, routingHistory)
+			summary = "Dispatcher track closed into target track"
+		}
+		msg := Message{RoomID: noticeRoom, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{}}
 		if out.RoutingRoomID != "" {
 			msg.SummaryLink = "/#" + out.RoutingRoomID
 		}
@@ -783,20 +807,26 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 			return out, err
 		}
 		out.NoticeMessageID = notice.ID
-		if leadID != "" {
+		if leadID != "" && trackClose == nil {
 			if _, err := tx.InsertNote(Note{AgentID: leadID, MessageID: notice.ID, RoomID: noticeRoom, WakeReason: "dispatcher_pair_closed"}); err != nil {
 				return out, err
 			}
 		}
 	}
+	eventPayload := map[string]string{
+		"dispatcher_id":     dispatcherID,
+		"routing_room_id":   out.RoutingRoomID,
+		"lead_id":           leadID,
+		"actor":             actor,
+		"notice_message_id": out.NoticeMessageID,
+	}
+	if trackClose != nil {
+		eventPayload["target_dispatcher_id"] = trackClose.targetID
+		eventPayload["target_routing_room_id"] = trackClose.targetRoomID
+		eventPayload["trigger"] = "track_close"
+	}
 	event, err := tx.AppendEvent(Event{Kind: "dispatcher_pair_closed", ProjectID: projectID, RoomID: out.RoutingRoomID, AgentID: dispatcherID,
-		PayloadJSON: payloadJSON(map[string]string{
-			"dispatcher_id":     dispatcherID,
-			"routing_room_id":   out.RoutingRoomID,
-			"lead_id":           leadID,
-			"actor":             actor,
-			"notice_message_id": out.NoticeMessageID,
-		})})
+		PayloadJSON: payloadJSON(eventPayload)})
 	if err != nil {
 		return out, err
 	}
@@ -819,7 +849,7 @@ func (s *Store) CloseDispatcherPairDetailed(ctx context.Context, dispatcherID, a
 	var out DispatcherPairClose
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		out, err = tx.closeDispatcherPairLocked(dispatcherID, actor, false, "")
+		out, err = tx.closeDispatcherPairLocked(dispatcherID, actor, false, "", nil)
 		return err
 	})
 	if err != nil {
@@ -1288,7 +1318,7 @@ func (tx *Tx) closeDispatcherPairForRoomLocked(roomID, actor string, rev int64) 
 		}
 		return out, nil
 	}
-	closed, err := tx.closeDispatcherPairLocked(dispatcherID, actor, true, roomID)
+	closed, err := tx.closeDispatcherPairLocked(dispatcherID, actor, true, roomID, nil)
 	if err != nil {
 		return DispatcherPairClose{}, err
 	}

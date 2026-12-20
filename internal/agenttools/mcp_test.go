@@ -249,15 +249,15 @@ func TestMCPListsNarrowToolsAndSendsAgentKey(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Result.Tools) != 41 {
+	if len(listed.Result.Tools) != 42 {
 		t.Fatalf("tools=%+v", listed.Result.Tools)
 	}
-	for i, name := range []string{"list_recoveries", "resolve_recovery", "answer_ask", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "reassign_room", "open_dispatcher_track", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "compact_agent", "resume_agent", "agent_output", "set_role", "message_get", "withdraw_ask", "react", "reorientation"} {
+	for i, name := range []string{"list_recoveries", "resolve_recovery", "answer_ask", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "reassign_room", "open_dispatcher_track", "close_dispatcher_track", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "compact_agent", "resume_agent", "agent_output", "set_role", "message_get", "withdraw_ask", "react", "reorientation"} {
 		if listed.Result.Tools[i].Name != name {
 			t.Fatalf("tool %d = %q", i, listed.Result.Tools[i].Name)
 		}
 	}
-	spawn := listed.Result.Tools[31]
+	spawn := listed.Result.Tools[32]
 	if !strings.Contains(spawn.Description, "idle_agent_exists") || !strings.Contains(spawn.Description, "reason") {
 		t.Fatalf("spawn description does not explain duplicate guard: %q", spawn.Description)
 	}
@@ -409,6 +409,29 @@ func TestReassignRoomForwardsDispatcherAndRequestKey(t *testing.T) {
 	}))
 	defer httpServer.Close()
 	result := (Server{URL: httpServer.URL, Key: "aak_test"}).call(t.Context(), "reassign_room", json.RawMessage(`{"room_id":"room_one","dispatcher":" disp-b ","request_key":"reassign-key"}`)).(map[string]any)
+	if result["isError"] != false || requests != 1 {
+		t.Fatalf("result=%v requests=%d", result, requests)
+	}
+}
+
+func TestCloseDispatcherTrackToolForwardsBody(t *testing.T) {
+	requests := 0
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodPost || r.URL.Path != "/api/agent/dispatcher-tracks/close" || r.Header.Get("Authorization") != "Bearer aak_test" || r.Header.Get("Idempotency-Key") != "close-key" {
+			t.Errorf("unexpected request: %s %s key=%q", r.Method, r.URL.Path, r.Header.Get("Idempotency-Key"))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body) != 3 || body["track"] != "routing-a" || body["target"] != "routing-b" || body["cancel_commands"] != true {
+			t.Errorf("unexpected body: %+v", body)
+		}
+		_, _ = w.Write([]byte(`{"dispatcher_id":"agt_a","routing_room_id":"room_a"}`))
+	}))
+	defer httpServer.Close()
+	result := (Server{URL: httpServer.URL, Key: "aak_test"}).call(t.Context(), "close_dispatcher_track", json.RawMessage(`{"track":" routing-a ","target":" routing-b ","cancel_commands":true,"request_key":"close-key"}`)).(map[string]any)
 	if result["isError"] != false || requests != 1 {
 		t.Fatalf("result=%v requests=%d", result, requests)
 	}

@@ -46,6 +46,17 @@ func (tx *Tx) ReassignTaskRoomByPerson(roomID, targetDispatcherID, actorUserID s
 }
 
 func (tx *Tx) reassignTaskRoom(roomID, targetRef, actorKind, actorID string) (int, error) {
+	return tx.reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID, true)
+}
+
+// reassignTaskRoomNoQuota is the internal track-close variant: the caller runs
+// one aggregate quota check over every worker that moves before changing any
+// row, so the per-subtree check here would count the same worker again.
+func (tx *Tx) reassignTaskRoomNoQuota(roomID, targetRef, actorKind, actorID string) (int, error) {
+	return tx.reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID, false)
+}
+
+func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID string, checkQuota bool) (int, error) {
 	var projectID, kind, roomKey, oldAssigner, lifecycle string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,COALESCE(team_flow_room_key,''),COALESCE(assigner_agent_id,''),lifecycle FROM room WHERE id=?`, roomID).Scan(&projectID, &kind, &roomKey, &oldAssigner, &lifecycle); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -158,7 +169,7 @@ func (tx *Tx) reassignTaskRoom(roomID, targetRef, actorKind, actorID string) (in
 		return 0, err
 	}
 	repeating := oldAssigner == targetDispatcherID
-	if !repeating {
+	if !repeating && checkQuota {
 		if err := tx.checkDispatcherWorkerQuotaForMove(projectID, targetDispatcherID, movingLive, movingIDs, flowKey); err != nil {
 			return 0, err
 		}

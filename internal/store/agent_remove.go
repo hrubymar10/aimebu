@@ -74,7 +74,7 @@ func (s *Store) RemoveAgent(ctx context.Context, id, actorID string) (AgentRemov
 			if blocked {
 				return &LastDispatcherError{}
 			}
-			if _, err := tx.closeDispatcherPairLocked(id, actorID, true, ""); err != nil {
+			if _, err := tx.closeDispatcherPairLocked(id, actorID, true, "", nil); err != nil {
 				return err
 			}
 		}
