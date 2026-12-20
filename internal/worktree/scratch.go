@@ -162,8 +162,9 @@ func validateRoomWorktree(ctx context.Context, root, path, branch string) error 
 // DiscardScratch deletes the listed paths of one scratch category (untracked or ignored) from a room's worktree and leaves
 // the worktree itself. It re-checks everything under the worktree lock: the path is the room's branch in the same
 // repository, no nested repository, the guard names no active agent/command or other owner, no tracked change exists, the
-// list is not truncated, and the digest still matches the classification the person was shown. Each path is checked
-// without following symlinks and removed through the worktree's OS root.
+// list is not truncated, and the digest still matches the classification the person was shown. Every path is checked
+// without following symlinks before any of them is removed through the worktree's OS root, so a refused path leaves the
+// whole category in place and the error names it.
 func DiscardScratch(ctx context.Context, root, roomID, baseRef, baseCommit, category, digest string, reclaimable []string, guard Guard) (Result, error) {
 	if category != "untracked" && category != "ignored" {
 		return Result{}, problem("invalid_category", "category must be untracked or ignored")
@@ -237,6 +238,11 @@ func DiscardScratch(ctx context.Context, root, roomID, baseRef, baseCommit, cate
 		}
 		defer workRoot.Close()
 		for _, rel := range paths {
+			if err := checkScratchPath(workRoot, rel); err != nil {
+				return Result{}, err
+			}
+		}
+		for _, rel := range paths {
 			if err := removeScratchPath(workRoot, rel); err != nil {
 				return Result{}, err
 			}
@@ -246,9 +252,9 @@ func DiscardScratch(ctx context.Context, root, roomID, baseRef, baseCommit, cate
 	})
 }
 
-func removeScratchPath(workRoot *os.Root, rel string) error {
+func checkScratchPath(workRoot *os.Root, rel string) error {
 	if !safeScratchPath(rel) {
-		return problem("unsafe_path", "scratch path is not a safe relative path")
+		return problem("unsafe_path", fmt.Sprintf("scratch path %q is not a safe relative path", rel))
 	}
 	parts := strings.Split(rel, "/")
 	prefix := ""
@@ -261,25 +267,29 @@ func removeScratchPath(workRoot *os.Root, rel string) error {
 		}
 		info, err := workRoot.Lstat(prefix)
 		if errors.Is(err, os.ErrNotExist) {
-			return problem("scratch_changed", "the scratch list changed since it was shown; reload it and confirm again")
+			return problem("scratch_changed", fmt.Sprintf("scratch path %q changed since it was shown; reload it and confirm again", rel))
 		}
 		if err != nil {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return problem("unsafe_path", "scratch path contains a symlink")
+			return problem("unsafe_path", fmt.Sprintf("scratch path %q contains a symlink", rel))
 		}
 		if i < len(parts)-1 && !info.IsDir() {
-			return problem("unsafe_path", "scratch path has a non-directory parent")
+			return problem("unsafe_path", fmt.Sprintf("scratch path %q has a non-directory parent", rel))
 		}
 		final = info
 	}
 	if final.IsDir() {
-		return problem("unsafe_path", "scratch path is a directory")
+		return problem("unsafe_path", fmt.Sprintf("scratch path %q is a directory", rel))
 	}
+	return nil
+}
+
+func removeScratchPath(workRoot *os.Root, rel string) error {
 	if err := workRoot.Remove(rel); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return problem("scratch_changed", "the scratch list changed since it was shown; reload it and confirm again")
+			return problem("scratch_changed", fmt.Sprintf("scratch path %q changed since it was shown; reload it and confirm again", rel))
 		}
 		return err
 	}

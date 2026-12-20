@@ -711,10 +711,12 @@ A supervisor that advertises `supports_worktree_scratch` also accepts
 untracked and ignored non-build paths in two capped categories (200 each, with
 totals, `scratch_truncated` and a `paths_digest` over the list and lstat
 metadata); discard carries `worktree_category` and `worktree_digest`, asks the
-worktree guard before deleting, and under the worktree lock removes only the
-confirmed listed files after refusing tracked changes, a truncated or changed
-list, symlinks or directories in a scratch path, a nested repository, an
-active owner or a different remote answer. It leaves the worktree and branch
+worktree guard before deleting, and under the worktree lock validates every
+confirmed path before removing any, then removes only the confirmed listed
+files after refusing tracked changes, a truncated or changed list, symlinks
+or directories in a scratch path, a nested repository, an active owner or a
+different remote answer; a refusal leaves every listed file in place and names
+the refused path. It leaves the worktree and branch
 in place. An older remote supervisor is refused with `409
 supervisor_update_needed` and appears in doctor's `supports_worktree_scratch`
 check.

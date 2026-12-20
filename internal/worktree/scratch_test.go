@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -147,6 +148,43 @@ func TestDiscardScratchDeletesConfirmedCategoryOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(item.Path); err != nil {
 		t.Fatalf("worktree removed: %v", err)
+	}
+}
+
+func TestDiscardScratchValidatesEveryPathBeforeRemovingAny(t *testing.T) {
+	root, item := scratchFixture(t)
+	ctx := context.Background()
+	writeScratch(t, item.Path, "a-scratch.txt", "one")
+	writeScratch(t, item.Path, "m-scratch.txt", "two")
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(item.Path, "z-link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := InspectScratch(ctx, root, "room_scratch", item.BaseRef, item.BaseCommit, []string{"build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shown.UntrackedPaths) != 3 || shown.UntrackedPaths[2] != "z-link.txt" {
+		t.Fatalf("refused path does not sort last: %+v", shown.UntrackedPaths)
+	}
+	_, err = DiscardScratch(ctx, root, "room_scratch", item.BaseRef, item.BaseCommit, "untracked", shown.PathsDigest, []string{"build"}, nil)
+	for _, keep := range []string{"a-scratch.txt", "m-scratch.txt"} {
+		if _, statErr := os.Stat(filepath.Join(item.Path, keep)); statErr != nil {
+			t.Fatalf("refused discard removed %s: %v (err=%v)", keep, statErr, err)
+		}
+	}
+	if err == nil {
+		t.Fatal("symlink accepted")
+	}
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Code != "unsafe_path" || !strings.Contains(problem.Error(), "z-link.txt") {
+		t.Fatalf("symlink err=%v", err)
+	}
+	if data, readErr := os.ReadFile(outside); readErr != nil || string(data) != "outside" {
+		t.Fatalf("symlink target changed: %q %v", data, readErr)
 	}
 }
 

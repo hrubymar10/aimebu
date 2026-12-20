@@ -199,9 +199,10 @@ worktree, refuses with `409 tracked_changes` when any tracked file changed or a
 scratch path is tracked, refuses with `409 scratch_truncated` when the list is
 too long to show in full, and refuses with `409 scratch_changed` when the
 digest no longer matches the list the person confirmed (a file added, removed
-or changed since it was shown). Each path is checked without following
-symlinks and removed through the worktree's OS root; a symlink or directory in
-a scratch path refuses with `409 unsafe_path`. Only a project owner or operator
+or changed since it was shown). Every listed path is checked without following
+symlinks before any file is removed, and removal goes through the worktree's OS
+root; a symlink or directory in a scratch path refuses with `409 unsafe_path`,
+names the refused path and leaves every listed file in place. Only a project owner or operator
 may list or discard scratch (a viewer gets `403 forbidden`); a supervisor that
 predates the scratch actions answers `409 supervisor_update_needed` and is
 listed by doctor's `supports_worktree_scratch` check.
