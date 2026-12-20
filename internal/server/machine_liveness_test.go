@@ -5,13 +5,16 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/getsentry/sentry-go"
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
 
 func TestMachineHeldWriterDoesNotDelayFrameBehindHeartbeat(t *testing.T) {
@@ -175,5 +178,156 @@ func TestMachineReconnectAnswersHeartbeatWhilePendingSpawnsWaitForWriter(t *test
 		if frame.Type == protocol.Pong {
 			return
 		}
+	}
+}
+
+// blockMachineSeenTouches makes each last_seen save wait out its bound and fail with the context error until the
+// returned func lets saves reach the store again.
+func blockMachineSeenTouches(s *Server) func() {
+	var blocked atomic.Bool
+	blocked.Store(true)
+	s.machineSeenTouch = func(ctx context.Context, id string) error {
+		if blocked.Load() {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return s.Store.TouchMachine(ctx, id)
+	}
+	return func() { blocked.Store(false) }
+}
+
+func reportedEvents(transport *captureTransport) []*sentry.Event {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	var out []*sentry.Event
+	for _, event := range transport.events {
+		if len(event.Exception) > 0 {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+func clearCapturedEvents(transport *captureTransport) {
+	transport.mu.Lock()
+	transport.events = nil
+	transport.mu.Unlock()
+}
+
+func waitMachineWarning(t *testing.T, transport *captureTransport, phrase string) *sentry.Event {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		telemetry.Current().Flush(time.Second)
+		for _, event := range reportedEvents(transport) {
+			if event.Exception[0].Value == phrase {
+				return event
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no warning %q arrived", phrase)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A last_seen save that runs past its bound is expected under load: it is logged locally and not reported to Sentry, and
+// once saves work again the activity is persisted. Not parallel: telemetry is process-wide.
+func TestMachineSeenFlushDeadlineIsOnlyLogged(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	t.Cleanup(telemetry.ResetCaptured)
+
+	f := newFixture(t)
+	f.seed()
+	f.srv.machineSeenFlushTimeout, f.srv.machineSeenStaleThreshold = 50*time.Millisecond, time.Hour
+	f.srv.MachinePingInterval = 20 * time.Millisecond
+	unblockTouch := blockMachineSeenTouches(f.srv)
+	old := "2000-01-01T00:00:00.000000000Z"
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE machine SET last_seen=? WHERE id=?`, old, f.machineID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn, machine := f.dialReportingInstance(t, "journal-seen-deadline", true)
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Pong})
+	deadline := time.Now().Add(5 * time.Second)
+	for machine.lastSeenFlushFailures.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the flusher made %d failed attempts, want at least 2 while saves time out", machine.lastSeenFlushFailures.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	telemetry.Current().Flush(time.Second)
+	if got := reportedEvents(transport); len(got) != 0 {
+		t.Fatalf("a deadline-exceeded liveness save reached Sentry: %+v", got)
+	}
+	unblockTouch()
+	waitFor(t, func() bool {
+		stored, err := f.db.MachineByID(context.Background(), f.machineID)
+		return err == nil && stored.LastSeen.String != old
+	})
+}
+
+// A last_seen that stays unsaved past the threshold is reported once for the episode, not on every failed attempt and
+// not merely because of the once-a-day deduplication: clearing that dedupe shows no second event until the episode is
+// reset, and after the reset a sustained failure reports again. Not parallel: telemetry is process-wide.
+func TestMachineSeenStaleEscalatesOncePerEpisode(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	t.Cleanup(telemetry.ResetCaptured)
+
+	f := newFixture(t)
+	f.seed()
+	f.srv.machineSeenFlushTimeout, f.srv.machineSeenStaleThreshold = 50*time.Millisecond, 80*time.Millisecond
+	f.srv.MachinePingInterval = 20 * time.Millisecond
+	blockMachineSeenTouches(f.srv)
+	old := "2000-01-01T00:00:00.000000000Z"
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE machine SET last_seen=? WHERE id=?`, old, f.machineID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn, machine := f.dialReportingInstance(t, "journal-seen-stale", true)
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Pong})
+	const phrase = "the machine's last-seen time has not been saved for minutes"
+	first := waitMachineWarning(t, transport, phrase)
+	if first.Level != sentry.LevelWarning || first.Tags["area"] != "machine" {
+		t.Fatalf("the liveness escalation is a machine warning: level=%v tags=%v", first.Level, first.Tags)
+	}
+	// More failed attempts within the episode must not report again, even with the daily dedupe cleared.
+	clearCapturedEvents(transport)
+	telemetry.ResetCaptured()
+	failures := machine.lastSeenFlushFailures.Load()
+	deadline := time.Now().Add(5 * time.Second)
+	for machine.lastSeenFlushFailures.Load() < failures+2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the flusher made %d failed attempts, want at least %d", machine.lastSeenFlushFailures.Load(), failures+2)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	telemetry.Current().Flush(time.Second)
+	if got := reportedEvents(transport); len(got) != 0 {
+		t.Fatalf("a second warning went out within the same episode: %+v", got)
+	}
+	// Ending the episode lets a sustained failure report once more.
+	clearCapturedEvents(transport)
+	telemetry.ResetCaptured()
+	machine.noteSeenFlushed()
+	second := waitMachineWarning(t, transport, phrase)
+	if second.Level != sentry.LevelWarning {
+		t.Fatalf("the escalated warning level is %v, want warning", second.Level)
 	}
 }

@@ -120,8 +120,35 @@ type machineConn struct {
 	journaled                    map[string]turnBinding
 	lastSeen                     atomic.Int64
 	lastSeenPersisted            atomic.Int64
+	lastSeenFlushFailures        atomic.Int64 // persist attempts of last_seen that failed on this connection
+	lastSeenStaleMu              sync.Mutex
+	lastSeenStaleFrom            time.Time // when the current run of failed last_seen saves began; zero while in sync
+	lastSeenStaleWarned          bool      // the run's one threshold warning went out
 	inboundQueuedBytes           atomic.Int64
 	inboundPressureLogged        atomic.Bool
+}
+
+// noteSeenFlushFailed records a failed save of last_seen and answers whether the run has now lasted threshold: true
+// once per episode, until a save succeeds and noteSeenFlushed ends it.
+func (c *machineConn) noteSeenFlushFailed(now time.Time, threshold time.Duration) bool {
+	c.lastSeenStaleMu.Lock()
+	defer c.lastSeenStaleMu.Unlock()
+	if c.lastSeenStaleFrom.IsZero() {
+		c.lastSeenStaleFrom = now
+	}
+	if c.lastSeenStaleWarned || now.Sub(c.lastSeenStaleFrom) < threshold {
+		return false
+	}
+	c.lastSeenStaleWarned = true
+	return true
+}
+
+// noteSeenFlushed ends a failed-save episode after a save succeeded, so the threshold starts over on the next failure.
+func (c *machineConn) noteSeenFlushed() {
+	c.lastSeenStaleMu.Lock()
+	c.lastSeenStaleFrom = time.Time{}
+	c.lastSeenStaleWarned = false
+	c.lastSeenStaleMu.Unlock()
 }
 
 type turnBinding struct {
@@ -1086,14 +1113,46 @@ func (s *Server) replayPendingStops(ctx context.Context, c *machineConn) {
 	}
 }
 
+// defaultMachineSeenFlushTimeout bounds one save of last_seen, so a held writer never keeps the flusher waiting forever.
+const defaultMachineSeenFlushTimeout = 5 * time.Second
+
+// defaultMachineSeenStaleThreshold is how long last_seen may stay unsaved before one warning is sent for the episode;
+// it is three times the store's one-minute touch interval (machineTouchInterval in internal/store/delivery.go).
+const defaultMachineSeenStaleThreshold = 3 * time.Minute
+
+// errMachineSeenNotSaved is the fixed phrase for a last_seen that has stayed unpersisted past the threshold.
+var errMachineSeenNotSaved = errors.New("the machine's last-seen time has not been saved for minutes")
+
 // machineSeenFlusher persists activity the read loop recorded in memory on the ping cadence, so a slow writer never stalls frames.
 func (s *Server) machineSeenFlusher(ctx context.Context, c *machineConn) {
 	interval := s.MachinePingInterval
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
+	flushTimeout := s.machineSeenFlushTimeout
+	if flushTimeout <= 0 {
+		flushTimeout = defaultMachineSeenFlushTimeout
+	}
+	staleThreshold := s.machineSeenStaleThreshold
+	if staleThreshold <= 0 {
+		staleThreshold = defaultMachineSeenStaleThreshold
+	}
+	touch := s.machineSeenTouch
+	if touch == nil {
+		touch = s.Store.TouchMachine
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// Teardown must not wait out a flush bound: a stopped connection cancels the flush in flight.
+	connCtx, cancelConn := context.WithCancel(ctx)
+	defer cancelConn()
+	telemetry.Go(ctx, func() {
+		defer cancelConn()
+		select {
+		case <-c.done:
+		case <-connCtx.Done():
+		}
+	})
 	for {
 		select {
 		case <-c.done:
@@ -1105,19 +1164,27 @@ func (s *Server) machineSeenFlusher(ctx context.Context, c *machineConn) {
 			if seen <= c.lastSeenPersisted.Load() {
 				continue
 			}
-			flushCtx, cancel := context.WithTimeout(ctx, machineSeenFlushTimeout)
-			err := s.Store.TouchMachine(flushCtx, c.id)
+			flushCtx, cancel := context.WithTimeout(connCtx, flushTimeout)
+			err := touch(flushCtx, c.id)
 			cancel()
 			if err != nil {
-				telemetry.ReportWarning(ctx, "machine", fmt.Errorf("recording that the machine is alive: %w", err))
+				c.lastSeenFlushFailures.Add(1)
+				if errors.Is(err, context.DeadlineExceeded) {
+					// A writer held past the bound is expected under load; the next tick retries.
+					log.Printf("machine %s: recording that the machine is alive: %v", c.id, err)
+				} else {
+					telemetry.ReportWarning(ctx, "machine", fmt.Errorf("recording that the machine is alive: %w", err))
+				}
+				if c.noteSeenFlushFailed(time.Now(), staleThreshold) {
+					telemetry.ReportWarning(ctx, "machine", errMachineSeenNotSaved)
+				}
 				continue
 			}
 			c.lastSeenPersisted.Store(seen)
+			c.noteSeenFlushed()
 		}
 	}
 }
-
-const machineSeenFlushTimeout = 5 * time.Second
 
 func (s *Server) machinePinger(ctx context.Context, c *machineConn) {
 	interval := s.MachinePingInterval

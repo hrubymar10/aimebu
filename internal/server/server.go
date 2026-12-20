@@ -239,6 +239,13 @@ type Server struct {
 	telemetryIDs           sync.Map // user id -> the id that person's reports carry (see telemetry_identity.go)
 	// Presence tracks when a person's browser sessions last showed real activity; nil in tests that build a Server by hand.
 	Presence *humanPresence
+	// machineSeenFlushTimeout bounds one save of last_seen (zero uses five seconds), and machineSeenStaleThreshold is how long last_seen
+	// may stay unsaved before one warning is sent for the episode (zero uses three minutes). Tests set them before dialing a machine.
+	machineSeenFlushTimeout   time.Duration
+	machineSeenStaleThreshold time.Duration
+	// machineSeenTouch saves one machine's last_seen; nil uses Store.TouchMachine. Tests substitute a save that waits out its bound, so
+	// the flush bound is exercised without holding the store's only connection, which the handshake needs.
+	machineSeenTouch func(ctx context.Context, id string) error
 }
 
 func New(db *store.Store) *Server {

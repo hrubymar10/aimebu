@@ -530,7 +530,12 @@ failed attempt that reconnects. `hello_ack.desired` is the full authoritative sn
 empty list means none, and an omitted agent loses its desired state, keep-alive, warm process, key and generated config (a
 local turn already running is left to settle before its key is dropped). The server records each frame's reception in
 memory and flushes `machine.last_seen` on that cadence, so a busy database
-writer never delays a heartbeat reply or the frames queued behind it. Agent frames are checked against the
+writer never delays a heartbeat reply or the frames queued behind it. A flush
+that runs past its 5 s bound while the writer is held is only logged, and one
+is cancelled when the connection stops; a real store failure is reported. If
+`machine.last_seen` has stayed unsaved for three minutes (3 × the store's
+one-minute touch interval), the server reports one warning for that episode
+and resets it after the next successful flush. Agent frames are checked against the
 machine binding, revocation, and current generation before server state is
 changed. The server rechecks machine revocation on every dispatch and ping;
 revoking a machine closes its socket and prevents new deliveries. The server
