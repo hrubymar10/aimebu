@@ -95,11 +95,11 @@ func newDispatcherTrackFixture(t *testing.T, s *Store) dispatcherTrackFixture {
 	f.roomB = taskRoom("track b", f.dispB)
 	f.leadRoom = taskRoom("lead track", f.lead)
 	f.routeA = taskRoom("routing-a", f.dispA)
-	if _, err := s.db.Exec(`UPDATE room SET team_flow_room_key='routing-a',restricted=1,purpose='general' WHERE id=?`, f.routeA); err != nil {
+	if _, err := s.db.Exec(`UPDATE room SET team_flow_room_key='routing-a',restricted=1,purpose='general',assigner_agent_id=? WHERE id=?`, f.dispA, f.routeA); err != nil {
 		t.Fatal(err)
 	}
 	f.routeB = taskRoom("routing-b", f.dispB)
-	if _, err := s.db.Exec(`UPDATE room SET team_flow_room_key='routing-b',restricted=1,purpose='general' WHERE id=?`, f.routeB); err != nil {
+	if _, err := s.db.Exec(`UPDATE room SET team_flow_room_key='routing-b',restricted=1,purpose='general',assigner_agent_id=? WHERE id=?`, f.dispB, f.routeB); err != nil {
 		t.Fatal(err)
 	}
 	for _, pair := range [][2]string{{f.routeA, f.dispA}, {f.routeB, f.dispB}} {

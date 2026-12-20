@@ -72,6 +72,10 @@ func (s *Server) agentToolCreateRoom(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "title must be 1 to 200 bytes")
 		return
 	}
+	if store.RoutingRoomTitle(req.Title) {
+		apiError(w, 400, "invalid_request", "a routing room (routing or routing-<name>) cannot be created with create_room; routing rooms come from team setup or the lead's dispatcher track tools")
+		return
+	}
 	result, _, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "room_create", Key: key, Digest: toolDigest(req)}, func(tx *store.Tx) (string, error) {
 		room, err := tx.CreateTaskRoomAsTool(caller.ID, caller.ProjectID, req.ParentID, req.Title, req.Purpose)

@@ -299,10 +299,16 @@ func (tx *Tx) CreateRoom(room Room) (Room, error) {
 			}
 		}
 	}
-	// A routing-<slug> room belongs to the dispatcher whose slug names it when
-	// that dispatcher exists; otherwise the ordinary task-room owner rule runs.
-	var assigner string
-	if strings.HasPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix) {
+	// A routing room is a general-purpose room; the purpose is fixed before the
+	// owner is decided so the ordinary task-room owner rule never guesses one.
+	if room.TeamFlowRoomKey != "" && routingRoomKeyFromRoom("task", room.TeamFlowRoomKey, room.Title, "") != "" {
+		room.Purpose = RoomPurposeGeneral
+	}
+	// An explicit owner (a track opened for a named dispatcher) wins. Otherwise a
+	// routing-<slug> room belongs to the dispatcher whose slug names it when that
+	// dispatcher exists; otherwise the ordinary task-room owner rule runs.
+	assigner := room.AssignerAgentID
+	if assigner == "" && strings.HasPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix) {
 		suffix := strings.TrimPrefix(room.TeamFlowRoomKey, routingRoomKeyPrefix)
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
 			WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL AND lower(a.slug)=?
@@ -317,9 +323,6 @@ func (tx *Tx) CreateRoom(room Room) (Room, error) {
 		if err != nil {
 			return Room{}, err
 		}
-	}
-	if room.TeamFlowRoomKey != "" && routingRoomKeyFromRoom("task", room.TeamFlowRoomKey, room.Title, "") != "" {
-		room.Purpose = RoomPurposeGeneral
 	}
 	_, err = tx.Exec(`INSERT INTO room
 		(id, project_id, parent_id, depth, kind, dm_key, title, created_by, created_at, purpose, assigner_agent_id, team_flow_room_key, restricted)

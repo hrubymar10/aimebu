@@ -41,10 +41,17 @@ func (e *LastDispatcherError) Error() string {
 
 func (e *LastDispatcherError) Is(target error) bool { return target == ErrLastDispatcher }
 
+// dispatcherSeatPredicate is the one count predicate for how many dispatcher
+// seats a project holds: a non-revoked dispatcher that is not stopped, or a
+// stopped dispatcher that still owns an open routing room (it cannot be resumed
+// without that track and keeps its seat until the track closes). Every count
+// site uses it: creation, resume, team setup, role change and lastDispatcherBlocked.
+var dispatcherSeatPredicate = `a.revoked_at IS NULL AND (a.desired<>'stopped' OR EXISTS(SELECT 1 FROM room rr WHERE rr.project_id=a.project_id AND rr.assigner_agent_id=a.id AND rr.lifecycle='open' AND ` + routingRoomKeySQL("rr.team_flow_room_key") + `))`
+
 func dispatcherCountQ(ctx context.Context, q rowQuerier, projectID, excludeID string) (int, error) {
 	var count int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent a JOIN role r ON r.id=a.role_id
-		WHERE a.project_id=? AND a.id<>? AND r.role_key='dispatcher' AND a.revoked_at IS NULL`, projectID, excludeID).Scan(&count)
+		WHERE a.project_id=? AND a.id<>? AND r.role_key='dispatcher' AND `+dispatcherSeatPredicate, projectID, excludeID).Scan(&count)
 	return count, err
 }
 
@@ -960,6 +967,18 @@ var ErrTrackClosed = errors.New("track_closed")
 // ErrRoutingRoomExists refuses creating a second open routing room with the
 // same routing-<name> key in one project.
 var ErrRoutingRoomExists = errors.New("routing_room_exists")
+
+// RoutingRoomTitle reports whether a task-room title names a routing room
+// (routing or routing-<name>): agents' create_room refuses such titles, because
+// routing rooms are made by team setup and the lead's dispatcher track tools.
+func RoutingRoomTitle(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	if t == routingRoomKey {
+		return true
+	}
+	_, ok := routingRoomKeyFromTitle(t)
+	return ok
+}
 
 // routingRoomKeyFromTitle recognizes the hard routing prefix routing-<name>
 // with a slug-like suffix.
