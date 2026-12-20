@@ -10,6 +10,7 @@ import { copyText } from '../../markdown.js';
 import { Markdown } from '../../markdown-leaf.js';
 import { highlightMentions } from '../../mentions-highlight.js';
 import { renderRoomRefs } from '../../room-refs-highlight.js';
+import { roomRefSegments } from '../../room-refs-text.js';
 import { Receipts } from '../../read-receipts.js';
 import { usageOpenID } from '../../message-usage.js';
 import { openActionsID } from '../../message-actions.js';
@@ -183,17 +184,10 @@ function NoticeBody({ message, view, host }) {
 }
 
 function SystemMessagePopup({ message, view, host, title, preview, link = false }) {
-  const dialog = useRef(null), content = useRef(null), show = useRef(null), previewRoot = useRef(null);
+  const dialog = useRef(null), content = useRef(null), show = useRef(null);
   // The copy button's answer is component state, not a patched label.
   const [copied, setCopied] = useState(null);
   useLayoutEffect(() => { host.renderBody(content.current, message); }, [message, view.bodyKey]);
-  // A plain-text preview renders the ids-are-truth tokens its line carries, under the same rules as any drawn body: the room references
-  // become links from the entities table. A summary preview arrives as markup (its own anchor) and is left to Preact.
-  useLayoutEffect(() => {
-    if (typeof preview !== 'string' || !previewRoot.current) return;
-    previewRoot.current.textContent = preview;
-    if (!view.raw) renderRoomRefs(previewRoot.current, message.entities, host.roomOrdinals);
-  }, [preview, message, view.raw]);
   const open = event => { event.preventDefault(); dialog.current.showModal(); };
   const close = () => { dialog.current.close(); show.current.focus(); };
   const copy = async () => {
@@ -203,9 +197,16 @@ function SystemMessagePopup({ message, view, host, title, preview, link = false 
   };
   const followDialogLink = event => { if (!event.button && event.target.closest?.('a.app-ref, a[href^="#aimebu:"], a.msg-ref, .mention[role=button]')) dialog.current.close(); };
   const followDialogKey = event => { if ((event.key === 'Enter' || event.key === ' ') && event.target.closest?.('a.app-ref, a[href^="#aimebu:"], a.msg-ref, .mention[role=button]')) dialog.current.close(); };
+  // A plain-text preview renders the ids-are-truth tokens its line carries, under the same rules as any drawn body: the segments
+  // room-refs-text.js splits become Preact anchors from the entities table, with the highlighter's ordinals, and no raw write here.
+  // Raw mode keeps the source text as written; a summary preview arrives as markup (its own anchor) and is passed through.
+  const refPreview = typeof preview === 'string' && !view.raw ? roomRefSegments(preview, message.entities, host.roomOrdinals) : null;
   // The disclosure is the row's quiet icon button (the bug glyph's convention: an SVG mask with a tooltip and a name, no text link),
   // so a long notice reads like the other system lines; it opens the same dialog, from the keyboard too.
-  return html`<span class="system-popup-trigger"><span class="system-notice-preview" ref=${previewRoot}>${preview}</span>${link
+  return html`<span class="system-popup-trigger"><span class="system-notice-preview">${refPreview
+    ? refPreview.map(segment => segment.href ? html`<a class="room-ref" href=${segment.href} title=${segment.title}>${segment.text}</a>`
+      : segment.plain ? html`<span class="room-ref room-ref-plain">${segment.text}</span>` : segment.text)
+    : preview}</span>${link
     ? html`<button type="button" class="row-btn quiet-glyph system-popup-link" title="Show the whole notice" aria-label="Show the whole notice" ref=${show} onClick=${open}><span class="icon-mask icon-mask-chevron-right" aria-hidden="true"></span></button>`
     : html`<button type="button" class="row-btn system-popup-show" ref=${show} onClick=${open}>Show</button>`}
     <dialog class="system-message-dialog" aria-label=${title} ref=${dialog} onClick=${followDialogLink} onKeyDown=${followDialogKey}><header><h2>${title}</h2><button type="button" class="btn" onClick=${copy}>${copied || 'Copy'}</button><button type="button" class="btn" onClick=${close}>Close</button></header><div class=${view.raw ? 'chat-msg-body system-message-dialog-body' : 'chat-msg-body md-rendered system-message-dialog-body'} ref=${content} /></dialog>

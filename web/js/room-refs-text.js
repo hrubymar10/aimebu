@@ -5,12 +5,37 @@
 // (unknown or deleted) `#unknown-room`.
 const TOKEN = /#(room_[a-z0-9]+)/gi;
 
-export function roomRefsText(body, entities) {
+// The pieces of a text that carries room tokens, each token split out so a
+// caller renders them its own way: a named room becomes its `#<title>` with
+// its href and tooltip (the per-view ordinals, first appearance keeps the
+// plain title, disambiguate a shared title), an entity without a name and an
+// id no entity names become the plain `#private-room` / `#unknown-room` piece
+// (marked `plain`); the text between the tokens is passed through. Null when
+// there is nothing to rewrite, so the caller renders the source as it is.
+export function roomRefSegments(body, entities, ordinals) {
   const list = Array.isArray(entities) ? entities : [];
-  if (!list.length || !String(body || '').includes('#')) return String(body || '');
-  return body.replace(TOKEN, (whole, id) => {
-    const entity = list.find(item => item?.kind === 'room' && String(item.id || '').toLowerCase() === id.toLowerCase());
-    if (entity?.name) return `#${entity.name}`;
-    return entity ? '#private-room' : '#unknown-room';
-  });
+  const source = String(body || '');
+  if (!list.length || !source.includes('#')) return null;
+  const segments = [];
+  let last = 0;
+  TOKEN.lastIndex = 0;
+  for (let match; (match = TOKEN.exec(source)) !== null;) {
+    const entity = list.find(item => item?.kind === 'room' && String(item.id || '').toLowerCase() === match[1].toLowerCase());
+    if (match.index > last) segments.push({ text: source.slice(last, match.index) });
+    if (entity?.name) {
+      const n = ordinals?.get(entity.id) || 0;
+      segments.push({ text: `#${entity.name}${n > 1 ? `-${n}` : ''}`, href: `#${entity.id}`, title: `Open ${entity.name}` });
+    } else {
+      segments.push({ text: entity ? '#private-room' : '#unknown-room', plain: true });
+    }
+    last = match.index + match[0].length;
+  }
+  if (!segments.length) return null;
+  if (last < source.length) segments.push({ text: source.slice(last) });
+  return segments;
+}
+
+export function roomRefsText(body, entities) {
+  const segments = roomRefSegments(body, entities);
+  return segments ? segments.map(segment => segment.text).join('') : String(body || '');
 }

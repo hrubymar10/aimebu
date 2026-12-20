@@ -586,7 +586,9 @@ Owner's decision (2026-10-28): continue with the remaining units.
 - Done for the system-note summary: a system message can carry a server-written `summary` (and `summary_link`, a server-relative path,
   migration 177; written by the held-answer notes of `internal/store/answers.go` and the stop notices of `stop_notice.go`). `SystemRow`
   (`pages/chat/rows.js`) shows people the summary, the link as a real anchor only when the path starts with `/` and not `//`, and keeps
-  the agent-facing body whole behind the "Show more" disclosure; a row without a summary renders as before (owner-approved UX finding,
+  the agent-facing body whole behind the "Show more" disclosure; the popup's one-line plain-text preview renders its room references
+  through Preact from the segments `roomRefSegments` (`room-refs-text.js`) splits — the same entities table and ordinals the highlighter
+  reads, with no raw write in the row; a row without a summary renders as before (owner-approved UX finding,
   2026-12).
 - Done for the message calls: `web/js/pages/chat/store.js` holds the room's records and cursors and the calls that load them (the newest page, the live
   refresh, older and newer pages of a history window, a jump, the reactions), each carrying the generation of the open view (a reset, an open and a jump move
