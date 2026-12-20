@@ -156,6 +156,27 @@ func quotaConfig(t *testing.T, runner *quota.Runner, mutate func(*quota.Config))
 	}
 }
 
+// stopQuotaSwitcher cancels the switcher's context and waits for its runner and
+// guard goroutines to return, so no test leaves an evaluation pass (and its
+// reporter read) running behind it for the next test to race.
+func stopQuotaSwitcher(t *testing.T, cancel context.CancelFunc, runner *quota.Runner, guard *quota.Guard) {
+	t.Helper()
+	cancel()
+	for _, stopped := range [...]struct {
+		name string
+		done <-chan struct{}
+	}{
+		{"runner", runner.Done()},
+		{"guard", guard.Done()},
+	} {
+		select {
+		case <-stopped.done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s did not stop within 10s", stopped.name)
+		}
+	}
+}
+
 func getQuota(t *testing.T, f *fixture) (int, quota.Overview, string) {
 	t.Helper()
 	resp := f.request("GET", "/api/quota-switcher", nil, false)
@@ -223,8 +244,9 @@ func TestQuotaRoutesAre503UntilTheRunnerExistsAndOwnerOnly(t *testing.T) {
 		t.Fatalf("before the runner: %d, want 503", code)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if f.srv.StartQuotaSwitcher(ctx) == nil {
+	runner := f.srv.StartQuotaSwitcher(ctx)
+	defer stopQuotaSwitcher(t, cancel, runner, f.srv.limitGuard())
+	if runner == nil {
 		t.Fatal("StartQuotaSwitcher built nothing")
 	}
 	if again := f.srv.StartQuotaSwitcher(ctx); again != f.srv.quotaRunner() {
@@ -246,8 +268,8 @@ func TestQuotaRoutesAre503UntilTheRunnerExistsAndOwnerOnly(t *testing.T) {
 func TestQuotaRoutesRoundTripValidateAndClear(t *testing.T) {
 	f, _, _ := quotaEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.srv.StartQuotaSwitcher(ctx)
+	runner := f.srv.StartQuotaSwitcher(ctx)
+	defer stopQuotaSwitcher(t, cancel, runner, f.srv.limitGuard())
 
 	code, o, raw := getQuota(t, f)
 	if code != 200 || len(o.Profiles["claude"]) != 2 || o.Tools["claude"].Saved || o.Tools["claude"].Config.Enabled {
@@ -309,8 +331,8 @@ func TestQuotaRoutesRoundTripValidateAndClear(t *testing.T) {
 func TestQuotaLimitsEditableWhileSwitchingIsOff(t *testing.T) {
 	f, _, _ := quotaEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.srv.StartQuotaSwitcher(ctx)
+	runner := f.srv.StartQuotaSwitcher(ctx)
+	defer stopQuotaSwitcher(t, cancel, runner, f.srv.limitGuard())
 	_, overview, _ := getQuota(t, f)
 	cfg := overview.Tools["claude"].Config
 	cfg.Enabled = false

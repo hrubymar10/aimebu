@@ -28,9 +28,11 @@ func (s *Server) StartQuotaSwitcher(ctx context.Context) *quota.Runner {
 	if !s.quota.CompareAndSwap(nil, runner) {
 		return s.quota.Load()
 	}
-	// The quota package imports nothing of the program, so the server gives it the way to report to Sentry (before either runner starts, once).
-	quota.Report = reportQuota
+	// The quota package imports nothing of the program, so the server gives this runner and its guard the way to report to Sentry: the reporter is
+	// injected once, here, before either goroutine starts, so there is no shared global for a still-draining runner of a previous start to race on.
+	runner.SetReport(reportQuota)
 	guard := quota.NewGuard(s.Store, quotaSource{s}, s.Store, quotaEvents{s})
+	guard.SetReport(reportQuota)
 	guard.CanSwitch = runner.CanSwitch
 	guard.OnHold = runner.Trigger
 	guard.OnHoldChange = s.guardHoldChanged
@@ -448,8 +450,8 @@ func (s *Server) guardOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"tools": status, "percent_display": display})
 }
 
-// reportQuota is quota.Report: what the quota switcher and the limit guard say went wrong, to Sentry (area `quota`), once per cause. Only the package's fixed
-// phrase goes out: the errors behind it can name accounts and profiles.
+// reportQuota is the reporter the server injects into the quota runner and the limit guard: what they say went wrong, to Sentry (area `quota`), once per
+// cause. Only the package's fixed phrase goes out: the errors behind it can name accounts and profiles.
 func reportQuota(cause string, warning bool) {
 	if warning {
 		telemetry.WarnCause(context.Background(), "quota", cause)

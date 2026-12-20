@@ -522,14 +522,13 @@ func TestAFailedSwitchIsAnErrorWithAFixedReasonAndGrowingBackoff(t *testing.T) {
 	}
 }
 
-// An automatic switch that fails is reported (through Report: the package imports nothing of the program, the server wires Sentry in) on every attempt, and
-// the report is a fixed phrase, never the error (it can name an account), which the server's reporter takes down to one issue. Not parallel: Report is package-wide.
+// An automatic switch that fails is reported (through the injected reporter: the package imports nothing of the program, the server wires Sentry in) on
+// every attempt, and the report is a fixed phrase, never the error (it can name an account), which the server's reporter takes down to one issue.
 func TestAFailedSwitchIsReported(t *testing.T) {
 	var mu sync.Mutex
 	var got []string
-	Report = func(cause string, warning bool) { mu.Lock(); got = append(got, cause); _ = warning; mu.Unlock() }
-	t.Cleanup(func() { Report = nil })
 	h := newHarness(t)
+	h.r.SetReport(func(cause string, warning bool) { mu.Lock(); got = append(got, cause); _ = warning; mu.Unlock() })
 	h.act.err = errors.New("permission denied")
 	h.tick(0)
 	mu.Lock()

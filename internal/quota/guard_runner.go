@@ -44,13 +44,14 @@ func guardKey(tool string) string { return "limit_guard." + tool }
 // is usable. One goroutine (Run) judges;
 // the API methods read and write the stored settings.
 type Guard struct {
-	store   GuardStore
-	limits  func(context.Context, string) (Config, error)
-	notices quotaLimitNotices
-	src     Source
-	hold    HoldSetter
-	ev      Events
-	now     func() time.Time
+	store    GuardStore
+	limits   func(context.Context, string) (Config, error)
+	notices  quotaLimitNotices
+	src      Source
+	hold     HoldSetter
+	ev       Events
+	now      func() time.Time
+	reporter Reporter
 	// CanSwitch reports whether the quota switcher could move tool off its active profile now; it
 	// only words the owner's notice ("switching" or "held"). Nil means no.
 	CanSwitch func(ctx context.Context, tool string, obs Observation, g GuardConfig) bool
@@ -62,6 +63,9 @@ type Guard struct {
 	OnHoldChange func(tool string, held bool)
 
 	trigger chan struct{}
+	// done closes when Run returns: whoever started Run on its own goroutine waits on
+	// it (Done) so a cancelled guard leaves no evaluation pass still running.
+	done chan struct{}
 	// evalMu serialises everything that judges and sets a hold: an evaluation pass and Save, so a concurrent Save and
 	// Run cannot leave a hold from a verdict that the new settings have already replaced. mu guards the maps below.
 	evalMu sync.Mutex
@@ -87,13 +91,30 @@ type GuardView struct {
 
 // NewGuard builds a guard. ev and hold may be nil.
 func NewGuard(store GuardStore, src Source, hold HoldSetter, ev Events) *Guard {
-	g := &Guard{store: store, src: src, hold: hold, ev: ev, now: time.Now, trigger: make(chan struct{}, 1),
+	g := &Guard{store: store, src: src, hold: hold, ev: ev, now: time.Now, trigger: make(chan struct{}, 1), done: make(chan struct{}),
 		view: map[string]GuardView{}, since: map[string]time.Time{}, announced: map[string]string{}}
 	if notices, ok := store.(quotaLimitNotices); ok {
 		g.notices = notices
 	}
 	return g
 }
+
+// SetReport injects the reporter (see Reporter). Call it once, before Run starts:
+// the guard's goroutines read it afterwards and it is never swapped again.
+func (g *Guard) SetReport(f Reporter) { g.reporter = f }
+
+// report says `cause` to the injected reporter, dropping it when there is none (the
+// tests') or the phrase is empty.
+func (g *Guard) report(cause string, warning bool) {
+	if g.reporter != nil && cause != "" {
+		g.reporter(cause, warning)
+	}
+}
+
+// Done reports a channel that closes once Run has returned. A caller that runs Run
+// on its own goroutine waits on it after cancelling the context, so no evaluation
+// pass (and no reporter read) outlives the run it belongs to.
+func (g *Guard) Done() <-chan struct{} { return g.done }
 
 // SetLimits makes the guard use the switcher's one pair per active profile.
 func (g *Guard) SetLimits(read func(context.Context, string) (Config, error)) { g.limits = read }
@@ -109,8 +130,10 @@ func (g *Guard) Trigger() {
 	}
 }
 
-// Run evaluates on every trigger and tick until ctx ends. It blocks.
+// Run evaluates on every trigger and tick until ctx ends. It blocks; run it once,
+// and wait on Done after the context ends.
 func (g *Guard) Run(ctx context.Context) {
+	defer close(g.done)
 	ticker := time.NewTicker(guardTick)
 	defer ticker.Stop()
 	g.Evaluate(ctx)
@@ -138,7 +161,7 @@ func (g *Guard) Config(ctx context.Context, tool string) (GuardConfig, bool, err
 	if err := json.Unmarshal([]byte(doc), &cfg); err != nil {
 		// A damaged document must not switch the guard off silently or break the switcher.
 		log.Printf("quota: stored %s limit guard: %v; using the defaults", tool, err)
-		report("the stored limit guard is unreadable; using the defaults", true)
+		g.report("the stored limit guard is unreadable; using the defaults", true)
 		return DefaultGuard(tool), false, nil
 	}
 	cfg.Normalize()
@@ -151,7 +174,7 @@ func (g *Guard) ConfigOrDefault(ctx context.Context, tool string) GuardConfig {
 	cfg, _, err := g.Config(ctx, tool)
 	if err != nil {
 		log.Printf("quota: read %s limit guard: %v", tool, err)
-		report("reading the limit guard", false)
+		g.report("reading the limit guard", false)
 		return DefaultGuard(tool)
 	}
 	return cfg
@@ -236,7 +259,7 @@ func (g *Guard) evaluateAll(ctx context.Context) {
 	for _, tool := range Tools() {
 		if err := g.evaluateTool(ctx, tool); err != nil && ctx.Err() == nil {
 			log.Printf("quota: limit guard %s: %v", tool, err)
-			report("limit guard pass", false)
+			g.report("limit guard pass", false)
 		}
 	}
 }

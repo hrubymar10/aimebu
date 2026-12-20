@@ -88,13 +88,17 @@ type persisted struct {
 // Runner evaluates the policy and acts on it. One goroutine (Run) does the work;
 // the API methods only read and write the stored documents under the same mutex.
 type Runner struct {
-	store Persistence
-	src   Source
-	act   Actuator
-	ev    Events
-	now   func() time.Time
+	store    Persistence
+	src      Source
+	act      Actuator
+	ev       Events
+	now      func() time.Time
+	reporter Reporter
 
 	trigger chan struct{}
+	// done closes when Run returns: whoever started Run on its own goroutine waits on
+	// it (Done) so a cancelled runner leaves no evaluation pass still running.
+	done chan struct{}
 	// guard, when set, supplies the limit guard's settings: the switcher then treats a profile at the guard's
 	// hard threshold as exhausted.
 	guard func(ctx context.Context, tool string) GuardConfig
@@ -128,9 +132,26 @@ type backoff struct {
 
 // NewRunner builds a runner. ev may be nil.
 func NewRunner(store Persistence, src Source, act Actuator, ev Events) *Runner {
-	return &Runner{store: store, src: src, act: act, ev: ev, now: time.Now, trigger: make(chan struct{}, 1),
+	return &Runner{store: store, src: src, act: act, ev: ev, now: time.Now, trigger: make(chan struct{}, 1), done: make(chan struct{}),
 		okSince: map[string]okTrack{}, good: map[string]goodRead{}, quiet: map[string]quietRun{}, last: map[string]Decision{}, mem: map[string]memState{}, backoff: map[string]backoff{}}
 }
+
+// SetReport injects the reporter (see Reporter). Call it once, before Run starts:
+// the runner's goroutines read it afterwards and it is never swapped again.
+func (r *Runner) SetReport(f Reporter) { r.reporter = f }
+
+// report says `cause` to the injected reporter, dropping it when there is none (the
+// tests') or the phrase is empty.
+func (r *Runner) report(cause string, warning bool) {
+	if r.reporter != nil && cause != "" {
+		r.reporter(cause, warning)
+	}
+}
+
+// Done reports a channel that closes once Run has returned. A caller that runs Run
+// on its own goroutine waits on it after cancelling the context, so no evaluation
+// pass (and no reporter read) outlives the run it belongs to.
+func (r *Runner) Done() <-chan struct{} { return r.done }
 
 // CanSwitch reports whether the runner could move tool off the active profile of obs right now (see
 // HasTarget). The limit guard uses it to say whether a hold is about to be lifted by a switch.
@@ -203,8 +224,10 @@ func (r *Runner) Trigger() {
 	}
 }
 
-// Run evaluates on every trigger and every tick until ctx ends. It blocks.
+// Run evaluates on every trigger and every tick until ctx ends. It blocks; run it
+// once, and wait on Done after the context ends.
 func (r *Runner) Run(ctx context.Context) {
+	defer close(r.done)
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	r.Evaluate(ctx)
@@ -319,7 +342,7 @@ func (r *Runner) record(ctx context.Context, d Decision) {
 	}
 	if err != nil {
 		log.Printf("quota: record %s decision: %v", d.Tool, err)
-		report("recording a switch decision", false)
+		r.report("recording a switch decision", false)
 		return
 	}
 	r.last[d.Tool] = d
@@ -388,7 +411,7 @@ func (r *Runner) Evaluate(ctx context.Context) {
 		}
 		if err := r.evaluateTool(ctx, tool); err != nil {
 			log.Printf("quota: %s: %v", tool, err)
-			report("checking a tool", false)
+			r.report("checking a tool", false)
 		}
 	}
 }
@@ -544,7 +567,7 @@ func (r *Runner) evaluateTool(ctx context.Context, tool string) error {
 		if durableChanged(state, np) {
 			if err := r.saveState(ctx, tool, np); err != nil {
 				log.Printf("quota: save %s state: %v", tool, err)
-				report("saving the switcher state", false)
+				r.report("saving the switcher state", false)
 			}
 		}
 	}
@@ -590,7 +613,7 @@ func (r *Runner) evaluateTool(ctx context.Context, tool string) error {
 		finish(d, next)
 	case err != nil:
 		log.Printf("quota: switch %s %s -> %s: %v", tool, from, to, err)
-		report("automatic account switch failed", false)
+		r.report("automatic account switch failed", false)
 		d.Action, d.Reason = ActionError, ReasonSwitchFailed
 		b := r.backoff[tool]
 		announce := b.failures == 0 || b.lastErr != err.Error()
