@@ -141,10 +141,19 @@ func (tx *Tx) supersedeAsks(message Message) error {
 	return nil
 }
 
+// supersedeAskItem is the UPDATE both supersede paths run (supersedeOneAsk at message time, closeAnsweredQuestion in the
+// settle sweep), so they cannot drift: state, the resolved fields and the rev bump land together with lead_due_at=NULL.
+// A superseded routed ask waits for nobody: supersession ends the manager wait, so the item lists in the people's Inbox
+// again and answers there like any superseded ask, while the manager's later answer still resolves it (AnswerAskAsAgent).
+// recovery_lead_id stays as historical attribution; the message views read it only while the item is open.
+func (tx *Tx) supersedeAskItem(itemID, by, at string) error {
+	_, err := tx.Exec(`UPDATE inbox_item SET state='superseded',lead_due_at=NULL,rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, by, at, itemID)
+	return err
+}
+
 // supersedeOneAsk sets one open ask `open → superseded` and emits its event, in the caller's transaction.
 func (tx *Tx) supersedeOneAsk(itemID, projectID, agentID, roomID, messageID, by, at, reason string) error {
-	if _, err := tx.Exec(`UPDATE inbox_item SET state='superseded',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`,
-		by, at, itemID); err != nil {
+	if err := tx.supersedeAskItem(itemID, by, at); err != nil {
 		return err
 	}
 	_, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID,

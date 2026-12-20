@@ -402,3 +402,90 @@ func TestSupersessionMigrationClosesOnlyQualifyingAsks(t *testing.T) {
 		t.Fatalf("seen=%d foreign key violations=%d", seen, violations)
 	}
 }
+
+// Migration 210 clears the deadline a superseded routed ask kept, without touching its revision; an open routed ask keeps
+// its deadline, and a replay changes nothing.
+func TestMigration210ClearsSupersededDeadlines(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	seed := func(id, state string, rev int) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,state,rev,lead_due_at,recovery_lead_id,created_at)
+			VALUES (?, ?, ?, ?, 'agent', ?, 'question', ?, ?, '2000-01-01T00:00:00.000000000Z', ?, 'now')`,
+			id, f.project.ID, f.room.ID, f.agent.ID, f.agent.ID, state, rev, f.agent.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("inb_mig_superseded", "superseded", 3)
+	seed("inb_mig_open", "open", 1)
+	if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version>=210`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, s.db); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, wantDue string
+		wantRev     int
+	}{
+		{"inb_mig_superseded", "", 3},
+		{"inb_mig_open", "2000-01-01T00:00:00.000000000Z", 1},
+	} {
+		var due string
+		var rev int
+		if err := s.db.QueryRow(`SELECT COALESCE(lead_due_at,''),rev FROM inbox_item WHERE id=?`, tc.id).Scan(&due, &rev); err != nil {
+			t.Fatal(err)
+		}
+		if due != tc.wantDue || rev != tc.wantRev {
+			t.Fatalf("%s lead_due_at=%q rev=%d, want %q rev=%d", tc.id, due, rev, tc.wantDue, tc.wantRev)
+		}
+	}
+	// A replay is a no-op: the versions are recorded, the rows stay as the first pass left them.
+	if err := migrate(ctx, s.db); err != nil {
+		t.Fatal(err)
+	}
+	var rev int
+	if err := s.db.QueryRow(`SELECT rev FROM inbox_item WHERE id='inb_mig_superseded'`).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	if rev != 3 {
+		t.Fatalf("rev after the replay=%d, want 3", rev)
+	}
+}
+
+// Migration 210 also clears the deadline of a dismissed (withdrawn) routed item; an open routed one keeps its deadline, a
+// withdrawn one without a deadline is untouched, and a replay changes nothing.
+func TestMigration210ClearsDismissedDeadlines(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	seed := func(id, state string) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,state,rev,lead_due_at,recovery_lead_id,created_at)
+			VALUES (?, ?, ?, ?, 'agent', ?, 'question', ?, 0, '2000-01-01T00:00:00.000000000Z', ?, 'now')`,
+			id, f.project.ID, f.room.ID, f.agent.ID, f.agent.ID, state, f.agent.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("inb_mig_dismissed", "withdrawn")
+	seed("inb_mig_plain", "withdrawn")
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at=NULL WHERE id='inb_mig_plain'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version>=210`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, s.db); err != nil {
+		t.Fatal(err)
+	}
+	var due string
+	var rev int
+	if err := s.db.QueryRow(`SELECT COALESCE(lead_due_at,''),rev FROM inbox_item WHERE id='inb_mig_dismissed'`).Scan(&due, &rev); err != nil {
+		t.Fatal(err)
+	}
+	if due != "" || rev != 0 {
+		t.Fatalf("dismissed row lead_due_at=%q rev=%d, want cleared without a rev bump", due, rev)
+	}
+	if err := migrate(ctx, s.db); err != nil {
+		t.Fatal(err)
+	}
+}

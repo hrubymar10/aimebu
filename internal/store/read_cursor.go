@@ -144,8 +144,8 @@ func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 // hands off to its coordinator, so it targets an agent and never matches, and its attention card is the coordinator's to answer. Where the
 // card's routing is recorded, the label follows that record, so it agrees with the Inbox item and the attention count whatever the manager's
 // live state does: every committed attention message writes an inbox_item row (answers_commit.go, attentionInbox), whose recovery_lead_id
-// and lead_due_at ask routing fills once (ask_routing.go, handCardToManager) and only a handover to the people clears (the escalation sweep,
-// or the manager's own escalation), so an open card the row shows with the people marks the room, one that still carries a deadline waits
+// and lead_due_at ask routing fills once (ask_routing.go, handCardToManager) and only a handover to the people, supersession or a dismissal clears (the escalation sweep,
+// the manager's own escalation, the supersede paths, the Inbox dismiss), so an open card the row shows with the people marks the room, one that still carries a deadline waits
 // for its manager instead, and a settled card waits for nobody. A flagged message with no card of its own — one written outside the answer
 // pipeline — falls back to the manager test the row would have recorded, the query workerAskManager runs, condition for condition (a non-lead
 // author; the agent that spawned it, active and healthy, with a lead or spawning role; worker_recovery_to_lead on; and a room the handover

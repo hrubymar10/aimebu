@@ -181,3 +181,109 @@ func TestInboxStillListsOnlyTheLatestOpenCard(t *testing.T) {
 		t.Fatalf("chat list = %+v err=%v, want both cards kept answerable", kept, err)
 	}
 }
+
+// A routed structured attention card the person dismissed keeps its choices answerable: the dismiss clears the manager
+// deadline in the same close, the card lists for the chat again, and an answer resolves it. An explicit routed ask stays
+// terminal, and the manager's answer_ask refuses the dismissed item either way.
+func TestDismissedRoutedStructuredCardStaysAnswerable(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, answer string
+	}{
+		{"proposed answers", `"proposed_answers":["ship","hold"]`, "ship"},
+		{"open questions", `"open_questions":[{"question":"Route?","options":["North","South"]}]`, "Q1) a) North"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, owner, lead := askFixture(t)
+			ctx := context.Background()
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"Waiting on the pin","needs_attention":true,%s}]}`, f.room.ID, tc.fields)
+			receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+			if err != nil || receipt.Result != "committed" {
+				t.Fatalf("card receipt=%+v err=%v", receipt, err)
+			}
+			itemID, manager, due, _, rev := attentionCardItem(t, s, f.agent.ID, f.room.ID)
+			if manager != lead.ID || due == "" {
+				t.Fatalf("item=%s manager=%q due=%q, want a routed card with a deadline", itemID, manager, due)
+			}
+			if err := s.DismissInboxItem(ctx, itemID, owner, rev); err != nil {
+				t.Fatalf("dismiss of a routed card: %v", err)
+			}
+			var state, kept, by string
+			if err := s.db.QueryRow(`SELECT state,COALESCE(lead_due_at,''),COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &kept, &by); err != nil {
+				t.Fatal(err)
+			}
+			if state != "withdrawn" || kept != "" || by != owner {
+				t.Fatalf("dismissed card state=%q lead_due_at=%q by=%q, want withdrawn with the deadline cleared by the owner", state, kept, by)
+			}
+			asks, err := s.SupersededAsksForUser(ctx, owner)
+			if err != nil || len(asks) != 1 || asks[0].ID != itemID {
+				t.Fatalf("answerable list=%+v err=%v, want the dismissed card", asks, err)
+			}
+			answer, reused, err := s.AnswerInbox(ctx, itemID, owner, "late-dismissed", tc.answer, int(asks[0].Rev))
+			if err != nil || reused {
+				t.Fatalf("answer of the dismissed card: reused=%v err=%v", reused, err)
+			}
+			if state, _, _ := inboxState(t, s, itemID); state != "resolved" {
+				t.Fatalf("answered dismissed card state=%q, want resolved", state)
+			}
+			_ = answer
+		})
+	}
+}
+
+// A routed explicit ask the person dismissed stays terminal: withdrawn, deadline cleared, refused to the person and to the
+// manager alike.
+func TestDismissedRoutedExplicitAskStaysTerminal(t *testing.T) {
+	t.Parallel()
+	s, f, owner, lead := askFixture(t)
+	ctx := context.Background()
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, askAnswerRaw(f.room.ID))
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+	}
+	itemID, _, due := openAskItem(t, s, f.agent.ID)
+	if due == "" {
+		t.Fatalf("item=%s, want a routed ask with a deadline", itemID)
+	}
+	if err := s.DismissInboxItem(ctx, itemID, owner, 0); err != nil {
+		t.Fatalf("dismiss of a routed ask: %v", err)
+	}
+	var state, kept string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(lead_due_at,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if state != "withdrawn" || kept != "" {
+		t.Fatalf("dismissed ask state=%q lead_due_at=%q, want withdrawn with the deadline cleared", state, kept)
+	}
+	if _, _, err := s.AnswerInbox(ctx, itemID, owner, "late", "A", 1); !errors.Is(err, ErrAlreadyWithdrawn) {
+		t.Fatalf("person answer err=%v, want already withdrawn", err)
+	}
+	rev, err := s.RecoveryItemRevision(ctx, itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AnswerAskAsAgent(ctx, itemID, lead.ID, "late-manager", "main", false, rev); !errors.Is(err, ErrAlreadyWithdrawn) {
+		t.Fatalf("manager answer err=%v, want already withdrawn", err)
+	}
+}
+
+// A routed ask its author withdraws (withdraw_ask) clears the manager deadline in the same close.
+func TestWithdrawRoutedAskClearsTheManagerHold(t *testing.T) {
+	t.Parallel()
+	s, f, _, _ := askFixture(t)
+	ctx := context.Background()
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, askAnswerRaw(f.room.ID))
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+	}
+	itemID, _, _ := openAskItem(t, s, f.agent.ID)
+	if err := s.WithdrawAgentAsk(ctx, itemID, f.agent.ID, "moot"); err != nil {
+		t.Fatalf("withdraw of a routed ask: %v", err)
+	}
+	var state, kept string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(lead_due_at,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if state != "withdrawn" || kept != "" {
+		t.Fatalf("withdrawn ask state=%q lead_due_at=%q, want withdrawn with the deadline cleared", state, kept)
+	}
+}

@@ -314,3 +314,145 @@ func TestAnswerAskRefusesOutsiders(t *testing.T) {
 		t.Fatalf("stale rev err=%v", err)
 	}
 }
+
+// A routed ask its author superseded waits for nobody: the supersession clears the manager deadline in the same close, the
+// ask lists for the chat again, and a person's late answer still resolves it and wakes the asking agent.
+func TestSupersededRoutedAskClearsItsManagerWait(t *testing.T) {
+	t.Parallel()
+	s, f, owner, _ := askFixture(t)
+	ctx := context.Background()
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, askAnswerRaw(f.room.ID))
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+	}
+	itemID, _, due := openAskItem(t, s, f.agent.ID)
+	var messageID string
+	if err := s.db.QueryRow(`SELECT message_id FROM inbox_item WHERE id=?`, itemID).Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	if due == "" {
+		t.Fatalf("item=%s due=%q, want a routed ask with a deadline", itemID, due)
+	}
+	// The same question asked again supersedes the older form.
+	if receipt, err := applyCandidate(t, s, askSupersedeTurn(t, s, f), f.agent.ID, 0, askAnswerRaw(f.room.ID)); err != nil || receipt.Result != "committed" {
+		t.Fatalf("re-ask receipt=%+v err=%v", receipt, err)
+	}
+	var state, kept string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(lead_due_at,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if state != "superseded" || kept != "" {
+		t.Fatalf("superseded ask state=%q lead_due_at=%q, want superseded with the deadline cleared", state, kept)
+	}
+	asks, err := s.SupersededAsksForUser(ctx, owner)
+	if err != nil || len(asks) != 1 || asks[0].ID != itemID || asks[0].State != "superseded" || asks[0].MessageID != messageID {
+		t.Fatalf("answerable list=%+v err=%v, want the superseded ask", asks, err)
+	}
+	answer, reused, err := s.AnswerInbox(ctx, itemID, owner, "late-answer", "main", int(asks[0].Rev))
+	if err != nil || reused {
+		t.Fatalf("late answer: reused=%v err=%v", reused, err)
+	}
+	if answer.ReplyTo != messageID {
+		t.Fatalf("answer reply_to=%q, want the ask %q", answer.ReplyTo, messageID)
+	}
+	if _, err := s.NoteForAgentMessage(ctx, f.agent.ID, answer.ID); err != nil {
+		t.Fatalf("asking agent was not woken: %v", err)
+	}
+}
+
+// The manager's answer_ask still works on an ask the author superseded: a body answer resolves it, and escalate:true stays
+// open-only and refuses a superseded ask.
+func TestManagerAnswersSupersededAsk(t *testing.T) {
+	t.Parallel()
+	s, f, _, lead := askFixture(t)
+	ctx := context.Background()
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, askAnswerRaw(f.room.ID))
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+	}
+	itemID, _, _ := openAskItem(t, s, f.agent.ID)
+	if receipt, err := applyCandidate(t, s, askSupersedeTurn(t, s, f), f.agent.ID, 0, askAnswerRaw(f.room.ID)); err != nil || receipt.Result != "committed" {
+		t.Fatalf("re-ask receipt=%+v err=%v", receipt, err)
+	}
+	rev, err := s.RecoveryItemRevision(ctx, itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AnswerAskAsAgent(ctx, itemID, lead.ID, "lead-escalate", "", true, rev); !errors.Is(err, ErrAlreadySuperseded) {
+		t.Fatalf("escalate of a superseded ask err=%v, want already superseded", err)
+	}
+	answer, reused, err := s.AnswerAskAsAgent(ctx, itemID, lead.ID, "lead-answer", "take main", false, rev)
+	if err != nil || reused || answer.Escalated || answer.MessageID == "" {
+		t.Fatalf("manager answer=%+v reused=%v err=%v", answer, reused, err)
+	}
+	var state, by string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &by); err != nil {
+		t.Fatal(err)
+	}
+	if state != "resolved" || by != lead.ID {
+		t.Fatalf("answered superseded ask state=%q by=%q, want resolved by the manager", state, by)
+	}
+}
+
+// A routed structured attention card its author superseded with a newer card clears the manager deadline too, and answers
+// through the people's answer route like any superseded card.
+func TestSupersededAttentionCardClearsItsManagerWait(t *testing.T) {
+	t.Parallel()
+	s, f, owner, _ := askFixture(t)
+	ctx := context.Background()
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"the pin is ready","needs_attention":true,"proposed_answers":["ship","hold"]}]}`, f.room.ID)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("card receipt=%+v err=%v", receipt, err)
+	}
+	itemID, manager, due, _, _ := attentionCardItem(t, s, f.agent.ID, f.room.ID)
+	if manager == "" || due == "" {
+		t.Fatalf("item=%s manager=%q due=%q, want a routed card with a deadline", itemID, manager, due)
+	}
+	if receipt, err := applyCandidate(t, s, askSupersedeTurn(t, s, f), f.agent.ID, 0, attentionCardRaw(f.room.ID, "the pin is ready, again")); err != nil || receipt.Result != "committed" {
+		t.Fatalf("newer card receipt=%+v err=%v", receipt, err)
+	}
+	var state, kept string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(lead_due_at,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if state != "superseded" || kept != "" {
+		t.Fatalf("superseded card state=%q lead_due_at=%q, want superseded with the deadline cleared", state, kept)
+	}
+	asks, err := s.SupersededAsksForUser(ctx, owner)
+	if err != nil || len(asks) != 1 || asks[0].ID != itemID {
+		t.Fatalf("answerable list=%+v err=%v, want the superseded card", asks, err)
+	}
+	if _, _, err := s.AnswerInbox(ctx, itemID, owner, "late-card", "ship", int(asks[0].Rev)); err != nil {
+		t.Fatalf("late answer of the superseded card: %v", err)
+	}
+}
+
+// The settle sweep's supersede closes a routed ask with the deadline cleared, like the message-time path does.
+func TestSettleSupersedesARoutedAskAndClearsItsDeadline(t *testing.T) {
+	t.Parallel()
+	s, f, _, _ := askFixture(t)
+	ctx := context.Background()
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, askAnswerRaw(f.room.ID))
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+	}
+	itemID, _, _ := openAskItem(t, s, f.agent.ID)
+	if receipt, err := applyCandidate(t, s, askSupersedeTurn(t, s, f), f.agent.ID, 0, askAnswerRaw(f.room.ID)); err != nil || receipt.Result != "committed" {
+		t.Fatalf("re-ask receipt=%+v err=%v", receipt, err)
+	}
+	// Reset the row to open so only the settle sweep closes it: the message-time supersede has already run.
+	if _, err := s.db.Exec(`UPDATE inbox_item SET state='open' WHERE id=?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SettleOrphanedInbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state, kept string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(lead_due_at,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if state != "superseded" || kept != "" {
+		t.Fatalf("settled ask state=%q lead_due_at=%q, want superseded with the deadline cleared", state, kept)
+	}
+}

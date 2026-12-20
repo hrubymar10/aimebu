@@ -70,6 +70,8 @@ func (s *Server) agentToolAnswerAsk(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 409, "conflict", "request key reused with different answer")
 		case errors.Is(err, store.ErrAlreadyResolved):
 			apiError(w, 409, "already_resolved", "ask already resolved")
+		case errors.Is(err, store.ErrAlreadySuperseded):
+			apiError(w, 409, "already_superseded", "ask is already superseded")
 		case errors.Is(err, store.ErrAlreadyWithdrawn):
 			apiError(w, 409, "already_withdrawn", "ask already withdrawn")
 		case errors.Is(err, store.ErrStaleInboxRev):

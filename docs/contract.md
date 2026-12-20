@@ -2552,11 +2552,13 @@ compare-and-set on (state, rev) — an answer to an open item matches
   from the Inbox listing and the unseen count — the ask is not closed, so the
   chat keeps its answer controls and an answer resolves it.
   A person's ordinary reply never answers an open ask: only an answer-mode draft sent through `POST /api/inbox/{item}/answer` does. The agent receives that answer once, as a note whose `why` states whether the answer is one of its offered options (exact text, mention aside) or the person's own; the message view carries `answer_at` (the answer message's time).
+  Supersession also ends the manager wait: the same close clears `lead_due_at`, so a superseded routed ask lists in the people's Inbox again and answers there like any superseded ask, while the manager's `answer_ask` with a body still resolves it and `escalate:true` stays open-only.
 - Withdraw (requester or system): open → withdrawn. `resolved` stays final and
   rejects answers (`already_resolved`); so does `withdrawn` (`already_withdrawn`),
   except a card with structured choices in an open room whose agent exists: its
   choices wait for an answer, which is only a reply, so it answers like a
   superseded ask and `GET /api/inbox` keeps listing it for the chat.
+  A person's dismissal of a routed item, and the author's `withdraw_ask`, clear `lead_due_at` the same way: a dismissed routed card with structured choices stays listed and answerable, a dismissed routed explicit ask stays final (`already_withdrawn`), and the manager's later `answer_ask` on a dismissed item answers `already_withdrawn`.
   The author agent may call `withdraw_ask{item_id|no,reason}` on its own
   open question or approval: an explicit ask, or its own attention card (a
   needs_attention card with no ask object). `no` is the card message's

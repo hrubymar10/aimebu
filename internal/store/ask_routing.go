@@ -211,7 +211,10 @@ func (s *Store) AnswerAskAsAgent(ctx context.Context, itemID, managerID, key, bo
 		if state == "withdrawn" {
 			return "", ErrAlreadyWithdrawn
 		}
-		if !leadDue.Valid {
+		// A superseded ask waits for nobody: its supersession cleared the manager deadline, so the ask is with the people
+		// and the manager's answer below still resolves it (the closing UPDATE admits 'superseded'). escalate stays
+		// open-only and refuses a superseded ask.
+		if !leadDue.Valid && state != "superseded" {
 			at, err := tx.handoffTime(itemID)
 			if err != nil {
 				return "", err
@@ -222,6 +225,9 @@ func (s *Store) AnswerAskAsAgent(ctx context.Context, itemID, managerID, key, bo
 			return "", ErrStaleInboxRev
 		}
 		if escalate {
+			if state != "open" {
+				return "", ErrAlreadySuperseded
+			}
 			result, err := tx.Exec(`UPDATE inbox_item SET lead_due_at=NULL,rev=rev+1 WHERE id=? AND state='open' AND lead_due_at IS NOT NULL AND rev=?`, itemID, rev)
 			if err != nil {
 				return "", err

@@ -46,7 +46,11 @@ func (s *Store) DismissInboxItem(ctx context.Context, itemID, userID string, rev
 		if kind == "delivery_failed" {
 			nextState = "resolved"
 		}
-		result, err := tx.Exec(`UPDATE inbox_item SET state=?,rev=rev+1,resolved_by=?,resolved_at=?
+		// The dismiss clears the manager deadline in the same close (supersedeAskItem does the same for a supersession): a
+		// routed card the person dismissed waits for nobody, so it lists for the chat again and answers there like any
+		// dismissed structured card, while the manager's later answer_ask refuses it as withdrawn. Data only: state,
+		// resolved fields and the rev bump stay as they were.
+		result, err := tx.Exec(`UPDATE inbox_item SET state=?,lead_due_at=NULL,rev=rev+1,resolved_by=?,resolved_at=?
 			WHERE id=? AND state='open' AND rev=?`, nextState, userID, timestamp(), itemID, rev)
 		if err != nil {
 			return err

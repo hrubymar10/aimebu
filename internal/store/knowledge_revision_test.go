@@ -17,14 +17,14 @@ func TestMigration209FreshInstallReplayAndBackfillAfter167(t *testing.T) {
 			t.Fatalf("migration %d references knowledge_revision before migration 209", m.version)
 		}
 	}
-	if LatestSchemaVersion() != 209 {
-		t.Fatalf("latest schema version = %d, want 209", LatestSchemaVersion())
+	if LatestSchemaVersion() < 209 {
+		t.Fatalf("latest schema version = %d, want at least 209", LatestSchemaVersion())
 	}
 	fresh := databaseAtVersion(t, filepath.Join(t.TempDir(), "fresh.sqlite"), 0)
 	defer fresh.Close()
 	var freshVersion, tableCount int
-	if err := fresh.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&freshVersion); err != nil || freshVersion != 209 {
-		t.Fatalf("fresh version = %d, %v; want 209", freshVersion, err)
+	if err := fresh.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&freshVersion); err != nil || freshVersion != LatestSchemaVersion() {
+		t.Fatalf("fresh version = %d, %v; want %d", freshVersion, err, LatestSchemaVersion())
 	}
 	if err := fresh.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='knowledge_revision'`).Scan(&tableCount); err != nil || tableCount != 1 {
 		t.Fatalf("fresh knowledge_revision table count = %d, %v", tableCount, err)

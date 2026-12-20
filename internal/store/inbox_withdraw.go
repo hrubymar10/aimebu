@@ -83,7 +83,10 @@ func (tx *Tx) withdrawAgentAsk(ctx context.Context, itemID, agentID, reason stri
 	if state != "open" {
 		return ErrAlreadyWithdrawn
 	}
-	result, err := tx.Exec(`UPDATE inbox_item SET state='withdrawn',rev=rev+1,resolved_by=?,resolved_at=?,
+	// The withdraw clears the manager deadline in the same close (supersedeAskItem in inbox_supersede.go does the same for a
+	// supersession, the Inbox dismiss in inbox_dismiss.go for a dismissal): a routed ask its author withdrew waits for
+	// nobody, and the manager's later answer_ask refuses it as withdrawn as before.
+	result, err := tx.Exec(`UPDATE inbox_item SET state='withdrawn',lead_due_at=NULL,rev=rev+1,resolved_by=?,resolved_at=?,
 		options_json=json_set(COALESCE(options_json,'{}'),'$.withdraw_reason',?)
 		WHERE id=? AND state='open' AND rev=?`, agentID, timestamp(), reason, itemID, rev)
 	if err != nil {

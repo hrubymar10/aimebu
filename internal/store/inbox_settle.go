@@ -136,7 +136,7 @@ func (tx *Tx) closeAnsweredQuestion(itemID, reason string) error {
 		}
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE inbox_item SET state='superseded',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, "system ("+reason+")", timestamp(), itemID); err != nil {
+	if err := tx.supersedeAskItem(itemID, "system ("+reason+")", timestamp()); err != nil {
 		return err
 	}
 	_, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
