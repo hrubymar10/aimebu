@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1372,5 +1373,211 @@ func TestCloseSweepSkipsAWorktreeWithARunningCommand(t *testing.T) {
 	recorded, found, err = f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
 	if err != nil || !found || recorded.State != "removed" {
 		t.Fatalf("after the command: recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+}
+
+// A person lists a room worktree's scratch (untracked and ignored non-build files), confirms one category with the digest
+// they were shown, and discards only that category while the worktree stays. Tracked changes and a stale digest refuse it.
+func TestRoomWorktreeScratchListsAndDiscardsOneCategory(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored.log\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore")
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "scratch.txt"), []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "ignored.log"), []byte("ignored"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scratchPath := "/api/rooms/" + f.room.ID + "/worktree/scratch"
+	resp = f.request(http.MethodGet, scratchPath, nil, false)
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("scratch status=%d", resp.StatusCode)
+	}
+	var shown struct {
+		TrackedChanges int    `json:"tracked_changes"`
+		UntrackedTotal int    `json:"untracked_total"`
+		IgnoredTotal   int    `json:"ignored_total"`
+		PathsDigest    string `json:"paths_digest"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&shown); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if shown.UntrackedTotal != 1 || shown.IgnoredTotal != 1 || shown.PathsDigest == "" {
+		t.Fatalf("shown=%+v", shown)
+	}
+	viewerCookie, viewerCSRF := f.projectMember(t, "scratchviewer", f.project.ID, "viewer")
+	resp = f.requestAs(t, viewerCookie, viewerCSRF, http.MethodGet, scratchPath, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer scratch status=%d", resp.StatusCode)
+	}
+	_, agentKey := f.createToolAgentNamed(t, "role_worker_default", "scratchagent")
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		path := scratchPath
+		if method == http.MethodPost {
+			path = scratchPath + "/discard"
+		}
+		req, err := http.NewRequest(method, f.http.URL+path, strings.NewReader(`{"category":"untracked","paths_digest":"x"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+agentKey)
+		agentResp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentResp.Body.Close()
+		if agentResp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s scratch with an agent key answered %d, want 401", method, agentResp.StatusCode)
+		}
+	}
+	discardPath := scratchPath + "/discard"
+	resp = f.request(http.MethodPost, discardPath, map[string]any{"category": "untracked", "paths_digest": "wrong"}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale scratch discard status=%d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "scratch.txt")); err != nil {
+		t.Fatalf("stale discard removed scratch: %v", err)
+	}
+	resp = f.request(http.MethodPost, discardPath, map[string]any{"category": "untracked", "paths_digest": shown.PathsDigest}, true)
+	var discarded struct {
+		State          string `json:"state"`
+		ScratchRemoved int    `json:"scratch_removed"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&discarded); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || discarded.State != "scratch_discarded" || discarded.ScratchRemoved != 1 {
+		t.Fatalf("discard status=%d result=%+v", resp.StatusCode, discarded)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "scratch.txt")); !os.IsNotExist(err) {
+		t.Fatalf("scratch.txt survived: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "ignored.log")); err != nil {
+		t.Fatalf("ignored file was removed: %v", err)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("worktree was removed: %v", err)
+	}
+	// Tracked changes refuse any further discard, with the list still visible.
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("changed\n"), 600); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.request(http.MethodGet, scratchPath, nil, false)
+	if err := json.NewDecoder(resp.Body).Decode(&shown); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if shown.TrackedChanges != 1 {
+		t.Fatalf("tracked changes=%d shown=%+v", shown.TrackedChanges, shown)
+	}
+	resp = f.request(http.MethodPost, discardPath, map[string]any{"category": "ignored", "paths_digest": shown.PathsDigest}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("tracked discard status=%d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "ignored.log")); err != nil {
+		t.Fatalf("tracked refusal removed ignored file: %v", err)
+	}
+}
+
+const recheckBatchTestLimit = 50
+
+// The hourly re-check offers at most the batch limit (50) preserved worktrees per run and keeps a cursor, so 55 kept rows
+// are rechecked in two runs (50 then 5) and the next run wraps to the start instead of starving the first rows.
+func TestRecheckPreservedWorktreesIsBoundedAndRotates(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "remote-recheck", KeyHash: "remote-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,'/remote/project')`, f.project.ID, remote.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	machine := &machineConn{id: remote.ID, supportsPathProbe: true, supportsWorktree: true, supportsWorktreeCleanupGuard: true, sendQueue: make(chan protocol.Frame, 128), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[machine.id] = machine
+	f.srv.machineMu.Unlock()
+	var requests int32
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case request := <-machine.sendQueue:
+				machine.harnessMu.Lock()
+				waiter := machine.pathPending[request.ReqID]
+				machine.harnessMu.Unlock()
+				switch request.Type {
+				case protocol.PathProbe:
+					waiter <- protocol.Frame{V: protocol.Version, Type: protocol.PathResult, ReqID: request.ReqID, CanonicalPath: request.CheckoutPath}
+				case protocol.WorktreeOp:
+					if request.WorktreeAction != "remove" {
+						continue
+					}
+					atomic.AddInt32(&requests, 1)
+					payload, _ := json.Marshal(worktree.Result{State: "preserved", Reason: "still kept"})
+					waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Details: payload}
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	for i := 0; i < recheckBatchTestLimit+5; i++ {
+		room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: fmt.Sprintf("Kept %02d", i), CreatedBy: f.ownerUserID(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.RequestRoomWorktree(t.Context(), room.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.RecordRoomWorktree(t.Context(), room.ID, remote.ID, "/remote/project/.aimebu/worktrees/"+room.ID, "main", "base", "ready", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.exec(`UPDATE room_worktree_instance SET state='preserved', reason='kept' WHERE room_id=? AND machine_id=?`, room.ID, remote.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
+	if got := atomic.LoadInt32(&requests); got != recheckBatchTestLimit {
+		t.Fatalf("first re-check sent %d removal requests, want %d", got, recheckBatchTestLimit)
+	}
+	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
+	if got := atomic.LoadInt32(&requests); got != recheckBatchTestLimit+5 {
+		t.Fatalf("second re-check total %d, want %d", got, recheckBatchTestLimit+5)
+	}
+	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
+	if got := atomic.LoadInt32(&requests); got != 2*recheckBatchTestLimit+5 {
+		t.Fatalf("wrapped re-check total %d, want %d", got, 2*recheckBatchTestLimit+5)
 	}
 }

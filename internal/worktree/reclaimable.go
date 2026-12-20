@@ -1,7 +1,6 @@
 package worktree
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -105,40 +104,11 @@ func reclaimableTarget(name string, reclaimable map[string]bool) bool {
 // that are neither reclaimable build output nor aimebu's own .aimebu/ runtime files. kept is the ignored entries that keep it, in the
 // order git prints them, for the preserved reason. A status that fails is an error, as in dirtyCount.
 func closedRoomWork(ctx context.Context, path string, reclaimable map[string]bool) (dirty int, kept []string, err error) {
-	output, err := GitCommand(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored").Output()
+	status, err := statusWork(ctx, path, reclaimable, 0)
 	if err != nil {
 		return 0, nil, err
 	}
-	entries := bytes.Split(output, []byte{0})
-	for i := 0; i < len(entries) && len(entries[i]) > 0; i++ {
-		entry := entries[i]
-		if len(entry) < 3 {
-			return 0, nil, errors.New("malformed Git status output")
-		}
-		name := string(entry[3:])
-		if entry[0] == '!' && entry[1] == '!' {
-			if name == ".aimebu" || name == ".aimebu/" {
-				// Git may report the whole .aimebu/ directory as one ignored entry. Its subdirectories are aimebu's own runtime
-				// (commands, attachments, sessions, the guard shim); a loose file directly in it is a person's scratch file and is work.
-				loose, err := looseAdapterFiles(filepath.Join(path, ".aimebu"))
-				if err != nil {
-					return 0, nil, err
-				}
-				kept = append(kept, loose...)
-				continue
-			}
-			if ignoredAdapterPath(name) || reclaimableIgnored(name, reclaimable) {
-				continue
-			}
-			kept = append(kept, strings.TrimSuffix(name, "/"))
-			continue
-		}
-		dirty++
-		if entry[0] == 'R' || entry[1] == 'R' || entry[0] == 'C' || entry[1] == 'C' {
-			i++ // Porcelain -z adds the original path after a rename or copy.
-		}
-	}
-	return dirty, kept, nil
+	return status.tracked + status.untrackedTotal, status.ignored, nil
 }
 
 // ignoredAdapterPath says whether an ignored path is aimebu's own runtime file, which is not the room's work: the adapter writes command

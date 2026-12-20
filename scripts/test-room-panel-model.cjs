@@ -9,8 +9,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'room-panel', 'model.js'), 'utf8');
 const context = {};
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { roomPath, kindIcon, headerStatus, membersLabel, canRename, facts, lifecycleControl, removeControl, canLeave, worktreeView, memoryValue, notesView, closeBlockedLabel };', context);
-const { roomPath, kindIcon, headerStatus, membersLabel, canRename, facts, lifecycleControl, removeControl, canLeave, worktreeView, memoryValue, notesView, closeBlockedLabel } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { roomPath, kindIcon, headerStatus, membersLabel, canRename, facts, lifecycleControl, removeControl, canLeave, worktreeView, scratchView, memoryValue, notesView, closeBlockedLabel };', context);
+const { roomPath, kindIcon, headerStatus, membersLabel, canRename, facts, lifecycleControl, removeControl, canLeave, worktreeView, scratchView, memoryValue, notesView, closeBlockedLabel } = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
 assert.deepEqual(['home', 'task', 'dm'].map(kind => kindIcon({ kind })), ['⌂', '#', '@']);
@@ -38,13 +38,22 @@ assert.deepEqual([['task', 'owner', 'open'], ['task', 'owner', 'closed'], ['task
 assert.deepEqual([canLeave({ agent_chat: true }), canLeave({}), canLeave({ agent_chat: false })], [true, false, false]);
 
 const ready = { enabled: true, state: 'ready', path: '/w/x', relative_path: 'x' };
-assert.deepEqual(plain(worktreeView(ready, { lifecycle: 'open' })), { status: 'ready: /w/x', createHidden: true, createLabel: 'Create worktree', removeHidden: false, removeLabel: 'Remove worktree' });
+assert.deepEqual(plain(worktreeView(ready, { lifecycle: 'open' })), { status: 'ready: /w/x', createHidden: true, createLabel: 'Create worktree', removeHidden: false, removeLabel: 'Remove worktree', scratchAvailable: true });
 assert.deepEqual(plain(worktreeView({ enabled: true, state: 'failed', reason: 'git said no', relative_path: 'x', dirty_base_count: 2 }, { lifecycle: 'open' })), {
-  status: 'failed: x · git said no · The base has 2 uncommitted changes, which are not in the worktree.', createHidden: false, createLabel: 'Retry worktree', removeHidden: false, removeLabel: 'Cancel worktree' });
-assert.deepEqual(plain(worktreeView({ enabled: false }, { lifecycle: 'open' })), { status: 'Using the project folder.', createHidden: false, createLabel: 'Create worktree', removeHidden: true, removeLabel: 'Cancel worktree' });
-assert.deepEqual(plain(worktreeView(ready, { lifecycle: 'closed' })), { status: 'ready: /w/x', createHidden: true, createLabel: 'Create worktree', removeHidden: false, removeLabel: 'Remove worktree' });
-assert.deepEqual(plain(worktreeView({ enabled: true, state: "removed", reason: "worktree directory is missing", path: "/w/x" }, { lifecycle: "closed" })), { status: "removed: /w/x · worktree directory is missing", createHidden: true, createLabel: "Create worktree", removeHidden: true, removeLabel: "Remove worktree" });
+  status: 'failed: x · git said no · The base has 2 uncommitted changes, which are not in the worktree.', createHidden: false, createLabel: 'Retry worktree', removeHidden: false, removeLabel: 'Cancel worktree', scratchAvailable: false });
+assert.deepEqual(plain(worktreeView({ enabled: false }, { lifecycle: 'open' })), { status: 'Using the project folder.', createHidden: false, createLabel: 'Create worktree', removeHidden: true, removeLabel: 'Cancel worktree', scratchAvailable: false });
+assert.deepEqual(plain(worktreeView(ready, { lifecycle: 'closed' })), { status: 'ready: /w/x', createHidden: true, createLabel: 'Create worktree', removeHidden: false, removeLabel: 'Remove worktree', scratchAvailable: true });
+assert.deepEqual(plain(worktreeView({ enabled: true, state: "removed", reason: "worktree directory is missing", path: "/w/x" }, { lifecycle: "closed" })), { status: "removed: /w/x · worktree directory is missing", createHidden: true, createLabel: "Create worktree", removeHidden: true, removeLabel: "Remove worktree", scratchAvailable: false });
 assert.equal(worktreeView({ enabled: true, state: "removed", path: "/w/x" }, { lifecycle: "open" }).createHidden, true);
+assert.equal(worktreeView({ enabled: true, state: "preserved", path: "/w/x" }, { lifecycle: "closed" }).scratchAvailable, true);
+assert.deepEqual(plain(scratchView({
+  untracked_paths: ['a.txt', 'dir/b.txt'], untracked_total: 3, ignored_paths: ['out.log'], ignored_total: 1, tracked_changes: 0, scratch_truncated: true, paths_digest: 'digest',
+})), { tracked: 0, truncated: true, pathsDigest: 'digest',
+  untracked: { paths: ['a.txt', 'dir/b.txt'], total: 3, truncated: true, canDiscard: false },
+  ignored: { paths: ['out.log'], total: 1, truncated: true, canDiscard: false } });
+assert.deepEqual(plain(scratchView({ untracked_paths: ['a.txt'], untracked_total: 1, ignored_total: 0, tracked_changes: 0, paths_digest: 'digest' })).untracked, { paths: ['a.txt'], total: 1, truncated: false, canDiscard: true });
+assert.equal(scratchView({ untracked_paths: ['a.txt'], untracked_total: 1, tracked_changes: 1, paths_digest: 'digest' }).untracked.canDiscard, false);
+assert.equal(scratchView(null), null);
 
 assert.deepEqual([{ memory_enabled: false }, { memory_enabled: true }, {}].map(memoryValue), ['off', 'inherit', 'inherit']);
 assert.deepEqual([plain(notesView({ kind: 'task' })), plain(notesView({ kind: 'home' })), notesView({ kind: 'dm' }).hidden], [

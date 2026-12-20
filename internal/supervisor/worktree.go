@@ -141,6 +141,10 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 		}
 	case "inspect":
 		info, opErr = worktree.InspectWithBase(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit)
+	case "inspect_scratch":
+		info, opErr = worktree.InspectScratch(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit, frame.WorktreeReclaimable)
+	case "discard_scratch":
+		info, opErr = worktree.DiscardScratch(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit, frame.WorktreeCategory, frame.WorktreeDigest, frame.WorktreeReclaimable, guard)
 	case "retire":
 		info, opErr = worktree.Retire(opCtx, frame.CheckoutPath, frame.RoomID)
 	case "orphans":

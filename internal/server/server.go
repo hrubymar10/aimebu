@@ -462,6 +462,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/rooms/{room}/worktree", s.Auth.RequireUser(http.HandlerFunc(s.roomWorktree)))
 	mux.Handle("POST /api/rooms/{room}/worktree", s.Auth.RequireUser(http.HandlerFunc(s.roomWorktree)))
 	mux.Handle("DELETE /api/rooms/{room}/worktree", s.Auth.RequireUser(http.HandlerFunc(s.roomWorktree)))
+	mux.Handle("GET /api/rooms/{room}/worktree/scratch", s.Auth.RequireUser(http.HandlerFunc(s.roomWorktreeScratch)))
+	mux.Handle("POST /api/rooms/{room}/worktree/scratch/discard", s.Auth.RequireUser(http.HandlerFunc(s.roomWorktreeScratchDiscard)))
 	mux.Handle("GET /api/rooms/{room}/messages", s.Auth.RequireUser(http.HandlerFunc(s.messages)))
 	mux.Handle("GET /api/rooms/{room}/export", s.Auth.RequireUser(http.HandlerFunc(s.exportRoom)))
 	mux.Handle("GET /api/rooms/{room}/usage", s.Auth.RequireUser(http.HandlerFunc(s.roomUsage)))

@@ -678,8 +678,19 @@ An owned or in-use target is refused as `worktree_owned` or `worktree_in_use`
 before removal, and the same two answers also stop a clean, merged closed
 room's worktree from being removed by the close sweep: the sweep leaves the
 row exactly as it was for a later pass, and the hourly re-check keeps a
-preserved row preserved. Older supervisors that lack the capability receive none of
-these actions.
+preserved row preserved. One hourly re-check offers at most 50 preserved worktrees, from a cursor over (room, machine) that carries across runs and wraps when the end is reached, so every preserved row gets its turn without running all Git work at once. An older supervisor that lacks the capability receives none of these actions.
+A supervisor that advertises `supports_worktree_scratch` also accepts
+`inspect_scratch` and `discard_scratch`: inspect lists the room worktree's
+untracked and ignored non-build paths in two capped categories (200 each, with
+totals, `scratch_truncated` and a `paths_digest` over the list and lstat
+metadata); discard carries `worktree_category` and `worktree_digest`, asks the
+worktree guard before deleting, and under the worktree lock removes only the
+confirmed listed files after refusing tracked changes, a truncated or changed
+list, symlinks or directories in a scratch path, a nested repository, an
+active owner or a different remote answer. It leaves the worktree and branch
+in place. An older remote supervisor is refused with `409
+supervisor_update_needed` and appears in doctor's `supports_worktree_scratch`
+check.
 ### Worktree removal
 
 Every Git command the supervisor runs on the host in a checkout an agent can

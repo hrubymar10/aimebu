@@ -122,19 +122,23 @@ the row show where the worktree state is shown (the room's settings and
 Health's worktree list), and the refusal is never reported to telemetry,
 because an expected keep is not a failure and a report per room would turn
 one cause into one issue per room. A keep is not permanent: once at server
-start and then about hourly, the server offers every preserved worktree of a
-closed room to the removal again, so a refusal that has cleared — the stray
+start and then about hourly, the server offers preserved worktrees of
+closed rooms to the removal again, so a refusal that has cleared — the stray
 branch switched back to the room branch or deleted — is removed by the
-ordinary removal, with nothing to telemetry. The same re-check covers a
-room kept at closure because its branch was unmerged: once the branch's
-commits have landed in the base — the PR merged, the pin re-created — the
-next re-check removes the worktree, and while the branch is still unmerged
-it stays kept and silent. The removal judges against the base ref the local
-repository knows, and the re-check never fetches: a merge that happened on
-the remote is seen only after the local base ref is updated, which is the
-project folder's own Git — the owner's `git pull` (or any local merge) moves
-it; the sweep asks nothing of the network and no remote credentials. Any
-other sweep
+ordinary removal, with nothing to telemetry. One re-check offers at most 50
+preserved worktrees, ordered by room and machine id from a cursor that
+carries across runs and wraps to the start once the end is reached, so a
+server with many kept worktrees spreads the git work over hours instead of
+running all of it in one dispatcher pass; every preserved row still gets its
+turn. The same re-check covers a room kept at closure because its branch was
+unmerged: once the branch's commits have landed in the base — the PR merged,
+the pin re-created — the next re-check removes the worktree, and while the
+branch is still unmerged it stays kept and silent. The removal judges against
+the base ref the local repository knows, and the re-check never fetches: a
+merge that happened on the remote is seen only after the local base ref is
+updated, which is the project folder's own Git — the owner's `git pull` (or
+any local merge) moves it; the sweep asks nothing of the network and no remote
+credentials. Any other sweep
 error still goes to telemetry, with the room id in a tag rather than in the
 message, so the same failure in many rooms groups into one issue. Only the
 worktree goes; the branch is kept, so reopening a room restores its worktree,
@@ -174,6 +178,33 @@ repository (the keep reason itself) has its build output left alone entirely:
 every candidate below the nested repository would be kept anyway, and the
 nested work is the one thing nothing may touch. A dry run
 lists these directories as `would_remove` and removes nothing.
+
+**Scratch files in a worktree.** A person can clean a worktree's scratch files
+without removing the worktree or touching tracked changes. The room's settings
+show a **Scratch files** control for a ready or preserved worktree
+(`GET /api/rooms/{room}/worktree/scratch`): it lists the untracked
+non-ignored paths and the ignored non-build paths that also keep the closed
+sweep's worktree, while ignored build output (the project's "reclaimable build
+dirs") and aimebu's own `.aimebu/` runtime directories are not scratch; a loose
+file directly under `.aimebu/` is scratch. Each category is capped at 200 paths
+and carries its total and a `scratch_truncated` flag, and the list carries a
+`paths_digest` over the shown paths and their lstat metadata. Discard is per
+category (`POST /api/rooms/{room}/worktree/scratch/discard` with
+`{category:"untracked"|"ignored",paths_digest}`): it deletes only the listed
+files of that category, leaves their empty parent directories alone and leaves
+the worktree and branch in place. Under the worktree lock it re-checks that the
+path is the room's branch in the same repository, that there is no nested
+repository, no active agent or command and no other owner, re-classifies the
+worktree, refuses with `409 tracked_changes` when any tracked file changed or a
+scratch path is tracked, refuses with `409 scratch_truncated` when the list is
+too long to show in full, and refuses with `409 scratch_changed` when the
+digest no longer matches the list the person confirmed (a file added, removed
+or changed since it was shown). Each path is checked without following
+symlinks and removed through the worktree's OS root; a symlink or directory in
+a scratch path refuses with `409 unsafe_path`. Only a project owner or operator
+may list or discard scratch (a viewer gets `403 forbidden`); a supervisor that
+predates the scratch actions answers `409 supervisor_update_needed` and is
+listed by doctor's `supports_worktree_scratch` check.
 
 Health lists each worktree with its
 size and state (*in use*, *uncommitted work*, *merged*, *room closed,

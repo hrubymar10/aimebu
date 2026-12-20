@@ -54,6 +54,25 @@ export function worktreeView(item, room) {
     createLabel: state === 'failed' ? 'Retry worktree' : 'Create worktree',
     removeHidden: item.enabled === false || state === 'removed',
     removeLabel: (item.path || room.lifecycle === 'closed') ? 'Remove worktree' : 'Cancel worktree',
+    scratchAvailable: item.enabled !== false && (state === 'ready' || state === 'preserved'),
+  };
+}
+
+// Scratch is what a person may discard without touching tracked changes or the worktree itself: untracked files and ignored
+// non-build files (the same keep rules as the close sweep). The server caps each list and sends a digest of the list it
+// showed; a discard is offered only per category, only while there are no tracked changes and the list was not truncated.
+export function scratchView(scratch) {
+  if (!scratch || typeof scratch !== 'object') return null;
+  const paths = value => Array.isArray(value) ? value : [];
+  const tracked = Number(scratch.tracked_changes) || 0, truncated = !!scratch.scratch_truncated, digest = scratch.paths_digest || '';
+  const group = (pathsKey, totalKey) => {
+    const total = Number(scratch[totalKey]) || 0;
+    return { paths: paths(scratch[pathsKey]), total, truncated, canDiscard: !!digest && tracked === 0 && !truncated && total > 0 };
+  };
+  return {
+    tracked, truncated, pathsDigest: digest,
+    untracked: group('untracked_paths', 'untracked_total'),
+    ignored: group('ignored_paths', 'ignored_total'),
   };
 }
 

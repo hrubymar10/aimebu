@@ -28,6 +28,10 @@ var errWorktreeUnsupported = errors.New("remote worktree requires an updated sup
 // nested repository inside a build directory it reclaims.
 var errWorktreeCleanupGuard = errors.New("the supervisor predates the reclaim safeguard; update aimebu on that machine")
 
+// errWorktreeScratchUnsupported is a machine whose supervisor predates the scratch actions (supports_worktree_scratch): the
+// server refuses it scratch listing and discard frames until aimebu is updated there.
+var errWorktreeScratchUnsupported = errors.New("the supervisor predates worktree scratch; update aimebu on that machine")
+
 type worktreeRequest struct {
 	Enabled bool   `json:"enabled"`
 	BaseRef string `json:"base_ref,omitempty"`
@@ -121,6 +125,73 @@ func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machin
 		return worktree.Result{}, ctx.Err()
 	case <-timer.C:
 		return worktree.Result{}, fmt.Errorf("%w: supervisor did not answer worktree operation", ErrSlowMachine)
+	}
+}
+
+// machineWorktreeScratch lists or discards scratch files of a room's worktree. The person's category and digest travel only on a
+// discard; the reconnectable path is the same as machineWorktreeOpBase, with the capability check of its own because an old
+// supervisor would treat an unknown action as a failed worktree operation rather than refusing safely.
+func (s *Server) machineWorktreeScratch(ctx context.Context, machine store.Machine, root, roomID, baseRef, baseCommit, action, category, digest string, reclaimable []string) (worktree.Result, error) {
+	if machine.IsHost {
+		switch action {
+		case "inspect_scratch":
+			return worktree.InspectScratch(ctx, root, roomID, baseRef, baseCommit, reclaimable)
+		case "discard_scratch":
+			return worktree.DiscardScratch(ctx, root, roomID, baseRef, baseCommit, category, digest, reclaimable, func(gctx context.Context, path string) (bool, bool, error) {
+				return s.Store.WorktreeGuard(gctx, machine.ID, path, roomID)
+			})
+		default:
+			return worktree.Result{}, errors.New("unknown worktree scratch action")
+		}
+	}
+	conn, err := s.machineForID(machine.ID)
+	if err != nil {
+		return worktree.Result{}, err
+	}
+	if !conn.supportsWorktree {
+		return worktree.Result{}, errWorktreeUnsupported
+	}
+	if !conn.supportsWorktreeScratch {
+		return worktree.Result{}, errWorktreeScratchUnsupported
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return worktree.Result{}, err
+	}
+	id := hex.EncodeToString(nonce[:])
+	channel := make(chan protocol.Frame, 1)
+	conn.harnessMu.Lock()
+	if conn.pathPending == nil {
+		conn.pathPending = make(map[string]chan protocol.Frame)
+	}
+	conn.pathPending[id] = channel
+	conn.harnessMu.Unlock()
+	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
+	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: id,
+		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, BaseCommit: baseCommit, WorktreeAction: action,
+		WorktreeCategory: category, WorktreeDigest: digest, WorktreeReclaimable: reclaimable}); err != nil {
+		return worktree.Result{}, err
+	}
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case frame := <-channel:
+		var result worktree.Result
+		if len(frame.Details) > 0 {
+			if err := json.Unmarshal(frame.Details, &result); err != nil {
+				return result, err
+			}
+		}
+		if frame.Code != "" {
+			return result, &worktree.Error{Code: frame.Code, Err: errors.New(frame.Message)}
+		}
+		return result, nil
+	case <-conn.done:
+		return worktree.Result{}, fmt.Errorf("%w: supervisor disconnected during worktree scratch operation", ErrMachineUnavailable)
+	case <-ctx.Done():
+		return worktree.Result{}, ctx.Err()
+	case <-timer.C:
+		return worktree.Result{}, fmt.Errorf("%w: supervisor did not answer worktree scratch operation", ErrSlowMachine)
 	}
 }
 
@@ -476,6 +547,108 @@ func (s *Server) roomWorktree(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, item)
 }
 
+// roomWorktreeScratchTarget resolves the room, machine, worktree record and project folder shared by the scratch endpoints, and
+// writes the error response itself when the person or the worktree is not eligible.
+func (s *Server) roomWorktreeScratchTarget(w http.ResponseWriter, r *http.Request) (store.Room, store.Machine, store.RoomWorktree, string, []string, bool) {
+	room, ok := s.roomAccess(w, r, r.PathValue("room"))
+	if !ok {
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	if room.Kind != "task" {
+		apiError(w, 409, "invalid_kind", "only task rooms can have worktrees")
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	role, err := s.Store.UserProjectRole(r.Context(), userID(r), room.ProjectID)
+	if err != nil {
+		fail(w, err)
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	if role != "owner" && role != "operator" {
+		apiError(w, 403, "forbidden", "project owner or operator required")
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	machineID := r.URL.Query().Get("machine_id")
+	if machineID == "" {
+		host, err := s.Store.HostMachine(r.Context())
+		if err != nil {
+			fail(w, err)
+			return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+		}
+		machineID = host.ID
+	}
+	machine, err := s.Store.MachineByID(r.Context(), machineID)
+	if err != nil {
+		fail(w, err)
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	item, found, err := s.Store.RoomWorktree(r.Context(), room.ID, machine.ID)
+	if err != nil {
+		fail(w, err)
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	if !found || item.Path == "" || (item.State != "ready" && item.State != "preserved") {
+		apiError(w, 404, "not_found", "room has no worktree")
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	root, err := s.selectedMachinePath(r.Context(), room.ProjectID, machine)
+	if err != nil {
+		worktreeError(w, err)
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	reclaimable, err := s.Store.ProjectReclaimableBuildDirs(r.Context(), room.ProjectID)
+	if err != nil {
+		fail(w, err)
+		return store.Room{}, store.Machine{}, store.RoomWorktree{}, "", nil, false
+	}
+	return room, machine, item, root, reclaimable, true
+}
+
+// roomWorktreeScratch lists a worktree's untracked and ignored non-build paths, with totals, truncation and the digest of the
+// list a person confirms. Only a person who may manage the room's worktree sees the paths; a viewer sees no scratch endpoint.
+func (s *Server) roomWorktreeScratch(w http.ResponseWriter, r *http.Request) {
+	room, machine, item, root, reclaimable, ok := s.roomWorktreeScratchTarget(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.machineWorktreeScratch(r.Context(), machine, root, room.ID, item.BaseRef, item.BaseCommit, "inspect_scratch", "", "", reclaimable)
+	if err != nil {
+		worktreeError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+// roomWorktreeScratchDiscard deletes the confirmed category of scratch files from a room's worktree and leaves the worktree
+// itself. It refuses when the list changed since it was shown (409 scratch_changed), when tracked changes exist, or when the
+// worktree contains a nested repository / symlink path / active owner; the worktree package holds every check under its lock.
+func (s *Server) roomWorktreeScratchDiscard(w http.ResponseWriter, r *http.Request) {
+	room, machine, item, root, reclaimable, ok := s.roomWorktreeScratchTarget(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Category    string `json:"category"`
+		PathsDigest string `json:"paths_digest"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Category != "untracked" && req.Category != "ignored" {
+		apiError(w, 400, "invalid_category", "category must be untracked or ignored")
+		return
+	}
+	if req.PathsDigest == "" {
+		apiError(w, 400, "invalid_request", "paths_digest is required")
+		return
+	}
+	result, err := s.machineWorktreeScratch(r.Context(), machine, root, room.ID, item.BaseRef, item.BaseCommit, "discard_scratch", req.Category, req.PathsDigest, reclaimable)
+	if err != nil {
+		worktreeError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
 // refreshMissingWorktree is the read-time check of A12-21: a worktree recorded as ready or preserved whose directory is gone (removed outside
 // the API, for example with `git worktree remove`) is recorded as removed, with the usual room_worktree_updated event. It looks at one room's
 // one path, so a read stays cheap, and once the record says removed it is not written again. Where the answer is not known (a machine that
@@ -524,10 +697,12 @@ const closedWorktreeSweepLimit = 4
 // server run, so a removal error that never heals does not call Sentry once a minute for ever. The cursor is a (room, machine) pair: a
 // room id alone offers one machine of a room with several and leaves the others waiting behind the rest of the rotation.
 type worktreeSweepState struct {
-	mu             sync.Mutex
-	afterRoomID    string
-	afterMachineID string
-	reportedErrors map[string]bool
+	mu                    sync.Mutex
+	afterRoomID           string
+	afterMachineID        string
+	preservedAfterRoom    string
+	preservedAfterMachine string
+	reportedErrors        map[string]bool
 }
 
 func (s *Server) worktreeSweep() *worktreeSweepState {
@@ -700,12 +875,51 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 // need. It reports nothing to telemetry: a refusal is an expected answer, and a real failure here is one the next pass of
 // the ordinary sweep reports when the room leaves the keep.
 func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
-	items, err := s.Store.PreservedRoomWorktrees(ctx)
+	s.recheckPreservedClosedRoomWorktreesN(ctx, preservedWorktreeRecheckLimit)
+}
+
+// preservedWorktreeRecheckLimit bounds one hourly re-check to 50 preserved rows, so a server with many kept worktrees spreads
+// the git work over hours instead of running all of it in one dispatcher pass.
+const preservedWorktreeRecheckLimit = 50
+
+// recheckPreservedClosedRoomWorktreesN is recheckPreservedClosedRoomWorktrees with the per-run limit named for tests.
+func (s *Server) recheckPreservedClosedRoomWorktreesN(ctx context.Context, limit int) {
+	state := s.worktreeSweep()
+	state.mu.Lock()
+	afterRoom, afterMachine := state.preservedAfterRoom, state.preservedAfterMachine
+	state.mu.Unlock()
+	items, err := s.Store.PreservedRoomWorktreesAfter(ctx, afterRoom, afterMachine, limit)
 	if err != nil {
 		log.Printf("closed-room worktree re-check: %v", err)
 		return
 	}
+	if len(items) == 0 && (afterRoom != "" || afterMachine != "") {
+		// The cursor reached the end of the preserved rows: start the next rotation at the beginning. If there are no rows at
+		// all the reset still leaves the cursor clean for a later keep.
+		state.mu.Lock()
+		state.preservedAfterRoom, state.preservedAfterMachine = "", ""
+		state.mu.Unlock()
+		afterRoom, afterMachine = "", ""
+		items, err = s.Store.PreservedRoomWorktreesAfter(ctx, "", "", limit)
+		if err != nil {
+			log.Printf("closed-room worktree re-check: %v", err)
+			return
+		}
+	}
+	if len(items) > 0 {
+		state.mu.Lock()
+		if len(items) < limit {
+			state.preservedAfterRoom, state.preservedAfterMachine = "", ""
+		} else {
+			last := items[len(items)-1]
+			state.preservedAfterRoom, state.preservedAfterMachine = last.RoomID, last.MachineID
+		}
+		state.mu.Unlock()
+	}
 	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
 		if item.InUse {
 			continue // a checkout an agent still holds is not the person's to clean, and the removal would keep it anyway
 		}
@@ -778,6 +992,10 @@ func worktreeError(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, errWorktreeUnsupported) {
 		apiError(w, 409, "supervisor_update_needed", "this machine's supervisor cannot manage worktrees; update it and retry")
+		return
+	}
+	if errors.Is(err, errWorktreeScratchUnsupported) || errors.Is(err, errWorktreeCleanupGuard) {
+		apiError(w, 409, "supervisor_update_needed", err.Error()+"; update it and retry")
 		return
 	}
 	if errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {

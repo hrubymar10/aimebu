@@ -1,7 +1,7 @@
 import { Fragment, html, useLayoutEffect, useRef } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { copyText } from '../../markdown.js';
-import { canLeave, facts, lifecycleControl, notesView, removeControl } from './model.js';
+import { canLeave, facts, lifecycleControl, notesView, removeControl, scratchView } from './model.js';
 
 export function RenameForm({ store }) {
   const input = useRef(null), status = store.renameStatus.value, epoch = store.renameEpoch.value;
@@ -61,8 +61,21 @@ function RoomActionRow({ id, glyph, label, desc, danger, hidden, disabled, onCli
 export const InfoError = ({ store }) => store.infoError.value;
 
 export function WorktreeSection({ store }) {
-  const state = store.worktree.value, view = state.view;
-  return html`<h3>Git worktree</h3><p role="status">${state.status}</p><button type="button" class="btn btn-primary" hidden=${state.home || !view || view.createHidden} onClick=${() => store.createWorktree()}>${view?.createLabel || 'Create worktree'}</button><button type="button" class="btn btn-danger" hidden=${state.home || !view || view.removeHidden} onClick=${() => store.removeWorktree()}>${view?.removeLabel || 'Remove worktree'}</button>`;
+  const state = store.worktree.value, view = state.view, scratch = scratchView(state.scratch);
+  const group = (key, title) => {
+    const item = scratch[key];
+    if (!item.total) return null;
+    return html`<details class="room-worktree-scratch-group"><summary>${title} (${item.total})</summary>
+      ${item.truncated && html`<p>Showing the first ${item.paths.length} of ${item.total}; the list is too long to discard here.</p>`}
+      <ul>${item.paths.map(path => html`<li>${path}</li>`)}</ul>
+      <button type="button" class="btn btn-danger" disabled=${!item.canDiscard || state.scratchBusy} onClick=${() => store.discardScratch(key)}>Discard ${key === 'ignored' ? 'ignored' : 'untracked'} files</button>
+    </details>`;
+  };
+  return html`<h3>Git worktree</h3><p role="status">${state.status}</p><button type="button" class="btn btn-primary" hidden=${state.home || !view || view.createHidden} onClick=${() => store.createWorktree()}>${view?.createLabel || 'Create worktree'}</button><button type="button" class="btn btn-danger" hidden=${state.home || !view || view.removeHidden} onClick=${() => store.removeWorktree()}>${view?.removeLabel || 'Remove worktree'}</button>${!state.home && view?.scratchAvailable && html`<button type="button" class="btn" disabled=${state.scratchBusy} onClick=${() => store.loadScratch()}>${state.scratch ? 'Reload scratch files' : 'Scratch files'}</button>`}${scratch && html`<div class="room-worktree-scratch">
+    ${scratch.tracked > 0 && html`<p>Tracked changes: ${scratch.tracked}. Scratch discard is refused while tracked changes exist.</p>`}
+    ${group('untracked', 'Untracked files')}${group('ignored', 'Ignored files')}
+    ${!scratch.untracked.total && !scratch.ignored.total && html`<p>No scratch files.</p>`}
+  </div>`}${state.scratchStatus && html`<p role="status" class="room-worktree-scratch-status">${state.scratchStatus}</p>`}`;
 }
 
 export function MemorySection({ store }) {

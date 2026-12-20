@@ -34,6 +34,17 @@ type Result struct {
 	LastActivity string         `json:"last_activity,omitempty"`
 	Reclaimed    []ReclaimedDir `json:"reclaimed,omitempty"`
 	Orphans      []Orphan       `json:"orphans,omitempty"`
+	// Scratch fields describe what a person may discard without touching tracked changes or the worktree: tracked changes
+	// (which refuse a discard), untracked non-ignored paths, and ignored non-build paths the close sweep also keeps. The lists
+	// are capped at scratchListLimit, the totals count every path, and PathsDigest binds a discard to the list shown.
+	TrackedChanges   int      `json:"tracked_changes,omitempty"`
+	UntrackedPaths   []string `json:"untracked_paths,omitempty"`
+	UntrackedTotal   int      `json:"untracked_total,omitempty"`
+	IgnoredPaths     []string `json:"ignored_paths,omitempty"`
+	IgnoredTotal     int      `json:"ignored_total,omitempty"`
+	ScratchTruncated bool     `json:"scratch_truncated,omitempty"`
+	PathsDigest      string   `json:"paths_digest,omitempty"`
+	ScratchRemoved   int      `json:"scratch_removed,omitempty"`
 	// CleanupIssues says what a build-output reclaim inside this worktree kept or could not finish (internal/worktree/reclaim.go):
 	// a safety skip (a nested repository, a symlink, a scan that could not finish) or an I/O failure. Empty when the run removed
 	// every candidate it proved safe. A server that does not know the field ignores it.

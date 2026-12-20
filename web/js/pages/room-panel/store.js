@@ -1,10 +1,10 @@
 import { batch, signal } from '../../ui.js';
 import { request, download } from '../../api.js';
 import { confirmDialog, promptDialog } from '../../dialogs.js';
-import { memoryValue, worktreeView } from './model.js';
+import { memoryValue, scratchView, worktreeView } from './model.js';
 import { downloadAnchor } from '../download-anchor.js';
 
-const IDLE_WORKTREE = { hidden: true, status: '', home: false, view: null };
+const IDLE_WORKTREE = { hidden: true, status: '', home: false, view: null, scratch: null, scratchStatus: '', scratchBusy: false };
 
 // The room's header and settings dialog: the facts of the room being shown and the calls that change it (title, memory setting, worktree, archive,
 // reopen, leave, remove, hide, export). Every call carries the lifecycle of the panel (it moves when another room is shown, on a reset and on a destroy)
@@ -37,7 +37,8 @@ export class RoomPanelStore {
     batch(() => {
       this.room.value = null; this.renamable.value = false; this.renameStatus.value = { text: '', error: false }; this.renameBusy.value = false; this.infoError.value = '';
       this.setBusy({ lifecycle: false, leave: false, remove: false, hide: false });
-      this.worktree.value = { ...this.worktree.peek(), status: '' }; this.memory.value = { ...this.memory.peek(), status: '' }; this.touch();
+      this.tickets.scratch = (this.tickets.scratch || 0) + 1;
+      this.worktree.value = { ...IDLE_WORKTREE, status: '' }; this.memory.value = { ...this.memory.peek(), status: '' }; this.touch();
     });
   }
 
@@ -99,18 +100,50 @@ export class RoomPanelStore {
 
   async loadWorktree() {
     const room = this.room.peek(), call = this.begin('worktree');
+    this.tickets.scratch = (this.tickets.scratch || 0) + 1;
     if (room?.kind === 'home') {
       // The home room always works in the project folder; only task rooms get a worktree of their own.
-      this.worktree.value = { hidden: false, home: true, view: null, status: 'The home room works in the project folder. Task rooms can have their own Git worktree.' };
+      this.worktree.value = { hidden: false, home: true, view: null, status: 'The home room works in the project folder. Task rooms can have their own Git worktree.', scratch: null, scratchStatus: '', scratchBusy: false };
       return;
     }
-    if (!room || room.kind !== 'task') { this.worktree.value = { ...this.worktree.peek(), hidden: true }; return; }
-    this.worktree.value = { hidden: false, home: false, view: null, status: '' };
+    if (!room || room.kind !== 'task') { this.worktree.value = { hidden: true, status: '', home: false, view: null, scratch: null, scratchStatus: '', scratchBusy: false }; return; }
+    this.worktree.value = { hidden: false, home: false, view: null, status: '', scratch: null, scratchStatus: '', scratchBusy: false };
     try {
       const item = await request(`/api/rooms/${room.id}/worktree`);
       if (!this.current(call, room.id)) return;
-      this.worktree.value = { hidden: false, home: false, view: worktreeView(item, room), status: worktreeView(item, room).status };
+      this.worktree.value = { hidden: false, home: false, view: worktreeView(item, room), status: worktreeView(item, room).status, scratch: null, scratchStatus: '', scratchBusy: false };
     } catch (error) { if (this.current(call, room.id)) this.setWorktreeStatus(error.message); }
+  }
+
+  async loadScratch() {
+    const room = this.room.peek(), call = this.begin('scratch');
+    if (!room || room.kind !== 'task') return;
+    this.worktree.value = { ...this.worktree.peek(), scratchBusy: true, scratchStatus: '' };
+    try {
+      const scratch = await request(`/api/rooms/${room.id}/worktree/scratch`);
+      if (!this.current(call, room.id)) return;
+      this.worktree.value = { ...this.worktree.peek(), scratch, scratchBusy: false, scratchStatus: '' };
+    } catch (error) {
+      if (this.current(call, room.id)) this.worktree.value = { ...this.worktree.peek(), scratchBusy: false, scratchStatus: error.message };
+    }
+  }
+
+  async discardScratch(category) {
+    const room = this.room.peek(), state = this.worktree.peek(), call = this.begin('scratch');
+    if (!room || !state.scratch) return;
+    const view = scratchView(state.scratch), group = category === 'ignored' ? view?.ignored : view?.untracked;
+    if (!group?.canDiscard) return;
+    const label = category === 'ignored' ? 'ignored non-build' : 'untracked';
+    if (!await confirmDialog(`Discard ${group.total} ${label} ${group.total === 1 ? 'file' : 'files'} from this worktree? Only the listed scratch files are deleted; the worktree and its tracked changes stay.`, { title: `Discard ${label} files`, confirm: 'Discard files', danger: true })) return;
+    if (!this.current(call, room.id)) return;
+    this.worktree.value = { ...this.worktree.peek(), scratchBusy: true, scratchStatus: '' };
+    try {
+      await request(`/api/rooms/${room.id}/worktree/scratch/discard`, { method: 'POST', body: { category, paths_digest: state.scratch.paths_digest } });
+      if (!this.current(call, room.id)) return;
+      await this.loadScratch();
+    } catch (error) {
+      if (this.current(call, room.id)) this.worktree.value = { ...this.worktree.peek(), scratchBusy: false, scratchStatus: error.message };
+    }
   }
 
   async createWorktree() {

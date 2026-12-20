@@ -239,11 +239,15 @@ type Frame struct {
 	// symlink on its way (internal/worktree/reclaim.go, reclaimGuard). A server that gets no flag refuses reclaim and
 	// closed-room removal frames to that supervisor, since its reclaim could delete a nested repository.
 	SupportsWorktreeCleanupGuard bool `json:"supports_worktree_cleanup_guard,omitempty"`
-	SupportsLaunchers            bool `json:"supports_launchers,omitempty"`
-	SupportsDetect               bool `json:"supports_detect,omitempty"`
-	SupportsDetectDir            bool `json:"supports_detect_dir,omitempty"`
-	SupportsAgentLogs            bool `json:"supports_agent_logs,omitempty"`
-	SupportsAgentLogSize         bool `json:"supports_agent_log_size,omitempty"`
+	// SupportsWorktreeScratch says the supervisor answers the scratch actions: listing a room worktree's untracked and
+	// ignored non-build files, and the person's discard of one category. An older supervisor does not know them, so the
+	// server refuses those calls with supervisor_update_needed instead of sending a frame it would treat as unknown.
+	SupportsWorktreeScratch bool `json:"supports_worktree_scratch,omitempty"`
+	SupportsLaunchers       bool `json:"supports_launchers,omitempty"`
+	SupportsDetect          bool `json:"supports_detect,omitempty"`
+	SupportsDetectDir       bool `json:"supports_detect_dir,omitempty"`
+	SupportsAgentLogs       bool `json:"supports_agent_logs,omitempty"`
+	SupportsAgentLogSize    bool `json:"supports_agent_log_size,omitempty"`
 	// SupportsAgentConversationLog says the supervisor keeps each agent's conversation log and answers an agent_log_read that names the
 	// stream. An older one ignores log_stream and would answer with stderr, so the server never asks it for a conversation.
 	SupportsAgentConversationLog bool `json:"supports_agent_conversation_log,omitempty"`
@@ -385,6 +389,11 @@ type Frame struct {
 	// and whether to only report what would be reclaimed.
 	WorktreeTarget string `json:"worktree_target,omitempty"`
 	WorktreeDryRun bool   `json:"worktree_dry_run,omitempty"`
+	// WorktreeCategory and WorktreeDigest carry the discard_scratch action: which category (untracked or ignored) the
+	// person confirmed, and the digest of the list they were shown. The supervisor checks the digest again under the
+	// worktree lock so a changed list is never deleted.
+	WorktreeCategory string `json:"worktree_category,omitempty"`
+	WorktreeDigest   string `json:"worktree_digest,omitempty"`
 	// WorktreeOwned and WorktreeInUse are the supervisor's guard answer, checked while it holds the worktree lock.
 	WorktreeOwned bool `json:"worktree_owned,omitempty"`
 	WorktreeInUse bool `json:"worktree_in_use,omitempty"`

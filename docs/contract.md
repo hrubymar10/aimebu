@@ -2395,6 +2395,27 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   Reopen restores the worktree from its retained branch. A user may
   explicitly remove preserved content from an archived room with a separate
   destructive confirmation, provided no active agent uses that checkout.
+  A project owner or operator may list a ready or preserved worktree's scratch
+  files (`GET /api/rooms/{room}/worktree/scratch`) and discard one category
+  (`POST /api/rooms/{room}/worktree/scratch/discard`,
+  `{category:"untracked"|"ignored",paths_digest}`). The two categories are
+  untracked non-ignored paths and ignored non-build paths (the same keep rules
+  as the close sweep; aimebu's own `.aimebu/` runtime subdirectories are not
+  scratch, while a loose file directly under `.aimebu/` is). Each category
+  lists at most 200 paths with its total and a `scratch_truncated` flag, and
+  the answer carries a `paths_digest` binding the discard to the shown list.
+  Discard deletes only the listed files of that category, leaves the worktree,
+  its branch and empty parent directories, and refuses (`409`) any tracked
+  change, a truncated list, a changed digest, a symlink or directory in a
+  scratch path, a nested repository, an active agent or command, another
+  owner, a branch change, or a worktree in another repository; it re-checks
+  these under the worktree lock, lstat without following symlinks and removes
+  through the worktree's OS root, and sends the worktree guard frame before it
+  changes anything. Only a person who is a project owner or operator may use either endpoint; an agent key is refused and a viewer gets `403`. The supervisor
+  advertises `supports_worktree_scratch` and handles `inspect_scratch` and
+  `discard_scratch`; an older remote supervisor is refused with
+  `supervisor_update_needed` and listed by doctor's `supports_worktree_scratch`
+  check.
 - Closing a room disables all its schedules in the close transaction;
   reopening leaves them disabled. In the same transaction each disabled
   schedule's creator and target, those that are agents (for a lead schedule,
@@ -2900,7 +2921,7 @@ CLI takes that same lock before opening the database to snapshot it.
 
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
-  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
+  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
   supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
@@ -3163,7 +3184,7 @@ CLI takes that same lock before opening the database to snapshot it.
   it is advisory. The server sends this frame only to supervisors that
   advertised `supports_session_scan`.
 - S→M `worktree_op{v,req_id,checkout_path,room_id,base_ref,base_commit?,
-  worktree_action,worktree_force}`; M→S
+  worktree_action,worktree_force,worktree_category?,worktree_digest?}`; M→S
   `worktree_result{v,req_id,details?,code?,message?}`. The supervisor runs
   bounded Git operations in the mapped project root and reports the canonical
   worktree path. The server sends this frame only when the hello advertised
@@ -3176,7 +3197,21 @@ CLI takes that same lock before opening the database to snapshot it.
   `base_commit`, when present and non-empty, is the room's recorded base
   commit: the merged test also counts a branch whose tree equals its tree (and
   the tree of any resolved base tip), checked before `git cherry`; a
-  supervisor that predates the field ignores it and keeps the worktree.
+  supervisor that predates the field ignores it and keeps the worktree. A
+  supervisor that advertised `supports_worktree_scratch` also accepts
+  `inspect_scratch` (read-only: `tracked_changes`,
+  `untracked_paths`/`untracked_total`, `ignored_paths`/`ignored_total`,
+  `scratch_truncated`, `paths_digest` and `state`, using `worktree_reclaimable`
+  for ignored build dirs; each list is capped at 200 paths and the digest
+  covers the shown paths and their lstat metadata) and `discard_scratch`
+  (requires `worktree_category` `untracked`|`ignored` and `worktree_digest`):
+  it deletes only the listed files of that category under the worktree lock,
+  leaves the worktree and branch, and refuses tracked changes, a truncated
+  list, a changed digest, a symlink or directory in a path, a nested
+  repository, an active owner, or a worktree outside the same repository; it
+  asks the guard frame before changing files. The server sends these two
+  actions only to a supervisor that advertised `supports_worktree_scratch`; an
+  older one gets `409 supervisor_update_needed`.
   A supervisor that also advertised `supports_worktree_orphans` accepts
   `orphans` (lists unowned worktree folders under the project's
   `.aimebu/worktrees/`), `reclaim` (removes ignored

@@ -80,6 +80,7 @@ var doctorCapabilities = []struct {
 	{"supports_path_probe", "folder checks for a project on this machine are refused: a remote folder cannot be verified", func(c *machineConn) bool { return c.supportsPathProbe }},
 	{"supports_worktree", "room worktrees cannot be created or removed on this machine", func(c *machineConn) bool { return c.supportsWorktree }},
 	{"supports_worktree_cleanup_guard", "build output is not reclaimed from preserved worktrees on this machine and their removal is refused: the supervisor predates the nested-repository safeguard, so the server will not send it reclaim frames", func(c *machineConn) bool { return c.supportsWorktreeCleanupGuard }},
+	{"supports_worktree_scratch", "worktree scratch files cannot be listed or discarded on this machine: the supervisor predates the scratch actions, so update aimebu there", func(c *machineConn) bool { return c.supportsWorktreeScratch }},
 	{"supports_launchers", "harness launchers are unavailable: the Harnesses page reports that the supervisor needs updating", func(c *machineConn) bool { return c.supportsLaunchers }},
 	{"supports_detect", "Settings → Harnesses & models cannot auto-detect harnesses or models on this machine", func(c *machineConn) bool { return c.supportsDetect }},
 	{"supports_detect_dir", "auto-detect cannot run in a chosen folder", func(c *machineConn) bool { return c.supportsDetectDir }},

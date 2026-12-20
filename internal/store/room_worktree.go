@@ -132,13 +132,25 @@ func queryClosedRoomWorktrees(ctx context.Context, s *Store, query string, limit
 // unmerged commits — are re-answered preserved the same way, with no new notice: a record whose state was preserved before
 // posts none.
 func (s *Store) PreservedRoomWorktrees(ctx context.Context) ([]RoomWorktreeInstance, error) {
+	return s.PreservedRoomWorktreesAfter(ctx, "", "", 1_000_000)
+}
+
+// PreservedRoomWorktreesAfter lists at most limit preserved worktrees of closed task rooms ordered by room and machine id,
+// strictly after the (room, machine) cursor. The hourly re-check pages through them with a cursor so one run's git work is
+// bounded, however many preserved rows a server has; the cursor is a pair like ClosedRoomWorktrees so a room preserved on
+// several machines does not starve the others.
+func (s *Store) PreservedRoomWorktreesAfter(ctx context.Context, afterRoomID, afterMachineID string, limit int) ([]RoomWorktreeInstance, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	const columns = `SELECT i.room_id,r.title,r.lifecycle,r.project_id,p.name,i.machine_id,i.canonical_path,w.base_ref,i.base_commit,i.dirty_base_count,
 		EXISTS(SELECT 1 FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.machine_id=i.machine_id AND c.canonical_path=i.canonical_path
 			AND a.revoked_at IS NULL AND (a.desired!='stopped' OR a.observed!='stopped')),'','',''
 		FROM room_worktree_instance i JOIN room r ON r.id=i.room_id JOIN project p ON p.id=r.project_id
-		JOIN room_worktree w ON w.room_id=i.room_id
-		WHERE r.kind='task' AND r.lifecycle='closed' AND i.state='preserved' AND i.canonical_path!='' ORDER BY i.room_id`
-	return queryClosedRoomWorktrees(ctx, s, columns, 1_000_000)
+		JOIN room_worktree w ON w.room_id=i.room_id`
+	query := columns + ` WHERE r.kind='task' AND r.lifecycle='closed' AND i.state='preserved' AND i.canonical_path!=''
+		AND (i.room_id>? OR (i.room_id=? AND i.machine_id>?)) ORDER BY i.room_id, i.machine_id LIMIT ?`
+	return queryClosedRoomWorktrees(ctx, s, query, limit, afterRoomID, afterRoomID, afterMachineID)
 }
 
 // CancelRoomWorktree clears a pending or failed opt-in while the room is open.

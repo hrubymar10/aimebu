@@ -147,4 +147,41 @@ func TestWorktreeOpReclaimUsesGuardRoundTripAndOrphansList(t *testing.T) {
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("orphan survived removal: %v", err)
 	}
+
+	// Scratch inspection lists the room worktree's untracked files; discard deletes the confirmed category after the same guard round trip.
+	scratch := filepath.Join(item.Path, "notes.txt")
+	if err := os.WriteFile(scratch, []byte("scratch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: "req-scratch-inspect", CheckoutPath: root, RoomID: "room_guard", WorktreeAction: "inspect_scratch"}
+	inspectFrame := peer.next(t, protocol.WorktreeResult)
+	if inspectFrame.ReqID != "req-scratch-inspect" || inspectFrame.Code != "" {
+		t.Fatalf("scratch inspect frame=%+v", inspectFrame)
+	}
+	var scratchList worktree.Result
+	if err := json.Unmarshal(inspectFrame.Details, &scratchList); err != nil {
+		t.Fatal(err)
+	}
+	var listedScratch bool
+	for _, path := range scratchList.UntrackedPaths {
+		if path == "notes.txt" {
+			listedScratch = true
+		}
+	}
+	if !listedScratch || scratchList.UntrackedTotal == 0 || scratchList.PathsDigest == "" {
+		t.Fatalf("scratch list=%+v", scratchList)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: "req-scratch-discard", CheckoutPath: root, RoomID: "room_guard", WorktreeAction: "discard_scratch", WorktreeCategory: "untracked", WorktreeDigest: scratchList.PathsDigest}
+	guardFrame = peer.next(t, protocol.WorktreeGuard)
+	if guardFrame.ReqID == "" || guardFrame.WorktreeTarget != item.Path {
+		t.Fatalf("scratch guard frame=%+v", guardFrame)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeGuardResult, ReqID: guardFrame.ReqID}
+	discardFrame := peer.next(t, protocol.WorktreeResult)
+	if discardFrame.ReqID != "req-scratch-discard" || discardFrame.Code != "" {
+		t.Fatalf("scratch discard frame=%+v", discardFrame)
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Fatalf("scratch file survived discard: %v", err)
+	}
 }
