@@ -56,7 +56,7 @@ var toolRoomReads = map[string]struct{ class, why string }{
 	"POST /api/agent/human-dms":                              {noRoomContent, "dm_human: ids of what the agent sent"},
 	"POST /api/agent/rooms":                                  {noRoomContent, "create_room: the new room"},
 	"POST /api/agent/rooms/{room}/close":                     {noRoomContent, "close_room: the room's state"},
-	"POST /api/agent/rooms/{room}/reassign":                  {noRoomContent, "reassign_room: the moved worker count"},
+	"POST /api/agent/rooms/{room}/reassign":                  {noRoomContent, "reassign_room: ids and moved counts, no message text"},
 	"POST /api/agent/dispatcher-tracks":                      {noRoomContent, "open_dispatcher_track: the spawn card with routing_room_id and track"},
 	"POST /api/agent/dispatcher-tracks/close":                {noRoomContent, "close_dispatcher_track: ids and moved counts, no message text"},
 	"POST /api/agent/rooms/{room}/agents":                    {noRoomContent, "add_agent_to_room: the agent card and join state"},

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,6 +119,14 @@ func TestPersonReassignTaskRoomOwnershipAndAuthentication(t *testing.T) {
 	}
 	decodeInto(t, resp, &task)
 	worker, _ := f.flowAgent(t, "role_worker_default", "taskworker", dispA.ID, task)
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+			VALUES ('inb_reassign_answer',?,?,?,'agent',?,'question','{}','open',?,?)`,
+			f.project.ID, task.ID, worker.ID, worker.ID, dispA.ID, "2026-01-01T00:00:00Z")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// A viewer gets 403, and an agent key is not a person session: 401.
 	viewerCookie, viewerCSRF := f.projectMember(t, "reassignviewer", f.project.ID, "viewer")
@@ -145,11 +154,18 @@ func TestPersonReassignTaskRoomOwnershipAndAuthentication(t *testing.T) {
 		t.Fatalf("owner reassign: %d %s", resp.StatusCode, mustBody(t, resp))
 	}
 	var answer struct {
-		Moved int `json:"moved"`
+		RoomID        string   `json:"room_id"`
+		Moved         int      `json:"moved"`
+		MovedRoomIDs  []string `json:"moved_room_ids"`
+		MovedAgentIDs []string `json:"moved_agent_ids"`
+		MovedItemIDs  []string `json:"moved_item_ids"`
 	}
 	decodeInto(t, resp, &answer)
 	if answer.Moved != 1 {
 		t.Fatalf("owner reassign moved=%d; want 1", answer.Moved)
+	}
+	if answer.RoomID != task.ID || !slices.Equal(answer.MovedRoomIDs, []string{task.ID}) || !slices.Equal(answer.MovedAgentIDs, []string{worker.ID}) || !slices.Equal(answer.MovedItemIDs, []string{"inb_reassign_answer"}) {
+		t.Fatalf("owner reassign answer = %+v; want room %s, rooms [%s], agents [%s], items [inb_reassign_answer]", answer, task.ID, task.ID, worker.ID)
 	}
 	card, err := f.db.AgentCardByID(ctx, worker.ID)
 	if err != nil {
@@ -171,6 +187,9 @@ func TestPersonReassignTaskRoomOwnershipAndAuthentication(t *testing.T) {
 	decodeInto(t, resp, &answer)
 	if answer.Moved != 1 {
 		t.Fatalf("lead reassign moved=%d; want 1", answer.Moved)
+	}
+	if answer.RoomID != task.ID || !slices.Equal(answer.MovedRoomIDs, []string{task.ID}) || !slices.Equal(answer.MovedAgentIDs, []string{worker.ID}) || !slices.Equal(answer.MovedItemIDs, []string{"inb_reassign_answer"}) {
+		t.Fatalf("lead reassign answer = %+v; want room %s, rooms [%s], agents [%s], items [inb_reassign_answer]", answer, task.ID, task.ID, worker.ID)
 	}
 	resp = f.toolPost(t, "/api/agent/rooms/"+task.ID+"/reassign", dispAKey, "dispatcher-not-lead", map[string]string{"dispatcher": dispB.ID})
 	if resp.StatusCode != 403 {

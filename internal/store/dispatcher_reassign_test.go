@@ -3,12 +3,13 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
 
 type taskRoomReassigner interface {
-	ReassignTaskRoom(ctx context.Context, roomID, targetDispatcherID, actorLeadID string) (int, error)
+	ReassignTaskRoom(ctx context.Context, roomID, targetDispatcherID, actorLeadID string) (RoomReassign, error)
 }
 
 func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
@@ -55,9 +56,11 @@ func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
 	roundClosed := insertRound(f.roomA, f.dispA, "closed", true)
 	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
 		VALUES ('inb_reassign_top',?,?,?,'agent',?,'recovery','{}','open',?,?),
-		       ('inb_reassign_child',?,?,?,'agent',?,'recovery','{}','open',?,?)`,
+		       ('inb_reassign_child',?,?,?,'agent',?,'recovery','{}','open',?,?),
+		       ('inb_reassign_outside',?,?,?,'agent',?,'recovery','{}','open',?,?)`,
 		f.projectID, f.roomA, f.workerA, f.dispA, f.dispA, timestamp(),
-		f.projectID, child.ID, f.workerAJoin, f.dispA, f.dispA, timestamp()); err != nil {
+		f.projectID, child.ID, f.workerAJoin, f.dispA, f.dispA, timestamp(),
+		f.projectID, f.roomB, f.workerA, f.dispA, f.dispA, timestamp()); err != nil {
 		t.Fatal(err)
 	}
 	roundOwner := func(id string) string {
@@ -151,8 +154,17 @@ func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved, err := reassigner.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
-	if err != nil || moved != 3 {
-		t.Fatalf("move under quota moved=%d err=%v; want 3", moved, err)
+	if err != nil || moved.Moved != 3 {
+		t.Fatalf("move under quota moved=%+v err=%v; want 3", moved, err)
+	}
+	if moved.RoomID != f.roomA || len(moved.MovedRoomIDs) != 2 || !slices.Contains(moved.MovedRoomIDs, f.roomA) || !slices.Contains(moved.MovedRoomIDs, child.ID) {
+		t.Fatalf("move under quota rooms = %+v; want room %s and %s", moved, f.roomA, child.ID)
+	}
+	if len(moved.MovedAgentIDs) != 3 || !slices.Contains(moved.MovedAgentIDs, f.workerA) || !slices.Contains(moved.MovedAgentIDs, f.workerAJoin) || !slices.Contains(moved.MovedAgentIDs, f.workerAStop) {
+		t.Fatalf("move under quota agents = %v; want the three homed workers", moved.MovedAgentIDs)
+	}
+	if len(moved.MovedItemIDs) != 3 || !slices.Contains(moved.MovedItemIDs, "inb_reassign_top") || !slices.Contains(moved.MovedItemIDs, "inb_reassign_child") || !slices.Contains(moved.MovedItemIDs, "inb_reassign_outside") {
+		t.Fatalf("move under quota items = %v; want every open item of the moved workers", moved.MovedItemIDs)
 	}
 	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.dispB {
 		t.Fatalf("roomA owner after move = %q, %v; want %s", roomOwner, err, f.dispB)
@@ -168,7 +180,7 @@ func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
 	if got := roundOwner(roundClosed); got != f.dispA {
 		t.Fatalf("superseded round owner after move = %q; want %s", got, f.dispA)
 	}
-	for _, id := range []string{"inb_reassign_top", "inb_reassign_child"} {
+	for _, id := range []string{"inb_reassign_top", "inb_reassign_child", "inb_reassign_outside"} {
 		if got, rev := inboxLeadAndRev(id); got != f.dispB || rev != 1 {
 			t.Fatalf("inbox %s after move = lead %q rev %d; want %s rev 1", id, got, rev, f.dispB)
 		}
@@ -208,10 +220,14 @@ func TestReassignTaskRoomRefusesQuotaExceedAndMovesWholeTrack(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='notes_dropped' AND room_id=? AND agent_id=? AND json_extract(payload_json,'$.reason')='left_room'`, f.roomA, f.dispA).Scan(&dropEvents); err != nil || dropEvents != 1 {
 		t.Fatalf("notes_dropped events for old dispatcher = %d, %v; want 1", dropEvents, err)
 	}
-	// Repeating the same move returns the same count without another notice or event.
-	moved, err = reassigner.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
-	if err != nil || moved != 3 {
-		t.Fatalf("idempotent move moved=%d err=%v; want 3", moved, err)
+	// Repeating the same move returns the same shape with the rooms and workers it reconciled (all open items
+	// already name the target, so none move again) without another notice or event.
+	repeated, err := reassigner.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
+	if err != nil || repeated.Moved != 3 {
+		t.Fatalf("idempotent move moved=%+v err=%v; want 3", repeated, err)
+	}
+	if repeated.RoomID != moved.RoomID || !slices.Equal(repeated.MovedRoomIDs, moved.MovedRoomIDs) || !slices.Equal(repeated.MovedAgentIDs, moved.MovedAgentIDs) || len(repeated.MovedItemIDs) != 0 {
+		t.Fatalf("idempotent move answer = %+v; want room %s, rooms %v, agents %v and no moved items", repeated, moved.RoomID, moved.MovedRoomIDs, moved.MovedAgentIDs)
 	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='track_reassigned' AND room_id=?`, f.roomA).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("track_reassigned events after repeat = %d, %v; want 1", events, err)
@@ -248,8 +264,11 @@ func TestReassignTaskRoomMovesRoundsInLeadOwnedRoomAndNamesLeadFrom(t *testing.T
 		t.Fatal(err)
 	}
 	moved, err := s.ReassignTaskRoom(ctx, room.ID, f.dispB, f.lead)
-	if err != nil || moved != 0 {
-		t.Fatalf("lead-owned move moved=%d err=%v; want 0", moved, err)
+	if err != nil || moved.Moved != 0 {
+		t.Fatalf("lead-owned move moved=%+v err=%v; want 0", moved, err)
+	}
+	if moved.RoomID != room.ID || len(moved.MovedRoomIDs) != 1 || moved.MovedRoomIDs[0] != room.ID || len(moved.MovedAgentIDs) != 0 || len(moved.MovedItemIDs) != 0 {
+		t.Fatalf("lead-owned move answer = %+v; want only room %s", moved, room.ID)
 	}
 	var roomOwner, roundOwner, eventFrom string
 	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, room.ID).Scan(&roomOwner); err != nil || roomOwner != f.dispB {
@@ -344,8 +363,17 @@ func TestReassignTaskRoomMovedPredicateAndRepeatHealing(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
-	if err != nil || moved != 4 {
-		t.Fatalf("nested move moved=%d err=%v; want 4", moved, err)
+	if err != nil || moved.Moved != 4 {
+		t.Fatalf("nested move moved=%+v err=%v; want 4", moved, err)
+	}
+	if len(moved.MovedRoomIDs) != 2 || !slices.Contains(moved.MovedRoomIDs, f.roomA) || !slices.Contains(moved.MovedRoomIDs, child.ID) || slices.Contains(moved.MovedRoomIDs, keyed.ID) {
+		t.Fatalf("nested move rooms = %v; want %s and %s only", moved.MovedRoomIDs, f.roomA, child.ID)
+	}
+	if len(moved.MovedAgentIDs) != 4 || !slices.Contains(moved.MovedAgentIDs, childWorker) || slices.Contains(moved.MovedAgentIDs, keyedWorker) {
+		t.Fatalf("nested move agents = %v; want four moved workers without keyed worker", moved.MovedAgentIDs)
+	}
+	if len(moved.MovedItemIDs) != 1 || moved.MovedItemIDs[0] != "inb_child_nested" {
+		t.Fatalf("nested move items = %v; want [inb_child_nested]", moved.MovedItemIDs)
 	}
 	roomOwner := func(id string) string {
 		t.Helper()
@@ -432,8 +460,17 @@ func TestReassignTaskRoomMovedPredicateAndRepeatHealing(t *testing.T) {
 		t.Fatal(err)
 	}
 	healed, err := s.ReassignTaskRoom(ctx, f.roomA, "dispb", f.lead)
-	if err != nil || healed != 4 {
-		t.Fatalf("healing repeat moved=%d err=%v; want 4", healed, err)
+	if err != nil || healed.Moved != 4 {
+		t.Fatalf("healing repeat moved=%+v err=%v; want 4", healed, err)
+	}
+	if len(healed.MovedRoomIDs) != 2 || !slices.Contains(healed.MovedRoomIDs, child.ID) {
+		t.Fatalf("healing repeat rooms = %v; want the top room and child", healed.MovedRoomIDs)
+	}
+	if len(healed.MovedAgentIDs) != 4 || !slices.Contains(healed.MovedAgentIDs, childWorker) {
+		t.Fatalf("healing repeat agents = %v; want the four moved workers", healed.MovedAgentIDs)
+	}
+	if len(healed.MovedItemIDs) != 1 || healed.MovedItemIDs[0] != "inb_child_nested" {
+		t.Fatalf("healing repeat items = %v; want [inb_child_nested] reconciled", healed.MovedItemIDs)
 	}
 	if got := roomOwner(child.ID); got != f.dispB {
 		t.Fatalf("child owner after healing repeat = %q; want %s", got, f.dispB)
@@ -480,8 +517,12 @@ func TestReassignTaskRoomLeavesAForeignWorkersAskWithItsManager(t *testing.T) {
 		f.projectID, f.roomA, f.workerA, f.workerA, f.dispA, timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead); err != nil {
+	moved, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(moved.MovedItemIDs) != 1 || moved.MovedItemIDs[0] != "inb_moved_ask" {
+		t.Fatalf("foreign-ask move items = %v; want only [inb_moved_ask]", moved.MovedItemIDs)
 	}
 	var owner string
 	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&owner); err != nil || owner != f.dispB {

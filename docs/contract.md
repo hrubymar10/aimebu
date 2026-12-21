@@ -4294,12 +4294,17 @@ open inbox item in the moved rooms naming the previous owner moves with them
 in one transaction, the target is seated in every moved
 room and woken in the top room, and the previous dispatcher leaves them. A
 move that would exceed the target's quota answers 429 `spawn_limit` before any
-row changes. The operation answers `{moved}` (the number of workers
-reassigned); an unknown or non-dispatcher target, or one that is not active
-and healthy, answers 409 `team_flow_rule`, a flow room or non-task room 409
+row changes. The operation answers `{room_id, moved, moved_room_ids,
+moved_agent_ids, moved_item_ids}`: `room_id` is the reassigned top room,
+`moved` is the number of workers reassigned (kept for compatibility), and the
+lists name the rooms of the moved subtree, the moved workers and the open
+inbox items that moved with them (every open item of a moved worker and every
+open item in the moved rooms naming the previous owner); an unknown or
+non-dispatcher target, or one that is not active and healthy, answers 409
+`team_flow_rule`, a flow room or non-task room 409
 `flow_room`, a closed room 409 `invalid_transition`, and a caller that is not
 an active lead 403 `forbidden`. Repeating a move to the owner a room already
-has returns the same count and reconciles moved room owners, owner
+has returns the same answer and reconciles moved room owners, owner
 memberships, open rounds and open inbox items without a second notice. A
 project owner or operator may do the same from the room panel
 (`POST /api/rooms/{room}/reassign`); the room notice names the person or the

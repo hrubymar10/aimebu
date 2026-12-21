@@ -405,13 +405,32 @@ func TestReassignRoomForwardsDispatcherAndRequestKey(t *testing.T) {
 		if len(body) != 1 || body["dispatcher"] != "disp-b" {
 			t.Errorf("unexpected body: %+v", body)
 		}
-		_, _ = w.Write([]byte(`{"moved":2}`))
+		_, _ = w.Write([]byte(`{"room_id":"room_one","moved":2,"moved_room_ids":["room_one"],"moved_agent_ids":["agt_a","agt_b"],"moved_item_ids":["inb_a"]}`))
 	}))
 	defer httpServer.Close()
 	result := (Server{URL: httpServer.URL, Key: "aak_test"}).call(t.Context(), "reassign_room", json.RawMessage(`{"room_id":"room_one","dispatcher":" disp-b ","request_key":"reassign-key"}`)).(map[string]any)
 	if result["isError"] != false || requests != 1 {
 		t.Fatalf("result=%v requests=%d", result, requests)
 	}
+	content, ok := result["content"].([]map[string]string)
+	if !ok || len(content) != 1 || !strings.Contains(content[0]["text"], `"moved_agent_ids":["agt_a","agt_b"]`) || !strings.Contains(content[0]["text"], `"moved_item_ids":["inb_a"]`) || !strings.Contains(content[0]["text"], `"moved_room_ids":["room_one"]`) {
+		t.Fatalf("result does not carry the moved ids: %#v", result)
+	}
+}
+
+func TestReassignRoomDescriptionNamesMovedIDs(t *testing.T) {
+	for _, entry := range catalog {
+		if entry.Name != "reassign_room" {
+			continue
+		}
+		for _, want := range []string{"room_id", "moved_room_ids", "moved_agent_ids", "moved_item_ids"} {
+			if !strings.Contains(entry.Description, want) {
+				t.Fatalf("reassign_room description lacks %q: %q", want, entry.Description)
+			}
+		}
+		return
+	}
+	t.Fatal("reassign_room is not in the tool catalog")
 }
 
 func TestCloseDispatcherTrackToolForwardsBody(t *testing.T) {

@@ -76,25 +76,40 @@ func (s *Server) agentToolReassignRoom(w http.ResponseWriter, r *http.Request) {
 			RoomID     string `json:"room_id"`
 			Dispatcher string `json:"dispatcher"`
 		}{roomID, req.Dispatcher})}, func(tx *store.Tx) (string, error) {
-		moved, err := tx.ReassignTaskRoom(roomID, req.Dispatcher, caller.ID)
+		out, err := tx.ReassignTaskRoom(roomID, req.Dispatcher, caller.ID)
 		if err != nil {
 			return "", err
 		}
-		data, err := json.Marshal(map[string]int{"moved": moved})
-		return string(data), err
+		encoded, err := json.Marshal(out)
+		return string(encoded), err
 	})
 	if err != nil {
 		agentReassignError(w, err)
 		return
 	}
-	var response struct {
-		Moved int `json:"moved"`
-	}
-	if err := json.Unmarshal([]byte(result), &response); err != nil {
+	response, err := decodeRoomReassign(result)
+	if err != nil {
 		fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func decodeRoomReassign(result string) (store.RoomReassign, error) {
+	var response store.RoomReassign
+	if err := json.Unmarshal([]byte(result), &response); err != nil {
+		return response, err
+	}
+	if response.MovedRoomIDs == nil {
+		response.MovedRoomIDs = []string{}
+	}
+	if response.MovedAgentIDs == nil {
+		response.MovedAgentIDs = []string{}
+	}
+	if response.MovedItemIDs == nil {
+		response.MovedItemIDs = []string{}
+	}
+	return response, nil
 }
 
 // roomReassign handles POST /api/rooms/{room}/reassign, the room panel's dispatcher move.
@@ -127,21 +142,19 @@ func (s *Server) roomReassign(w http.ResponseWriter, r *http.Request) {
 	}{roomID, req.Dispatcher})
 	result, _, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "user", ActorID: actor,
 		Kind: "control", Key: "room_reassign:" + key, Digest: toolDigest(string(digestBytes))}, func(tx *store.Tx) (string, error) {
-		moved, err := tx.ReassignTaskRoomByPerson(roomID, req.Dispatcher, actor)
+		out, err := tx.ReassignTaskRoomByPerson(roomID, req.Dispatcher, actor)
 		if err != nil {
 			return "", err
 		}
-		data, err := json.Marshal(map[string]int{"moved": moved})
-		return string(data), err
+		encoded, err := json.Marshal(out)
+		return string(encoded), err
 	})
 	if err != nil {
 		reassignError(w, err)
 		return
 	}
-	var response struct {
-		Moved int `json:"moved"`
-	}
-	if err := json.Unmarshal([]byte(result), &response); err != nil {
+	response, err := decodeRoomReassign(result)
+	if err != nil {
 		fail(w, err)
 		return
 	}
