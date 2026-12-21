@@ -733,6 +733,45 @@ func TestDetachableCommandReportsItsEnd(t *testing.T) {
 	}
 }
 
+// A detachable native job's own log writer must obey the same 5 s output grace as a job this process waits for: a descendant that
+// escaped the process group and still holds stdout must not hold the job to its hard timeout.
+func TestDetachableCommandEndsAfterTheOutputGraceNotTheTimeout(t *testing.T) {
+	c, j, sink := detachableClient(t, filepath.Join(t.TempDir(), "journal.sqlite"))
+	defer j.Close()
+	checkout := t.TempDir()
+	pidFile := filepath.Join(checkout, "holder.pid")
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_grace", AgentID: "agt_one", Generation: 1,
+		CheckoutPath:   checkout,
+		Cmd:            fmt.Sprintf("%s command-hold %q & sleep 1; echo foreground-done", os.Args[0], pidFile),
+		TimeoutSeconds: 10})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	job := c.runner().get("cmd_grace")
+	t.Cleanup(func() {
+		if job != nil && job.pid > 0 {
+			_ = syscall.Kill(-job.pid, syscall.SIGKILL)
+		}
+		if data, err := os.ReadFile(pidFile); err == nil {
+			if holder, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && holder > 0 {
+				_ = syscall.Kill(holder, syscall.SIGKILL)
+			}
+		}
+	})
+	began := time.Now()
+	exit := waitCommandExitWithin(t, sink, 12*time.Second)
+	waited := time.Since(began)
+	if exit.JobID != "cmd_grace" || exit.ExitCode == nil || *exit.ExitCode != 0 || exit.TimedOut || exit.Killed {
+		t.Fatalf("exit %+v after %s", exit, waited)
+	}
+	if waited < commandOutputGrace || waited > 9*time.Second {
+		t.Fatalf("the command ended after %s, want about the %s output grace", waited, commandOutputGrace)
+	}
+	if !strings.Contains(exit.Tail, "foreground-done") {
+		t.Fatalf("the tail lost the main output: %q", exit.Tail)
+	}
+}
+
 // The swap: a command started on supervisor A survives A's exit for its replacement (it is not ended, and A reports nothing), and B,
 // opening the same journal, adopts it and reports its real end, exit code and output, which wakes the agent. A cancel reaches a command B
 // adopted.

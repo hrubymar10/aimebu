@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
@@ -51,12 +52,15 @@ func createCommandLog(path string) error {
 // commandLogTruncatedLine ends a log that reached its cap, so whoever reads the file knows the rest was dropped.
 const commandLogTruncatedLine = "[aimebu: the output passed 10 MiB; the rest was dropped]\n"
 
-// CommandLogMain is `aimebu command-log <log>`: the log writer of a long command, a process in the command's own session that reads the
-// command's output on stdin and writes it to the log the supervisor made, redacted line by line and capped like an in-process log. The
-// command's output then never passes through the supervisor, so the command survives the supervisor's exit (a swap) and its replacement
-// adopts it. It outlives a SIGTERM to the command's group (a cancel), to write the last of the output, and ends when its input does.
+// CommandLogMain is `aimebu command-log <log> [<main-exited-marker>]`: the log writer of a long command, a process in the command's own
+// session that reads the command's output on stdin and writes it to the log the supervisor made, redacted line by line and capped like
+// an in-process log. The command's output then never passes through the supervisor, so the command survives the supervisor's exit (a
+// swap) and its replacement adopts it. It outlives a SIGTERM to the command's group (a cancel), to write the last of the output, and
+// ends when its input does; with the marker the wrapper writes when the main process exits, it gives output left on the pipes by a
+// descendant the same 5 seconds a job this process waits for gets, flushes and returns. The marker argument is optional so a job
+// adopted from an older wrapper still finds its writer.
 func CommandLogMain(args []string, in io.Reader) int {
-	if len(args) != 1 {
+	if len(args) < 1 || len(args) > 2 {
 		return 2
 	}
 	signal.Ignore(syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
@@ -66,7 +70,11 @@ func CommandLogMain(args []string, in io.Reader) int {
 		return 1
 	}
 	log := &commandLog{file: file}
-	_, _ = io.Copy(log, in)
+	if len(args) == 2 {
+		copyCommandLogWithGrace(log, in, args[1])
+	} else {
+		_, _ = io.Copy(log, in)
+	}
 	log.mu.Lock()
 	log.flushLine()
 	if log.truncated {
@@ -77,6 +85,68 @@ func CommandLogMain(args []string, in io.Reader) int {
 		return 1
 	}
 	return 0
+}
+
+// copyCommandLogWithGrace reads stdin until it closes, or until commandOutputGrace after marker exists: a descendant that escaped the
+// main process's group may still hold the pipe, and must not hold the job to its timeout. It closes a closable reader on the way out so
+// the reading goroutine does not outlive the writer in a test or another embedding.
+func copyCommandLogWithGrace(log *commandLog, in io.Reader, marker string) {
+	type chunk struct {
+		data []byte
+		err  error
+	}
+	chunks := make(chan chunk)
+	done := make(chan struct{})
+	defer close(done)
+	if closer, ok := in.(io.Closer); ok {
+		defer closer.Close()
+	}
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := in.Read(buf)
+			if n > 0 {
+				data := append([]byte(nil), buf[:n]...)
+				select {
+				case chunks <- chunk{data: data}:
+				case <-done:
+					return
+				}
+			}
+			if err != nil {
+				select {
+				case chunks <- chunk{err: err}:
+				case <-done:
+				}
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(commandMarkerPoll)
+	defer ticker.Stop()
+	var grace <-chan time.Time
+	var timer *time.Timer
+	for {
+		select {
+		case got := <-chunks:
+			if len(got.data) > 0 {
+				_, _ = log.Write(got.data)
+			}
+			if got.err != nil {
+				return
+			}
+		case <-ticker.C:
+			if timer != nil {
+				continue
+			}
+			if _, err := os.Stat(marker); err == nil {
+				timer = time.NewTimer(commandOutputGrace)
+				grace = timer.C
+			}
+		case <-grace:
+			return
+		}
+	}
 }
 
 // Write takes the process's output as it comes, and keeps it whole only in the tail: a line is redacted before it reaches the file.

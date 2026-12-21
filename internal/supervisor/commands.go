@@ -481,8 +481,9 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	switch {
 	case detachable:
 		// The command's output goes to its own log writer, and the exit marker is put in place only after that writer has written the
-		// last of it: a supervisor that reads the marker finds the whole log.
-		wrapped := `{ ( eval "$3" ); printf %s "$?" > "$1.part"; } 2>&1 | "$4" command-log "$2"; mv -f "$1.part" "$1"; ` +
+		// last of it: a supervisor that reads the marker finds the whole log. The writer gets the main process's own exit marker so it
+		// can stop waiting on a descendant that escaped the group 5 seconds after the main process ends, like a job this process waits for.
+		wrapped := `rm -f "$1.part"; { ( eval "$3" ); printf %s "$?" > "$1.part"; } 2>&1 | "$4" command-log "$2" "$1.part"; mv -f "$1.part" "$1"; ` +
 			`rc=$(cat "$1" 2>/dev/null); exit "${rc:-1}"`
 		cmd = exec.Command("sh", "-c", wrapped, "sh", marker, spec.LogPath, spec.Cmd, logger)
 		cmd.Dir = workDir

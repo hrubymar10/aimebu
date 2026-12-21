@@ -2039,15 +2039,18 @@ and the turn limits do not apply to it.
   if it exceeds 10 MiB, that line and later output are omitted. The log is
   capped at 10 MiB with a truncation marker, and the note carries only its
   last 8 KiB. A native job's
-  output goes through a log writer of its own (`aimebu command-log <log>`, an
-  internal subcommand that is not part of the CLI: the supervisor's own
-  executable by its absolute path, resolved at the job's start, in the job's
-  session; it outlives a SIGTERM to finish the
+  output goes through a log writer of its own (`aimebu command-log <log>
+  [<main-exited-marker>]`, an internal subcommand that is not part of the CLI:
+  the supervisor's own executable by its absolute path, resolved at the job's
+  start, in the job's session; it outlives a SIGTERM to finish the
   log and ends with the output), and the exit marker is put in place only once
   that writer is done, so the job needs nothing of the supervisor that started
-  it. Once a command's main process has exited, its output is still read for
-  another 5 seconds; then what it left behind on the pipes is cut off from the
-  log and the end is reported from the process's own status: a descendant that
+  it. The wrapper gives the writer the marker its main process writes on exit
+  (the marker argument is optional, so a job adopted from an older wrapper
+  keeps working); once a command's main process has exited, its output is
+  still read for another 5 seconds; then what it left behind on the pipes is
+  cut off from the log, the writer flushes the last partial line and returns,
+  and the end is reported from the process's own status: a descendant that
   escaped the process group (a daemon that called `setsid`) must not hold the
   end — or a supervisor being replaced, its whole drain — for as long as it
   runs. A container job's output passes through the supervisor, as before, and
