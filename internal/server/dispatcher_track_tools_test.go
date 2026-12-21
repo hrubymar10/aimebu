@@ -138,7 +138,10 @@ func TestOpenDispatcherTrackToolLifecycleAndReplay(t *testing.T) {
 
 // TestOpenDispatcherTrackReplayAfterLauncherDisabled: a keyed retry of
 // open_dispatcher_track returns the stored dispatcher card even after the
-// launcher it used was disabled; only a fresh request is refused.
+// launcher it used was disabled; only a fresh request is refused. The open
+// names the pool entry's model beside the launcher: a launcher pins its
+// model to the request, so a launcher without one is refused before the
+// pool is consulted.
 func TestOpenDispatcherTrackReplayAfterLauncherDisabled(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -151,7 +154,7 @@ func TestOpenDispatcherTrackReplayAfterLauncherDisabled(t *testing.T) {
 	resp.Body.Close()
 	seedFakePool(t, f, "dispatcher")
 	connectFakeSupervisor(t, f, map[string]string{lead.ID: leadKey})
-	args := map[string]any{"request_key": "open-disabled-replay", "track": "replay-beta", "launcher_id": "lnch_fake", "reason": "a dispatcher track"}
+	args := map[string]any{"request_key": "open-disabled-replay", "track": "replay-beta", "launcher_id": "lnch_fake", "model": "test", "reason": "a dispatcher track"}
 	text, failed := mcpToolCall(t, f, leadKey, "open_dispatcher_track", args)
 	if failed {
 		t.Fatalf("open_dispatcher_track failed: %s", text)
