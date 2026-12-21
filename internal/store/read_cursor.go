@@ -151,16 +151,16 @@ func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 // for its manager instead, and a settled card waits for nobody. A flagged message with no card of its own — one written outside the answer
 // pipeline — falls back to the manager test the row would have recorded, the query workerAskManager runs, condition for condition (a non-lead
 // author; the agent that spawned it, active and healthy, with a lead or spawning role; worker_recovery_to_lead on; and a room the handover
-// note can reach it in). The single correlated scan reads the message's cards once and answers through one CASE: no card rows judge the
+// note can reach it in). An author with no durable owner — a person spawned it, or the backfill left it ambiguous — has no manager here,
+// exactly as resolveDurableManagerOwner decides for its asks, so its flagged message is the people's to see. The single correlated scan
+// reads the message's cards once and answers through one CASE: no card rows judge the
 // manager test, an open card with no deadline means the people, and anything else — a routed card, or cards that have all settled — waits
 // for nobody. "Finished, not yet seen" is such a message from an agent that is not in a turn, after the person's read cursor: the state is
 // derived from that cursor and stored nowhere.
 const messageForPersonSQL = `(EXISTS (SELECT 1 FROM json_each(fm.targets_json) WHERE value=?)
 		OR (fm.needs_attention=1 AND (SELECT CASE WHEN COUNT(*)=0 THEN NOT EXISTS (SELECT 1 FROM agent author
 							JOIN role author_role ON author_role.id=author.role_id
-							JOIN agent manager ON manager.id=COALESCE(author.assigner_agent_id,
-								(SELECT l.id FROM agent l JOIN role lr ON lr.id=l.role_id WHERE l.project_id=author.project_id AND lr.cap_is_lead=1 AND l.revoked_at IS NULL
-								 ORDER BY l.id LIMIT 1)) AND manager.project_id=author.project_id
+							JOIN agent manager ON manager.id=author.assigner_agent_id AND manager.project_id=author.project_id
 							JOIN role manager_role ON manager_role.id=manager.role_id
 							WHERE author.id=fm.author_id AND author_role.cap_is_lead=0
 								AND (manager_role.cap_is_lead=1 OR manager_role.cap_can_spawn=1)
