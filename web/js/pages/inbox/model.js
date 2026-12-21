@@ -198,8 +198,9 @@ function baseDecisionOptions(item) {
 // A warning under the decisions, only where an offered choice can repeat an action: the override of a wait for an old process, and the
 // resume or retry of a turn. Every other kind (a question, a provider limit, whose Retry only resumes the paused turns) and every other
 // phase (a broken session restarts, a held answer retries without a resume) stays silent or names only what the card actually offers.
-export const retryWarning = item => (item.recovery_phase === 'quiescence_wait' ? 'The old process may still be running. Override can overlap it and repeat an action.'
-  : item.kind !== 'recovery' || item.recovery_phase === 'broken_session' ? ''
+export const retryWarning = item => (item.kind !== 'recovery' ? ''
+  : item.recovery_phase === 'quiescence_wait' ? 'The old process may still be running. Override can overlap it and repeat an action.'
+  : item.recovery_phase === 'broken_session' ? ''
   : !decisionOptions(item).some(([, choice]) => choice === 'resume' || choice === 'retry') ? ''
   : item.turn_id && item.start_failure ? 'The harness did not run. Retry is safe once the start problem is fixed.'
   : item.turn_id && item.definite_failure ? 'Retry is safe: the turn failed before it did anything. It fails the same way until the cause is fixed.'
