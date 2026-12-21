@@ -227,6 +227,10 @@ func archiveStoppedAgentChatsMigration(ctx context.Context, tx *sql.Tx) error {
 			eventID, eventSeq, AgentDMProjectID, c.id, c.agent, payloadJSON(map[string]string{"room_id": c.id, "reason": agentChatStopReason, "agent_id": c.agent}), now); err != nil {
 			return err
 		}
+		compat := &Tx{tx: tx, ctx: ctx, omitRawHash: true}
+		if err := compat.withdrawArchivedChatWork(c.id, c.agent); err != nil {
+			return err
+		}
 	}
 	return nil
 }

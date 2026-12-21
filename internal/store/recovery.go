@@ -492,7 +492,9 @@ func (tx *Tx) uncachedRefusalRecentlyContinued(agentID string) (bool, error) {
 // announceAutoResolvedRecovery posts one system room line for a recovery item that settled automatically and, while the item still belonged to a
 // healthy manager in an open room, queues that manager one note pointing at the line.
 func (tx *Tx) announceAutoResolvedRecovery(itemID, projectID, roomID, agentID, leadID string, leadDue bool, reason string) error {
-	if agentID == "" {
+	if agentID == "" || tx.omitRawHash {
+		// A migration replay runs before the later message columns InsertMessage writes exist; its one-time settlement records the item
+		// without a room announcement.
 		return nil
 	}
 	body := fmt.Sprintf("Recovery for agent @%s in room #%s settled automatically: %s. Item ID: %s.", agentID, roomID, reason, itemID)

@@ -374,6 +374,8 @@ type Tx struct {
 	wrote    bool
 	// switchTrusted skips the owner/operator check of a harness switch: the server begins it on the strength of a decision already authorised.
 	switchTrusted bool
+	// omitRawHash writes events with the pre-155 column list when a migration hook runs on a database that does not have raw_hash yet.
+	omitRawHash bool
 }
 
 // Context carries the active transaction marker for fail-fast Store calls.
@@ -473,7 +475,15 @@ func (tx *Tx) AppendEvent(event Event) (Event, error) {
 		event.PayloadJSON = "{}"
 	}
 	event.CreatedAt = timestamp()
-	if _, err = tx.Exec(`INSERT INTO event
+	if tx.omitRawHash {
+		if _, err = tx.Exec(`INSERT INTO event
+			(id, seq, kind, project_id, room_id, agent_id, turn_id, payload_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			event.ID, event.Seq, event.Kind, nullable(event.ProjectID), nullable(event.RoomID),
+			nullable(event.AgentID), nullable(event.TurnID), event.PayloadJSON, event.CreatedAt); err != nil {
+			return Event{}, err
+		}
+	} else if _, err = tx.Exec(`INSERT INTO event
 		(id, seq, kind, project_id, room_id, agent_id, turn_id, payload_json, created_at, raw_hash)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		event.ID, event.Seq, event.Kind, nullable(event.ProjectID), nullable(event.RoomID),
