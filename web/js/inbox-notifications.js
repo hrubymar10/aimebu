@@ -21,7 +21,8 @@ export class InboxNotifications {
     this.onOpen = onOpen; this.onOpenRoom = onOpenRoom;
     // Called whenever something needs the person's attention (an Inbox item or a message that addresses them), whatever the room's sound level.
     this.onAttention = null; this.onPermission = null; this.onToast = null;
-    this.messageClaimed = new Map(); this.inboxClaimed = new Map();
+    // Messages and items pair by the message id an ask or attention item carries; the burst throttle is a room's own messages only.
+    this.spokenMessages = new Map(); this.spokenItems = new Map(); this.roomClaimed = new Map();
     this.audio = new Audio('/sounds/chime.wav');
     this.audio.preload = 'auto';
     this.audio.volume = 0.7;
@@ -102,12 +103,15 @@ export class InboxNotifications {
     this.onPermission?.(); // whoever shows an offer of notifications (the bar) re-reads the answer
   }
   arrived(items, projects, rooms) {
-    // A room set to nothing, or muted for now, stays quiet; the item is in the Inbox all the same.
-    items = items.filter(item => !roomSilenced(rooms.get(item.room_id)) && !this.recent(this.messageClaimed, item.room_id));
+    // A room set to nothing, or muted for now, stays quiet; the item is in the Inbox all the same. An item is dropped only when the
+    // message it came from already spoke, never by another message that merely shares its room.
+    this.prune(this.spokenMessages);
+    items = items.filter(item => !roomSilenced(rooms.get(item.room_id)) && !(item.message_id && this.recent(this.spokenMessages, item.message_id)));
     if (!items.length) return;
     this.onAttention?.();
     const now = Date.now();
-    for (const item of items) this.inboxClaimed.set(item.room_id, now);
+    this.prune(this.spokenItems);
+    for (const item of items) if (item.message_id) this.spokenItems.set(item.message_id, now);
     if (!this.muted) {
       this.play();
     }
@@ -140,16 +144,23 @@ export class InboxNotifications {
       note.onclick = () => { window.focus(); note.close(); };
     } catch { /* Permission may have changed between the check and display. */ }
   }
-  recent(claims, roomID) { return Date.now() - (claims.get(roomID) || 0) < COALESCE_MS; }
+  // Claims older than the window mean nothing, and a map keyed by message id otherwise grows for the life of the page.
+  prune(claims) { const now = Date.now(); for (const [key, at] of claims) if (now - at >= COALESCE_MS) claims.delete(key); }
+  recent(claims, key) { return Date.now() - (claims.get(key) || 0) < COALESCE_MS; }
   // A chat message from the event stream. `watching` is true when the person is looking at that room right now, which needs no alert.
   // The global mute is the master switch for the sound; the desktop note only shows while the tab is hidden, as for the inbox.
   message(message, room, projects, me, watching) {
     if (!messageNotifies(room, message, me)) return;
     const addressed = Array.isArray(message.targets) && message.targets.includes(me);
     if (addressed) this.onAttention?.();
-    if (this.recent(this.inboxClaimed, room.id) || this.recent(this.messageClaimed, room.id)) return;
-    // The room being read is claimed too, without a sound: the Inbox item the same message opens must not chime for what is on screen.
-    this.messageClaimed.set(room.id, Date.now());
+    if (message.message_id && this.recent(this.spokenItems, message.message_id)) return;
+    if (this.recent(this.roomClaimed, room.id)) return;
+    // The message is claimed by its id, watching or not: the Inbox item it opens must not chime for what is on screen. The room claim
+    // throttles the room's own messages only, so an unrelated item in the room still speaks.
+    const now = Date.now();
+    this.prune(this.spokenMessages);
+    this.spokenMessages.set(message.message_id, now);
+    this.roomClaimed.set(room.id, now);
     if (watching) return;
     if (!this.muted) this.play();
     if (!nativeMode && (!this.available || Notification.permission !== 'granted' || !document.hidden)) return;

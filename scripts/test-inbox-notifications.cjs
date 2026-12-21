@@ -50,7 +50,7 @@ function setup({ muted = false, permission = 'granted', hidden = true, native = 
 const room = (extra = {}) => ({ id: 'r1', project_id: 'p1', title: 'general', notify: 'default', ...extra });
 const mention = { message_id: 'm1', author_kind: 'agent', author_id: 'agt_1', targets: ['me'] };
 const plain = { message_id: 'm2', author_kind: 'agent', author_id: 'agt_1', targets: [] };
-const item = { id: 'i1', room_id: 'r1', project_id: 'p1', question: 'Approve?' };
+const item = { id: 'i1', room_id: 'r1', project_id: 'p1', question: 'Approve?', message_id: 'm1' };
 
 // Default and Mentions speak for what addresses you, and say so; All speaks for everything from others; Nothing never does.
 for (const [notify, message, plays] of [['default', mention, 1], ['default', plain, 0], ['mentions', mention, 1], ['mentions', plain, 0], ['all', plain, 1], ['none', mention, 0]]) {
@@ -116,6 +116,27 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   away.notifier.arrived([item], away.projects, rooms);
   assert.deepEqual([away.log.plays, away.log.notes.length], [1, 1], 'an item alone still chimes');
 }
+{ // The window pairs an item with the message it came from, not with whatever else the room said: a message and an unrelated item in one
+  // room each speak, in either order, and a burst of messages in one room is still one sound.
+  const rooms = new Map([['r1', room()]]);
+  const stray = { id: 'i2', room_id: 'r1', project_id: 'p1', question: 'Approve?', message_id: 'm9' };
+  const first = setup();
+  first.notifier.message(mention, room(), first.projects, 'me', false);
+  first.advance(1000);
+  first.notifier.arrived([stray], first.projects, rooms);
+  assert.deepEqual([first.log.plays, first.log.notes.length], [2, 2], 'a message does not silence an unrelated item in its room');
+  const second = setup();
+  second.notifier.arrived([stray], second.projects, rooms);
+  second.advance(1000);
+  second.notifier.message(mention, room(), second.projects, 'me', false);
+  assert.deepEqual([second.log.plays, second.log.notes.length], [2, 2], 'an item does not silence an unrelated message in its room');
+  const burst = setup();
+  burst.notifier.message(mention, room(), burst.projects, 'me', false);
+  burst.advance(1000);
+  burst.notifier.message({ ...mention, message_id: 'm3' }, room(), burst.projects, 'me', false);
+  assert.deepEqual([burst.log.plays, burst.log.notes.length], [1, 1], 'a burst of messages in one room is still one sound');
+}
+
 { // The room that is open in a focused tab needs no alert, and the Inbox item its message opens does not chime for what is on screen.
   const t = setup();
   t.notifier.message(mention, room(), t.projects, 'me', true);
