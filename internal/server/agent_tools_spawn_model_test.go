@@ -290,3 +290,27 @@ func TestToolSpawnKnownKeyWithADifferentRequestIsAConflict(t *testing.T) {
 		}
 	}
 }
+
+// A keyed replay answers the stored result even after the role has been deleted since: the replay lookup in spawnAgentRequest must not
+// come after the role's default-pool resolution in resolveSpawnChoice, so a request that names harness fields still replays (556).
+func TestToolSpawnKeyedReplayAfterRoleDeletedAnswersTheStoredResult(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	_, key := codexReviewerLead(t, f)
+	body := map[string]string{"room_id": f.room.ID, "role_key": "reviewer", "tool": "codex", "variant": "native", "model": "gpt-6-sol"}
+	first, raw := toolSpawnCard(t, f.toolPost(t, "/api/agent/agents", key, "keyed-role-deleted", body))
+	if first.ID == "" {
+		t.Fatalf("first spawn: %s", raw)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE role SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), key='deleted:'||id, rev=rev+1 WHERE role_key='reviewer'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := f.toolPost(t, "/api/agent/agents", key, "keyed-role-deleted", body)
+	replay, raw := toolSpawnCard(t, response)
+	if response.StatusCode != http.StatusCreated || replay.ID != first.ID {
+		t.Fatalf("a keyed retry must replay the stored card after the role was deleted: %d %s", response.StatusCode, raw)
+	}
+}

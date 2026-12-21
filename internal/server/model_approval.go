@@ -46,6 +46,13 @@ func (s *Server) resolveSpawnChoice(w http.ResponseWriter, r *http.Request, proj
 	}
 	walk, err := s.walkRoleSpawnDefaults(ctx, projectID, roleKey, req.MachineID, pinPtr)
 	if err != nil {
+		// A keyed replay is answered from the stored result: a role deleted since the spawn must not refuse it here, so the request as
+		// sent reaches the replay lookup in spawnAgentRequest (a person's replay never resolves the pool before that lookup either).
+		// A new request still reports the unknown role.
+		var unknown *store.UnknownRoleError
+		if !strict && errors.As(err, &unknown) {
+			return true
+		}
 		definitionError(w, err)
 		return false
 	}
