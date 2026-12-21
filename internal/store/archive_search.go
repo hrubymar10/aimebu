@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,7 +33,7 @@ func (s *Store) ArchiveSearch(ctx context.Context, projectID, userID, query stri
 	if limit <= 0 || limit > archiveHitLimit {
 		limit = archiveHitLimit
 	}
-	matchClause, matchArgs, err := archiveMatchPattern(ctx, s.db, projectID, query)
+	matchClause, matchArgs, mention, err := archiveMatchPattern(ctx, s.db, projectID, query)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +63,15 @@ func (s *Store) ArchiveSearch(ctx context.Context, projectID, userID, query stri
 		if err := rows.Scan(&hit.MessageID, &hit.RoomID, &body, &hit.CreatedAt, &hit.RoomName); err != nil {
 			return nil, err
 		}
+		// The LIKE clauses only prefilter; a mention query keeps a row only
+		// when a live prose mention in the body names what the query expanded
+		// to. Without this, @wren also matches @wrenothy, an email localpart
+		// and a name inside inline code. The limit applies before this check,
+		// so a page of prefilter false positives can crowd a true match out;
+		// the prefilter is narrow and the limit is generous.
+		if mention.active() && !mention.hit(body) {
+			continue
+		}
 		messages = append(messages, Message{RoomID: hit.RoomID, Body: body})
 		out = append(out, hit)
 	}
@@ -71,56 +83,158 @@ func (s *Store) ArchiveSearch(ctx context.Context, projectID, userID, query stri
 		return nil, err
 	}
 	for i := range out {
-		out[i].Snippet = snippetAround(messages[i].Body, query)
+		out[i].Snippet = snippetAroundMention(messages[i].Body, query, mention)
 	}
 	return out, nil
 }
 
-// archiveMatchPattern builds the LIKE clause that matches the query in a
-// stored body: the query itself, plus, for every `@name` in it, the stored ID
-// form of each not-removed agent of the project with that name and of each
-// member of the project with that login (person mentions are stored as
-// `@usr_<id>` the same way agent mentions are stored as `@agt_<id>`).
-func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query string) (string, []any, error) {
-	clauses := []string{`m.body LIKE ? ESCAPE '\'`}
-	args := []any{likePattern(query)}
-	var names []string
-	seen := map[string]bool{}
-	for _, m := range mentionPattern.FindAllStringSubmatch(query, -1) {
-		token := strings.TrimRight(strings.ToLower(m[1]), "-_")
-		if strings.HasPrefix(token, "agt_") || seen[token] {
+// archiveMentionQuery is what one query's mention tokens expanded to: the
+// tokens themselves (a stored body may spell one literally) and the member IDs
+// the tokens resolve to (a stored body carries the ID form). Both are
+// lower-cased, the way mention spans are read.
+type archiveMentionQuery struct {
+	tokens map[string]bool
+	ids    map[string]bool
+}
+
+func (m archiveMentionQuery) active() bool { return len(m.tokens) > 0 || len(m.ids) > 0 }
+
+// hit says whether one candidate body keeps its place in the results: a live
+// prose mention span in it names a token or an ID the query expanded to. An @
+// glued to a preceding word character (an email address, user@host) is part of
+// that word, not a mention, the same guard proseMentions applies.
+func (m archiveMentionQuery) hit(body string) bool {
+	for _, span := range proseMentionSpans(body) {
+		if !mentionStartsToken(body, span.Start) {
 			continue
 		}
-		seen[token] = true
-		names = append(names, token)
+		if m.tokens[span.Token] || m.ids[span.Token] {
+			return true
+		}
+	}
+	return false
+}
+
+// archiveNameLookup is one entry of the slug lookup: a name and, when the
+// query asked for an ordinal form, the position it names (0 for the name
+// itself).
+type archiveNameLookup struct {
+	name    string
+	ordinal int
+}
+
+// lookupNames reads the distinct names one slug lookup covers.
+func lookupNames(names []archiveNameLookup) []string {
+	out := make([]string, 0, len(names))
+	for _, item := range names {
+		out = append(out, item.name)
+	}
+	return out
+}
+
+// archiveMatchPattern builds the LIKE prefilter that matches the query in a
+// stored body: the query itself, plus, for every `@name` in it, the stored ID
+// form of each agent of the project with that name and of each member of the
+// project with that login (person mentions are stored as `@usr_<id>` the same
+// way agent mentions are stored as `@agt_<id>`). Removed agents keep their
+// name in the lookup: an archive keeps history about them, and their stored
+// mentions should stay findable. It also returns what the tokens expanded to,
+// the check the prefiltered rows are judged by.
+func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query string) (string, []any, archiveMentionQuery, error) {
+	mention := archiveMentionQuery{tokens: map[string]bool{}, ids: map[string]bool{}}
+	clauses := []string{`m.body LIKE ? ESCAPE '\'`}
+	args := []any{likePattern(query)}
+	var projectName string
+	if err := q.QueryRowContext(ctx, `SELECT lower(name) FROM project WHERE id=?`, projectID).Scan(&projectName); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", nil, mention, err
+	}
+	// names carries one lookup entry per distinct name: the name itself and,
+	// for an ordinal token, the base name with its position.
+	var names []archiveNameLookup
+	seen := map[string]bool{}
+	addToken := func(token string) {
+		mention.tokens[token] = true
+	}
+	addName := func(name string, ordinal int) {
+		key := name + fmt.Sprintf("#%d", ordinal)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		names = append(names, archiveNameLookup{name: name, ordinal: ordinal})
+	}
+	for _, m := range mentionPattern.FindAllStringSubmatch(query, -1) {
+		token := strings.TrimRight(strings.ToLower(m[1]), "-_")
+		addToken(token)
+		name, project := token, ""
+		if at := strings.Index(token, "@"); at >= 0 {
+			name, project = token[:at], token[at+1:]
+			// A qualified token names a project; only one of this project
+			// resolves through the slug lookup, the way the write path reads
+			// it. Another project's token stays a literal match.
+			if project != projectName && project != strings.ToLower(projectID) {
+				continue
+			}
+			name = token[:at]
+		}
+		if base, n, ok := splitDuplicateSuffix(name); ok {
+			addToken(base)
+			addName(base, n)
+			continue
+		}
+		addName(name, 0)
 	}
 	if len(names) > 0 {
-		lookupArgs := append([]any{projectID}, namesToArgs(names)...)
+		lookupArgs := append([]any{projectID}, namesToArgs(lookupNames(names))...)
 		lookupArgs = append(lookupArgs, projectID)
-		lookupArgs = append(lookupArgs, namesToArgs(names)...)
-		rows, err := q.QueryContext(ctx, `SELECT a.id,a.slug FROM agent a
-			WHERE a.project_id=? AND a.revoked_at IS NULL AND lower(a.slug) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)
+		lookupArgs = append(lookupArgs, namesToArgs(lookupNames(names))...)
+		rows, err := q.QueryContext(ctx, `SELECT a.id FROM agent a
+			WHERE a.project_id=? AND lower(a.slug) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)
 			UNION
-			SELECT u.id,u.login FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id
+			SELECT u.id FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id
 			WHERE lower(u.login) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)`,
 			lookupArgs...)
 		if err != nil {
-			return "", nil, err
+			return "", nil, mention, err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, slug string
-			if err := rows.Scan(&id, &slug); err != nil {
-				return "", nil, err
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return "", nil, mention, err
 			}
 			clauses = append(clauses, `m.body LIKE ? ESCAPE '\'`)
 			args = append(args, likePattern("@"+id))
+			mention.ids[strings.ToLower(id)] = true
 		}
 		if err := rows.Err(); err != nil {
-			return "", nil, err
+			return "", nil, mention, err
+		}
+		// An ordinal token names the n-th agent of that name in creation
+		// order, the way the display shows duplicates. The order is read over
+		// the whole project, not over the room a stored mention was written
+		// in: an approximation of the room-time count, good enough for a
+		// search. Removed agents participate like the slug lookup above.
+		for _, item := range names {
+			if item.ordinal < 2 {
+				continue
+			}
+			var id string
+			err := q.QueryRowContext(ctx, `SELECT a.id FROM agent a
+				WHERE a.project_id=? AND lower(a.slug)=? ORDER BY a.created_at,a.id LIMIT 1 OFFSET ?`,
+				projectID, item.name, item.ordinal-1).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return "", nil, mention, err
+			}
+			clauses = append(clauses, `m.body LIKE ? ESCAPE '\'`)
+			args = append(args, likePattern("@"+id))
+			mention.ids[strings.ToLower(id)] = true
 		}
 	}
-	return strings.Join(clauses, " OR "), args, nil
+	return strings.Join(clauses, " OR "), args, mention, nil
 }
 
 func namesToArgs(names []string) []any {
@@ -148,13 +262,42 @@ func likePattern(query string) string {
 
 // snippetAround keeps a rune-safe window around the first case-insensitive hit.
 func snippetAround(body, query string) string {
+	at := runeIndex(strings.ToLower(strings.TrimSpace(body)), strings.ToLower(query))
+	return snippetWindow(body, at, utf8.RuneCountInString(query))
+}
+
+// snippetAroundMention centers the snippet the way snippetAround does, and,
+// when the raw query text is absent (the body matched through a stored member
+// ID the display may spell differently), on the first live mention span whose
+// token the query expanded to.
+func snippetAroundMention(body, query string, mention archiveMentionQuery) string {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	if at := runeIndex(strings.ToLower(trimmed), strings.ToLower(query)); at >= 0 || !mention.active() {
+		return snippetAround(body, query)
+	}
+	for _, span := range proseMentionSpans(trimmed) {
+		if !mentionStartsToken(trimmed, span.Start) {
+			continue
+		}
+		if mention.tokens[span.Token] || mention.ids[span.Token] {
+			return snippetWindow(trimmed, utf8.RuneCountInString(trimmed[:span.Start]), span.End-span.Start)
+		}
+	}
+	return snippetAround(body, query)
+}
+
+// snippetWindow keeps a rune-safe window of length runes around the rune
+// offset at, ellipsised at the edges it cuts into.
+func snippetWindow(body string, at, length int) string {
 	const window = 60
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
 		return ""
 	}
 	runes := []rune(trimmed)
-	at := runeIndex(strings.ToLower(trimmed), strings.ToLower(query))
 	if at < 0 {
 		at = 0
 	}
@@ -162,7 +305,7 @@ func snippetAround(body, query string) string {
 	if start < 0 {
 		start = 0
 	}
-	end := at + utf8.RuneCountInString(query) + window
+	end := at + length + window
 	if end > len(runes) {
 		end = len(runes)
 	}

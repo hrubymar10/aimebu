@@ -168,3 +168,112 @@ func TestArchiveSearchMatchesStoredMentionIDs(t *testing.T) {
 		}
 	}
 }
+
+// A removed agent keeps its mentions searchable: the archive holds history
+// about it, so its stored ID form still answers to the name it was written
+// under.
+func TestArchiveSearchFindsRemovedAgentMentions(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "closed removed")
+	wren := mentionAgent(t, s, "wren", room.ID)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: "ping @" + wren.ID + " about the panel"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET revoked_at=? WHERE id=?`, timestamp(), wren.ID); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren", 50)
+	if err != nil || len(hits) != 1 || !strings.Contains(hits[0].Snippet, "@wren") {
+		t.Fatalf("removed-agent archive search: %+v %v", hits, err)
+	}
+}
+
+// A mention query keeps only bodies whose live prose mentions the name: a
+// longer name, an email localpart and a name inside inline code are not
+// mentions of it.
+func TestArchiveSearchMentionBoundaryKeepsLiveProseOnly(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "closed boundary")
+	mentionAgent(t, s, "wren", room.ID)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	bodies := map[string]string{
+		"longer": "ping @wrenothy about the panel",
+		"email":  "write bob@wren.example about the panel",
+		"code":   "code `@wren` stays literal",
+		"hit":    "ping @wren about the panel",
+	}
+	for _, body := range bodies {
+		if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hits, err := s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren", 50)
+	if err != nil || len(hits) != 1 || hits[0].Snippet != "ping @wren about the panel" {
+		t.Fatalf("boundary archive search: %+v %v", hits, err)
+	}
+}
+
+// An ordinal token names the n-th agent of that name in creation order, and a
+// project-qualified token resolves through the slug of this project. The
+// ordinal order is read over the whole project, not over the room the stored
+// mention was written in: an approximation of the room-time count.
+func TestArchiveSearchOrdinalAndQualifiedForms(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "closed ordinal")
+	first := mentionAgent(t, s, "wren", room.ID)
+	second := mentionAgent(t, s, "wren", room.ID)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE agent SET created_at='2026-10-13T00:00:01.000000000Z' WHERE id=?`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET created_at='2026-10-13T00:00:02.000000000Z' WHERE id=?`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: "ping @" + second.ID + " about the panel"}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren-2", 50)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("ordinal archive search: %+v %v", hits, err)
+	}
+	hits, err = s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren@verda", 50)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("qualified archive search: %+v %v", hits, err)
+	}
+}
+
+// When the raw query text is absent (the body matched through a stored member
+// ID the display may spell differently), the snippet centers on the first live
+// mention span the query expanded to instead of the body's start.
+func TestSnippetAroundMentionCentersOnExpandedSpan(t *testing.T) {
+	t.Parallel()
+	body := strings.Repeat("x", 120) + " ping @agt_01MABCDEF about the panel"
+	mention := archiveMentionQuery{tokens: map[string]bool{}, ids: map[string]bool{"agt_01mabcdef": true}}
+	snippet := snippetAroundMention(body, "@wren", mention)
+	if !strings.Contains(snippet, "@agt_01MABCDEF") || !strings.Contains(snippet, "about the panel") {
+		t.Fatalf("snippet did not center on the stored mention: %q", snippet)
+	}
+	if strings.HasPrefix(snippet, "x") {
+		t.Fatalf("snippet starts at the body start, not at the mention: %q", snippet)
+	}
+	// A query the body spells out keeps today's centering.
+	if snippet := snippetAroundMention(body, "about the panel", mention); !strings.Contains(snippet, "about the panel") {
+		t.Fatalf("plain snippet lost its hit: %q", snippet)
+	}
+}
