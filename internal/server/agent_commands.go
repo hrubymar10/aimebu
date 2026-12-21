@@ -381,7 +381,9 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		if conn, err := s.machineForOwner(job.MachineID, job.JournalID); err == nil && conn.supportsCommands {
 			_ = conn.send(protocol.Frame{V: protocol.Version, Type: protocol.CommandCancel, ReqID: newRequestNonce(), JobID: job.ID, AgentID: job.AgentID})
 		}
-		s.noticeCommandCancelledByOther(r.Context(), caller, job)
+		if cancelled.State == "cancelled" {
+			s.noticeCommandCancelledByOther(r.Context(), caller, job)
+		}
 		writeJSON(w, 200, cancelled)
 		return
 	}
@@ -398,7 +400,9 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 			fail(w, err)
 			return
 		}
-		s.noticeCommandCancelledByOther(r.Context(), caller, job)
+		if lost.State == "lost" {
+			s.noticeCommandCancelledByOther(r.Context(), caller, job)
+		}
 		writeJSON(w, 200, lost)
 		return
 	}
@@ -411,7 +415,11 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		fail(w, err)
 		return
 	}
-	s.noticeCommandCancelledByOther(r.Context(), caller, job)
+	// The end may have reached the server while the cancel was talking to the machine: only a still-cancelled (or not yet updated)
+	// job got ended by this cancel. A job that ended on its own gets its own completion note, never a false cancel notice.
+	if current.State != "done" && current.State != "timed_out" && current.State != "failed" && current.State != "lost" {
+		s.noticeCommandCancelledByOther(r.Context(), caller, job)
+	}
 	writeJSON(w, 200, current)
 }
 

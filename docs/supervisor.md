@@ -2061,7 +2061,10 @@ and the turn limits do not apply to it.
   system message in the room the command was started from and wakes the agent
   with it: what ran, the exit code and duration, the tail of the output and
   the log path. A stopped agent or a closed room gets no note (the event says
-  so), and the result stays in `list_commands`.
+  so), and the result stays in `list_commands`. A cancel of another agent's
+  job posts the separate "was cancelled by" room notice only when that cancel
+  actually ended the job; a job that ended on its own keeps only its completion
+  note.
 - **The stall note.** While a job runs, the aimebu-supervisor watches when its
   output last grew, polling the job's log every 30 seconds. The first poll
   records the current output signature as its baseline without restarting the

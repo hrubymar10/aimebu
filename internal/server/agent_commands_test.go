@@ -1244,3 +1244,63 @@ func TestReportedCommandsSweepJudgesOnlyTheReportingInstancesJobs(t *testing.T) 
 		}
 	}
 }
+
+// A cancel that arrives after the job ended on its own must not post "was cancelled by": whether the machine answers ok (it saw the
+// cancel while still finishing) or not running (its end already reached the server), the room hears nothing.
+func TestCancelDoesNotPostANoticeForAJobThatEndedOnItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		result string
+	}{
+		{"cancel_ok_after_end", "ok"},
+		{"cancel_not_running_after_end", protocol.CommandCancelNotRunning},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.seed()
+			_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "ownendowner")
+			_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "ownendlead")
+			conn := f.dialCommandMachine(t, nil, nil)
+			answer, run := f.startCommandCall(t, conn, ownerKey, "own-end-"+tc.name)
+			writeCommandFrame(t, conn, commandStartedFrame(run))
+			if call := waitCommandCall(t, answer); call.status != 201 {
+				t.Fatalf("run_command %d %s", call.status, call.body)
+			}
+			cancelDone := make(chan commandCall, 1)
+			go func() {
+				resp := f.toolPost(t, "/api/agent/commands/"+run.JobID+"/cancel", leadKey, "cancel-own-end-"+tc.name, map[string]any{})
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(resp.Body)
+				cancelDone <- commandCall{resp.StatusCode, body}
+			}()
+			cancelFrame := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandCancel })
+			writeCommandFrame(t, conn, commandEndedFrame(run, run.Generation, 0))
+			waitCommandAck(t, conn, run.JobID)
+			writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: cancelFrame.ReqID,
+				JobID: run.JobID, Result: tc.result, Message: "the command ended while the cancel was on its way"})
+			select {
+			case call := <-cancelDone:
+				if call.status != 200 || !strings.Contains(string(call.body), `"state":"done"`) {
+					t.Fatalf("cancel %d %s", call.status, call.body)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("cancel never answered")
+			}
+			if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "done" {
+				t.Fatalf("job %+v", job)
+			}
+			msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range msgs {
+				if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by ownendlead") {
+					t.Fatalf("a job that ended on its own got a false cancel notice: %q", m.Body)
+				}
+			}
+		})
+	}
+}
