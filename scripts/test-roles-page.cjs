@@ -365,6 +365,39 @@ async function main() {
       assert.equal(await gone.$eval('#role-editor [aria-label="Add default agent"]', el => el.disabled), true, 'nothing to add when nothing is offered');
       await gone.close();
     }
+
+    // The Pick order row uses the same .settings-control wrapper as Filter models: on desktop both controls align beside their labels, and on a phone both stack cleanly under them.
+    {
+      const page = await mount();
+      await page.setViewport({ width: 1200, height: 900 });
+      await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
+      await page.waitForFunction(() => document.querySelector('#role-editor .spawn-default-controls'));
+      await click(page, '#role-editor [aria-label="Add default agent"]');
+      await page.waitForFunction(() => document.querySelector('#role-editor select[aria-label="Default agent selection mode"]'));
+      const geometry = () => page.evaluate(() => {
+        const box = node => { const r = node.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), width: Math.round(r.width) }; };
+        const find = selector => [...document.querySelectorAll('#role-editor .spawn-defaults .settings-row')].find(row => row.querySelector(selector));
+        const measure = row => { const select = row.querySelector('select, input'); const control = row.querySelector(':scope > .settings-control'); return { row: box(row), info: box(row.querySelector('.settings-row-info')), control: control && box(control), select: box(select) }; };
+        return { pick: measure(find('select[aria-label="Default agent selection mode"]')), filter: measure(find('[aria-label="Filter default agent models"]')), viewport: window.innerWidth, scrolled: document.documentElement.scrollWidth };
+      });
+      const desktop = await geometry();
+      assert.ok(desktop.pick.control && desktop.filter.control, 'both rows wrap their control in .settings-control');
+      assert.equal(desktop.pick.control.right, desktop.filter.control.right, 'the desktop controls share the right edge');
+      assert.ok(desktop.pick.info.width >= 180, `the Pick order label keeps a readable width (${desktop.pick.info.width}px)`);
+      assert.ok(desktop.pick.control.left >= desktop.pick.info.right, 'the Pick order control sits beside its label without overlap');
+      assert.ok(desktop.pick.select.left >= desktop.pick.control.left && desktop.pick.select.right <= desktop.pick.control.right && desktop.pick.select.right <= desktop.pick.row.right, 'the desktop select stays inside its control and row');
+      await page.setViewport({ width: 390, height: 844 });
+      const phone = await geometry();
+      assert.ok(phone.scrolled <= phone.viewport, `the phone form does not scroll sideways (${phone.scrolled} > ${phone.viewport})`);
+      for (const [name, measured] of Object.entries({ pick: phone.pick, filter: phone.filter })) {
+        assert.ok(measured.control, `${name} keeps its .settings-control on a phone`);
+        assert.ok(measured.control.top >= measured.info.bottom, `${name} control stacks below its label`);
+        assert.equal(measured.control.left, measured.info.left, `${name} control starts at the row padding`);
+        assert.equal(measured.control.right, measured.info.right, `${name} control fills the stacked row`);
+        assert.ok(measured.select.left >= measured.control.left && measured.select.right <= measured.control.right, `${name} select stays inside its control`);
+      }
+      await page.close();
+    }
     // A changed built-in prompt shows a quiet marker, an explicit comparison, and two icon actions.
     {
       const changed = ROLES.map(item => item.role_key === 'worker' ? { ...item, default_body_changed: true, default_body: 'new default instructions' } : item);
