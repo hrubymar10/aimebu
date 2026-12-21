@@ -95,10 +95,12 @@ export class InboxStore {
   }
 
   // The chart in a usage alert card follows the usage data: read it while such a card is open, and again when the live push says it changed.
-  // A failed read (no data, no rights) leaves no snapshot, and the card draws no chart.
+  // A failed read (no data, no rights) leaves no snapshot, and the card draws no chart. The no-alert early return bumps the read's
+  // ticket too, so a read that began while an alert was still up cannot write its snapshot back after the alert is gone — the next
+  // alert would draw that stale snapshot as the state now.
   async loadUsages(items = this.items.peek()) {
     if (!this.alive || !this.usageList) return;
-    if (!items?.some(item => item.kind === 'usage_alert' && item.window)) { if (this.usages.peek()) this.usages.value = null; return; }
+    if (!items?.some(item => item.kind === 'usage_alert' && item.window)) { this.usageSeq++; if (this.usages.peek()) this.usages.value = null; return; }
     const ticket = ++this.usageSeq, generation = this.generation;
     try {
       const snapshot = await this.usageList();

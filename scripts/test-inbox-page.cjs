@@ -429,6 +429,23 @@ async function main() {
       assert.equal(await page.$eval('[data-inbox-id=uc1] .inbox-usage-chart', node => getComputedStyle(node.querySelector('.usages-progress span')).backgroundColor === getComputedStyle(node.querySelector('.usages-window-meta strong')).color), true, 'stale fill stays muted');
       await page.close();
     }
+    // A usage read that began while an alert was still up loses to the alert's removal: the no-alert read bumps the ticket, so the
+    // late snapshot cannot land after the last alert is gone (the next alert would draw it as the state now).
+    {
+      const alert = { id: 'ua_late', project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · main · session: 19.0% remaining.', provider: 'codex', profile: 'main', window: 'session', rev: 0, state: 'open' };
+      const page = await mount({ list: [alert], refresh: false });
+      await page.evaluate(() => {
+        window.__lateUsage = new Promise(resolve => { window.__releaseLateUsage = resolve; });
+        window.__inbox.setUsageList(() => window.__lateUsage);
+        window.__lateStore = window.__inbox.store;
+        window.__lateRead = window.__lateStore.loadUsages([alert]);
+        window.__lateClear = window.__lateStore.loadUsages([]);
+      });
+      await page.evaluate(() => window.__releaseLateUsage({ providers: [{ provider_name: 'codex', profiles: [{ profile_name: 'main', windows: [{ key: 'session', percent_used: 40 }] }] }] }));
+      await page.evaluate(() => Promise.all([window.__lateRead, window.__lateClear]));
+      assert.equal(await page.evaluate(() => window.__lateStore.usages.value), null, 'the read of the list that still had the alert loses to its removal');
+      await page.close();
+    }
     // A new list keeps the cards that did not change (the same nodes, what was typed in them), replaces a changed one, drops a gone one and
     // its group, and tells the notifier only about what is new.
     {
