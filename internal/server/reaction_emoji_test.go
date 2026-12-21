@@ -15,6 +15,7 @@ func TestReactionEmojiPropertyAndSequences(t *testing.T) {
 		{"1", false}, {"#", false}, {"©", false}, {"‼", false},
 		{"©🏻", false}, {"1🏻", false}, {"#🏻", false}, {"©️🏻", false},
 		{"abc", false}, {"👍👍", false}, {"👍‍", false},
+		{"👍\ufe0f", true}, {"❤️", true}, {"👍\ufe0f\ufe0f", false}, {"👍\ufe0e\ufe0f", false}, {"☝\ufe0f\ufe0f", false},
 	} {
 		if got := validReactionEmoji(test.value); got != test.valid {
 			t.Errorf("validReactionEmoji(%q) = %v, want %v", test.value, got, test.valid)

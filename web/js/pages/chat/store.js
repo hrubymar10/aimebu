@@ -2,7 +2,7 @@ import { request, upload, currentUser } from '../../api.js';
 import { megabytes } from '../../notice.js';
 import { expiryCutoffMs, planExpiry } from '../../expiry.js';
 import { retention } from '../../retention.js';
-import { answerEligible, liveArrival, liveRoute, messageSnippet, overCap, threadCount, trimCap } from './model.js';
+import { answerEligible, liveArrival, liveRoute, messageSnippet, overCap, reactionKey, threadCount, trimCap } from './model.js';
 import { captureError } from '../../telemetry.js';
 
 // A later read can have better display names or answer state; an edit timestamp
@@ -280,8 +280,9 @@ export class ChatStore {
   async toggleReaction(id, emoji) {
     if (!this.alive || !this.host.room) return;
     const generation = this.openGeneration;
-    const mine = this.reactions.get(id)?.some(entry => entry.emoji === emoji && entry.member_id === currentUser);
-    try { await request(`/api/messages/${id}/reactions/${encodeURIComponent(emoji)}`, { method: mine ? 'DELETE' : 'PUT' }); if (generation !== this.openGeneration) return; await this.refreshReactions(id); }
+    const own = this.reactions.get(id)?.find(entry => reactionKey(entry.emoji) === reactionKey(emoji) && entry.member_id === currentUser);
+    const sent = own ? own.emoji : emoji;
+    try { await request(`/api/messages/${id}/reactions/${encodeURIComponent(sent)}`, { method: own ? 'DELETE' : 'PUT' }); if (generation !== this.openGeneration) return; await this.refreshReactions(id); }
     catch (error) { if (generation === this.openGeneration) this.host.say(error.message); }
   }
 

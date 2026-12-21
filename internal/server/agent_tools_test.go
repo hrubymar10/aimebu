@@ -382,6 +382,15 @@ func TestAgentReactUsesRoomMembershipAndReactionEvent(t *testing.T) {
 	if got := react(http.MethodPut, message.ID, "abc"); got != 400 {
 		t.Fatalf("invalid emoji status=%d", got)
 	}
+	if got := react(http.MethodPut, message.ID, "👍\ufe0f\ufe0f"); got != 400 {
+		t.Fatalf("redundant selector agent status=%d", got)
+	}
+	if got := react(http.MethodPut, message.ID, "👍\ufe0f"); got != 204 {
+		t.Fatalf("single selector status=%d", got)
+	}
+	if got := react(http.MethodDelete, message.ID, "👍\ufe0f"); got != 204 {
+		t.Fatalf("single selector remove status=%d", got)
+	}
 	if got := react(http.MethodPut, message.ID, "👩‍💻"); got != 204 {
 		t.Fatalf("joined emoji status=%d", got)
 	}
@@ -455,6 +464,21 @@ func TestAgentReactUsesRoomMembershipAndReactionEvent(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 400 {
 		t.Fatalf("user and agent validation differ: %d", resp.StatusCode)
+	}
+	redundant := f.request(http.MethodPut, "/api/messages/"+message.ID+"/reactions/"+url.PathEscape("👍\ufe0f\ufe0f"), nil, true)
+	redundant.Body.Close()
+	if redundant.StatusCode != 400 {
+		t.Fatalf("redundant selector user status=%d", redundant.StatusCode)
+	}
+	compound := f.request(http.MethodPut, "/api/messages/"+message.ID+"/reactions/"+url.PathEscape("👩🏻‍❤️‍💋‍👨🏼"), nil, true)
+	compound.Body.Close()
+	if compound.StatusCode != 204 {
+		t.Fatalf("compound user status=%d", compound.StatusCode)
+	}
+	removedCompound := f.request(http.MethodDelete, "/api/messages/"+message.ID+"/reactions/"+url.PathEscape("👩🏻‍❤️‍💋‍👨🏼"), nil, true)
+	removedCompound.Body.Close()
+	if removedCompound.StatusCode != 204 {
+		t.Fatalf("compound user remove status=%d", removedCompound.StatusCode)
 	}
 }
 

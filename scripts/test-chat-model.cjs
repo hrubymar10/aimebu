@@ -38,6 +38,17 @@ assert.deepEqual([0, 2].map(api.latestLabel), ['Back to latest', 'Back to latest
 assert.deepEqual(plain(api.groupReactions([{ emoji: '👍', member_id: 'u1', member_name: 'ann' }, { emoji: '🎉', member_id: 'a1' }, { emoji: '👍', member_id: 'me', member_name: 'me' }], 'me')), [
   { emoji: '👍', count: 2, title: 'ann, me', pressed: true }, { emoji: '🎉', count: 1, title: 'a1', pressed: false }]);
 assert.deepEqual(plain(api.groupReactions([], 'me')), []);
+// Legacy rows with omitted or repeated variation selectors still form one pill.
+assert.deepEqual(plain(api.groupReactions([
+  { emoji: '👍', member_id: 'u1', member_name: 'ann' },
+  { emoji: '👍\ufe0f', member_id: 'u2', member_name: 'bob' },
+  { emoji: '👍\ufe0f\ufe0f', member_id: 'me', member_name: 'me' },
+  { emoji: '❤', member_id: 'u3', member_name: 'cat' },
+  { emoji: '❤️', member_id: 'u4', member_name: 'dan' },
+], 'me')), [
+  { emoji: '👍\ufe0f', count: 3, title: 'ann, bob, me', pressed: true },
+  { emoji: '❤️', count: 2, title: 'cat, dan', pressed: false },
+]);
 
 assert.deepEqual([{ author_kind: 'system' }, { author_kind: 'user', author_id: 'me' }, { author_kind: 'user', author_id: 'x' }, { author_kind: 'agent', author_id: 'me' }].map(message => api.articleClass(message, 'me')), ['chat-msg chat-msg-system', 'chat-msg self', 'chat-msg', 'chat-msg']);
 assert.deepEqual([{}, { thread_root: 'r' }, { author_kind: 'system' }].map(message => api.liveArrival(message, { initialLoading: false, contextMode: false })), [true, true, false]);

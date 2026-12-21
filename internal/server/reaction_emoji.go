@@ -35,7 +35,7 @@ func validReactionEmoji(value string) bool {
 			}
 			joined = true
 		case current == 0xfe0f || current == 0xfe0e:
-			if bases == 0 || joined {
+			if bases == 0 || joined || previous == 0xfe0f || previous == 0xfe0e {
 				return false
 			}
 		case skinToneModifier(current):

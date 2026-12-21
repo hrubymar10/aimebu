@@ -22,10 +22,25 @@ export const threadChip = count => ({ hidden: !count, text: count === 1 ? '1 rep
 export const newRepliesLabel = count => `${count} new ${count === 1 ? 'reply' : 'replies'}`;
 export const latestLabel = count => (count ? `Back to latest · ${count} new` : 'Back to latest');
 
+// Variation selectors are presentation hints, not part of the emoji's identity: legacy rows can carry the same glyph with
+// selectors repeated or omitted, and they belong to one pill. The shown/clicked string keeps one selector where any member
+// had one, and prefers the FE0F form.
+export const reactionKey = emoji => String(emoji || '').replace(/[\uFE0E\uFE0F]/g, '');
 export function groupReactions(entries, me) {
   const grouped = new Map();
-  for (const entry of entries) { if (!grouped.has(entry.emoji)) grouped.set(entry.emoji, []); grouped.get(entry.emoji).push(entry); }
-  return [...grouped].map(([emoji, members]) => ({ emoji, count: members.length, title: members.map(member => member.member_name || member.member_id).join(', '), pressed: members.some(member => member.member_id === me) }));
+  for (const entry of entries) {
+    const key = reactionKey(entry.emoji);
+    let group = grouped.get(key);
+    if (!group) { group = { emoji: entry.emoji, members: [] }; grouped.set(key, group); }
+    else if (!group.emoji.includes('\uFE0F') && entry.emoji.includes('\uFE0F')) group.emoji = entry.emoji;
+    group.members.push(entry);
+  }
+  return [...grouped.values()].map(({ emoji, members }) => ({
+    emoji: String(emoji || '').replace(/[\uFE0E\uFE0F]+/g, run => (run.includes('\uFE0F') ? '\uFE0F' : '\uFE0E')),
+    count: members.length,
+    title: members.map(member => member.member_name || member.member_id).join(', '),
+    pressed: members.some(member => member.member_id === me),
+  }));
 }
 
 // The badge of a task-result handoff's outcome: a word and a glyph, never colour alone, so failed reads as failed in every theme and to a screen
