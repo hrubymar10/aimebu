@@ -4434,6 +4434,34 @@ async function main() {
   }
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'reaction_changed' && \(chat\.nodes\.has\(payload\.message_id\) \|\| chat\.threadEntryIDs\.has\(payload\.message_id\)\)/, 'app.js refreshes reactions for a panel-only reply too');
 
+  // While the active room's first page is still loading, a refresh with attention and unread counts sends no read mark.
+  {
+    const page = await mount({ rooms: { rm_a: 3 } });
+    await hold(page, 'GET', '^/api/rooms/rm_a/messages\\?limit=100$');
+    const room = { id: 'rm_a', project_id: 'prj_a', title: 'rm_a', kind: 'task', lifecycle: 'open', member_count: 2, unread_count: 4, attention_count: 2, read_cursor: 100 };
+    await page.evaluate(room => { window.__opening = window.__chat.open(room); }, room);
+    await waitRequest(page, 'GET', '^/api/rooms/rm_a/messages\\?limit=100$');
+    await hold(page, 'GET', '^/api/projects/prj_a/rooms$');
+    await page.evaluate(async room => {
+      const { SidebarStore } = await import('/js/pages/sidebar/store.js');
+      const sidebar = window.__sidebar = new SidebarStore(() => {});
+      sidebar.rooms.set('rm_a', { ...room });
+      sidebar.active.value = 'rm_a';
+      sidebar.shownSeq = id => window.__chat.room?.id === id ? window.__chat.newestShownSeq() : 0;
+      sidebar.holdRead = id => window.__chat.room?.id === id && (window.__chat.contextMode || window.__chat.catchingUp);
+      window.__refresh = sidebar.refreshProject('prj_a');
+    }, room);
+    const listRequest = await waitRequest(page, 'GET', '^/api/projects/prj_a/rooms$');
+    await answer(page, listRequest, 200, [room]);
+    await page.evaluate(() => window.__refresh); await settle(page);
+    assert.equal(await page.evaluate(() => window.__chat.initialLoading), true, 'the first page is still pending');
+    assert.equal(await count(page, 'POST', '/read$'), 0, 'no read mark moves the cursor past an unloaded room');
+    await serve(page, await find(page, 'GET', '^/api/rooms/rm_a/messages\\?limit=100$'));
+    await page.evaluate(() => window.__opening); await settle(page);
+    await page.close();
+  }
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /sidebar\.holdRead = id => chat\.room\?\.id === id && \(chat\.initialLoading \|\| chat\.contextMode \|\| chat\.catchingUp\)/, 'app.js holds read marks while the active room is loading its first page');
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

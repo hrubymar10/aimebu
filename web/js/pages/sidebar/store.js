@@ -307,8 +307,8 @@ export class SidebarStore {
     const seq = this.shownSeq ? this.shownSeq(room.id) : 0;
     // A room set to mentions only has nothing to count for most of what it shows, and a routine notice (which never counts as unread) can be the last
     // message, yet both are read all the same: whenever the newest shown message is past the cursor, the position moves on.
+    if (this.shownSeq && !(seq > 0)) return; // nothing rendered yet (initial load): never send seq 0, which the server reads as newest
     if (!this.unreadCount(room) && !room.attention_count && !(seq > (room.read_cursor || 0))) return;
-    if (this.shownSeq && !(seq > 0) && !room.attention_count) return;
     this.reads.mark(room.id, seq, state => {
       if (this.rooms.get(room.id) !== room) return;
       if (Number.isInteger(state?.unread_count)) room.unread_count = state.unread_count;

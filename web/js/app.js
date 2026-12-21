@@ -126,7 +126,7 @@ chat.projectArchived = projectID => !!sidebar.projects.get(projectID)?.archived_
 setProjectNames(projectID => sidebar.projects.get(projectID)?.name || '');
 // A history window hides the room's newest messages, so refreshes while it is shown do not mark the open room read; returning to
 // the latest view does. (Entering a room through a jump still marks it read on selection, before the jump.)
-sidebar.holdRead = id => chat.room?.id === id && (chat.contextMode || chat.catchingUp);
+sidebar.holdRead = id => chat.room?.id === id && (chat.initialLoading || chat.contextMode || chat.catchingUp);
 sidebar.shownSeq = id => chat.room?.id === id ? chat.newestShownSeq() : 0;
 chat.onLatest = room => { if (sidebar.active === room.id) sidebar.markSeen(sidebar.rooms.get(room.id)); };
 // Mark unread from here, from a message's menu: the person's own read position moves to just before the message (the room list holds the open room unread).
