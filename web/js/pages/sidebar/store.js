@@ -424,9 +424,7 @@ export class SidebarStore {
   setSort(sort) {
     if (!SORTS.some(([key]) => key === sort)) return;
     // Manual keeps the order the list shows now, so choosing it after another sort starts from what the person sees.
-    if (sort === 'manual' && this.sort.peek() !== 'manual') this.manual.value = mergeTopLevelOrder(this.manual.peek(), (this.splitDMs.peek()
-      ? orderProjects([...this.projects.values()], [...this.rooms.values()], this.sort.peek(), this.manual.peek())
-      : orderTopLevel([...this.projects.values()].filter(project => !project.archived_at), [...this.rooms.values()].filter(room => room.kind === 'dm' && !room.hidden && room.lifecycle !== 'closed' && !this.projects.get(room.project_id)?.archived_at), [...this.rooms.values()], this.sort.peek(), this.manual.peek())).map(item => item.id), this.knownTopLevel());
+    if (sort === 'manual' && this.sort.peek() !== 'manual') this.manual.value = mergeTopLevelOrder(this.manual.peek(), this.liveTopLevel(this.sort.peek()).map(item => item.id), this.knownTopLevel());
     this.sort.value = sort;
     try { localStorage.setItem(sortKey(), sort); if (sort === 'manual') localStorage.setItem(orderKey(), JSON.stringify(this.manual.peek())); } catch { /* private mode */ }
     this.persist('sidebar_sort', sort); if (sort === 'manual') this.persist('sidebar_project_order', JSON.stringify(this.manual.peek()));

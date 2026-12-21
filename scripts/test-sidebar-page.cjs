@@ -1359,6 +1359,24 @@ async function main() {
     assert.deepEqual((await page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId))).slice(0, 4), ['rm_bh', 'rm_dm', 'rm_ah', 'rm_chat'], 'saved chats return to their mixed positions');
     await page.close();
   }
+  // Choosing Manual after another sort in split mode keeps archived projects in their saved slots.
+  {
+    const page = await mount({ auto: answerAll({ 'PUT /api/me/preferences': { preferences: {} } }) });
+    const manual = () => page.evaluate(() => window.__sidebar.store.manual.peek());
+    const key = 'aimebu2.ui.sidebar_project_order.usr_me';
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['prj_a', 'prj_c', 'prj_b']; store.setSplitDMs(true); store.setSort('name'); });
+    await page.evaluate(() => window.__sidebar.store.setSort('manual')); await settle(page);
+    assert.deepEqual(await manual(), ['prj_a', 'prj_c', 'prj_b'], 'choosing manual in split mode keeps the archived project in its slot');
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), '["prj_a","prj_c","prj_b"]', 'the split manual order with the hidden slot is cached');
+    const saves = await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT' && request.path === '/api/me/preferences').map(request => request.body.preferences));
+    assert.deepEqual(saves.at(-1), { sidebar_project_order: '["prj_a","prj_c","prj_b"]' }, 'the split manual order with the hidden slot is saved');
+    const stored = await page.evaluate(key => localStorage.getItem(key), key);
+    await page.close();
+    const reloaded = await mount({ load: false, setup: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(stored)})` });
+    await reloaded.evaluate(() => window.__sidebar.load()); await settle(reloaded);
+    assert.deepEqual(await reloaded.evaluate(() => window.__sidebar.store.manual.peek()), ['prj_a', 'prj_c', 'prj_b'], 'the saved split order reloads with the hidden slot');
+    await reloaded.close();
+  }
   // Moving in split mode skips archived projects in the saved manual order and keeps their hidden slot.
   {
     const page = await mount({ auto: answerAll({ 'PUT /api/me/preferences': { preferences: {} } }) });
