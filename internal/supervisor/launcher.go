@@ -412,15 +412,15 @@ func resolveBestEffort(path string) string {
 func launcherCheckout(def protocol.LauncherDefinition, hostPath string) (string, error) {
 	// A path that is not on this machine at all is its own answer, the way the spawn check states it (applySpawn): a
 	// checkout whose task room closed had its worktree removed, and EvalSymlinks' bare "no such file or directory"
-	// would hide that behind the canonical message. A path that exists (a folder, a mapped file, a command's working
-	// directory) is resolved through its symlinks, so a checkout spelled through a link is admitted by the folder it
-	// really is, and the visible-root and mapping checks below compare the folder, not the spelling.
+	// would hide that behind the resolve-failure message. A path that exists (a folder, a mapped file, a command's
+	// working directory) is resolved through its symlinks, so a checkout spelled through a link is admitted by the
+	// folder it really is, and the visible-root and mapping checks below compare the folder, not the spelling.
 	if _, err := os.Stat(hostPath); err != nil && os.IsNotExist(err) {
 		return "", errors.New(protocol.SpawnCheckoutGonePrefix + hostPath)
 	}
 	canonical, err := filepath.EvalSymlinks(hostPath)
 	if err != nil {
-		return "", fmt.Errorf("checkout path must be canonical on this machine: %s", hostPath)
+		return "", fmt.Errorf("checkout path does not resolve on this machine: %s", hostPath)
 	}
 	if len(def.VisibleRoots) > 0 {
 		visible := false

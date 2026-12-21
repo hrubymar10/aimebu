@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 )
@@ -35,6 +37,12 @@ func resolveCommandCwd(checkout, cwd string) string {
 // discovery can leave those folders alone.
 func (s *Store) OwnedWorktreePaths(ctx context.Context, machineID, projectID string) (map[string]bool, error) {
 	owned := map[string]bool{}
+	// Only the host machine's paths can be resolved here: a remote machine's path names a folder on that machine, and
+	// resolving it against this machine's disk would rewrite it to whatever happens to sit at the same spelling here.
+	var host bool
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(is_host,0) FROM machine WHERE id=?`, machineID).Scan(&host); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	for _, query := range []string{
 		`SELECT i.canonical_path FROM room_worktree_instance i JOIN room r ON r.id=i.room_id
 			WHERE i.machine_id=? AND r.project_id=? AND i.canonical_path!='' AND i.state!='removed'`,
@@ -53,12 +61,14 @@ func (s *Store) OwnedWorktreePaths(ctx context.Context, machineID, projectID str
 				rows.Close()
 				return nil, err
 			}
-			// A record spelled through a link owns the folder the link resolves to, which is the form an orphan
-			// discovery walks; a path that is gone already keeps its spelling, as there is nothing on disk to match.
-			if resolved, err := filepath.EvalSymlinks(path); err == nil {
-				path = filepath.Clean(resolved)
-			} else {
-				path = filepath.Clean(path)
+			// A host record spelled through a link owns the folder the link resolves to, which is the form an orphan
+			// discovery walks; a remote record keeps the spelling its machine reported, and a path that is gone keeps
+			// its spelling on either machine, as there is nothing on disk to match.
+			path = filepath.Clean(path)
+			if host {
+				if resolved, err := filepath.EvalSymlinks(path); err == nil {
+					path = filepath.Clean(resolved)
+				}
 			}
 			owned[path] = true
 		}

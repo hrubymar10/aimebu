@@ -89,6 +89,16 @@ func TestLauncherCheckoutSymlinkRefusals(t *testing.T) {
 	if err == nil || err.Error() != protocol.SpawnCheckoutGonePrefix+gone {
 		t.Fatalf("gone refusal: %v", err)
 	}
+	// A path that exists but resolves nowhere names itself in the refusal: the
+	// old text still claimed the path had to be canonical.
+	loop := filepath.Join(f.real, "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	_, err = launcherCheckout(def, loop)
+	if err == nil || err.Error() != "checkout path does not resolve on this machine: "+loop {
+		t.Fatalf("resolve-failure refusal: %v", err)
+	}
 }
 
 // T16: ApplyLauncher fills the spec's path maps with the hosts resolved

@@ -85,9 +85,12 @@ func TestLauncherCheckoutAdmitsASymlinkedSpellingOnTheHost(t *testing.T) {
 	}
 }
 
-// T11: an orphan discovered through a link spelling is matched against the owned records in the form they are
-// kept in, so a worktree owned under the resolved spelling is not reported; a truly unowned folder still is.
-func TestOrphanDiscoveryMatchesAnOwnedRecordAcrossSpellings(t *testing.T) {
+// T11: a remote machine's orphan discovery compares the spellings as the remote
+// reported and stored them, without a server-side resolve: the remote supervisor
+// resolves on its own machine, so its reported orphan spellings line up with the
+// records it stored, and the server compares them as they are. (Green on the
+// parent too: it pins the comparison the host resolution used to get for free.)
+func TestOrphanDiscoveryOnARemoteMachineComparesTheReportedSpellings(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	root := t.TempDir()
@@ -124,7 +127,7 @@ func TestOrphanDiscoveryMatchesAnOwnedRecordAcrossSpellings(t *testing.T) {
 	}
 	if err := f.db.Tx(f.t.Context(), func(tx *store.Tx) error {
 		_, err := tx.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
-			VALUES (?,?,?,'ready',?)`, f.room.ID, machineID, filepath.Join(real, ".aimebu", "worktrees", "task"), store.TimestampString(time.Now()))
+			VALUES (?,?,?,'ready',?)`, f.room.ID, machineID, filepath.Join(alias, ".aimebu", "worktrees", "task"), store.TimestampString(time.Now()))
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -149,7 +152,7 @@ func TestOrphanDiscoveryMatchesAnOwnedRecordAcrossSpellings(t *testing.T) {
 			waiter := conn.pathPending[request.ReqID]
 			conn.harnessMu.Unlock()
 			payload, _ := json.Marshal(worktree.Result{Orphans: []worktree.Orphan{
-				{Name: "linked", Path: filepath.Join(alias, ".aimebu", "worktrees", "task"), State: "orphan"},
+				{Name: "owned", Path: filepath.Join(alias, ".aimebu", "worktrees", "task"), State: "orphan"},
 				{Name: "stray", Path: filepath.Join(stray, ".aimebu", "worktrees", "task"), State: "orphan"},
 			}})
 			waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Details: payload}
@@ -161,6 +164,90 @@ func TestOrphanDiscoveryMatchesAnOwnedRecordAcrossSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(orphans) != 1 || orphans[0].Name != "stray" {
-		t.Fatalf("the owned worktree spelled through a link was reported: %+v", orphans)
+		t.Fatalf("the owned worktree spelled the way the remote reported it was not matched: %+v", orphans)
+	}
+}
+
+// A remote machine's orphan path that happens to exist on the server through a
+// link is not rewritten to the link's target: the path names a folder on the
+// remote machine, and resolving it against the server's disk would hide a real
+// orphan behind a server-side folder another owner holds. (Red on the parent:
+// the old discovery resolved every reported path on the server, so the orphan
+// matched the owned record at the link's target and was dropped.)
+func TestOrphanOnARemoteMachineIsNotRewrittenToAServerSideTarget(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := t.TempDir()
+	// A server-side folder and a link to it, spelling the same path a remote
+	// machine reports.
+	serverTarget := filepath.Join(root, "real", "project")
+	if err := os.MkdirAll(serverTarget, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(root, "real"), alias); err != nil {
+		t.Fatal(err)
+	}
+	remoteOrphan := filepath.Join(alias, "project")
+	var machineID string
+	if err := f.db.Tx(f.t.Context(), func(tx *store.Tx) error {
+		remote, err := tx.CreateMachine(store.Machine{Name: "orphan-remote", KeyHash: "orphan-remote-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		machineID = remote.ID
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,?)`, f.project.ID, remote.ID, "/remote/project")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(f.t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+			VALUES (?,'main','aimebu/task','.aimebu/worktrees/task','ready',?,?)`, f.room.ID, store.TimestampString(time.Now()), store.TimestampString(time.Now()))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A record on the remote machine spelling the folder the server-side link
+	// resolves to, the collision the rewrite would manufacture.
+	if err := f.db.Tx(f.t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+			VALUES (?,?,?,'ready',?)`, f.room.ID, machineID, serverTarget, store.TimestampString(time.Now()))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := &machineConn{id: machineID, supportsWorktree: true, supportsWorktreeOrphans: true, sendQueue: make(chan protocol.Frame, 4), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[conn.id] = conn
+	f.srv.machineMu.Unlock()
+	t.Cleanup(func() {
+		select {
+		case <-conn.done:
+		default:
+			close(conn.done)
+		}
+	})
+	go func() {
+		for request := range conn.sendQueue {
+			if request.Type != protocol.WorktreeOp || request.WorktreeAction != "orphans" {
+				continue
+			}
+			conn.harnessMu.Lock()
+			waiter := conn.pathPending[request.ReqID]
+			conn.harnessMu.Unlock()
+			payload, _ := json.Marshal(worktree.Result{Orphans: []worktree.Orphan{
+				{Name: "linked", Path: remoteOrphan, State: "orphan"},
+			}})
+			waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Details: payload}
+		}
+	}()
+	machine := store.Machine{ID: machineID}
+	orphans, err := f.srv.machineOrphans(context.Background(), machine, "/remote/project", f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphans) != 1 || orphans[0].Name != "linked" {
+		t.Fatalf("a remote orphan was hidden behind a server-side folder: %+v", orphans)
 	}
 }

@@ -218,6 +218,39 @@ func TestAgentLaunchPathResolvesOnTheHost(t *testing.T) {
 	}
 }
 
+// A remote machine's owned paths stay in the spellings their records hold: the
+// server cannot resolve a remote path, and one that happens to exist on the
+// server through a link must not be rewritten to the link's target. (Red on the
+// parent: the old listing resolved every path on the server, so a remote record
+// spelled through a server-side link came back under the link's target.)
+func TestOwnedWorktreePathsKeepsARemoteSpellingUnresolved(t *testing.T) {
+	t.Parallel()
+	s, project, room, _, _ := wakeFixture(t)
+	f := newSymlinkFixture(t)
+	ctx := t.Context()
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved) VALUES ('mch_remote','remote','hash',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+		VALUES (?,'main','aimebu/task','.aimebu/worktrees/task','ready',?,?)`, room.ID, timestamp(), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+		VALUES (?,'mch_remote',?,'ready',?)`, room.ID, f.aliasCheckout, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	ownedPaths, err := s.OwnedWorktreePaths(ctx, "mch_remote", project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ownedPaths[f.aliasCheckout] {
+		t.Fatalf("a remote spelling was rewritten: owned paths=%v", ownedPaths)
+	}
+	if ownedPaths[f.realCheckout] {
+		t.Fatalf("a remote spelling was rewritten to the link's target: owned paths=%v", ownedPaths)
+	}
+}
+
 // T10: a worktree owned under one spelling and targeted through the other is
 // still owned, and a live agent at either spelling holds it.
 func TestWorktreeGuardComparesResolvedSpellings(t *testing.T) {

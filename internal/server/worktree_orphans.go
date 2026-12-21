@@ -51,11 +51,16 @@ func (s *Server) machineOrphans(ctx context.Context, machine store.Machine, root
 	}
 	out := make([]worktree.Orphan, 0, len(orphans))
 	for _, orphan := range orphans {
-		// An orphan discovered through a link spelling is the folder it resolves to, the form the owned records are
-		// normalized to; a dangling orphan path keeps its spelling, as there is nothing on disk for it to resolve to.
+		// An orphan discovered through a link spelling is the folder it resolves to, the form the host's owned records
+		// are normalized to. Only a host machine's paths are resolved here: a remote machine's orphan names a folder on
+		// that machine, and resolving it against this machine's disk would rewrite it to whatever happens to sit at the
+		// same spelling here, so the remote's reported spelling and the remote records' stored spellings are compared as
+		// they are. A dangling orphan path keeps its spelling, as there is nothing on disk for it to resolve to.
 		path := filepath.Clean(orphan.Path)
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			path = filepath.Clean(resolved)
+		if machine.IsHost {
+			if resolved, err := filepath.EvalSymlinks(path); err == nil {
+				path = filepath.Clean(resolved)
+			}
 		}
 		if owned[path] {
 			continue

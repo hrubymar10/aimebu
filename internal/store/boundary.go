@@ -127,8 +127,8 @@ func (tx *Tx) createBoundaryPending(projectID, roomID, agentID, machineID, path,
 		return "", err
 	}
 	// The pending is keyed on the folder the path resolves to on the host, the same key the boundary check grants on,
-	// so an approval made for one spelling of the checkout holds for the others. The question names the spelling that
-	// was asked for.
+	// so an approval made for one spelling of the checkout holds for the others. The question names that resolved
+	// spelling, not the spelling that was asked for.
 	if host {
 		if canonical, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
 			path = filepath.Clean(canonical)

@@ -1214,7 +1214,7 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 	// is admitted like the folder itself. A path that resolves nowhere keeps the gone prefix of the check above.
 	canonical, err := filepath.EvalSymlinks(frame.CheckoutPath)
 	if err != nil {
-		result.Result, result.Message = "error", "checkout path must be canonical on this machine: "+frame.CheckoutPath
+		result.Result, result.Message = "error", "checkout path does not resolve on this machine: "+frame.CheckoutPath
 		return result
 	}
 	if frame.DockerOnly && frame.Agent != nil && frame.Agent.Tool != "fake" {
@@ -1833,7 +1833,7 @@ func dockerDaemonDownWithin(limit time.Duration) (down bool, err error) {
 }
 
 // refuseDelivery answers a delivery the supervisor refuses before its turn is admitted: a per-agent check decided this turn cannot start on this
-// machine (the launcher or harness row is unavailable, the checkout folder is missing, not canonical or outside the launcher's visible roots, the
+// machine (the launcher or harness row is unavailable, the checkout folder is missing, does not resolve or lies outside the launcher's visible roots, the
 // OpenCode providers do not resolve). The harness would fail the same way on every redelivery, so the turn is ended here as a failed turn result —
 // journaled as started and ended failed, the same failed result a start failure after admission reports — and the machine connection stays up for
 // the other agents. Returning the error instead closed the whole machine socket, and the server's never-started reconciliation then requeued the
