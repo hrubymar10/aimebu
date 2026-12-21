@@ -29,7 +29,7 @@ type backfillCandidates struct {
 type backfillAgentRow struct {
 	id, slug, createdBy, homeRoomID, roleKey, assigner string
 	desired                                            string
-	isLead                                             bool
+	isLead, createdByIsAgent                           bool
 }
 
 type backfillRoomRow struct {
@@ -244,7 +244,8 @@ func backfillDispatcherOwnership(ctx context.Context, tx *sql.Tx) ([]string, err
 			roomOwners[row.id] = owner
 		}
 
-		agentRows, err := tx.QueryContext(ctx, `SELECT a.id,a.slug,a.created_by,COALESCE(a.home_room_id,''),r.role_key,r.cap_is_lead,a.desired,COALESCE(a.assigner_agent_id,'')
+		agentRows, err := tx.QueryContext(ctx, `SELECT a.id,a.slug,a.created_by,COALESCE(a.home_room_id,''),r.role_key,r.cap_is_lead,a.desired,COALESCE(a.assigner_agent_id,''),
+			EXISTS (SELECT 1 FROM agent creator WHERE creator.id=a.created_by AND creator.project_id=a.project_id)
 			FROM agent a JOIN role r ON r.id=a.role_id
 			WHERE a.project_id=? AND a.revoked_at IS NULL ORDER BY a.id`, projectID)
 		if err != nil {
@@ -253,7 +254,7 @@ func backfillDispatcherOwnership(ctx context.Context, tx *sql.Tx) ([]string, err
 		var agents []backfillAgentRow
 		for agentRows.Next() {
 			var row backfillAgentRow
-			if err := agentRows.Scan(&row.id, &row.slug, &row.createdBy, &row.homeRoomID, &row.roleKey, &row.isLead, &row.desired, &row.assigner); err != nil {
+			if err := agentRows.Scan(&row.id, &row.slug, &row.createdBy, &row.homeRoomID, &row.roleKey, &row.isLead, &row.desired, &row.assigner, &row.createdByIsAgent); err != nil {
 				agentRows.Close()
 				return nil, err
 			}
@@ -441,7 +442,8 @@ func backfillRoomOwner(ctx context.Context, tx *sql.Tx, projectID string, row ba
 // advisor have no track owner (reason "" means intentionally left NULL, not an
 // anomaly); every other agent follows its creating lead or dispatcher, then an
 // owned home room, then the sole dispatcher or sole lead, else stays NULL and
-// is reported.
+// is reported. A person-spawned agent has no durable owner and stays NULL on
+// every path, so its asks keep going to the people (inferAgentOwner).
 func backfillAgentOwner(row backfillAgentRow, roomOwners map[string]string, c backfillCandidates) (owner, reason string) {
 	if row.isLead || row.roleKey == "advisor" {
 		return "", ""
@@ -459,6 +461,9 @@ func backfillAgentOwner(row backfillAgentRow, roomOwners map[string]string, c ba
 	}
 	if c.dispatchers[row.createdBy] || c.leads[row.createdBy] {
 		return row.createdBy, ""
+	}
+	if !row.createdByIsAgent {
+		return "", ""
 	}
 	if row.homeRoomID != "" && roomOwners[row.homeRoomID] != "" {
 		return roomOwners[row.homeRoomID], ""

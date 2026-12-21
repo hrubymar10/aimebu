@@ -18,7 +18,8 @@ import (
 // seedDispatcherBackfill creates a schema at 208 with the projects and rows the
 // backfill has to classify. It covers a normal single-dispatcher project, a
 // system project that must stay untouched, archived and non-track rooms, and
-// rows whose creator is a person or missing.
+// rows whose creator is a person or missing (both stay NULL), plus a worker
+// whose dispatcher creator is revoked (still adopted by the sole dispatcher).
 func seedDispatcherBackfill(t *testing.T, db *sql.DB) {
 	t.Helper()
 	statements := []string{
@@ -52,6 +53,9 @@ func seedDispatcherBackfill(t *testing.T, db *sql.DB) {
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
 		 SELECT 'agt_adv','adv','p212',id,'fake','test','test','fake','m212','c212','h3','owner','2026-01-01T00:00:00Z','r_general','active' FROM role WHERE role_key='advisor' AND project_id IS NULL LIMIT 1`,
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_gone','gone','p212',id,'fake','test','test','fake','m212','c212','h11','agt_lead','2026-01-01T00:00:00Z',NULL,'active' FROM role WHERE role_key='dispatcher' AND project_id IS NULL LIMIT 1`,
+		`UPDATE agent SET revoked_at='2026-01-02T00:00:00Z' WHERE id='agt_gone'`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
 		 SELECT 'agt_w_disp','wd','p212',id,'fake','test','test','fake','m212','c212','h4','agt_disp','2026-01-01T00:00:00Z','r_task_disp','active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
 		 SELECT 'agt_w_lead','wl','p212',id,'fake','test','test','fake','m212','c212','h5','agt_lead','2026-01-01T00:00:00Z','r_task_lead','active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
@@ -61,6 +65,8 @@ func seedDispatcherBackfill(t *testing.T, db *sql.DB) {
 		 SELECT 'agt_w_nohome','wn','p212',id,'fake','test','test','fake','m212','c212','h7','owner','2026-01-01T00:00:00Z',NULL,'active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
 		 SELECT 'agt_w_dm','wm','p212',id,'fake','test','test','fake','m212','c212','h8','agt_disp','2026-01-01T00:00:00Z','r_dm','active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_w_gone','wg','p212',id,'fake','test','test','fake','m212','c212','h10','agt_gone','2026-01-01T00:00:00Z',NULL,'active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
 		 SELECT 'agt_w_closed','wc','p212',id,'fake','test','test','fake','m212','c212','h9','agt_disp','2026-01-01T00:00:00Z','r_task_closed','active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
 		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
@@ -113,8 +119,9 @@ func TestMigration212BackfillsDispatcherOwnership(t *testing.T) {
 		{"agent", "agt_disp", "agt_lead"},
 		{"agent", "agt_w_disp", "agt_disp"},
 		{"agent", "agt_w_lead", "agt_lead"},
-		{"agent", "agt_w_person", "agt_disp"},
-		{"agent", "agt_w_nohome", "agt_disp"},
+		{"agent", "agt_w_person", ""},
+		{"agent", "agt_w_nohome", ""},
+		{"agent", "agt_w_gone", "agt_disp"},
 		{"agent", "agt_w_dm", "agt_disp"},
 		{"agent", "agt_w_closed", "agt_disp"},
 		{"room", "r_sys_routing", ""},
@@ -247,7 +254,6 @@ func TestMigration212BackfillAmbiguityAndStoppedDispatchers(t *testing.T) {
 	for _, want := range []string{
 		"migration 212: room rm_routing left NULL (owned by the lead): multiple resident dispatchers=2; dispatchers=2 leads=2",
 		"migration 212: room rm_task_person left NULL (owned by the lead): no eligible creator; dispatchers=2 leads=2",
-		"migration 212: agent m_w left NULL (owned by the lead): no eligible creator or owner; dispatchers=2 leads=2",
 	} {
 		found := false
 		for _, line := range lines {
@@ -517,9 +523,12 @@ func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 	}
 	after := parityRecipients(t, post)
 	want := map[string]parityRecipientSet{
-		"p_w_disp":   {RecoveryID: "p_disp", RecoveryRoom: "rp_task_disp", AskID: "p_disp", AskRoom: "rp_task_disp", IdleID: "p_disp"},
-		"p_w_lead":   {RecoveryID: "p_lead", RecoveryRoom: "rp_home", AskID: "p_lead", AskRoom: "rp_home", IdleID: "p_lead"},
-		"p_w_person": {RecoveryID: "p_disp", RecoveryRoom: "rp_routing", AskID: "p_disp", AskRoom: "rp_routing", IdleID: "p_disp"},
+		"p_w_disp": {RecoveryID: "p_disp", RecoveryRoom: "rp_task_disp", AskID: "p_disp", AskRoom: "rp_task_disp", IdleID: "p_disp"},
+		"p_w_lead": {RecoveryID: "p_lead", RecoveryRoom: "rp_home", AskID: "p_lead", AskRoom: "rp_home", IdleID: "p_lead"},
+		// A person-spawned worker stays unowned after the backfill, matching the
+		// live rules: its recovery falls to the project lead, its ask goes to
+		// the people and no idle notice fires.
+		"p_w_person": {RecoveryID: "p_lead", RecoveryRoom: "rp_home", AskID: "", AskRoom: "", IdleID: ""},
 		"_notes": {StopNotes: []string{
 			"p_disp@rp_routing:worker_stopped", "p_disp@rp_routing:worker_stopped",
 			"p_disp@rp_task_disp:worker_stopped", "p_lead@rp_home:worker_stopped",
@@ -543,7 +552,7 @@ func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 		{"agent", "p_disp", "p_lead"},
 		{"agent", "p_w_disp", "p_disp"},
 		{"agent", "p_w_lead", "p_lead"},
-		{"agent", "p_w_person", "p_disp"},
+		{"agent", "p_w_person", ""},
 	} {
 		var got sql.NullString
 		if err := rows.QueryRow(`SELECT assigner_agent_id FROM `+want.table+` WHERE id=?`, want.id).Scan(&got); err != nil {
