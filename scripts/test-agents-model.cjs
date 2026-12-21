@@ -91,6 +91,10 @@ assert.equal(state({ running_commands: [commandOf()], finished_unseen: true }).n
 const guardHold = { code: 'limit_guard', text: 'claude session 95%', detail: 'The limit guard is holding new claude turns.' };
 const guardHeld = state({ hold: guardHold });
 assert.deepEqual([guardHeld.name, guardHeld.kind, guardHeld.title, guardHeld.why], ['held: claude session 95%', 'attention', guardHold.detail, guardHold.detail]);
+const heldCommand = state({ running_commands: [commandOf()], hold: guardHold });
+assert.deepEqual([heldCommand.name, heldCommand.kind, heldCommand.title, heldCommand.why], ['held: claude session 95%', 'attention', guardHold.detail, guardHold.detail], 'an active hold outranks a running command');
+assert.equal(state({ running_commands: [commandOf()] }).name, 'working', 'without the hold the command resumes precedence');
+assert.equal(state({ running_commands: [commandOf()], hold: guardHold, recovery_block: true, recovery_state: 'people' }).name, 'needs decision', 'recovery still outranks the hold and command');
 assert.equal(m.activityOf({ hold: guardHold }, guardHeld).text, guardHold.detail, 'the card says why nothing happens');
 assert.equal(m.activityOf({ recovery_block: true, recovery_state: 'people' }, needs).text, needs.why);
 assert.equal(state({ recovery_block: true, recovery_state: 'people', hold: guardHold }).name, 'needs decision', 'a decision outranks the hold');

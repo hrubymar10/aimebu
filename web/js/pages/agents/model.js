@@ -69,12 +69,12 @@ export function stateOf(agent) {
   // and counts from the command's start; the title names the command and its place in the shared test queue (a long "Running: <label>"
   // overflowed the collapsed card). A hold (a person's answer is wanted) and a decision outrank it; the server keeps finished down while
   // a command runs, and the command wins regardless, so "finished" never hides a running one.
+  if (free && agent.hold) return { name: `held: ${agent.hold.text}`, kind: 'attention', title: agent.hold.detail, since, observed, why: agent.hold.detail };
   const command = (agent.running_commands || [])[0];
   if (command && !interrupted && !agent.boundary_pending && (name === 'idle' || name === 'working')) {
     return { name: 'working', kind: 'working', title: commandTitle(command), since: command.started_at || since, observed, command };
   }
   if (free && agent.finished_unseen && !agent.hold) return { name: 'finished', kind, title: 'Finished: it left a message for you that you have not seen yet.', since, observed, unseen: true };
-  if (free && agent.hold) return { name: `held: ${agent.hold.text}`, kind: 'attention', title: agent.hold.detail, since, observed, why: agent.hold.detail };
   return { name, kind, title, since, observed };
 }
 
