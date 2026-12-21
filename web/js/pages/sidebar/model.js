@@ -339,7 +339,7 @@ export function treeOf(state) {
   }
   const text = filter.trim().toLocaleLowerCase();
   const joinable = (offers || []).filter(offer => !text || (offer.title || '').toLocaleLowerCase().includes(text));
-  return { filtering, many, sections, noMatch: filtering && !shown.length && !pending.size ? `No rooms match “${filter.trim()}”.` : '', archived: archivedShown, direct: splitDMs ? direct : [], offers: joinable, collapsible, nested, holdsActive, closedProjects: live.filter(project => !all.some(room => room.project_id === project.id && room.lifecycle === 'closed' && !room.hidden && room.kind !== 'dm')).map(project => project.id) };
+  return { filtering, many, sections, noMatch: filtering && !shown.length && !archivedShown.length && !joinable.length && !pending.size ? `No rooms match “${filter.trim()}”.` : '', archived: archivedShown, direct: splitDMs ? direct : [], offers: joinable, collapsible, nested, holdsActive, closedProjects: live.filter(project => !all.some(room => room.project_id === project.id && room.lifecycle === 'closed' && !room.hidden && room.kind !== 'dm')).map(project => project.id) };
 }
 
 // A row with nothing under it (the rooms of a tail, an archived project's rooms, a direct message). `counted` is the room that counts as read for

@@ -939,6 +939,17 @@ async function main() {
     await page.$eval('.room-filter-input', node => { node.value = 'gamma-room'; node.dispatchEvent(new Event('input')); });
     assert.deepEqual(await page.$eval('.archived-project', node => [node.dataset.roomId, node.querySelector(':scope > .room-item .room-item-name')?.textContent, !!node.querySelector('.room-children [data-room-id=rm_cg]')]),
       ['rm_ch', 'Gamma', true], 'a task-room filter keeps the archived project name row');
+    await page.$eval('.room-filter-input', node => { node.value = 'Gamma'; node.dispatchEvent(new Event('input')); });
+    assert.equal(await page.$('.rooms-empty'), null, 'an archived project match is not reported as no match');
+    assert.ok(await page.$('.archived-project[data-room-id=rm_ch]'));
+    await page.$eval('.room-filter-input', node => { node.value = 'gamma-room'; node.dispatchEvent(new Event('input')); });
+    assert.equal(await page.$('.rooms-empty'), null, 'an archived room match is not reported as no match');
+    assert.ok(await page.$('[data-room-id=rm_cg]'));
+    await page.$eval('.room-filter-input', node => { node.value = 'cleo'; node.dispatchEvent(new Event('input')); });
+    assert.equal(await page.$('.rooms-empty'), null, 'a joinable chat match is not reported as no match');
+    assert.ok(await page.$('[data-offer-id=rm_join]'));
+    await page.$eval('.room-filter-input', node => { node.value = 'nothing-at-all'; node.dispatchEvent(new Event('input')); });
+    assert.equal(await page.$eval('.rooms-empty', node => node.textContent), 'No rooms match “nothing-at-all”.', 'an unmatched query still shows the empty state');
     await page.$eval('.room-filter-input', node => { node.value = ''; node.dispatchEvent(new Event('input')); });
     assert.equal((await rows(page)).length > 8, true);
     assert.equal(await page.$$eval('.room-item .room-project', nodes => nodes.length > 0 && nodes.every(node => !node.classList.contains('room-project-needed'))), true, 'without a filter no chip is marked as needed');
