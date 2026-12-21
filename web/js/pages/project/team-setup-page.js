@@ -191,8 +191,10 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
       if (roleKey === 'leader') { void suggestName('leader', ''); return undefined; }
       const role = roleKey;
       let live = true;
-      void Promise.resolve(nameInFlight.current.leader).then(() => {
-        if (live && namesRef.current[role] == null) void suggestName(role, namesRef.current.leader || '');
+      // The whole chain is registered now, before the leader's suggestion has settled, so the dice
+      // and the extra dispatcher's filter can await it and never miss the in-flight request.
+      nameInFlight.current[role] = Promise.resolve(nameInFlight.current.leader).then(() => {
+        if (live && namesRef.current[role] == null) return suggestName(role, namesRef.current.leader || '');
       });
       return () => { live = false; };
     }
@@ -234,7 +236,15 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     if (!roomID) return;
     updateDispatcherExtra(id, { nameBusy: true, nameError: '' });
     try {
-      const exclude = names.dispatcher || names.leader || '';
+      // The dice can be clicked while the leader's or the first dispatcher's own suggestion is still
+      // in flight and the render closure's names are a step behind, so wait for those requests — the
+      // first dispatcher's only starts once the leader's has settled — and read the freshest names,
+      // or the extra is suggested a name another role already got.
+      await Promise.resolve(nameInFlight.current.leader);
+      if (turn !== generation.current || flow.projectID !== projectID) return;
+      await Promise.resolve(nameInFlight.current.dispatcher);
+      if (turn !== generation.current || flow.projectID !== projectID) return;
+      const exclude = namesRef.current.dispatcher || namesRef.current.leader || '';
       const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`);
       if (turn === generation.current && flow.projectID === projectID && answer.name) updateDispatcherExtra(id, { name: answer.name, nameBusy: false, nameError: '' });
     } catch (failure) { if (turn === generation.current && flow.projectID === projectID) updateDispatcherExtra(id, { nameBusy: false, nameError: `Could not get a name: ${failure.message}` }); }
