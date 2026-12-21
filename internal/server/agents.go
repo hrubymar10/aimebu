@@ -929,6 +929,12 @@ func (s *Server) spawnIncompleteRefusal(w http.ResponseWriter, r *http.Request, 
 		apiError(w, 400, "model_required", spawnModelRequiredText)
 		return
 	}
+	if req.Tool == "" && req.Model != "" && req.Variant == "" && req.LauncherID == "" {
+		// A model-only pin no pool entry answered: the pool had its chance to complete the harness around the model (spawnPinOf),
+		// so the request is a model without a harness — the pool's own refusal for a pinned harness without a model.
+		apiError(w, 400, "model_required", spawnModelRequiredText)
+		return
+	}
 	if req.Tool != "" && req.Model != "" && req.Variant == "" && req.LauncherID == "" {
 		apiError(w, 400, "invalid_request", spawnVariantRequiredText)
 		return

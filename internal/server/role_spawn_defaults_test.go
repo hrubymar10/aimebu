@@ -801,6 +801,46 @@ func TestSpawnModelOnlyUsesThePoolEntryWithThatModel(t *testing.T) {
 	}
 }
 
+// A model-only pin no pool entry answers is refused with 400 model_required on both routes, the pool's own refusal for a pinned
+// harness without a model (docs/contract.md); a tool alone stays 400 invalid_request.
+func TestSpawnModelOnlyPinWithoutAMatchIsRefusedModelRequired(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex")
+	request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","model":"gpt-6-nope"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f.csrf)
+	request.Header.Set("Idempotency-Key", "model-only-no-match")
+	request.AddCookie(f.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refusal struct{ Error string }
+	json.NewDecoder(response.Body).Decode(&refusal)
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest || refusal.Error != "model_required" {
+		t.Fatalf("model-only pin without a match: %d %q", response.StatusCode, refusal.Error)
+	}
+	// The agent route answers the same way, before any approval marker.
+	_, key := f.createToolAgent(t, "role_leader_default")
+	resp := f.toolPost(t, "/api/agent/agents", key, "model-only-no-match-agent",
+		map[string]string{"room_id": f.room.ID, "role_key": "worker", "model": "gpt-6-nope"})
+	var refusal2 struct{ Error string }
+	json.NewDecoder(resp.Body).Decode(&refusal2)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || refusal2.Error != "model_required" {
+		t.Fatalf("agent route model-only pin without a match: %d %q", resp.StatusCode, refusal2.Error)
+	}
+	// A tool alone is not a pin: it stays the incomplete-choice refusal.
+	resp3 := f.spawnPost(t, f.room.ID, map[string]any{"role_key": "worker", "tool": "codex"})
+	var refusal3 struct{ Error string }
+	json.NewDecoder(resp3.Body).Decode(&refusal3)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusBadRequest || refusal3.Error != "invalid_request" {
+		t.Fatalf("tool alone: %d %q", resp3.StatusCode, refusal3.Error)
+	}
+}
+
 func TestLeadSpawnMatchesDefaultByVariantWithoutLauncherID(t *testing.T) {
 	f := newFixture(t)
 	f.seed()

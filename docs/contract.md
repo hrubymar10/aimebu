@@ -1238,7 +1238,7 @@ Machines and workspace
   names its model (an omitted model is refused, 400 `model_required`). A spawn that names part of the
   harness but no model — a tool and variant without a launcher, or a model alone — is completed by the role's
   default pool entry that matches what it names, and counts as the role default; when no pool entry matches, it
-  is refused, 400 `model_required`. A tool without a variant is refused the same way. A spawn that names a
+  is refused, 400 `model_required`. A spawn that names a
   launcher but no model is never completed by the pool and stays refused, 400 `model_required`. The old global
   `spawn_model` table is gone. Migration 69 copies the old per-tool list into every
   kept harness (its first entry the default) and adds, after them at position 1000
