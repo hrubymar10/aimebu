@@ -41,10 +41,15 @@ let cache;
 try { cache = globalThis.localStorage; } catch { /* private browsing has no cache */ }
 
 // Read the cached value, or the server's copy when the cache is unavailable or has no key. An explicit empty string is a cleared value and wins over the server.
+// A pending save (an unacknowledged clear, say) also wins over the older server value when the cache cannot be read.
 export function savedPreference(name, userID) {
   try {
     const local = cache?.getItem(PREFERENCE_KEYS[name](userID));
     if (local != null) return local;
+  } catch { /* cache blocked */ }
+  try {
+    const pending = cache?.getItem(pendingKey(name, userID));
+    if (pending != null && pending !== '1') return pending;
   } catch { /* cache blocked */ }
   return server[name] || '';
 }
@@ -64,7 +69,8 @@ export async function loadPreferences(userID, { send = request, storage = cache 
     try {
       const pending = storage.getItem(pendingKey(name, userID));
       if (pending !== null) {
-        const local = storage.getItem(key);
+        let local = null;
+        try { local = storage.getItem(key); } catch { /* the cache value cannot be read: the pending marker holds it */ }
         const wanted = local ?? (pending === '1' ? null : pending);
         if (wanted !== null && wanted.length <= limitOf(name)) {
           try {

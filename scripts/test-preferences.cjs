@@ -13,8 +13,8 @@ const defaultCache = new Map();
 const localStorage = { getItem: key => defaultCache.has(key) ? defaultCache.get(key) : null, setItem: (key, value) => defaultCache.set(key, value), removeItem: key => defaultCache.delete(key) };
 const context = { Object, Promise, String, Map, localStorage };
 vm.createContext(context);
-vm.runInContext(source + '\nglobalThis.api = { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, setSession: id => { currentUser = id; } };', context);
-const { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, setSession } = context.api;
+vm.runInContext(source + '\nglobalThis.api = { loadPreferences, savedPreference, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, setSession: id => { currentUser = id; } };', context);
+const { loadPreferences, savedPreference, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, setSession } = context.api;
 
 (async () => {
   assert.ok('sidebar_sort' in PREFERENCE_KEYS && 'sidebar_project_order' in PREFERENCE_KEYS);
@@ -144,5 +144,28 @@ const { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, set
   await loadPreferences('user6', { send: async (url, options) => { if (options) retriedNow.push(options.body.preferences); return { preferences: { onboarding_step: 'how' } }; }, storage: raceStorage });
   assert.deepEqual(JSON.parse(JSON.stringify(retriedNow)), [{ onboarding_step: '' }], 'a reload retries the in-flight clear before applying the older server step');
   assert.equal(raceStorage.getItem(stepKey), '');
+  // The same reload race with the onboarding key's cache read blocked: the pending marker alone carries the clear and wins over the older server step.
+  setSession('user7');
+  const step7 = PREFERENCE_KEYS.onboarding_step('user7');
+  const pending7 = 'aimebu2.ui.pending.onboarding_step.user7';
+  const baseCache = { getItem: localStorage.getItem, setItem: localStorage.setItem, removeItem: localStorage.removeItem };
+  localStorage.getItem = key => { if (key === step7) throw new Error('blocked'); return baseCache.getItem(key); };
+  localStorage.setItem = (key, value) => { if (key === step7) throw new Error('blocked'); baseCache.setItem(key, value); };
+  localStorage.removeItem = key => { if (key === step7) throw new Error('blocked'); baseCache.removeItem(key); };
+  await loadPreferences('user7', { send: async () => ({ preferences: { onboarding_step: 'how' } }) });
+  assert.equal(savedPreference('onboarding_step', 'user7'), 'how', 'the older server step is what is known before the clear');
+  savePreference('onboarding_step', '', { send: () => new Promise(() => {}) });
+  assert.equal(localStorage.getItem(pending7), '', 'the pending clear is marked even when the value cache throws');
+  assert.equal(savedPreference('onboarding_step', 'user7'), '', 'the pending clear immediately hides the older server step');
+  const failedRetry = await loadPreferences('user7', { send: async (url, options) => { if (options) throw new Error('offline'); return { preferences: { onboarding_step: 'how' } }; } });
+  assert.equal(failedRetry.onboarding_step, 'how', 'the server still holds the older step while the clear cannot be sent');
+  assert.equal(savedPreference('onboarding_step', 'user7'), '', 'the pending clear still hides the older server step while it is unsent');
+  const blockedPut = [];
+  const cleared = await loadPreferences('user7', { send: async (url, options) => { if (options) blockedPut.push(options.body.preferences); return { preferences: { onboarding_step: 'how' } }; } });
+  assert.deepEqual(JSON.parse(JSON.stringify(blockedPut)), [{ onboarding_step: '' }], 'a reload retries the clear with the value cache blocked on read');
+  assert.equal(cleared.onboarding_step, '', 'the reloaded preferences carry the cleared step');
+  assert.equal(localStorage.getItem(pending7), null, 'the acknowledged clear retires the pending marker');
+  assert.equal(savedPreference('onboarding_step', 'user7'), '', 'the wizard stays closed');
+  Object.assign(localStorage, baseCache);
   console.log('preferences test passed');
 })().catch(error => { console.error(error); process.exit(1); });
