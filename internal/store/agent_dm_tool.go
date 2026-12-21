@@ -139,8 +139,14 @@ func (tx *Tx) resolveDMTarget(callerID, callerProject string, restrictToOwn, ski
 			continue
 		}
 		reachable = p.name
+		// A slug can be shared with a long-stopped namesake: resolve it
+		// live-first (the name-free rule), else keep the previous arbitrary
+		// pick, so dm_agent never lands on a stopped row while a live agent
+		// holds the same slug.
 		var id string
-		err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM agent WHERE project_id=? AND slug=? AND revoked_at IS NULL`, p.id, slug).Scan(&id)
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM agent a WHERE project_id=? AND lower(slug)=? AND a.revoked_at IS NULL
+			ORDER BY CASE WHEN `+liveAgentCondition+` THEN 0 ELSE 1 END, a.created_at, a.id LIMIT 1`,
+			p.id, slug, nameFreeCutoff()).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

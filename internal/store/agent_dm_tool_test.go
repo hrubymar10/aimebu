@@ -511,3 +511,106 @@ func TestDMAgentDispatcherToDispatcherNamesLeadChannel(t *testing.T) {
 		t.Fatalf("dispatcher refusal text=%q IsAgentDMRefusal=%t", got, IsAgentDMRefusal(got))
 	}
 }
+
+// dm_agent's slug@project lookup is live-first: a stopped namesake never wins
+// while a live agent holds the slug in the same reachable project. Ambiguity
+// stays a live-row property, so a stopped twin of the target is not listed.
+func TestDMAgentResolvesLiveAgentOverStoppedNamesake(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	f.leadTurn(t, f.lead1, f.owner)
+	if _, err := f.s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_test',?,'mch_wake','/tmp/other')`, f.p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh live agent takes the slug in the same project and must win the lookup.
+	liveBoss, err := f.s.CreateAgent(context.Background(), Agent{Slug: "boss-live", ProjectID: f.p2.ID, RoleID: "role_lead", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: "mch_wake", CheckoutID: "chk_other", KeyHash: "key-boss-live", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET slug='boss' WHERE id=?`, liveBoss.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A long-stopped namesake of the same slug must not win the lookup either.
+	namesake, err := f.s.CreateAgent(context.Background(), Agent{Slug: "boss-old", ProjectID: f.p2.ID, RoleID: "role_lead", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: "mch_wake", CheckoutID: "chk_other", KeyHash: "key-boss-old", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET slug='boss' WHERE id=?`, namesake.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Retire the fixture's live boss under the name-free rule: a past-cutoff
+	// stop with its home room closed, so it no longer holds "boss".
+	lead2Home, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.p2.ID, Kind: "task", Title: "closed-home-boss", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, lead2Home.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET home_room_id=?, desired='stopped', observed='stopped', stopped_at=? WHERE id=?`, lead2Home.ID, nameFreeCutoff(), f.lead2.ID); err != nil {
+		t.Fatal(err)
+	}
+	home, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.p2.ID, Kind: "task", Title: "closed-home-boss-old", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, home.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET home_room_id=?, desired='stopped', observed='stopped', stopped_at=? WHERE id=?`, home.ID, nameFreeCutoff(), namesake.ID); err != nil {
+		t.Fatal(err)
+	}
+	var result AgentDMResult
+	err = f.s.Tx(context.Background(), func(tx *Tx) (err error) {
+		result, err = tx.DMAgentAsTool(f.lead1.ID, "boss@other", "hello", true)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("dm_agent must reach the live agent, not a stopped namesake: %v", err)
+	}
+	if result.MessageID == "" {
+		t.Fatalf("dm_agent must deliver the message: %+v", result)
+	}
+	var members int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, result.RoomID, liveBoss.ID).Scan(&members); err != nil {
+		t.Fatal(err)
+	}
+	if members != 1 {
+		t.Fatalf("the chat must be with the live agent %s, not a stopped namesake: %+v", liveBoss.ID, result)
+	}
+	// Two live agents of the same slug in two reachable projects stay ambiguous: the owner reaches both projects.
+	p3, err := f.s.CreateProject(context.Background(), Project{Name: "other", Folder: "/tmp/third"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_other4',?,'mch_wake','/tmp/third')`, p3.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'owner')`, f.p1.ID, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'owner')`, p3.ID, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	f.leadTurn(t, f.lead1, f.owner)
+	twin, err := f.s.CreateAgent(context.Background(), Agent{Slug: "boss-twin", ProjectID: p3.ID, RoleID: "role_lead", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: "mch_wake", CheckoutID: "chk_other4", KeyHash: "key-twin2", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET slug='boss' WHERE id=?`, twin.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = f.s.Tx(context.Background(), func(tx *Tx) (err error) {
+		_, err = tx.DMAgentAsTool(f.lead1.ID, "boss@other", "hello", true)
+		return err
+	})
+	var ambiguous *AgentAmbiguousError
+	if !errors.As(err, &ambiguous) || len(ambiguous.IDs) != 2 {
+		t.Fatalf("two live bosses must stay ambiguous: %v", err)
+	}
+	for _, id := range []string{liveBoss.ID, twin.ID} {
+		if !strings.Contains(ambiguous.Error(), id) {
+			t.Errorf("the ambiguity does not list %s: %v", id, err)
+		}
+	}
+}

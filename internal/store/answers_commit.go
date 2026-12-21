@@ -332,7 +332,8 @@ func (tx *Tx) missedMentionWarnings(meta *answerMeta, message Message, force boo
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT a.id,a.slug FROM agent a JOIN project p ON p.id=a.project_id
 			WHERE a.project_id=? AND a.revoked_at IS NULL AND
 			(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=? OR LOWER(a.slug || '@' || p.id)=?)
-			ORDER BY a.created_at,a.id`, projectID, token, token, token, token)
+			ORDER BY CASE WHEN `+liveAgentCondition+` THEN 0 ELSE 1 END, a.created_at, a.id`,
+			projectID, token, token, token, token, nameFreeCutoff())
 		if err != nil {
 			return nil, err
 		}
@@ -522,10 +523,13 @@ func (tx *Tx) forwardMissingMentions(meta *answerMeta, message Message) (int, er
 			continue
 		}
 		var recipientID string
+		// Live-first like missedAnswerMention: a stopped namesake must never
+		// win the lookup while a live agent holds the slug.
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN project p ON p.id=a.project_id
 			WHERE a.project_id=? AND a.revoked_at IS NULL AND
-			(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=?)`,
-			projectID, token, token, token).Scan(&recipientID)
+			(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=?)
+			ORDER BY CASE WHEN `+liveAgentCondition+` THEN 0 ELSE 1 END, a.created_at, a.id LIMIT 1`,
+			projectID, token, token, token, nameFreeCutoff()).Scan(&recipientID)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
