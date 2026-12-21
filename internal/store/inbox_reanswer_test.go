@@ -182,6 +182,36 @@ func TestSystemWithdrawnStructuredCardStaysFinalAfterRoomReopen(t *testing.T) {
 	}
 }
 
+// A superseded ask in a closed room cannot be acted on there, so the answerable list drops it until the room reopens.
+func TestSupersededAskInClosedRoomIsNotListed(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	_, older, _ := structuredCard(t, s, f)
+	newer, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.agent.ID, Body: "Newer", NeedsAttention: true, ProposedAnswersJSON: `["C","D"]`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,message_id,agent_id,requester_kind,requester_id,kind,created_at)
+		VALUES ('inb_closed_newer',?,?,?,?,'agent',?,'question','2999-01-01T00:00:00.000000000Z')`, f.project.ID, f.room.ID, newer.ID, f.agent.ID, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := inboxState(t, s, older); state != "superseded" {
+		t.Fatalf("older card = %q, want superseded", state)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, f.room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := s.SupersededAsksForUser(ctx, "usr_answers"); err != nil || len(kept) != 0 {
+		t.Fatalf("closed room list = %+v err=%v, want empty", kept, err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='open' WHERE id=?`, f.room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := s.SupersededAsksForUser(ctx, "usr_answers"); err != nil || len(kept) != 1 || kept[0].ID != older {
+		t.Fatalf("reopened room list = %+v err=%v, want the superseded card", kept, err)
+	}
+}
+
 // The Inbox's own rules do not change: it lists the open cards only, an agent's newer card in a room replaces its older ones (they leave the Inbox
 // as superseded, still answerable in the chat), and a card dismissed from the Inbox leaves it for good. Keeping choices answerable in the chat adds
 // nothing to the Inbox's list or counts.

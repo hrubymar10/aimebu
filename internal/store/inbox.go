@@ -114,7 +114,8 @@ const inboxHiddenSQL = `(i.kind IN ('question','approval') AND r.kind<>'home' AN
 var inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind IN ('question','approval','recovery','delivery_failed','usage_info','usage_limit','pool_change')
         AND (r.lifecycle<>'closed' OR i.kind IN ('usage_info','usage_limit','recovery','pool_change'))` + inboxVisibleSQL
 var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
-var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
+var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'
+		AND r.lifecycle<>'closed'` + inboxVisibleSQL
 
 const profileNoteOwnerSQL = `EXISTS (SELECT 1 FROM global_memory g WHERE i.requester_id='note:'||g.id AND g.scope='user_profile' AND g.scope_key=member.user_id)`
 
