@@ -76,7 +76,7 @@ func TestMessagePagesAndInlineReactions(t *testing.T) {
 	read(fmt.Sprintf("?after=%d&limit=2", seqs[1]), seqs[2], seqs[3])
 	read("?around="+ids[4]+"&limit=3", seqs[2], seqs[3], seqs[4])
 	read("?around="+ids[0]+"&limit=3", seqs[0], seqs[1], seqs[2])
-	for _, query := range []string{"?limit=", "?limit=0", "?limit=501", "?before=", "?around=", "?before=-1", "?around=-1", "?before=1&after=1", "?before=1&around=1"} {
+	for _, query := range []string{"?limit=", "?limit=0", "?limit=501", "?before=", "?around=", "?after=", "?before=-1", "?around=-1", "?before=1&after=1", "?before=1&around=1"} {
 		resp := f.request(http.MethodGet, "/api/rooms/"+f.room.ID+"/messages"+query, nil, false)
 		if resp.StatusCode != 400 {
 			t.Fatalf("%s: got %d, want 400", query, resp.StatusCode)
@@ -214,7 +214,7 @@ func TestThreadPageAndFullRootCount(t *testing.T) {
 	if len(around) != 1 || around[0].ID != reply1 {
 		t.Fatalf("thread context: %+v", around)
 	}
-	for _, query := range []string{"?thread_root=", "?thread_root=" + root + "&before=-1", "?thread_root=" + root + "&around=-1"} {
+	for _, query := range []string{"?thread_root=", "?thread_root=" + root + "&after=", "?thread_root=" + root + "&before=-1", "?thread_root=" + root + "&around=-1"} {
 		resp := f.request(http.MethodGet, "/api/rooms/"+f.room.ID+"/messages"+query, nil, false)
 		if resp.StatusCode != 400 {
 			t.Fatalf("%s: got %d, want 400", query, resp.StatusCode)

@@ -1929,6 +1929,10 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			}
 			switch {
 			case query.Has("after"):
+				if query.Get("after") == "" {
+					apiError(w, 400, "invalid_request", "message cursor is empty")
+					return
+				}
 				var after int64
 				after, err = parseAfter(r)
 				if err != nil {
@@ -1965,6 +1969,10 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 				messages, err = s.Store.ListThreadRepliesLatest(r.Context(), room.ID, rootID, limit)
 			}
 		case query.Has("after"):
+			if query.Get("after") == "" {
+				apiError(w, 400, "invalid_request", "message cursor is empty")
+				return
+			}
 			var after int64
 			after, err = parseAfter(r)
 			if err != nil {
