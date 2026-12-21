@@ -324,18 +324,60 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 			if body != dispatcherTrackRoleBody {
 				t.Fatalf("unedited dispatcher body after migration = %q, want %q", body, dispatcherTrackRoleBody)
 			}
-			if archived, count := readArchive(t, db); archived != priorTrackDispatcherRoleBody || count != 1 {
-				t.Fatalf("archived dispatcher body=%q count=%d, want replaced prior body", archived, count)
+			// The pre-existing archive row (migration 139's copy, possibly the
+			// only copy of an owner's edited body) is never overwritten: the
+			// migration's replaced body is stored only when no row exists yet.
+			if archived, count := readArchive(t, db); archived != olderArchiveBody || count != 1 {
+				t.Fatalf("archived dispatcher body=%q count=%d, want the pre-existing archive row kept", archived, count)
 			}
 			if _, err := db.Exec(roleDispatcherTrackMigration()); err != nil {
 				t.Fatalf("replay: %v", err)
 			}
-			if archived, count := readArchive(t, db); archived != priorTrackDispatcherRoleBody || count != 1 {
+			if archived, count := readArchive(t, db); archived != olderArchiveBody || count != 1 {
 				t.Fatalf("replay changed archive body=%q count=%d", archived, count)
 			}
 			if body, _, _ := readRole(t, db); body != dispatcherTrackRoleBody {
 				t.Fatalf("replay changed dispatcher body=%q", body)
 			}
 		})
+	}
+}
+
+func TestDispatcherTrackRoleMigrationArchivesReplacedBodyWithoutARow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	version := dispatcherTrackRoleMigrationVersion(t)
+	oldFingerprint := roleDefaultFingerprint("dispatcher", priorTrackDispatcherRoleBody)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "dispatcher-track-noarchive.sqlite"), version-1)
+	defer db.Close()
+	// A database whose archive row is absent (migration 139 archived nothing
+	// for the role) and whose stored body was later written to the pre-216
+	// shipped default: the replaced body is archived now, for the first time.
+	if _, err := db.Exec(`DELETE FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE role SET body=?,rev=1,default_body_fingerprint=?,default_body_base=? WHERE id='role_dispatcher_default' AND project_id IS NULL`,
+		priorTrackDispatcherRoleBody, oldFingerprint, priorTrackDispatcherRoleBody); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("seed archive rows = %d, %v; want 0", count, err)
+	}
+	if err := migrateUpTo(ctx, db, version); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := db.QueryRow(`SELECT body FROM builtin_role_body_archive WHERE role_id='role_dispatcher_default'`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != priorTrackDispatcherRoleBody {
+		t.Fatalf("archived body=%q, want the replaced prior body", body)
+	}
+	if err := db.QueryRow(`SELECT body FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != dispatcherTrackRoleBody {
+		t.Fatalf("dispatcher body after migration = %q, want %q", body, dispatcherTrackRoleBody)
 	}
 }

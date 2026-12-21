@@ -419,13 +419,14 @@ func roleDispatcherStallMigration() string {
 
 // roleDispatcherTrackMigration moves a stored built-in dispatcher body that still carries exactly the body migration 206
 // wrote onto the shipped default with the own-track and own-routing-room wording; an owner's edit, however small, stays
-// untouched and the existing default-fingerprint banner reports the changed default. The replaced body overwrites the
-// builtin_role_body_archive row for the role, if any (migration 139 leaves one), so the archive holds the text this
-// migration replaced; an owner-edited body leaves both the role and the archive untouched, and a replay finds no matching
-// role body so changes nothing. Numbered 216 after the dispatcher worker quota (215).
+// untouched and the existing default-fingerprint banner reports the changed default. The replaced body is archived only
+// when builtin_role_body_archive has no row for the role yet (INSERT OR IGNORE): the table keys rows by role alone
+// (migration 139), so an existing row is that migration's copy of the body the owner had then — possibly the only copy of
+// an owner's edit — and it is never overwritten. An owner-edited body leaves both the role and the archive untouched, and
+// a replay finds no matching role body so changes nothing. Numbered 216 after the dispatcher worker quota (215).
 func roleDispatcherTrackMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
-	return fmt.Sprintf("INSERT INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s ON CONFLICT(role_id) DO UPDATE SET body=excluded.body,archived_at=excluded.archived_at;\n"+
+	return fmt.Sprintf("INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
 		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
 		quote(priorTrackDispatcherRoleBody), quote(dispatcherTrackRoleBody), quote(priorTrackDispatcherRoleBody))
 }
