@@ -6,11 +6,13 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"modernc.org/sqlite"
 )
@@ -187,5 +189,85 @@ func waitNoteDone(t *testing.T, f *fixture, agentID, messageID string) {
 			t.Fatalf("the note for agent %s did not finish within %s (state %q)", agentID, machineWaitGuard, note.State)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestAnAdmittedTurnIsNotSentAgainAfterABusyAnswer arms the busy injection on
+// the docker-only read inside Dispatch, sends an already admitted turn, and
+// holds that the send stops instead of trying again: the machine owns an
+// admitted turn, and a repeat send can rerun it.
+func TestAnAdmittedTurnIsNotSentAgainAfterABusyAnswer(t *testing.T) {
+	t.Parallel()
+	injection := busyOnceDriver(t)
+	f := newFixtureWith(t, store.Options{DriverName: injection.name}, nil)
+	agent, turn, note, delivery := f.execution(t)
+	ctx := context.Background()
+	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	defer conn.CloseNow()
+	if err := f.db.AdmitTurn(ctx, store.Admission{TurnID: turn.ID, AgentID: agent.ID, MachineID: f.machineID,
+		Generation: 0, DesiredRev: 0, NoteIDs: []string{note.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	injection.arm.Store(true)
+	d := NewDispatcher(f.srv)
+	err := d.sendPrepared(ctx, delivery)
+	if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
+		t.Fatalf("the busy answer did not come back from the admitted send: %v", err)
+	}
+	// A wrong repeat send writes the delivery to the machine socket; a bounded
+	// read catches it. Nothing else carries this turn's frame, so the quiet
+	// read means the send stopped.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		readCtx, cancel := context.WithDeadline(context.Background(), deadline)
+		_, raw, readErr := conn.Read(readCtx)
+		cancel()
+		if readErr != nil {
+			break
+		}
+		var frame protocol.Frame
+		if jsonErr := json.Unmarshal(raw, &frame); jsonErr != nil {
+			t.Fatalf("machine frame did not parse: %v", jsonErr)
+		}
+		if frame.Type == protocol.Deliver && frame.TurnID == turn.ID {
+			t.Fatalf("the admitted turn was sent again after the busy answer")
+		}
+	}
+	state, err := f.db.DeliveryState(ctx, turn.ID)
+	if err != nil || state.Exec != "pending" {
+		t.Fatalf("admitted turn state=%+v %v", state, err)
+	}
+}
+
+// TestRetryBusyBoundsBusyRetriesAndPassesOthersThrough holds the retry shape
+// the send and the event stream share: a busy answer is tried at most four
+// times, any other error and a clean answer come back after one call.
+func TestRetryBusyBoundsBusyRetriesAndPassesOthersThrough(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	busy := errors.New("SQLITE_BUSY: injected")
+	_, err := retryBusy(context.Background(), func() (struct{}, error) {
+		calls++
+		return struct{}{}, busy
+	})
+	if calls != 4 || !errors.Is(err, busy) {
+		t.Fatalf("busy retries=%d err=%v", calls, err)
+	}
+	calls = 0
+	other := errors.New("not busy")
+	_, err = retryBusy(context.Background(), func() (struct{}, error) {
+		calls++
+		return struct{}{}, other
+	})
+	if calls != 1 || !errors.Is(err, other) {
+		t.Fatalf("other retries=%d err=%v", calls, err)
+	}
+	calls = 0
+	_, err = retryBusy(context.Background(), func() (struct{}, error) {
+		calls++
+		return struct{}{}, nil
+	})
+	if calls != 1 || err != nil {
+		t.Fatalf("clean retries=%d err=%v", calls, err)
 	}
 }

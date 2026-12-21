@@ -423,6 +423,12 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// errTurnAdmittedBeforeBusy marks the sendPrepared outcome where the turn was
+// admitted before the busy answer reached the dispatcher. The join carries the
+// SQLite busy text for the log, but retryBusy must not treat the outcome as
+// retryable: the machine owns an admitted turn, and a repeat send can rerun it.
+var errTurnAdmittedBeforeBusy = errors.New("the turn was admitted before the busy answer")
+
 // sendPrepared sends one prepared turn, retrying while a transient busy answer
 // lasts. A busy read the delivery makes before it admits the turn (the machine's
 // credentials, the keep-alive and docker-only settings) used to be judged a
@@ -442,10 +448,11 @@ func (d *Dispatcher) sendPrepared(ctx context.Context, delivery protocol.Deliver
 			return struct{}{}, errors.Join(sendErr, checkErr)
 		}
 		if admitted {
-			// Not retryable: the machine owns the turn now. A plain error, so
-			// the retry stops; the caller re-checks the admission and hands
-			// the turn to the journal like any enqueue failure after it.
-			return struct{}{}, errors.New("the turn was admitted before the busy answer")
+			// Not retryable: the machine owns the turn now. The sentinel tells
+			// retryBusy to stop instead of judging the joined busy text, and the
+			// join keeps the SQLite answer visible in the returned and logged
+			// error.
+			return struct{}{}, errors.Join(errTurnAdmittedBeforeBusy, sendErr)
 		}
 		return struct{}{}, sendErr
 	})

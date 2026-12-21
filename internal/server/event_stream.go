@@ -58,7 +58,7 @@ func retryBusy[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	var err error
 	for attempt := 0; attempt < 4; attempt++ {
 		result, err = fn()
-		if err == nil || !isBusy(err) || attempt == 3 {
+		if err == nil || errors.Is(err, errTurnAdmittedBeforeBusy) || !isBusy(err) || attempt == 3 {
 			return result, err
 		}
 		wait := time.Duration(10<<attempt) * time.Millisecond
