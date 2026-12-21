@@ -29,6 +29,12 @@ export function mutedNow(room, now = Date.now()) { return !!room?.muted_until &&
 // A room that is quiet by its person's own choice: the level "none", or a mute that has not run out yet.
 export function roomSilenced(room, now = Date.now()) { return !!room && (room.notify === 'none' || mutedNow(room, now)); }
 
+// Whether the person is looking at that room right now, so a message there needs no alert: the room is the one open in the chat, the
+// Inbox — which hides the chat while leaving the room open — is closed, and the tab is visible and focused.
+export function watchingRoom({ openRoomID, roomID, inboxOpen, visible, focused }) {
+  return openRoomID === roomID && !inboxOpen && !!visible && !!focused;
+}
+
 // Whether a chat message is worth a sound or a notification, by the level the person set for its room: "all" for every message from
 // somebody else, "default" and "mentions" for a message that addresses them (a mention, a reply, a group they are in), "none" never.
 // The message is the event's payload: the author and the members it addresses.

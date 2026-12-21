@@ -8,8 +8,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'room-notify.js'), 'utf8');
 const context = {};
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow, roomSilenced, messageNotifies };', context);
-const { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow, roomSilenced, messageNotifies } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow, roomSilenced, messageNotifies, watchingRoom };', context);
+const { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow, roomSilenced, messageNotifies, watchingRoom } = context.api;
 
 const now = Date.parse('2026-10-21T12:00:00Z');
 const later = new Date(now + 3600 * 1000).toISOString(), earlier = new Date(now - 1000).toISOString();
@@ -53,5 +53,14 @@ assert.equal(messageNotifies({ notify: 'all' }, { author_kind: 'user', author_id
 assert.equal(messageNotifies({ notify: 'all' }, { author_kind: 'system', author_id: 'system', targets: [me] }, me, now), false, 'a system message');
 assert.equal(messageNotifies({ notify: 'default' }, { author_kind: 'agent', author_id: 'agt_1' }, me, now), false, 'no targets in the payload');
 assert.equal(messageNotifies(undefined, addressed, me, now), false);
+
+// The person is watching a room only when it is the one open in the chat, the Inbox (which hides the chat while leaving the room open)
+// is closed, and the tab is visible and focused; otherwise a message there is worth an alert.
+assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: true, focused: true }), true);
+assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: true, visible: true, focused: true }), false, 'the Inbox hides the chat while the room stays open: not watching');
+assert.equal(watchingRoom({ openRoomID: 'r2', roomID: 'r1', inboxOpen: false, visible: true, focused: true }), false);
+assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: false, focused: true }), false);
+assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: true, focused: false }), false);
+assert.equal(watchingRoom({ openRoomID: undefined, roomID: 'r1', inboxOpen: false, visible: true, focused: true }), false, 'no room open');
 
 console.log('room notify checks passed');

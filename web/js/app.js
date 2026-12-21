@@ -11,6 +11,7 @@ import { EventStream } from './events.js';
 import { Inbox } from './pages/inbox/page.js';
 import { createInboxSource } from './inbox-source.js';
 import { InboxNotifications } from './inbox-notifications.js';
+import { watchingRoom } from './room-notify.js';
 import { AgentsPanel } from './pages/agents/page.js';
 import { createAgentSource } from './agent-source.js';
 import { SettingsPanel } from './settings.js';
@@ -752,7 +753,7 @@ async function signedIn(session) {
       }
       else if (event.kind === 'message_created' || event.kind === 'room_member_joined' || event.kind === 'room_member_left') {
         // The room's own level decides before the list refreshes; the room being read, in a focused tab, needs no alert.
-        if (event.kind === 'message_created') notifications.message(payload, sidebar.rooms.get(event.room_id), sidebar.projects, currentUser, chat.room?.id === event.room_id && document.visibilityState === 'visible' && document.hasFocus());
+        if (event.kind === 'message_created') notifications.message(payload, sidebar.rooms.get(event.room_id), sidebar.projects, currentUser, watchingRoom({ openRoomID: chat.room?.id, roomID: event.room_id, inboxOpen: !inbox.view.hidden, visible: document.visibilityState === 'visible', focused: document.hasFocus() }));
         await sidebar.refreshProject(event.project_id);
         if (!active()) return;
         if (event.kind !== 'message_created' && chat.room?.id === event.room_id) agents.refreshPresence(); // the member list on show follows who is in the room

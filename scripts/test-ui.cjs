@@ -2929,6 +2929,24 @@ async function main() {
     await first.waitForFunction(title => document.title === title, { timeout: 10000 }, '(2) aimebu').catch(() => {}); // the Inbox writes the title once its items arrive
     assert.equal(await first.title(), '(2) aimebu');
     assert.ok(await first.evaluate(() => window.__soundPlays > 0), 'new inbox items did not play the chime');
+    // A mention in the room open in the chat still sounds while the Inbox covers the chat: the Inbox hides the chat but leaves the room
+    // open, and a room that is not on screen is not being watched.
+    {
+      assert.equal(await first.evaluate(room => location.hash === `#${room}`, roomID), true, 'the fixture room is still the open one');
+      await first.evaluate(() => { if (document.querySelector('#inbox-view').hidden) document.querySelector('#inbox-toggle').click(); });
+      await first.waitForFunction(() => !document.querySelector('#inbox-view').hidden);
+      await first.evaluate(() => { window.__soundPlays = 0; });
+      const guard = await first.evaluate(() => ({ focus: document.hasFocus(), visible: document.visibilityState }));
+      assert.deepEqual([guard.focus, guard.visible], [true, 'visible'], 'the headless page is focused and visible, so only the open Inbox decides');
+      const csrf = await second.evaluate(async () => (await (await fetch('/api/me')).json()).csrf_token);
+      await second.evaluate(async ({ roomID, csrf }) => {
+        const r = await fetch(`/api/rooms/${roomID}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ body: 'Inbox-covered mention for @owner' }) });
+        if (!r.ok) throw new Error(await r.text());
+      }, { roomID, csrf });
+      await first.waitForFunction(() => window.__soundPlays > 0, { timeout: 10000 });
+      await first.evaluate(() => { if (!document.querySelector('#inbox-view').hidden) document.querySelector('#inbox-toggle').click(); });
+      await first.waitForFunction(() => document.querySelector('#inbox-view').hidden);
+    }
     assert.equal(await first.evaluate(async () => {
       const { InboxNotifications } = await import('/js/inbox-notifications.js');
       const original = window.Notification;
