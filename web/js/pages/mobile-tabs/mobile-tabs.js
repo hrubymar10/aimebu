@@ -3,9 +3,11 @@ import { TABS } from './store.js';
 
 export function MobileTabs({ store }) {
   const current = store.current.value;
-  // The tabs are keyed on the owning view, so they are replaced whole only when the view moves (to '' with the Inbox open among
-  // the moves): a browser that kept a stale highlight (Safari held Chat's class and aria-current with the Inbox open, the beta.4
-  // review's C15) cannot keep it through that render, because a same-valued className diff would never be written over the stale
-  // DOM. A class mutation that does not move the view redraws nothing, so a tap on a tab lands on the same button.
-  return TABS.map(([name, label]) => html`<button type="button" key=${`${name}:${current}`} class=${name === current ? 'row-btn mobile-tab active' : 'row-btn mobile-tab'} data-tab=${name} aria-current=${name === current ? 'page' : null} onClick=${() => store.show(name)}>${label}</button>`);
+  // Each tab keeps its button across tab-view moves, so keyboard focus stays on the tab that was activated (a key that named
+  // the view replaced every button on each move and dropped focus to the body). The Inbox has no active tab, so its keys
+  // differ from the tab views': entering or leaving the Inbox remounts the buttons, clearing a stale highlight a browser
+  // left behind outside the render (Safari kept Chat's class and aria-current with the Inbox open, the beta.4 review's
+  // C15). A class mutation that does not move the view redraws nothing, so a tap on a tab lands on the same button.
+  const inbox = !current;
+  return TABS.map(([name, label]) => html`<button type="button" key=${`${name}:${inbox}`} class=${name === current ? 'row-btn mobile-tab active' : 'row-btn mobile-tab'} data-tab=${name} aria-current=${name === current ? 'page' : null} onClick=${() => store.show(name)}>${label}</button>`);
 }

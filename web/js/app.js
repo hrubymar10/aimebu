@@ -61,7 +61,7 @@ trackInputModality();
 // The presence heartbeat: while the person uses the page it keeps the server
 // counting them online (see presence.js); a signed-out page stays silent.
 const presence = new PresenceHeartbeat();
-const loginView = document.querySelector('#login-view'), appView = document.querySelector('#app-view');
+const loginView = document.querySelector('#login-view'), appView = document.querySelector('#app-view'), chatOpen = 'chat-open';
 const bootView = document.querySelector('#boot-view');
 // The shell's standing status pieces (the startup card, the toast and the connection dot) are Preact
 // in the static hosts of index.html; app.js only drives them (web/js/pages/shell/status.js).
@@ -383,14 +383,19 @@ const emptyState = mountEmptyState(document.querySelector('#chat-empty-host'), {
   onFirst: () => onboarding.show(),
   onRooms: () => { if (matchMedia('(max-width: 700px)').matches) setRoomsOpen(true); else setRoomsCollapsed(false); },
 });
+function setChatOpen(open) {
+  appView.classList.toggle(chatOpen, open);
+}
 function refreshEmptyState() {
   const none = !chat.room;
   appView.classList.toggle('no-room', none);
   if (!none) return;
+  // With no room open a phone shows the room list, not a chat pane that has nothing to show.
+  setChatOpen(false);
   // The button is for reaching a room list that is not already on screen: on a phone the list is what a no-room start shows
   // (the chat slides over it only once a room opens), on a desktop it is the collapsed column.
   const roomsVisible = matchMedia('(max-width: 700px)').matches
-    ? !appView.classList.contains('chat-open') || appView.classList.contains('rooms-open')
+    ? !appView.classList.contains(chatOpen) || appView.classList.contains('rooms-open')
     : !appView.classList.contains('rooms-collapsed');
   emptyState.set(sidebar.projects.size === 0, roomsVisible);
 }
@@ -493,6 +498,7 @@ function closeEverythingOpen() {
   health.setOpen(false, false);
   topbarMenu.store.setOpen(false);
   roomMenu.store.close();
+  setChatOpen(false);
   setRoomsOpen(false);
   agents.setMobileOpen(false);
   settings.resetSession();
@@ -613,7 +619,7 @@ async function openRoom(room, messageID, { listed = false, keepShown = false } =
   }
   if (!current() || chat.room?.id !== room.id) return false;
   knowledge.setRoom(room);
-  appView.classList.add('chat-open');
+  setChatOpen(true);
   if (messageID) await chat.jumpToMessage(messageID);
   if (!current()) return false;
   return true;
@@ -877,7 +883,7 @@ onSessionLost(() => { if (appView.hidden && !currentUser) return; resetWorkspace
 window.addEventListener('unhandledrejection', event => { if (isSessionLost(event.reason)) { event.preventDefault(); event.stopImmediatePropagation(); } });
 document.querySelector('#logout').addEventListener('click', async () => { cancelStartup(); try { await request('/api/logout', { method: 'POST' }); } finally { resetWorkspace(); clearSession(); document.title = 'aimebu'; appView.hidden = true; void signin.show(); } });
 document.querySelector('#inbox-toggle').addEventListener('click', () => { setRoomsOpen(false); agents.setMobileOpen(false); if (!inbox.view.hidden) inbox.hide(); else inbox.show(); });
-document.querySelector('#rooms-toggle').addEventListener('click', () => { inbox.hide(); if (matchMedia('(max-width: 700px)').matches) { appView.classList.add('chat-open'); setRoomsOpen(!appView.classList.contains('rooms-open')); } else { setRoomsCollapsed(!appView.classList.contains('rooms-collapsed')); } });
+document.querySelector('#rooms-toggle').addEventListener('click', () => { inbox.hide(); if (matchMedia('(max-width: 700px)').matches) { setChatOpen(true); setRoomsOpen(!appView.classList.contains('rooms-open')); } else { setRoomsCollapsed(!appView.classList.contains('rooms-collapsed')); } });
 // Desktop left-panel collapse persists under the v1 localStorage key.
 // On a touch tablet (701-900px) only one side panel is open at a time; the panel one closes to make room is not remembered as a choice, but a
 // person's own expand or collapse is (see pages/agents/page.js).

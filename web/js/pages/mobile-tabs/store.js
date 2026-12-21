@@ -19,16 +19,22 @@ export class MobileTabsStore {
     inboxView && this.observer.observe(inboxView, { attributes: true, attributeFilter: ['hidden'] });
   }
 
-  view() { return this.app.classList.contains('rooms-open') ? 'rooms' : this.agentsPanel.classList.contains('mobile-open') ? 'agents' : 'chat'; }
-  sync() { this.current.value = this.app.classList.contains('inbox-open') ? '' : this.view(); }
+  // Without a selected room a phone shows the room list (or the empty no-room card), never a chat or members pane:
+  // the chat only slides over the list once a room has opened (web/css/layout.css), and Agents is hidden while no room is open
+  // (web/css/components-app.css). The tabs and drawers therefore only name Chat or Agents when that pane is actually on screen.
+  on(name) { return this.app.classList.contains(name); }
+  ok() { return this.on('chat-open') && !this.on('no-room'); }
+  view() { return this.on('rooms-open') || !this.ok() ? 'rooms' : this.agentsPanel.classList.contains('mobile-open') ? 'agents' : 'chat'; }
+  sync() { this.current.value = this.on('inbox-open') ? '' : this.view(); }
 
   show(name) {
     if (!matchMedia(PHONE).matches) return;
+    if (name !== 'rooms' && !this.ok()) return;
     const click = selector => document.querySelector(selector).click();
     if (!document.querySelector('#inbox-view').hidden) click('#inbox-toggle');
     const now = this.view();
     if (name === 'rooms' && now !== 'rooms') { if (now === 'agents') click('#agents-close'); click('#rooms-toggle'); }
-    else if (name === 'chat') { if (now === 'rooms') click('#back'); if (now === 'agents') click('#agents-close'); }
+    else if (name === 'chat' && now !== 'chat') { if (now === 'rooms') click('#back'); if (now === 'agents') click('#agents-close'); }
     else if (name === 'agents' && now !== 'agents') { if (now === 'rooms') click('#back'); click('#agents-toggle'); }
   }
 

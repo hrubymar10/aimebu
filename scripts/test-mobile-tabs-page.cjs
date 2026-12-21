@@ -30,16 +30,18 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   // The drawer buttons do what app.js makes them do to the page's classes; the test records which of them a tab pressed.
-  const mount = async (width = 390) => {
+  const mount = async (width = 390, { chatOpen = true, noRoom = false } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await page.setViewport({ width, height: 800 });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async module => {
+    await page.evaluate(async (module, { chatOpen, noRoom }) => {
       document.querySelector('#app-view').hidden = false;
       window.__clicks = [];
       const app = document.querySelector('#app-view'), panel = document.querySelector('#agents-panel');
+      app.classList.toggle('chat-open', chatOpen);
+      app.classList.toggle('no-room', noRoom);
       const on = (id, action) => document.querySelector(id).addEventListener('click', () => { window.__clicks.push(id.slice(1)); action(); });
       on('#rooms-toggle', () => app.classList.add('rooms-open'));
       on('#back', () => app.classList.remove('rooms-open'));
@@ -48,7 +50,17 @@ async function main() {
       on('#inbox-toggle', () => { const view = document.querySelector('#inbox-view'); view.hidden = !view.hidden; app.classList.toggle('inbox-open', !view.hidden); });
       const { initMobileTabs } = await import(module);
       window.__tabs = initMobileTabs();
-    }, MODULE);
+      const { swipePanelOpts } = await import('/js/swipe-wiring.js');
+      const { installSwipePanels } = await import('/js/swipe-panels.js');
+      const agents = {
+        panel,
+        setMobileOpen: open => { panel.classList.toggle('mobile-open', open); document.querySelector('.chat').classList.toggle('agents-open', open); document.querySelector('#agents-toggle').setAttribute('aria-expanded', String(open)); },
+        setDesktopOpen: () => {},
+      };
+      const inbox = { hide: () => { const view = document.querySelector('#inbox-view'); view.hidden = true; app.classList.remove('inbox-open'); } };
+      window.__swipeOpts = swipePanelOpts({ appView: app, agents, inbox, setRoomsOpen: open => app.classList.toggle('rooms-open', open), setRoomsCollapsed: () => {} });
+      installSwipePanels(window.__swipeOpts);
+    }, MODULE, { chatOpen, noRoom });
     return page;
   };
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
@@ -56,13 +68,65 @@ async function main() {
   const active = async page => (await marks(page)).filter(tab => tab[3] === 'page' || / active\b/.test(tab[2])).map(tab => tab[0]);
   const press = async (page, name) => { await page.evaluate(() => { window.__clicks.length = 0; }); await page.$eval(`.mobile-tab[data-tab=${name}]`, node => node.click()); await settle(page); return page.evaluate(() => window.__clicks.slice()); };
   const set = (page, selector, name, on) => page.evaluate((selector, name, on) => document.querySelector(selector).classList.toggle(name, on), selector, name, on);
+  const swipe = (page, from, to, selector = '#app-view') => page.evaluate((from, to, selector) => {
+    const target = document.querySelector(selector);
+    const touch = (x, y) => new Touch({ identifier: 1, target, clientX: x, clientY: y });
+    const fire = (type, x, y, live) => target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: live ? [touch(x, y)] : [], changedTouches: [touch(x, y)] }));
+    fire('touchstart', from[0], from[1], true); fire('touchmove', (from[0] + to[0]) / 2, (from[1] + to[1]) / 2, true); fire('touchend', to[0], to[1], false);
+  }, from, to, selector);
 
-  // The bar has the three tabs in order; the chat tab is marked at first, with aria-current on it alone.
+  // The bar has the three tabs in order; with a room open the chat tab is marked at first, with aria-current on it alone.
   {
     const page = await mount();
     assert.deepEqual(await marks(page), [['rooms', 'Rooms', 'row-btn mobile-tab', null], ['chat', 'Chat', 'row-btn mobile-tab active', 'page'], ['agents', 'Agents', 'row-btn mobile-tab', null]]);
     assert.equal(await page.$eval('#mobile-tabs', node => [node.tagName, node.getAttribute('aria-label')].join()), 'NAV,Sections');
     await page.close();
+  }
+
+  // Clean phone startup with no room: the room list is the pane on screen, so Rooms is current, not Chat.
+  {
+    const page = await mount(390, { chatOpen: false, noRoom: true });
+    assert.deepEqual(await active(page), ['rooms'], 'a clean no-room start marks Rooms');
+    assert.deepEqual(await marks(page), [['rooms', 'Rooms', 'row-btn mobile-tab active', 'page'], ['chat', 'Chat', 'row-btn mobile-tab', null], ['agents', 'Agents', 'row-btn mobile-tab', null]]);
+    const panes = await page.evaluate(() => ({ sidebar: getComputedStyle(document.querySelector('.sidebar')).display, chat: getComputedStyle(document.querySelector('.chat')).display }));
+    assert.notEqual(panes.sidebar, 'none', 'the room list is on screen');
+    assert.equal(panes.chat, 'none', 'the chat pane is hidden');
+    await page.close();
+  }
+
+  // After a logout/sign-in without a room the reset drawers and chat state still mark Rooms; a stale chat-open with no room
+  // cannot make the bar claim Chat or Agents either.
+  {
+    const page = await mount();
+    await press(page, 'rooms'); await press(page, 'agents');
+    await page.evaluate(() => {
+      const app = document.querySelector('#app-view');
+      document.querySelector('#inbox-view').hidden = true;
+      app.classList.remove('rooms-open', 'mobile-open', 'inbox-open', 'chat-open');
+      app.classList.add('no-room');
+    });
+    await settle(page);
+    assert.deepEqual(await active(page), ['rooms'], 'a sign-in without a room marks Rooms after the app reset');
+    await set(page, '#app-view', 'chat-open', true); await settle(page);
+    assert.deepEqual(await active(page), ['rooms'], 'no-room keeps Rooms current even when chat-open lingers');
+    await page.close();
+  }
+
+  // With no room selected Agents (and Chat) are not on screen: their tabs and a right-edge swipe must not arm a hidden drawer.
+  {
+    const page = await mount(390, { chatOpen: false, noRoom: true });
+    assert.deepEqual([await press(page, 'agents'), await active(page)], [[], ['rooms']], 'the Agents tab does nothing with no room selected');
+    assert.deepEqual([await press(page, 'chat'), await active(page)], [[], ['rooms']], 'the Chat tab does nothing with no room selected');
+    await swipe(page, [380, 300], [240, 300]); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ agents: document.querySelector('#agents-panel').classList.contains('mobile-open'), rooms: document.querySelector('#app-view').classList.contains('rooms-open'), active: [...document.querySelectorAll('.mobile-tab.active')].map(tab => tab.dataset.tab) })), { agents: false, rooms: false, active: ['rooms'] }, 'a right-edge swipe arms no drawer with no room selected');
+    await set(page, '#agents-panel', 'mobile-open', true); await settle(page);
+    assert.deepEqual(await active(page), ['rooms'], 'a stale members drawer does not take the highlight');
+    await page.close();
+    const lingering = await mount(390, { chatOpen: true, noRoom: true });
+    assert.deepEqual([await press(lingering, 'agents'), await active(lingering)], [[], ['rooms']], 'Agents stays unavailable while no-room lingers with chat-open');
+    await swipe(lingering, [380, 300], [240, 300]); await settle(lingering);
+    assert.equal(await lingering.evaluate(() => document.querySelector('#agents-panel').classList.contains('mobile-open')), false, 'and the swipe guard follows no-room');
+    await lingering.close();
   }
 
   // A tab opens its view through the drawer's own buttons, closing the one that is open first; the marked tab follows.
@@ -107,6 +171,33 @@ async function main() {
     await set(page, '#app-view', 'inbox-open', false); await set(page, '#agents-panel', 'mobile-open', false); await settle(page);
     assert.deepEqual(await active(page), ['chat']);
     assert.deepEqual(await marks(page), [['rooms', 'Rooms', 'row-btn mobile-tab', null], ['chat', 'Chat', 'row-btn mobile-tab active', 'page'], ['agents', 'Agents', 'row-btn mobile-tab', null]], 'the view move redraws the bar whole and the stale mark is gone (C15)');
+    await page.close();
+  }
+
+  // On a phone an Inbox swipe leaves no drawer armed behind the Inbox view; a left-edge swipe closes the Inbox and opens
+  // the rooms drawer visibly.
+  {
+    const page = await mount();
+    await page.evaluate(() => { const view = document.querySelector('#inbox-view'); view.hidden = false; document.querySelector('#app-view').classList.add('inbox-open'); });
+    await settle(page);
+    assert.deepEqual(await active(page), [], 'no tab owns the open Inbox');
+    await swipe(page, [380, 300], [240, 300]); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ agents: document.querySelector('#agents-panel').classList.contains('mobile-open'), rooms: document.querySelector('#app-view').classList.contains('rooms-open'), inboxHidden: document.querySelector('#inbox-view').hidden })), { agents: false, rooms: false, inboxHidden: false }, 'a right-edge swipe on the Inbox arms no hidden drawer and leaves the Inbox in place');
+    await swipe(page, [10, 300], [240, 300]); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ agents: document.querySelector('#agents-panel').classList.contains('mobile-open'), rooms: document.querySelector('#app-view').classList.contains('rooms-open'), inboxHidden: document.querySelector('#inbox-view').hidden })), { agents: false, rooms: true, inboxHidden: true }, 'a left-edge swipe still closes the Inbox and opens the rooms drawer');
+    await page.close();
+  }
+
+  // Activating a tab from the keyboard keeps focus on that tab instead of replacing the button under the press.
+  {
+    const page = await mount();
+    await page.focus('.mobile-tab[data-tab="agents"]');
+    await page.keyboard.press('Enter'); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [document.activeElement?.dataset.tab, document.activeElement?.getAttribute('aria-current')]), ['agents', 'page'], 'Enter on the Agents tab opens it and keeps focus on the same tab');
+    assert.deepEqual(await active(page), ['agents']);
+    await page.focus('.mobile-tab[data-tab="chat"]');
+    await page.keyboard.press('Enter'); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [document.activeElement?.dataset.tab, document.activeElement?.getAttribute('aria-current')]), ['chat', 'page'], 'focus survives the move back to Chat');
     await page.close();
   }
 

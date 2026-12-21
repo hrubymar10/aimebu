@@ -11,12 +11,18 @@ const wideTouch = () => matchMedia('(min-width: 701px) and (pointer: coarse)').m
 
 export function swipePanelOpts(refs) {
   const { appView, agents, inbox, setRoomsOpen, setRoomsCollapsed } = refs;
+  const phone = () => matchMedia('(max-width: 700px)').matches;
+  const has = name => appView.classList.contains(name);
+  // On a phone the members drawer lives inside the chat pane, which only exists once chat-open is set and is hidden with no
+  // room selected (web/css/layout.css, web/css/components-app.css). While the Inbox is open its own view covers the app, so a
+  // right-edge swipe must not leave the members drawer armed behind it; the Inbox is closed by its button, a tab or the full app reset.
+  const members = () => phone() && has('chat-open') && !has('no-room') && !has('inbox-open');
   return {
-    phone: () => matchMedia('(max-width: 700px)').matches,
+    phone,
     touchWide: wideTouch,
-    roomsOpen: () => matchMedia('(max-width: 700px)').matches ? appView.classList.contains('rooms-open') : !appView.classList.contains('rooms-collapsed'),
-    agentsOpen: () => matchMedia('(max-width: 700px)').matches ? agents.panel.classList.contains('mobile-open') : !document.querySelector('.chat').classList.contains('agents-collapsed'),
-    setRoomsOpen: open => { if (open) inbox.hide(); if (matchMedia('(max-width: 700px)').matches) setRoomsOpen(open); else setRoomsCollapsed(!open); },
-    setAgentsOpen: open => { if (matchMedia('(max-width: 700px)').matches) agents.setMobileOpen(open); else agents.setDesktopOpen(open); },
+    roomsOpen: () => phone() ? has('rooms-open') : !has('rooms-collapsed'),
+    agentsOpen: () => members() ? agents.panel.classList.contains('mobile-open') : !phone() && !document.querySelector('.chat').classList.contains('agents-collapsed'),
+    setRoomsOpen: open => { if (open) inbox.hide(); if (phone()) setRoomsOpen(open); else setRoomsCollapsed(!open); },
+    setAgentsOpen: open => { if (phone()) { if (open && !members()) return; agents.setMobileOpen(open); } else agents.setDesktopOpen(open); },
   };
 }
