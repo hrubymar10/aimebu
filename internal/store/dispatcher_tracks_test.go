@@ -518,8 +518,8 @@ func TestMigration212SingleDispatcherParityOnCopiedDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDB.Close()
-	if version != 216 {
-		t.Fatalf("migrated copy version = %d, want 216", version)
+	if want := LatestSchemaVersion(); version != want {
+		t.Fatalf("migrated copy version = %d, want %d", version, want)
 	}
 	after := parityRecipients(t, post)
 	want := map[string]parityRecipientSet{
