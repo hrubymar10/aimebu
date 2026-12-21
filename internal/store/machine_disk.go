@@ -50,6 +50,7 @@ type DiskWatchReport struct {
 type MachineDiskVolume struct {
 	MachineID   string         `json:"machine_id"`
 	MachineName string         `json:"machine_name"`
+	IsHost      bool           `json:"-"`
 	Volume      string         `json:"volume"`
 	Label       string         `json:"label,omitempty"`
 	FreeBytes   int64          `json:"free_bytes"`
@@ -77,35 +78,44 @@ func (v MachineDiskVolume) StaleAt(now time.Time) bool {
 }
 
 // PathOnVolume reports whether any root of the volume is the path or an
-// ancestor of it.
+// ancestor of it. A host volume's paths resolve against the server's
+// filesystem; a remote volume's paths belong to that machine and are only
+// cleaned, never resolved against the server's filesystem.
 func (v MachineDiskVolume) PathOnVolume(path string) bool {
 	if path == "" {
 		return false
 	}
-	canonicalPath := freespace.CanonicalPath(path)
-	if canonicalPath == "" {
-		return false
-	}
 	for _, root := range v.Roots {
-		if diskRootMatchesPath(root, canonicalPath) {
+		if diskRootMatchesPath(root, path, v.IsHost) {
 			return true
 		}
 	}
 	return false
 }
 
-func diskRootMatchesPath(root, canonicalPath string) bool {
-	if root == "" || canonicalPath == "" {
+func diskPathForMatch(path string, resolve bool) string {
+	if resolve {
+		return freespace.CanonicalPath(path)
+	}
+	if path == "" {
+		return ""
+	}
+	return filepath.Clean(path)
+}
+
+func diskRootMatchesPath(root, path string, resolve bool) bool {
+	if root == "" || path == "" {
 		return false
 	}
-	canonicalRoot := freespace.CanonicalPath(root)
-	if canonicalRoot == "" {
+	matchedRoot := diskPathForMatch(root, resolve)
+	matchedPath := diskPathForMatch(path, resolve)
+	if matchedRoot == "" || matchedPath == "" {
 		return false
 	}
-	if canonicalRoot == string(filepath.Separator) {
-		return canonicalPath == canonicalRoot
+	if matchedRoot == string(filepath.Separator) {
+		return matchedPath == matchedRoot
 	}
-	return canonicalPath == canonicalRoot || strings.HasPrefix(canonicalPath, canonicalRoot+string(filepath.Separator))
+	return matchedPath == matchedRoot || strings.HasPrefix(matchedPath, matchedRoot+string(filepath.Separator))
 }
 
 // RecordMachineDiskReport replaces one machine's stored volume readings with
@@ -437,7 +447,7 @@ func (s *Store) MachineDiskVolumes(ctx context.Context, machineID string, now ti
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
+	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,m.is_host,v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
 		v.data_root,v.observed_at,COALESCE(n.notified,0)
 		FROM machine_disk_volume v JOIN machine m ON m.id=v.machine_id
 		LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
@@ -454,7 +464,7 @@ func (s *Store) AllMachineDiskVolumes(ctx context.Context, now time.Time) ([]Mac
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
+	rows, err := s.db.QueryContext(ctx, `SELECT v.machine_id,m.name,m.is_host,v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,
 		v.data_root,v.observed_at,COALESCE(n.notified,0)
 		FROM machine_disk_volume v JOIN machine m ON m.id=v.machine_id
 		LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
@@ -472,7 +482,7 @@ func scanMachineDiskVolumes(rows *sql.Rows, now time.Time) ([]MachineDiskVolume,
 		var item MachineDiskVolume
 		var rootsJSON, worktreesJSON string
 		var dataRoot, notified int
-		if err := rows.Scan(&item.MachineID, &item.MachineName, &item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes,
+		if err := rows.Scan(&item.MachineID, &item.MachineName, &item.IsHost, &item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes,
 			&rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
 			return nil, err
 		}

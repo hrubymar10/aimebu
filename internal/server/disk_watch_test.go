@@ -364,6 +364,51 @@ func TestDiskReportUsesPerVolumeOverrideAndAdmission(t *testing.T) {
 	}
 }
 
+// A remote machine's volume roots belong to that machine's filesystem: a
+// symlink with the same spelling on the server must never make a remote path
+// match another volume and refuse work on it.
+func TestDiskAdmissionMatchesRemotePathsWithoutResolvingServerSymlinks(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	ctx := context.Background()
+	var remote store.Machine
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "Remote box", KeyHash: "remote-disk-symlink", Approved: true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	realRoot := filepath.Join(parent, "z")
+	linkRoot := filepath.Join(parent, "a")
+	if err := os.MkdirAll(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := f.db.SetDiskSettings(ctx, store.DiskSettings{
+		Notice:  freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80},
+		Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := f.db.RecordMachineDiskReport(ctx, remote.ID, store.DiskWatchReport{ObservedAt: now, Volumes: []store.DiskWatchVolume{
+		{Volume: "/Volumes/A", Label: "A", FreeBytes: 1 << 30, TotalBytes: 100 << 30, Roots: []string{linkRoot}},
+		{Volume: "/Volumes/Z", Label: "Z", FreeBytes: 50 << 30, TotalBytes: 100 << 30, Roots: []string{realRoot}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if refusal := f.srv.diskAdmissionRefusal(ctx, remote.ID, filepath.Join(realRoot, "worktree")); refusal != "" {
+		t.Fatalf("remote path under /z was refused because the server's /a symlinks to it: %s", refusal)
+	}
+	if refusal := f.srv.diskAdmissionRefusal(ctx, remote.ID, filepath.Join(linkRoot, "worktree")); !strings.Contains(refusal, "too full") || !strings.Contains(refusal, "A") {
+		t.Fatalf("remote path under /a was not refused on the full A volume: %q", refusal)
+	}
+}
+
 func TestDiskWatchHelloReportAndStaleFlag(t *testing.T) {
 	f := newFixture(t)
 	f.seed()

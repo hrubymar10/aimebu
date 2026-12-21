@@ -140,26 +140,23 @@ func machineDiskVolumeBest(rows []MachineDiskVolume, path string) (MachineDiskVo
 	if len(rows) == 0 {
 		return MachineDiskVolume{}, false
 	}
-	cleanPath := ""
-	if path != "" {
-		cleanPath = freespace.CanonicalPath(path)
-	}
 	var best MachineDiskVolume
 	bestLen := -1
 	for _, row := range rows {
-		if cleanPath == "" {
+		matchedPath := diskPathForMatch(path, row.IsHost)
+		if matchedPath == "" {
 			continue
 		}
 		for _, root := range row.Roots {
 			if root == "" {
 				continue
 			}
-			canonicalRoot := freespace.CanonicalPath(root)
-			if canonicalRoot == "" || !diskRootMatchesPath(root, cleanPath) {
+			matchedRoot := diskPathForMatch(root, row.IsHost)
+			if matchedRoot == "" || !diskRootMatchesPath(root, matchedPath, row.IsHost) {
 				continue
 			}
-			if len(canonicalRoot) > bestLen {
-				bestLen = len(canonicalRoot)
+			if len(matchedRoot) > bestLen {
+				bestLen = len(matchedRoot)
 				best = row
 			}
 		}
@@ -186,8 +183,8 @@ func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, turnID, machineID, machineName, path string, now time.Time) (freespace.Usage, string, string, bool, error) {
 	if machineID != "" {
-		rows, err := q.QueryContext(ctx, `SELECT v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,v.data_root,v.observed_at,COALESCE(n.notified,0)
-			FROM machine_disk_volume v LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
+		rows, err := q.QueryContext(ctx, `SELECT v.volume,v.label,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,v.data_root,v.observed_at,COALESCE(n.notified,0),m.is_host
+			FROM machine_disk_volume v JOIN machine m ON m.id=v.machine_id LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
 			WHERE v.machine_id=?`, machineID)
 		if err != nil {
 			return freespace.Usage{}, "", machineID, false, err
@@ -197,7 +194,7 @@ func diskReadingForTurn(ctx context.Context, s *Store, q interface {
 			var item MachineDiskVolume
 			var rootsJSON, worktreesJSON string
 			var dataRoot, notified int
-			if err := rows.Scan(&item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes, &rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
+			if err := rows.Scan(&item.Volume, &item.Label, &item.FreeBytes, &item.TotalBytes, &rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified, &item.IsHost); err != nil {
 				rows.Close()
 				return freespace.Usage{}, "", machineID, false, err
 			}
