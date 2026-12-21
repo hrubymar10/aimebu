@@ -347,17 +347,24 @@ export class EditorBridge {
     this.view.dispatch(state.tr.setSelection(PM.TextSelection.create(state.doc, this.textToPos(start), this.textToPos(end))));
   }
   replaceRange(start, end, text) {
-    const current = this.value;
+    const value = String(text), { schema } = this.editor, { state } = this.view;
+    const inline = [];
+    value.split('\n').forEach((line, index) => {
+      if (index) inline.push(schema.nodes.hard_break.create());
+      if (line) inline.push(schema.text(line));
+    });
     const blocks = this.blocks();
     const within = blocks.find(item => start >= item.text && end <= item.text + item.size);
-    if (within && !String(text).includes('\n')) {
-      const { state } = this.view, from = this.textToPos(start), to = this.textToPos(end);
-      const tr = text ? state.tr.replaceWith(from, to, this.editor.schema.text(text)) : state.tr.delete(from, to);
-      this.view.dispatch(tr);
+    const from = this.textToPos(start), to = this.textToPos(end);
+    if (within) {
+      this.view.dispatch(inline.length ? state.tr.replaceWith(from, to, inline) : state.tr.delete(from, to));
       return;
     }
-    this.editor.setText(current.slice(0, start) + text + current.slice(end));
-    this.editor.onChange?.(this.editor.markdown());
+    // A range across blocks: delete it (which joins the blocks) and put the structured text in at the join, rather than flattening
+    // the whole document through plain paragraphs.
+    const tr = state.tr.delete(from, to);
+    if (inline.length) tr.insert(tr.mapping.map(from), inline);
+    this.view.dispatch(tr);
   }
   set value(next) {
     const current = this.value;

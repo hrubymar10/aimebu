@@ -4372,6 +4372,43 @@ async function main() {
     await page.close();
   }
 
+  // A multiline macro inserted into the rich composer keeps the marks, lists and links around it, and the caret follows it.
+  {
+    const page = await mount({ rooms: { rm_a: 3 } });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(async () => {
+      const chat = window.__chat, input = chat.formatting.input;
+      window.__macros = { multi: 'line one\nline two' };
+      chat.formatting.loadMarkdown('**keep bold** tail\n\n- keep item\n\n[keep link](https://example.com)');
+      chat.macroAutocomplete.reset();
+      input.setSelectionRange(14, 14);
+      const current = input.value;
+      input.value = current.slice(0, 14) + ' <multi' + current.slice(14);
+      input.setSelectionRange(21, 21);
+      await chat.macroAutocomplete.refresh();
+      chat.macroAutocomplete.pick(0);
+    });
+    const rich = await page.evaluate(() => {
+      const doc = window.__chat.formatting.editor.view.state.doc.toJSON();
+      return {
+        marks: JSON.stringify(doc.content[0]),
+        listItems: (doc.content.find(node => node.type === 'bullet_list')?.content || []).map(item => item.content[0].content[0].text),
+        link: JSON.stringify(doc.content.find(node => node.type === 'paragraph' && JSON.stringify(node).includes('keep link'))),
+        caret: window.__chat.formatting.input.selectionStart,
+        markdown: window.__chat.formatting.editor.markdown(),
+        blocks: doc.content.map(node => node.type),
+      };
+    });
+    assert.equal(rich.marks.includes('"type":"strong"'), true, 'bold text beside the macro keeps its mark');
+    assert.deepEqual(rich.listItems, ['keep item'], 'the list beside the macro stays a list');
+    assert.match(rich.link, /"href":"https:\/\/example\.com\/?"/, 'the link beside the macro keeps its address');
+    assert.deepEqual(rich.blocks, ['paragraph', 'bullet_list', 'paragraph'], 'the macro adds no flattened block');
+    assert.equal(rich.markdown.includes('**keep bold** tail line one\nline two'), true, 'both macro lines land in the paragraph');
+    assert.equal(rich.caret, 32, 'the caret follows the inserted macro');
+    await page.close();
+  }
+
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');
