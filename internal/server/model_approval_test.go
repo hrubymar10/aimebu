@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -776,5 +777,29 @@ func TestAnswerFromBareMarkerOptionPassesTheSpawnGate(t *testing.T) {
 	request := agentSpawnRequest{Tool: "claude", Variant: "harness-docker", Model: "claude-opus-5-5"}
 	if got := modelApprovalMarkerMismatch("@zeno "+option, request, []string{"Opus 5.5"}, false); got != "" {
 		t.Fatalf("clicked marker option refused by the spawn gate: %s", got)
+	}
+}
+
+// The route form of the same gate: a person's answer posted from a clicked
+// bare-marker option arrives as "@agent" plus the marker, and an out-of-pool
+// spawn citing it as approved_by through /api/agent/agents opens the gate the
+// same way. The gate opens when the spawn is then refused by the adapter's own
+// model list (adapter_unlisted), which is not this gate's answer.
+func TestRouteSpawnOpensTheGateForAnAnswerPostedWithTheMentionPrefix(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	seedFakePool(t, f, "worker")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+	id, _ := personMessage(t, f, f.room.ID, "@agent approve-model tool=fake variant=test model=model-b")
+	resp := f.toolPost(t, "/api/agent/agents", key, "ma-route-mention", map[string]any{
+		"room_id": f.room.ID, "role_key": "worker", "reason": "the task asked for it",
+		"tool": "fake", "variant": "test", "model": "model-b", "approved_by": id,
+	})
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), "adapter_unlisted") || strings.Contains(string(raw), "model_not_approved") {
+		t.Fatalf("route spawn with a mention-prefixed marker approval: %d %s", resp.StatusCode, raw)
 	}
 }
