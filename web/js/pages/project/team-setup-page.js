@@ -182,6 +182,27 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     return promise;
   };
   const typeName = (role, value) => { nameRequests.current[role] = (nameRequests.current[role] || 0) + 1; setNames(old => ({ ...old, [role]: value })); setNameErrors(old => ({ ...old, [role]: '' })); setNameBusy(old => ({ ...old, [role]: false })); };
+  // The dice asks for another free name. Under load the role's own suggestion — and, for a
+  // non-leader role, the leader's it chains on — can still be in flight when the dice is clicked,
+  // and the render closure's names are a step behind, so the reroll used to go out without an
+  // exclude and could be suggested a name another role already got. It waits for the in-flight
+  // suggestion to settle first and reads the freshest names instead.
+  const diceName = async role => {
+    const projectID = flow.projectID, turn = generation.current;
+    await Promise.resolve(nameInFlight.current[role]);
+    if (turn !== generation.current || flow.projectID !== projectID) return;
+    await Promise.resolve(nameInFlight.current.leader);
+    if (turn !== generation.current || flow.projectID !== projectID) return;
+    // The waits above can resume in the gap between the role's own suggestion starting and its
+    // name being applied (the click can land before the step registered its chain, and the
+    // leader's wait releases as the suggestion starts): if the name still has not landed, wait
+    // for the suggestion that is in flight now, or the exclude falls back and races it.
+    if (namesRef.current[role] == null) {
+      await Promise.resolve(nameInFlight.current[role]);
+      if (turn !== generation.current || flow.projectID !== projectID) return;
+    }
+    void suggestName(role, namesRef.current[role] || namesRef.current.leader || '');
+  };
   // A role that is new asks for a free name when its step first opens and again by the dice. A
   // non-leader role waits for the leader's own suggestion to settle first: the steps' effects can
   // flush in one batch under load, and asking before the leader's answer has been applied sends no
@@ -387,13 +408,13 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         ${options.length > 0 && (roleKey === 'dispatcher'
           ? html`<div class="team-setup-dispatcher-cards">
             <${DispatcherCard} label=${firstDispatcherLabel} prefix="team-setup-dispatcher" options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)}
-              onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }} name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')}
+              onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }} name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => diceName(roleKey)}
               track=${dispatcherTrack} onTrack=${value => { draftsTouched.current.dispatcher = true; setDispatcherTrack(value); }} trackID="team-setup-dispatcher-track" hintID="team-setup-dispatcher-track-hint" />
             ${renderDispatcherExtraCards()}
             ${renderDispatcherAdd()}
           </div>`
           : html`<${TargetPicker} label=${stepLabel} prefix=${`team-setup-${roleKey}`} options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)} onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }}
-            name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')} />`)}`}
+            name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => diceName(roleKey)} />`)}`}
       ${roleStatus === 'kept' && html`<div class="team-wizard-kept-list">${activeAgents(entryOf(roleKey)?.agents).map(agent => renderKept(agent, `team-setup-${roleKey}`))}<${StoppedLine} agents=${entryOf(roleKey)?.agents} /></div>${roleKey === 'dispatcher' && html`<div class="team-setup-dispatcher-cards team-setup-dispatcher-extras">${renderDispatcherExtraCards()}${renderDispatcherAdd()}</div>`}`}
       ${roleStatus === 'leaving' && html`<ul class="team-wizard-leaving">${activeAgents(entryOf(roleKey)?.agents).map(agent => html`<li key=${agent.agent_id}><strong>${agent.slug || agent.agent_id}</strong> · ${describeTarget(options, agent)}</li>`)}</ul><${StoppedLine} agents=${entryOf(roleKey)?.agents} />`}
       <${RecommendedModels} rows=${recommended} role=${roleKey} flowKey=${selected} options=${options} target=${stepTarget} />`}

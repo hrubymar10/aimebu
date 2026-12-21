@@ -1694,6 +1694,41 @@ async function main() {
       assert.equal(await page.$eval('#team-setup-dispatcher-x1-name', input => input.value), 'dee', 'the extra dispatcher is suggested a name that collides with neither the leader nor the first dispatcher');
       await page.close();
     }
+    // The dice under the same race: clicking the first dispatcher's dice while the leader's name
+    // suggestion is still in flight used to send the reroll without an exclude, read from the
+    // render closure's still empty name, so the reroll could be suggested the leader's name. The
+    // reroll now waits for the in-flight suggestion and reads namesRef, so it excludes the names
+    // that have settled. Delaying the name answers makes that ordering deterministic here.
+    {
+      const auto = base();
+      auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/projects/p1/settings'] = { reviewer_agents: 'off', reviewer_agents_global_enabled: true, reviewer_agents_enabled: false };
+      auto['GET /api/machines?project_id=p1'] = { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
+      auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
+      auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'dee' };
+      auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
+      auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
+      const page = await mount({ auto });
+      await page.evaluate(() => {
+        const inner = window.fetch;
+        window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 300)) : inner(input, options);
+      });
+      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
+      await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
+      await next('Leader');
+      await next('Dispatcher');
+      // The leader's suggestion is still in flight: the dice is clicked before any name answer has landed.
+      await page.waitForSelector('#team-setup-dispatcher-name-dice');
+      await page.$eval('#team-setup-dispatcher-name-dice', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'dee', { timeout: 8000 });
+      assert.deepEqual(await page.evaluate(() => window.__requests.filter(request => request.path.includes('agent-name')).map(request => request.path)),
+        ['/api/rooms/r1/agent-name', '/api/rooms/r1/agent-name?exclude=ada', '/api/rooms/r1/agent-name?exclude=cy'], 'the dice reroll excludes the settled names instead of going out bare');
+      await page.close();
+    }
     // Workers per dispatcher: the project settings field is 0 to 100 (0 means unlimited), saves on change through the project settings
     // update and refuses an out-of-range value without sending it.
     {
