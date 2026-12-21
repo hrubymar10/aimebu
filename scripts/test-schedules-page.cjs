@@ -215,12 +215,10 @@ async function main() {
     await page.click('#room-schedules button[type=submit]');
     await answer(page, await waitRequest(page, 'POST', '/api/rooms/r1/schedules'), 400, { error: 'invalid_schedule', message: 'cron minute: 60 is out of range 0-59' }); await settle(page);
     assert.equal((await view(page)).error, 'cron minute: 60 is out of range 0-59');
-    // Other kinds convert too: weekly Wednesday 17:30 and an interval of 30 minutes; one with no equivalent leaves the input empty.
+    // Weekly converts too; an interval measures fixed durations rather than wall-clock times, so it offers no cron expression, even when its minutes would divide an hour or a day.
     const presetOf = async (kind, values) => page.evaluate(async (kind, values) => (await import('/js/pages/room-panel/schedules.js')).cronPreset(kind, values), kind, values);
     assert.equal(await presetOf('weekly', { local_time: '17:30', weekday: '3' }), '30 17 * * 3');
-    assert.equal(await presetOf('interval', { minutes: '30' }), '*/30 * * * *');
-    assert.equal(await presetOf('interval', { minutes: '60' }), '0 * * * *');
-    assert.equal(await presetOf('interval', { minutes: '120' }), '0 */2 * * *');
+    for (const minutes of ['30', '60', '120', '1440']) assert.equal(await presetOf('interval', { minutes }), '', `an interval of ${minutes} minutes has no cron preset`);
     assert.equal(await presetOf('interval', { minutes: '7' }), '');
     assert.equal(await presetOf('once', {}), '');
     await page.close();

@@ -22,17 +22,11 @@ export function zonedOnce(localValue, zone) {
   throw new Error('The selected date does not exist in that time zone.');
 }
 
-// The cron expression a daily, weekly or interval schedule is the same as, for the form to offer when the person switches to Cron. '' when there is none.
+// The cron expression a daily or weekly schedule is the same as, for the form to offer when the person switches to Cron. '' when there is none; an interval measures fixed durations rather than wall-clock times, so it has none.
 export function cronPreset(kind, values) {
   const time = /^(\d\d):(\d\d)$/.exec(values.local_time || '');
   if (kind === 'daily' && time) return `${Number(time[2])} ${Number(time[1])} * * *`;
   if (kind === 'weekly' && time) return `${Number(time[2])} ${Number(time[1])} * * ${Number(values.weekday) || 0}`;
-  if (kind === 'interval') {
-    const minutes = Number(values.minutes);
-    if (!Number.isInteger(minutes) || minutes < 1) return '';
-    if (minutes < 60 && 60 % minutes === 0) return `*/${minutes} * * * *`;
-    if (minutes % 60 === 0 && minutes <= 1440 && 24 % (minutes / 60) === 0) return minutes === 60 ? '0 * * * *' : `0 */${minutes / 60} * * *`;
-  }
   return '';
 }
 
