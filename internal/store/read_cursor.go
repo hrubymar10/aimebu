@@ -227,7 +227,7 @@ type ReadReceipt struct {
 	Seq        int64  `json:"seq"`
 }
 
-// roomReadReceiptsSQL takes the room id four times. The last arm is a key lookup in agent_room_seen, which queueMessageWakes keeps.
+// roomReadReceiptsSQL takes the room id five times. The last arm is a key lookup in agent_room_seen, which queueMessageWakes keeps.
 const roomReadReceiptsSQL = `SELECT 'user',u.id,u.login,c.last_read_seq
 		FROM room_read_cursor c JOIN user u ON u.id=c.user_id JOIN room r ON r.id=c.room_id
 		WHERE c.room_id=? AND c.last_read_seq>0 AND u.disabled_at IS NULL AND (
@@ -248,7 +248,7 @@ const roomReadReceiptsSQL = `SELECT 'user',u.id,u.login,c.last_read_seq
 				FROM agent_room_seen s WHERE s.room_id=?
 			) WHERE seq>0
 		) x ON x.agent_id=a.id
-		WHERE a.revoked_at IS NULL
+		WHERE a.revoked_at IS NULL AND EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
 		GROUP BY a.id,a.slug
 		ORDER BY 1,3`
 
@@ -278,7 +278,7 @@ func (s *Store) RoomReadReceipts(ctx context.Context, roomID string) ([]ReadRece
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, roomReadReceiptsSQL, roomID, roomID, roomID, roomID)
+	rows, err := s.db.QueryContext(ctx, roomReadReceiptsSQL, roomID, roomID, roomID, roomID, roomID)
 	if err != nil {
 		return nil, err
 	}

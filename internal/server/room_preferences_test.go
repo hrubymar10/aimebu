@@ -215,6 +215,22 @@ func TestRoomReadReceiptsListHumansAndAgents(t *testing.T) {
 	if seen["user:owner"] != 2001 || seen["agent:toolagent"] != 2000 || len(seen) != 2 {
 		t.Fatalf("receipts = %+v", receipts)
 	}
+	// An agent that left the room is no longer a current member and its receipt is omitted.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE room_member SET left_at='2026-10-16T01:00:00Z' WHERE room_id=? AND member_kind='agent' AND member_id=?`, f.room.ID, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	left := f.request(http.MethodGet, "/api/rooms/"+f.room.ID+"/read-receipts", nil, false)
+	defer left.Body.Close()
+	var after []store.ReadReceipt
+	if err := json.NewDecoder(left.Body).Decode(&after); err != nil || left.StatusCode != 200 {
+		t.Fatalf("left receipts status=%d err=%v", left.StatusCode, err)
+	}
+	if len(after) != 1 || after[0].MemberKind != "user" || after[0].Label != "owner" {
+		t.Fatalf("left agent receipt = %+v", after)
+	}
 }
 
 // An agent's marker follows its own replies: after it answers, it has seen everything up to that answer.
