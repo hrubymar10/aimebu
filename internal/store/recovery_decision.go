@@ -325,21 +325,6 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 				}
 			}
 		}
-		if archivedProject {
-			// The agent was left running by the archive because its execution was unknown; now that it is decided, it is stopped.
-			var desired string
-			var desiredRev int64
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired,desired_rev FROM agent WHERE id=?`, agentID).Scan(&desired, &desiredRev); err != nil {
-				return "", err
-			}
-			if desired != "stopped" {
-				card, err := tx.setAgentDesiredTrusted(agentID, actorID, "stopped", desiredRev)
-				if err != nil {
-					return "", err
-				}
-				decision.StoppedAgent = &card
-			}
-		}
 		if _, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open' AND rev=?`, actorID, timestamp(), itemID, rev); err != nil {
 			return "", err
 		}
@@ -347,10 +332,11 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "choice": recorded, "actor": actorID, "actor_kind": actorKind})}); err != nil {
 			return "", err
 		}
-		if stopAfter && !archivedProject {
+		if archivedProject || stopAfter {
 			// After the item is resolved, so the stop's own settling of the agent's open items does not resolve this one as a system action.
 			// A lead stops through the same check as stop_agent (StopAgentAsTool); a person through the trusted stop an archive uses, being
-			// an owner or operator already. An agent that is stopped already has nothing to stop.
+			// an owner or operator already. An archived project's only decision is Abandon and ends with the agent stopped the same way.
+			// An agent that is stopped already has nothing to stop.
 			var desired string
 			var desiredRev int64
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired,desired_rev FROM agent WHERE id=?`, agentID).Scan(&desired, &desiredRev); err != nil {
@@ -359,7 +345,7 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 			if desired != "stopped" {
 				var card AgentCard
 				var err error
-				if actorKind == "agent" {
+				if actorKind == "agent" && !archivedProject {
 					card, err = tx.StopAgentAsTool(agentID, actorID, desiredRev)
 				} else {
 					card, err = tx.setAgentDesiredTrusted(agentID, actorID, "stopped", desiredRev)

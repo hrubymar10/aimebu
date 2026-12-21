@@ -549,6 +549,64 @@ func TestAbandonInAnArchivedProjectEndsWithTheAgentStoppedAndUnblocksDelete(t *t
 	}
 }
 
+// An Abandon in an archived project resolves the recovery item as the actor's decision before the stop settles anything else, so no
+// system auto-abandon races the explicit evidence.
+func TestArchivedAbandonResolvesRecoveryBeforeStoppingTheAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := testStore(t, Options{})
+	seedWorld(t, s)
+	p := seedProject(t, s, "archivedrec")
+	turnID := "trn_archivedrec"
+	itemID := "inb_archrec"
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	exec(`UPDATE turn SET exec='lost',outcome='unknown',settle='pending' WHERE id=?`, turnID)
+	exec(`UPDATE agent SET observed='lost' WHERE id=?`, p.Agent.ID)
+	exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,turn_id,requester_kind,requester_id,kind,created_at) VALUES (?,?,?,?,?,'system','system','recovery','now')`, itemID, p.Project.ID, p.Task.ID, p.Agent.ID, turnID)
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: p.Project.ID, RoomID: p.Task.ID, TurnID: turnID, PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID})}); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvent(Event{Kind: "recovery_quiescent", ProjectID: p.Project.ID, RoomID: p.Task.ID, AgentID: p.Agent.ID, TurnID: turnID, PayloadJSON: `{"source":"test"}`})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed, err := s.ArchiveProject(ctx, p.Project.ID, "usr_proj"); err != nil || len(failed) != 1 {
+		t.Fatalf("archive: failed=%+v err=%v", failed, err)
+	}
+	decision, _, err := s.DecideRecovery(ctx, itemID, "usr_proj", "archived-abandon", "abandon", 0)
+	if err != nil {
+		t.Fatalf("archived abandon: %v", err)
+	}
+	if decision.StoppedAgent == nil || decision.StoppedAgent.ID != p.Agent.ID {
+		t.Fatalf("archived abandon did not return the stopped agent: %+v", decision)
+	}
+	var state, resolvedBy string
+	if err := s.db.QueryRow(`SELECT state,COALESCE(resolved_by,'') FROM inbox_item WHERE id=?`, itemID).Scan(&state, &resolvedBy); err != nil || state != "resolved" || resolvedBy != "usr_proj" {
+		t.Fatalf("item state=%q resolved_by=%q err=%v", state, resolvedBy, err)
+	}
+	var resolvedEvents, autoSettle, overrides int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=?`, itemID).Scan(&resolvedEvents); err != nil || resolvedEvents != 1 {
+		t.Fatalf("inbox_item_resolved events=%d err=%v, want 1", resolvedEvents, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=? AND json_extract(payload_json,'$.source')='auto_settle'`, itemID).Scan(&autoSettle); err != nil || autoSettle != 0 {
+		t.Fatalf("auto_settle events=%d err=%v, want 0", autoSettle, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='recovery_override' AND turn_id=?`, turnID).Scan(&overrides); err != nil || overrides != 1 {
+		t.Fatalf("recovery_override events=%d err=%v, want 1", overrides, err)
+	}
+	var choice, actor string
+	if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.choice'),json_extract(payload_json,'$.actor') FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=?`, itemID).Scan(&choice, &actor); err != nil || choice != "abandon" || actor != "usr_proj" {
+		t.Fatalf("resolution choice=%q actor=%q err=%v", choice, actor, err)
+	}
+}
+
 // A usage limit that paused the project today still holds it after the project is reopened.
 func TestReopenRespectsAUsageLimitPause(t *testing.T) {
 	t.Parallel()
