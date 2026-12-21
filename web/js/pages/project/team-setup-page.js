@@ -60,6 +60,12 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const namesRef = useRef(names);
   namesRef.current = names;
   const nameInFlight = useRef({});
+  // The names the extra dispatcher cards already show (typed or suggested), by extra id, and the chain the extras' name requests run
+  // on: the chain serializes those requests, so a later extra waits for every earlier one and, its answer applied, reads the names
+  // that have settled by then — one `exclude` value cannot name several, so the request names them all (the endpoint takes repeated
+  // `exclude` values). Without the chain a second extra added in a row excluded only the first dispatcher and could be suggested the
+  // first extra's name, or one the first extra's still-in-flight suggestion was about to apply.
+  const extraNames = useRef({}), extraNameChain = useRef(Promise.resolve());
   const [settings, setSettings] = useState({ worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: true });
   const [preview, setPreview] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [plan, setPlan] = useState(null), [changes, setChanges] = useState({}), [recommended, setRecommended] = useState([]);
@@ -74,7 +80,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   useEffect(() => {
     const id = flow.projectID, turn = ++generation.current;
     draftsTouched.current = {};
-    setStep(1); setChoices(null); setLeader(null); setDispatcher(null); setAdvisor(null); setDispatcherTrack('routing'); setDispatcherExtras([]); setNames({}); setNameBusy({}); setNameErrors({}); nameRequests.current = {}; setWorker(null); setReviewer(null);
+    setStep(1); setChoices(null); setLeader(null); setDispatcher(null); setAdvisor(null); setDispatcherTrack('routing'); setDispatcherExtras([]); setNames({}); setNameBusy({}); setNameErrors({}); nameRequests.current = {}; extraNames.current = {}; setWorker(null); setReviewer(null);
     setSettings({ worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: true });
     setLoadError(''); setPreview(null); setBusy(false); setError(''); commitKey.current = ''; settingsTouched.current = false; reviewerAgentsLoaded.current = false; reviewerAgentsTouched.current = false;
     setPlan(null); setChanges({}); setMigration(null); setCancelling(false); setLegacy({}); setLegacyPick({}); setLegacyConfirmed({});
@@ -252,23 +258,31 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     return 'routing-2';
   };
   const updateDispatcherExtra = (id, patch) => setDispatcherExtras(old => old.map(item => item.id === id ? { ...item, ...patch } : item));
-  const filterExtraName = async id => {
+  const filterExtraName = id => {
     const projectID = flow.projectID, roomID = flow.roomID, turn = generation.current;
     if (!roomID) return;
     updateDispatcherExtra(id, { nameBusy: true, nameError: '' });
-    try {
-      // The dice can be clicked while the leader's or the first dispatcher's own suggestion is still
-      // in flight and the render closure's names are a step behind, so wait for those requests — the
-      // first dispatcher's only starts once the leader's has settled — and read the freshest names,
-      // or the extra is suggested a name another role already got.
-      await Promise.resolve(nameInFlight.current.leader);
-      if (turn !== generation.current || flow.projectID !== projectID) return;
-      await Promise.resolve(nameInFlight.current.dispatcher);
-      if (turn !== generation.current || flow.projectID !== projectID) return;
-      const exclude = namesRef.current.dispatcher || namesRef.current.leader || '';
-      const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`);
-      if (turn === generation.current && flow.projectID === projectID && answer.name) updateDispatcherExtra(id, { name: answer.name, nameBusy: false, nameError: '' });
-    } catch (failure) { if (turn === generation.current && flow.projectID === projectID) updateDispatcherExtra(id, { nameBusy: false, nameError: `Could not get a name: ${failure.message}` }); }
+    const chained = Promise.resolve(extraNameChain.current).then(async () => {
+      try {
+        // The dice can be clicked while the leader's or the first dispatcher's own suggestion is still
+        // in flight and the render closure's names are a step behind, so wait for those requests — the
+        // first dispatcher's only starts once the leader's has settled — and read the freshest names,
+        // or the extra is suggested a name another role already got.
+        await Promise.resolve(nameInFlight.current.leader);
+        if (turn !== generation.current || flow.projectID !== projectID) return;
+        await Promise.resolve(nameInFlight.current.dispatcher);
+        if (turn !== generation.current || flow.projectID !== projectID) return;
+        const excludes = [...new Set([namesRef.current.leader, namesRef.current.dispatcher, ...Object.values(extraNames.current)].filter(Boolean))];
+        const query = excludes.map(name => `exclude=${encodeURIComponent(name)}`).join('&');
+        const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${query ? `?${query}` : ''}`);
+        if (turn === generation.current && flow.projectID === projectID && answer.name) {
+          extraNames.current[id] = answer.name;
+          updateDispatcherExtra(id, { name: answer.name, nameBusy: false, nameError: '' });
+        }
+      } catch (failure) { if (turn === generation.current && flow.projectID === projectID) updateDispatcherExtra(id, { nameBusy: false, nameError: `Could not get a name: ${failure.message}` }); }
+    });
+    extraNameChain.current = chained;
+    return chained;
   };
   const addDispatcherExtra = () => {
     const id = `x${++dispatcherExtraSeq.current}`;
@@ -388,9 +402,9 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const firstDispatcherLabel = dispatcherExtras.length === 0 ? 'Dispatcher' : 'Dispatcher 1';
   const renderDispatcherExtraCards = () => dispatcherExtras.map((item, index) => html`<${DispatcherCard} key=${item.id} extraID=${item.id}
     label=${`Dispatcher ${index + (roleStatus === 'new' ? 2 : liveDispatchers + 1)}`} prefix=${`team-setup-dispatcher-${item.id}`} options=${options} value=${item.target} withName=${true}
-    name=${item.name} nameBusy=${item.nameBusy} nameError=${item.nameError} onChange=${target => updateDispatcherExtra(item.id, { target })} onName=${value => updateDispatcherExtra(item.id, { name: value, nameError: '' })} onDice=${() => filterExtraName(item.id)}
+    name=${item.name} nameBusy=${item.nameBusy} nameError=${item.nameError} onChange=${target => updateDispatcherExtra(item.id, { target })} onName=${value => { extraNames.current[item.id] = value; updateDispatcherExtra(item.id, { name: value, nameError: '' }); }} onDice=${() => filterExtraName(item.id)}
     track=${item.track} onTrack=${value => updateDispatcherExtra(item.id, { track: value })} trackID=${`team-setup-dispatcher-${item.id}-track`} hintID=${`team-setup-dispatcher-${item.id}-track-hint`}
-    removeID=${`team-setup-dispatcher-${item.id}-remove`} onRemove=${() => setDispatcherExtras(old => old.filter(entry => entry.id !== item.id))} />`);
+    removeID=${`team-setup-dispatcher-${item.id}-remove`} onRemove=${() => { delete extraNames.current[item.id]; setDispatcherExtras(old => old.filter(entry => entry.id !== item.id)); }} />`);
   const renderDispatcherAdd = () => dispatcherAddAllowed && html`<${DispatcherAddButton} disabled=${dispatcherAtLimit} onClick=${addDispatcherExtra} />`;
   return html`<section class=${`team-flow-home-card team-setup-wizard${embedded ? ' team-setup-embedded' : ''}`} aria-labelledby="team-flow-home-title">
     <div class="team-flow-heading"><small>${heading}${step > 1 && !switching ? ` · Step ${step} of ${steps.length}` : ''}</small><h2 id="team-flow-home-title">${switching ? migration.state === 'done' ? 'Team flow changed' : 'Changing your team flow' : step === 1 ? (setupMode ? 'Choose how your AI team works' : 'Choose a team flow') : stepLabel}</h2>

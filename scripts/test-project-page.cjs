@@ -1573,6 +1573,8 @@ async function main() {
       auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
       auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
       auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy&exclude=dee'] = { name: 'eff' };
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
       const page = await mount({ auto });
@@ -1672,6 +1674,7 @@ async function main() {
       auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
       auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
       auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy'] = { name: 'dee' };
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
       const page = await mount({ auto });
@@ -1727,6 +1730,46 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'dee', { timeout: 8000 });
       assert.deepEqual(await page.evaluate(() => window.__requests.filter(request => request.path.includes('agent-name')).map(request => request.path)),
         ['/api/rooms/r1/agent-name', '/api/rooms/r1/agent-name?exclude=ada', '/api/rooms/r1/agent-name?exclude=cy'], 'the dice reroll excludes the settled names instead of going out bare');
+      await page.close();
+    }
+    // Two extra dispatchers added in a row: an extra's name request used to exclude only the first
+    // dispatcher (or the leader), and one `exclude` value cannot name several, so both extras could
+    // be suggested the same name — the first extra's own or one its still-in-flight suggestion was
+    // about to apply. The extras' name requests now run one after another on a chain and name every
+    // name that has settled by then (repeated `exclude` values), so the two extras get distinct
+    // names. Delaying the name answers makes that ordering deterministic here.
+    {
+      const auto = base();
+      auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/projects/p1/settings'] = { reviewer_agents: 'off', reviewer_agents_global_enabled: true, reviewer_agents_enabled: false };
+      auto['GET /api/machines?project_id=p1'] = { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
+      auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
+      // The single-exclude answers mirror the server as it was: one `exclude` names one taken name, so both extras could be told `dee`.
+      auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy&exclude=dee'] = { name: 'eff' };
+      auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
+      auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
+      const page = await mount({ auto });
+      await page.evaluate(() => {
+        const inner = window.fetch;
+        window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 300)) : inner(input, options);
+      });
+      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
+      await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
+      await next('Leader');
+      await next('Dispatcher');
+      // The leader's suggestion is still in flight here: both extras are added before any name answer has landed.
+      await page.waitForSelector('#team-setup-add-dispatcher');
+      await page.$eval('#team-setup-add-dispatcher', node => node.click());
+      await page.$eval('#team-setup-add-dispatcher', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-x1-name')?.value === 'dee' && document.querySelector('#team-setup-dispatcher-x2-name')?.value === 'eff', { timeout: 8000 });
+      assert.deepEqual(await page.evaluate(() => window.__requests.filter(request => request.path.includes('agent-name')).map(request => request.path)),
+        ['/api/rooms/r1/agent-name', '/api/rooms/r1/agent-name?exclude=ada', '/api/rooms/r1/agent-name?exclude=ada&exclude=cy', '/api/rooms/r1/agent-name?exclude=ada&exclude=cy&exclude=dee'], 'each extra names every name that has settled before its request');
       await page.close();
     }
     // Workers per dispatcher: the project settings field is 0 to 100 (0 means unlimited), saves on change through the project settings

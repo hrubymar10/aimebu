@@ -776,13 +776,15 @@ func (s *Server) toolHold(ctx context.Context, tool string) *agentHold {
 }
 
 // agentNameSuggestion answers a free name for the next agent of the room's project: what the Spawn dialog prefills, and what its dice
-// button asks for again with `exclude` set to the name it already shows, so a new roll is never the same name. Nothing is reserved; the spawn itself decides if the name is still free.
+// button asks for again with `exclude` set to the name it already shows, so a new roll is never the same name. Several `exclude`
+// values name several taken names, such as every name the wizard's dispatcher cards already show or are still waiting for. Nothing
+// is reserved; the spawn itself decides if the name is still free.
 func (s *Server) agentNameSuggestion(w http.ResponseWriter, r *http.Request) {
 	room, ok := s.roomAccess(w, r, r.PathValue("room"))
 	if !ok {
 		return
 	}
-	name, err := s.Store.SuggestAgentSlug(r.Context(), room.ProjectID, r.URL.Query().Get("exclude"))
+	name, err := s.Store.SuggestAgentSlug(r.Context(), room.ProjectID, r.URL.Query()["exclude"]...)
 	if err != nil {
 		fail(w, err)
 		return

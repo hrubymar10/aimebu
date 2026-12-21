@@ -792,8 +792,9 @@ func pickAgentSlug(taken map[string]bool) (string, error) {
 }
 
 // SuggestAgentSlug is a free name for the next agent of the project: one SpawnAgent would accept as it is (nothing is reserved, so a
-// later spawn can still find it taken). exclude is a name never to suggest, such as the one the asker is already looking at; empty excludes none.
-func (s *Store) SuggestAgentSlug(ctx context.Context, projectID, exclude string) (string, error) {
+// later spawn can still find it taken). The excludes are names never to suggest, such as the ones the asker is already showing or
+// still waiting for; none excludes nothing.
+func (s *Store) SuggestAgentSlug(ctx context.Context, projectID string, exclude ...string) (string, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return "", err
 	}
@@ -801,8 +802,10 @@ func (s *Store) SuggestAgentSlug(ctx context.Context, projectID, exclude string)
 	if err != nil {
 		return "", err
 	}
-	if exclude != "" {
-		taken[strings.ToLower(exclude)] = true
+	for _, name := range exclude {
+		if name != "" {
+			taken[strings.ToLower(name)] = true
+		}
 	}
 	return pickAgentSlug(taken)
 }

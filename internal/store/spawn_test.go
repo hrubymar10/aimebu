@@ -169,6 +169,18 @@ func TestSuggestAgentSlugNeverAnswersTheExcludedName(t *testing.T) {
 	}
 }
 
+func TestSuggestAgentSlugNeverAnswersAnyOfSeveralExcludedNames(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	fixture := seedExecution(t, s)
+	for i := 0; i < 20; i++ {
+		got, err := s.SuggestAgentSlug(t.Context(), fixture.project.ID, "alice", "Bob")
+		if err != nil || got == "alice" || got == "bob" {
+			t.Fatalf("suggestion excluding alice and bob = %q, %v; want neither", got, err)
+		}
+	}
+}
+
 // The spawn card fills machine_is_host from machine.is_host like the other
 // card paths, so the spawn answer and the room's cards cannot disagree about
 // the same agent.
