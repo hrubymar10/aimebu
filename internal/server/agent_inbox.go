@@ -64,6 +64,10 @@ func (s *Server) agentToolAnswerAsk(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 409, "handed_to_people", message)
 		case errors.As(err, &assigned):
 			apiError(w, 403, "forbidden", "the ask is assigned to "+assigned.ManagerID)
+		case errors.Is(err, store.ErrAskNotFound), errors.Is(err, sql.ErrNoRows):
+			apiError(w, 404, "not_found", "inbox item not found")
+		case errors.Is(err, store.ErrNotAnAsk):
+			apiError(w, 400, "invalid_request", "item is not a question or approval")
 		case errors.Is(err, store.ErrForbidden):
 			apiError(w, 403, "forbidden", "project lead required")
 		case errors.Is(err, store.ErrConflict):

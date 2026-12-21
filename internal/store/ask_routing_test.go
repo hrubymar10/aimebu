@@ -284,6 +284,79 @@ func TestManagerEscalatesWorkerAsk(t *testing.T) {
 	}
 }
 
+// answer_ask tells a manager the item's state before who it was assigned to, and names missing items and non-asks distinctly from an
+// ineligible caller.
+func TestAnswerAskDistinguishesMissingWrongKindAndClosedStates(t *testing.T) {
+	makeOtherLead := func(t *testing.T, s *Store, f executionFixture) Agent {
+		t.Helper()
+		other, err := s.CreateAgent(context.Background(), Agent{Slug: "otherlead", ProjectID: f.project.ID, RoleID: "role_leader_default", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.agent.MachineID, CheckoutID: f.agent.CheckoutID, KeyHash: "other-lead-key", CreatedBy: "usr_answers"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return other
+	}
+	routeAsk := func(t *testing.T, s *Store, f executionFixture) (string, int) {
+		t.Helper()
+		if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, askAnswerRaw(f.room.ID)); err != nil || receipt.Result != "committed" {
+			t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+		}
+		itemID, _, _ := openAskItem(t, s, f.agent.ID)
+		rev, err := s.RecoveryItemRevision(context.Background(), itemID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return itemID, rev
+	}
+	t.Run("missing", func(t *testing.T) {
+		s, _, _, lead := askFixture(t)
+		if _, _, err := s.AnswerAskAsAgent(context.Background(), "inb_missing", lead.ID, "k", "mine", false, 0); !errors.Is(err, ErrAskNotFound) {
+			t.Fatalf("missing item err=%v, want ErrAskNotFound", err)
+		}
+	})
+	t.Run("wrong kind", func(t *testing.T) {
+		s, f, _, lead := askFixture(t)
+		if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,kind,state,requester_kind,requester_id,lead_due_at,recovery_lead_id,created_at)
+			VALUES ('inb_wrong',?,?,?,'recovery','open','agent',?,'2099-01-01T00:00:00.000000000Z',?,'now')`, f.project.ID, f.room.ID, f.agent.ID, f.agent.ID, lead.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.AnswerAskAsAgent(context.Background(), "inb_wrong", lead.ID, "k", "mine", false, 0); !errors.Is(err, ErrNotAnAsk) {
+			t.Fatalf("wrong kind err=%v, want ErrNotAnAsk", err)
+		}
+	})
+	t.Run("resolved assigned to another manager", func(t *testing.T) {
+		s, f, _, lead := askFixture(t)
+		other := makeOtherLead(t, s, f)
+		itemID, rev := routeAsk(t, s, f)
+		if _, _, err := s.AnswerAskAsAgent(context.Background(), itemID, lead.ID, "lead-answer", "main", false, rev); err != nil {
+			t.Fatalf("assigned manager answer: %v", err)
+		}
+		if _, _, err := s.AnswerAskAsAgent(context.Background(), itemID, other.ID, "other-answer", "next", false, rev+1); !errors.Is(err, ErrAlreadyResolved) {
+			t.Fatalf("resolved ask for another lead err=%v, want ErrAlreadyResolved", err)
+		}
+	})
+	t.Run("withdrawn assigned to another manager", func(t *testing.T) {
+		s, f, _, _ := askFixture(t)
+		other := makeOtherLead(t, s, f)
+		itemID, rev := routeAsk(t, s, f)
+		if err := s.WithdrawAgentAsk(context.Background(), itemID, f.agent.ID, "moot"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.AnswerAskAsAgent(context.Background(), itemID, other.ID, "other-answer", "next", false, rev+1); !errors.Is(err, ErrAlreadyWithdrawn) {
+			t.Fatalf("withdrawn ask for another lead err=%v, want ErrAlreadyWithdrawn", err)
+		}
+	})
+	t.Run("open assigned to another manager", func(t *testing.T) {
+		s, f, _, lead := askFixture(t)
+		other := makeOtherLead(t, s, f)
+		itemID, rev := routeAsk(t, s, f)
+		_, _, err := s.AnswerAskAsAgent(context.Background(), itemID, other.ID, "other-answer", "next", false, rev)
+		var assigned *AssignedToManagerError
+		if !errors.As(err, &assigned) || assigned.ManagerID != lead.ID {
+			t.Fatalf("open ask for another lead err=%v, want assigned to %s", err, lead.ID)
+		}
+	})
+}
+
 // A manager that is not the one the item waits for, and a plain worker, may not answer an ask.
 func TestAnswerAskRefusesOutsiders(t *testing.T) {
 	t.Parallel()

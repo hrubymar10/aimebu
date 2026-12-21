@@ -19,6 +19,11 @@ const workerAskWakeReason = "worker_ask"
 // the people's Inbox when the manager escalates it or the sweep does.
 var ErrAskWithManager = errors.New("ask is with its manager")
 
+// ErrAskNotFound and ErrNotAnAsk separate answer_ask's missing-item and wrong-kind refusals from an ineligible caller, so the
+// server can answer 404 and 400 instead of telling an active lead that a project lead is required.
+var ErrAskNotFound = errors.New("ask not found")
+var ErrNotAnAsk = errors.New("item is not an ask")
+
 // managerRoute is who takes an agent's ask or attention card: the manager agent, the room its handover note wakes it in, and the
 // deadline after which the sweep hands the item to the people. ID is empty when the item stays with the people.
 type managerRoute struct {
@@ -176,11 +181,13 @@ func (s *Store) AnswerAskAsAgent(ctx context.Context, itemID, managerID, key, bo
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,room_id,kind,state,requester_id,message_id,rev,recovery_lead_id,lead_due_at FROM inbox_item WHERE id=?`, itemID).
 			Scan(&projectID, &roomID, &kind, &state, &requesterID, &askMessage, &currentRev, &leadID, &leadDue); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return "", ErrForbidden
+				return "", ErrAskNotFound
 			}
 			return "", err
 		}
 		// Whoever manages the worker may answer its ask: a lead, or a role that can spawn (a flow's dispatcher), while active and healthy.
+		// The item's state is reported before who it is assigned to, so a manager learns a closed ask is already resolved or withdrawn
+		// instead of being told the caller lacks a permission it holds.
 		var allowed bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=? AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL)`, managerID, projectID).Scan(&allowed); err != nil {
 			return "", err
@@ -202,11 +209,24 @@ func (s *Store) AnswerAskAsAgent(ctx context.Context, itemID, managerID, key, bo
 			}
 		}
 		if kind != "question" && kind != "approval" {
-			return "", ErrForbidden
+			return "", ErrNotAnAsk
+		}
+		if state == "resolved" {
+			return "", ErrAlreadyResolved
+		}
+		if state == "withdrawn" {
+			return "", ErrAlreadyWithdrawn
 		}
 		if !leadID.Valid || leadID.String != managerID {
 			if state != "open" {
-				return "", ErrForbidden
+				if leadID.Valid {
+					return "", &AssignedToManagerError{ManagerID: leadID.String}
+				}
+				at, err := tx.handoffTime(itemID)
+				if err != nil {
+					return "", err
+				}
+				return "", &HandedToPeopleError{At: at}
 			}
 			if !leadDue.Valid {
 				at, err := tx.handoffTime(itemID)
@@ -216,12 +236,6 @@ func (s *Store) AnswerAskAsAgent(ctx context.Context, itemID, managerID, key, bo
 				return "", &HandedToPeopleError{At: at}
 			}
 			return "", &AssignedToManagerError{ManagerID: leadID.String}
-		}
-		if state == "resolved" {
-			return "", ErrAlreadyResolved
-		}
-		if state == "withdrawn" {
-			return "", ErrAlreadyWithdrawn
 		}
 		// A superseded ask waits for nobody: its supersession cleared the manager deadline, so the ask is with the people
 		// and the manager's answer below still resolves it (the closing UPDATE admits 'superseded'). escalate stays
