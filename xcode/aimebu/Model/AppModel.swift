@@ -25,12 +25,14 @@ final class AppModel: ObservableObject {
     let pins: PinPolicy
     private let defaults: UserDefaults
     weak var webView: WKWebView?
-    private var pendingNotification: NotificationRoute?
+    /// The notification taps the shell holds and delivers; the machine is Shared so both targets test it.
+    let delivery = NotificationDelivery()
 
     init(pins: PinPolicy = PinPolicy(store: KeychainPinStore()), defaults: UserDefaults = .standard) {
         self.pins = pins
         self.defaults = defaults
         if let text = defaults.string(forKey: Self.serverKey), let url = try? ServerURL.normalize(text) { serverURL = url }
+        delivery.evaluator = self
     }
 
     var host: String? { serverURL.flatMap(ServerURL.pinKey) }
@@ -39,6 +41,7 @@ final class AppModel: ObservableObject {
         serverURL = url
         defaults.set(url.absoluteString, forKey: Self.serverKey)
         trustIssue = nil
+        delivery.serverChanged()
         reload()
     }
 
@@ -48,20 +51,19 @@ final class AppModel: ObservableObject {
     }
 
     func openNotification(_ route: NotificationRoute) {
-        pendingNotification = route
-        openPendingNotification()
+        delivery.open(route, ready: loadState == .loaded && webView != nil)
     }
 
+    /// The page finished loading: the tap held for it can go out now.
     func openPendingNotification() {
-        guard loadState == .loaded, let webView, let route = pendingNotification else { return }
-        pendingNotification = nil
-        webView.evaluateJavaScript(route.javaScript)
+        delivery.pageLoaded()
     }
 
     /// Forgets the server and every cookie and cache the web view kept for it; the pin stays until it is reset.
     func forgetServer() async {
         serverURL = nil
         defaults.removeObject(forKey: Self.serverKey)
+        delivery.serverChanged()
         loadState = .idle
         let store = WKWebsiteDataStore.default()
         let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
@@ -82,6 +84,16 @@ final class AppModel: ObservableObject {
         if showSettings { showSettings = false; return true }
         guard loadState == .loaded, let webView else { return false }
         let result = try? await webView.evaluateJavaScript("window.aimebuNativeCloseModal ? window.aimebuNativeCloseModal() : false")
+        return (result as? Bool) ?? false
+    }
+}
+
+extension AppModel: NotificationDelivery.Evaluator {
+    /// Runs a route's script in the page; true when the page took the tap (its hook existed and was invoked).
+    /// A missing hook, a page that is gone or a non-Boolean answer counts as not taken.
+    func evaluate(_ script: String) async -> Bool {
+        guard let webView else { return false }
+        let result = try? await webView.evaluateJavaScript(script)
         return (result as? Bool) ?? false
     }
 }
