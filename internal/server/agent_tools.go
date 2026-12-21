@@ -788,6 +788,9 @@ func (s *Server) agentToolReact(w http.ResponseWriter, r *http.Request) {
 		notAvailable()
 		return
 	}
+	if !s.requireOpenRoom(w, r, message.RoomID) {
+		return
+	}
 	err = s.Store.Tx(r.Context(), func(tx *store.Tx) error {
 		return tx.SetReaction(id, "agent", caller.ID, emoji, r.Method == http.MethodPut)
 	})

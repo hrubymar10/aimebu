@@ -1139,6 +1139,21 @@ func (s *Server) roomAccess(w http.ResponseWriter, r *http.Request, id string) (
 	return room, true
 }
 
+// requireOpenRoom refuses a write to a closing or closed room with the same
+// refusal a message post returns.
+func (s *Server) requireOpenRoom(w http.ResponseWriter, r *http.Request, roomID string) bool {
+	state, err := s.Store.RoomLifecycle(r.Context(), roomID)
+	if err != nil {
+		fail(w, err)
+		return false
+	}
+	if state != "open" {
+		apiError(w, 409, "room_"+state, "room is "+state)
+		return false
+	}
+	return true
+}
+
 func (s *Server) openAgentDM(w http.ResponseWriter, r *http.Request) {
 	card, err := s.Store.AgentCardByID(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -2055,13 +2070,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if !s.roomWriteAccess(w, r, room) {
 		return
 	}
-	state, err := s.Store.RoomLifecycle(r.Context(), room.ID)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if state != "open" {
-		apiError(w, 409, "room_"+state, "room is "+state)
+	if !s.requireOpenRoom(w, r, room.ID) {
 		return
 	}
 	var req struct {
@@ -2232,6 +2241,9 @@ func (s *Server) reactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.roomWriteAccess(w, r, room) {
+		return
+	}
+	if !s.requireOpenRoom(w, r, room.ID) {
 		return
 	}
 	emoji := r.PathValue("emoji")
