@@ -1462,7 +1462,11 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
 `agent_settings` frame (`warm_idle_seconds`) only when the owner has saved one (a saved 0 is sent and means
 off); with none saved the field is absent and the supervisor works to its own (`AIMEBU_WARM_IDLE`, a Go
 duration, 0 is off, unset or unreadable is 5 minutes). A supervisor applies a window before the turn, and
-turning it off ends every idle process at once. Codex app-server warm mode uses
+turning it off ends every idle process at once. A saved change to the window
+re-arms every idle process's timer from when that process went idle, so a
+shorter window evicts at the new time, a longer one is not cut short by the old
+timer, and a window already spent evicts at once; the report's `sleeps_at` is
+the deadline the timer is armed for. Codex app-server warm mode uses
 the same window as Claude Code; there is no separate switch for it. It says the window it works to in its `warm_state` report
 (`idle_seconds`), and a card's warm or sleeping follows that and nothing else: a live idle process is "warm"; no
 process is "sleeping" only when the supervisor says it works to a window above 0; before its first report the card stays cold, while a report

@@ -2666,7 +2666,39 @@ func (c *Client) handleControl(frame protocol.Frame) bool {
 			}
 		})
 	}
+	if frame.DesiredState == "not_accepting" && turn == nil {
+		// A pause ends the agent's already-idle warm process at once, the way a stop does and docs/supervisor.md
+		// promises for a pause; its key, deferred acknowledgement and keep-alive pings stay untouched, so the agent
+		// resumes without a handover. A process that is running a turn is left alone: warmKeepable no longer sees the
+		// agent active, so the process ends when that turn ends. The state is rechecked under the slot lock, so a
+		// delivery that admitted in between is not cut: an entry that is busy by then ends with its own turn.
+		c.pauseWarmIdle(frame.AgentID, "the agent was paused")
+	}
 	return deferAck
+}
+
+// pauseWarmIdle ends one agent's idle warm process, and nothing else of its: only the entry that sits in the slot's
+// idle seat now, under the slot's lock. A slot whose process is running a turn is left to that turn's end, and an
+// empty or absent slot is nothing to do.
+func (c *Client) pauseWarmIdle(agentID, reason string) {
+	c.mu.Lock()
+	pool := c.warmPool
+	c.mu.Unlock()
+	if pool == nil {
+		return
+	}
+	pool.mu.Lock()
+	slot := pool.slots[agentID]
+	pool.mu.Unlock()
+	if slot == nil {
+		return
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.busy != nil || slot.idle == nil {
+		return
+	}
+	c.finish(slot, slot.takeIdle(), reason, warmCloseGrace)
 }
 
 // handleServerError is what an error frame from the server gets. The refusals the server classifies (a stale generation, a turn already terminal in

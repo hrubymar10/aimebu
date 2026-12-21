@@ -116,6 +116,7 @@ type warmEntry struct {
 	endProbeEnv         []string
 	timer               *time.Timer
 	idleAt              time.Time
+	idleDeadline        time.Time     // when the idle window actually ends: what the timer is armed for and the report says (guarded by the slot's lock)
 	idleGen             int           // which idle window the timer belongs to: a timer of an earlier window, fired late, must not end the process of this one
 	idleStop            chan struct{} // closed when the process leaves the idle state, ending its crash watcher
 	retire              bool          // an end was asked for while it ran a turn: it ends when the turn does
@@ -1342,6 +1343,7 @@ func (c *Client) warmTurnEnded(turn adapter.Turn, exit adapter.ExitInfo) (kept b
 	cfg := c.warmCfg()
 	entry.kept = true // the turn is reported as finished with the process alive: its end is reported when it comes
 	entry.idleAt = now
+	entry.idleDeadline = now.Add(cfg.Idle)
 	entry.idleGen++
 	gen := entry.idleGen
 	entry.idleStop = make(chan struct{})
@@ -1595,7 +1597,11 @@ func (c *Client) WarmState() WarmState {
 	for id, slot := range pool.existing() {
 		slot.mu.Lock()
 		if slot.idle != nil {
-			state.Idle[id] = slot.idle.idleAt.Add(cfg.Idle)
+			deadline := slot.idle.idleDeadline
+			if deadline.IsZero() {
+				deadline = slot.idle.idleAt.Add(cfg.Idle)
+			}
+			state.Idle[id] = deadline
 			processes = append(processes, measured{slot.idle.session.Pid(), slot.idle.containerized})
 		}
 		if slot.busy != nil {
@@ -1927,6 +1933,7 @@ func (c *Client) applyWarmIdle(seconds *int) {
 	c.mu.Lock()
 	changed := c.Warm.Idle != idle
 	c.Warm.Idle = idle
+	pool := c.warmPool
 	c.mu.Unlock()
 	if changed {
 		c.warmChanged() // the server shows what the window is (a card's warm or sleeping), so it hears when it changes
@@ -1934,6 +1941,44 @@ func (c *Client) applyWarmIdle(seconds *int) {
 	}
 	if changed && idle <= 0 {
 		c.RetireAllWarm("warm mode was turned off")
+		return
+	}
+	if changed && pool != nil {
+		c.rearmIdleTimers(pool, idle)
+	}
+}
+
+// rearmIdleTimers arms every idle entry's timer for the new window, measured from when the entry went idle: a
+// shortened window evicts at the new time, a longer one is not cut short by the old timer, and a window already
+// spent evicts at once. The entry's idle generation moves, so a timer of the old window that fires late does
+// nothing (expireWarm), and the deadline the timer is armed for is what WarmState and WarmReport say. The slot's
+// own crash watcher (idleStop) is kept: it watches the process, not the timer. The caller holds no lock and the
+// window is already stored: the slot lock is never taken while c.mu is held (a slot holder takes c.mu under it,
+// warmKeepable), so the two orders never cross.
+func (c *Client) rearmIdleTimers(pool *warmPool, idle time.Duration) {
+	changed := false
+	for _, slot := range pool.existing() {
+		slot.mu.Lock()
+		entry := slot.idle
+		if entry != nil {
+			now := pool.now()
+			wait := entry.idleAt.Add(idle).Sub(now)
+			if wait < 0 {
+				wait = 0
+			}
+			entry.idleDeadline = now.Add(wait)
+			entry.idleGen++
+			gen := entry.idleGen
+			if entry.timer != nil {
+				entry.timer.Stop()
+			}
+			entry.timer = pool.after(wait, func() { c.expireWarm(entry, gen) })
+			changed = true
+		}
+		slot.mu.Unlock()
+	}
+	if changed {
+		c.warmChanged() // the reported picture must carry the re-armed deadlines
 	}
 }
 
@@ -1968,7 +2013,11 @@ func (c *Client) WarmReport() protocol.WarmReport {
 		case slot.busy != nil:
 			report.Agents = append(report.Agents, protocol.WarmAgent{AgentID: id, State: "busy"})
 		case slot.idle != nil:
-			report.Agents = append(report.Agents, protocol.WarmAgent{AgentID: id, State: "idle", SleepsAt: slot.idle.idleAt.Add(cfg.Idle).UTC().Format(time.RFC3339)})
+			deadline := slot.idle.idleDeadline
+			if deadline.IsZero() {
+				deadline = slot.idle.idleAt.Add(cfg.Idle)
+			}
+			report.Agents = append(report.Agents, protocol.WarmAgent{AgentID: id, State: "idle", SleepsAt: deadline.UTC().Format(time.RFC3339)})
 		}
 		slot.mu.Unlock()
 	}
