@@ -926,7 +926,7 @@ func (tx *Tx) recordDispatcherCommit(meta *answerMeta, turn answerTurn, item ans
 			return err
 		}
 	}
-	return tx.advanceOlderDispatcherRounds(turn, item, message)
+	return tx.advanceOlderDispatcherRounds(meta, turn, item, message)
 }
 
 // advanceOlderDispatcherRounds marks rounds this dispatcher message explicitly supersedes (a linked next assignment,
@@ -934,15 +934,24 @@ func (tx *Tx) recordDispatcherCommit(meta *answerMeta, turn answerTurn, item ans
 // qualifying reply, whatever its recipients) or cancels (a handoff, explicit outcome or report/escalation to the lead
 // tied to the round by assignment-specific causal linkage). Interim acknowledgement replies, unrelated messages and
 // independent overlapping assignments leave older rounds open; the sweep also re-checks these conditions.
-func (tx *Tx) advanceOlderDispatcherRounds(turn answerTurn, item answer.Message, message Message) error {
+func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, item answer.Message, message Message) error {
 	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
+	if meta != nil {
+		room, err := meta.room(tx, message.RoomID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		projectID = room.projectID
+	} else if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, message.RoomID).Scan(&projectID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		return err
 	}
-	leads, err := tx.projectLeadDirectory(projectID)
+	leads, err := meta.leadDirectoryFor(tx, projectID)
 	if err != nil {
 		return err
 	}

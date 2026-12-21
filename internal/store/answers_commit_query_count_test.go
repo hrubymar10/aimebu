@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -644,5 +645,92 @@ func TestAnswerMetaMissingRoomIsCachedAsMissing(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// dispatcherCountingFixture seeds the dispatcher and lead roles, the machine,
+// the checkout and two agents the dispatcher commit path needs, on a store the
+// caller opened itself (so it can pass the counting driver), and makes both
+// agents members of the fixture room.
+func dispatcherCountingFixture(t *testing.T, s *Store) (Project, Room, Agent) {
+	t.Helper()
+	project, room, _ := fixture(t, s)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_test','worker','Worker','body','worker')`,
+		`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead,cap_can_spawn) VALUES ('role_count_lead','count-lead','Lead','body','leader',1,1)`,
+		`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead,cap_can_spawn) VALUES ('role_count_disp','count-dispatcher','Dispatcher','body','dispatcher',0,1)`,
+		`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_count','host','hash',1,1,'` + timestamp() + `')`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path)
+		VALUES ('chk_count',?,'mch_count',?)`, project.ID, filepath.Join(project.Folder, "checkout")); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(slug, roleID string) Agent {
+		t.Helper()
+		agent, err := s.CreateAgent(ctx, Agent{Slug: slug, ProjectID: project.ID, RoleID: roleID, Tool: "codex",
+			Variant: "native", Model: "test", Provider: "test", MachineID: "mch_count", CheckoutID: "chk_count",
+			KeyHash: "hash-" + slug, CreatedBy: "usr_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddMember(ctx, room.ID, "agent", agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET desired='active',observed='idle',recovery_block=0,revoked_at=NULL WHERE id=?`, agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		return agent
+	}
+	dispatcher := mk("count-dispatcher", "role_count_disp")
+	mk("count-lead", "role_count_lead")
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_count',?,0,'fresh_with_history',?)`, dispatcher.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	return project, room, dispatcher
+}
+
+// The dispatcher commit path's per-project lead directory runs once per
+// answer, not once per dispatcher message: the directory a report or
+// escalation mention is checked against is the same for every message of the
+// answer, so ten dispatcher messages cost what one costs. The room's project
+// read advances the same way once it comes from the answer's cached room
+// metadata instead of a fresh read per message.
+func TestDispatcherCommitLeadDirectoryReadsDoNotGrowWithMessages(t *testing.T) {
+	t.Parallel()
+	const directoryQuery = "SELECT a.id,a.slug,p.name,r.role_key FROM agent a JOIN role r"
+	const roomProjectQuery = "SELECT project_id FROM room WHERE id=?"
+	counts := make([]map[string]int, 0, 2)
+	for _, count := range []int{1, 10} {
+		s, _ := testStore(t, Options{DriverName: registerCommitCountingDriver()})
+		_, room, dispatcher := dispatcherCountingFixture(t, s)
+		messages := make([]string, count)
+		for i := range messages {
+			messages[i] = fmt.Sprintf(`{"room":%q,"body":"dispatcher message %d"}`, room.ID, i)
+		}
+		turn, err := s.RecordTurn(context.Background(), Turn{AgentID: dispatcher.ID, SessionID: "ses_count",
+			Generation: 0, RoomID: room.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := &commitQueryLog{}
+		ctx := context.WithValue(context.Background(), commitQueryLogKey{}, log)
+		receipt, err := applyCandidateOn(t, ctx, s, turn, dispatcher.ID, 0, fmt.Sprintf(`{"messages":[%s]}`, strings.Join(messages, ",")))
+		if err != nil || receipt.Result != "committed" || len(receipt.MessageIDs) != count {
+			t.Fatalf("%d messages: receipt=%+v error=%v", count, receipt, err)
+		}
+		counts = append(counts, map[string]int{
+			directoryQuery:   log.count(directoryQuery),
+			roomProjectQuery: log.count(roomProjectQuery),
+		})
+	}
+	for _, statement := range []string{directoryQuery, roomProjectQuery} {
+		if counts[1][statement] != counts[0][statement] {
+			t.Fatalf("%s: one message runs it %d times, ten messages %d", statement, counts[0][statement], counts[1][statement])
+		}
 	}
 }

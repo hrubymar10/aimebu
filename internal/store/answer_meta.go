@@ -41,10 +41,11 @@ type answerMeta struct {
 	rooms        map[string]*roomMeta
 	agents       map[string]*agentMeta
 	missingRooms map[string]bool
+	leads        map[string]leadDirectory
 }
 
 func newAnswerMeta() *answerMeta {
-	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}, missingRooms: map[string]bool{}}
+	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}, missingRooms: map[string]bool{}, leads: map[string]leadDirectory{}}
 }
 
 // room returns the room's cached metadata, loading it on the transaction's
@@ -106,6 +107,27 @@ func roomRowExists(tx *Tx, roomID string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// leadDirectoryFor returns the project's cached lead directory, loading it
+// on the transaction's connection the first time the project is named. A nil
+// cache loads every time. The directory holds the lead tokens one answer's
+// messages are all checked against: every read inside one answer sees the
+// same roles, so one load serves the whole answer, while the sweep, which
+// re-checks rounds outside any answer, keeps reading it fresh.
+func (m *answerMeta) leadDirectoryFor(tx *Tx, projectID string) (leadDirectory, error) {
+	if m == nil {
+		return tx.projectLeadDirectory(projectID)
+	}
+	if cached, ok := m.leads[projectID]; ok {
+		return cached, nil
+	}
+	directory, err := tx.projectLeadDirectory(projectID)
+	if err != nil {
+		return directory, err
+	}
+	m.leads[projectID] = directory
+	return directory, nil
 }
 
 // loadRoomMeta reads one room's members, row and project name on the
