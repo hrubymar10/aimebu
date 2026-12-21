@@ -1740,3 +1740,37 @@ func TestSetRolePromotionKeepsHome(t *testing.T) {
 	}
 	_ = lead
 }
+
+// Stopping an agent that does not exist is refused as a missing agent (404
+// not_found): the stop route's flow refusal never names "role or room does not
+// exist", the wording the shared spawnError fallback gave the raw
+// sql.ErrNoRows the store's authorization query returned.
+func TestAgentToolStopOfAnUnknownAgentIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_leader_default")
+	resp := f.toolPost(t, "/api/agent/agents/agt_missing/stop", key, "unknown-stop", map[string]int{"rev": 0})
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "not_found") || strings.Contains(string(body), "role or room does not exist") {
+		t.Fatalf("stop of an unknown agent: %d %s", resp.StatusCode, body)
+	}
+}
+
+// The set_role route has two sql.ErrNoRows sources in the store: the target
+// agent's row and the new role's row. A missing agent is 404 not_found ("agent
+// not found"); a missing role keeps the shared fallback's wording, which is
+// what that case means.
+func TestAgentToolSetRoleOfAnUnknownAgentIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_leader_default")
+	resp := f.toolPost(t, "/api/agent/agents/agt_missing/role", key, "unknown-role", map[string]any{"role_key": "reviewer", "rev": 0})
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "not_found") || strings.Contains(string(body), "role or room does not exist") {
+		t.Fatalf("set role of an unknown agent: %d %s", resp.StatusCode, body)
+	}
+}

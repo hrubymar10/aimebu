@@ -253,6 +253,14 @@ func (s *Server) agentToolSetRole(w http.ResponseWriter, r *http.Request) {
 		return string(encoded), err
 	})
 	if err != nil {
+		// The store answers sql.ErrNoRows here for a missing target agent or a missing new role. The agent case is 404 not_found
+		// ("agent not found", like the stop and resume routes); the role case keeps spawnError's wording, which names the role.
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, probeErr := s.Store.AgentRuntimeByID(r.Context(), id); errors.Is(probeErr, sql.ErrNoRows) {
+				apiError(w, http.StatusNotFound, "not_found", "agent not found")
+				return
+			}
+		}
 		spawnError(w, err)
 		return
 	}
@@ -638,6 +646,13 @@ func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {
 		return string(encoded), err
 	})
 	if err != nil {
+		// The store's stop authorization answers sql.ErrNoRows for a target that does not exist; the shared spawnError fallback
+		// would word it "role or room does not exist", which names no agent. An unknown agent is 404 not_found, like the
+		// resume route answers.
+		if errors.Is(err, sql.ErrNoRows) {
+			apiError(w, http.StatusNotFound, "not_found", "agent not found")
+			return
+		}
 		var open *store.AgentCommandsOpenError
 		if errors.As(err, &open) {
 			apiError(w, http.StatusConflict, "agent_has_running_commands", open.Error())
