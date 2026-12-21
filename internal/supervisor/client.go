@@ -171,7 +171,10 @@ type Client struct {
 	reviewerAgents      sync.Map          // agent id -> bool: whether its last delivery named it a reviewer, for the git guard of its run_command jobs (see noteReviewer)
 	telemetryEnv        map[string]string // the reporting variables the agent-tools bridge is started with (SetTelemetryEnv)
 	currentConn         *websocket.Conn
-	stopping            bool
+	// serverWorktreeGuarded says the current connection's hello_ack advertised supports_worktree_guard: the server answers
+	// the worktree_guard frame. It is read beside the connection state, so a guard never queries across a reconnect.
+	serverWorktreeGuarded bool
+	stopping              bool
 	// refusedSettled holds the exits a terminal refusal (stale_generation, already_terminal) already settled, so the one log line per turn stays one across repeated
 	// refusals of the same turn's frames.
 	refusedSettled map[string]bool
@@ -514,7 +517,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsWorktreeCleanupGuard: true, SupportsWorktreeScratch: true, SupportsWorktreeEnsureGuard: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsAgentLogTurn: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsToolProgress: true, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), SupportsAnswerSubmit: true, HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsWorktreeCleanupGuard: true, SupportsWorktreeScratch: true, SupportsWorktreeGuard: true, SupportsWorktreeEnsureGuard: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsAgentLogTurn: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsToolProgress: true, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), SupportsAnswerSubmit: true, HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -591,6 +594,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	}
 	c.mu.Lock()
 	c.currentConn = conn
+	c.serverWorktreeGuarded = ack.SupportsWorktreeGuard
 	stoppedTurns := []adapter.Turn{}
 	present := make(map[string]bool, len(ack.Desired))
 	for _, item := range ack.Desired {

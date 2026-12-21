@@ -54,7 +54,7 @@ func TestWorktreeOpEnsureGuardedAsksTheGuardBeforeItSwitches(t *testing.T) {
 	}
 	defer journal.Close()
 	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
-		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, SupportsWorktreeGuard: true}
 	})
 	c := NewClient("machine", "key", peer.server.URL, journal, adapter.NewMulti(adapter.NewFake()))
 	c.OnError = func(error) {}

@@ -257,6 +257,10 @@ type Frame struct {
 	// symlink on its way (internal/worktree/reclaim.go, reclaimGuard). A server that gets no flag refuses reclaim and
 	// closed-room removal frames to that supervisor, since its reclaim could delete a nested repository.
 	SupportsWorktreeCleanupGuard bool `json:"supports_worktree_cleanup_guard,omitempty"`
+	// SupportsWorktreeGuard, in hello, says the supervisor sends the worktree_guard frame (§4.2) before the guarded worktree
+	// mutations. The server carries the same flag in hello_ack when it answers the frame; a supervisor sends worktree_guard
+	// only to a server whose hello_ack carried it, and a server that predates the flag still answers a legacy frame unconditionally.
+	SupportsWorktreeGuard bool `json:"supports_worktree_guard,omitempty"`
 	// SupportsWorktreeScratch says the supervisor answers the scratch actions: listing a room worktree's untracked and
 	// ignored non-build files, and the person's discard of one category. An older supervisor does not know them, so the
 	// server refuses those calls with supervisor_update_needed instead of sending a frame it would treat as unknown.

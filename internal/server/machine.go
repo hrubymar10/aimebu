@@ -755,7 +755,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	// supervisor may call run_command, so dispatch must already choose this connection instead of refusing it as unacknowledged or routing
 	// around it to the previous instance.
 	s.machineMu.Lock()
-	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), DiskWatch: diskWatch, AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, UnknownTurns: unknown, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
+	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, SupportsWorktreeGuard: true, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), DiskWatch: diskWatch, AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, UnknownTurns: unknown, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
 		s.machineMu.Unlock()
 		return
 	}

@@ -116,10 +116,21 @@ func (c *Client) queryWorktreeGuard(ctx context.Context, conn *websocket.Conn, t
 	}
 }
 
+// errUnsupportedOwnershipCheck is what a guarded mutation gets when the connected server did not advertise
+// supports_worktree_guard in its hello_ack: the supervisor never sends that server a worktree_guard frame (one would sit
+// unanswered for the whole wait), so the mutation fails at once, names why in its result frame and changes nothing.
+var errUnsupportedOwnershipCheck = errors.New("unsupported ownership check")
+
 func (c *Client) worktreeGuard(ctx context.Context, conn *websocket.Conn, opRoom, allowedRoomID string) worktree.Guard {
 	return func(ctx context.Context, target string) (bool, bool, error) {
 		if c.worktreeProcessInUse(target) {
 			return true, false, nil
+		}
+		c.mu.Lock()
+		advertised := c.serverWorktreeGuarded
+		c.mu.Unlock()
+		if !advertised {
+			return false, false, errUnsupportedOwnershipCheck
 		}
 		inUse, owned, err := c.queryWorktreeGuard(ctx, conn, target, opRoom, allowedRoomID)
 		if err != nil {
@@ -135,9 +146,19 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 	var opErr error
 	opCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	// The guard question carries the operation's room and the exempt room; when the frame names no exempt room the room
-	// itself is allowed, the same fallback the server applies to a supervisor that predates worktree_allowed_room.
-	guard := c.worktreeGuard(opCtx, conn, frame.RoomID, frame.WorktreeAllowedRoom)
+	var guard worktree.Guard
+	if frame.WorktreeAction == "reclaim" && frame.WorktreeDryRun {
+		// A dry-run reclaim removes nothing: its guard stays local (this supervisor's own live turns and command cwd, the
+		// same check the remote answer adds) and never asks the server, so the read-only rehearsal also works against a
+		// server that did not advertise supports_worktree_guard.
+		guard = func(ctx context.Context, target string) (bool, bool, error) {
+			return c.worktreeProcessInUse(target), false, nil
+		}
+	} else {
+		// The guard question carries the operation's room and the exempt room; when the frame names no exempt room the room
+		// itself is allowed, the same fallback the server applies to a supervisor that predates worktree_allowed_room.
+		guard = c.worktreeGuard(opCtx, conn, frame.RoomID, frame.WorktreeAllowedRoom)
+	}
 	switch frame.WorktreeAction {
 	case "validate":
 		opErr = worktree.Validate(opCtx, frame.CheckoutPath)

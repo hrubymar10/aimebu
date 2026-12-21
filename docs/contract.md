@@ -3208,7 +3208,7 @@ CLI takes that same lock before opening the database to snapshot it.
 
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
-  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_worktree_ensure_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
+  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_worktree_guard?, supports_worktree_ensure_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
   supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_tool_progress?, supports_effort?, supports_attachment_save?, supports_answer_submit?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
@@ -3268,7 +3268,7 @@ CLI takes that same lock before opening the database to snapshot it.
   this machine connection: the frame was seen, not applied. The server refuses
   such a frame only to a supervisor that says so; for any other it sends no
   answer, and the request is treated as unanswered.
-- S→M `hello_ack{v, desired[{agent_id, generation, desired, desired_rev}],
+- S→M `hello_ack{v, supports_worktree_guard?, desired[{agent_id, generation, desired, desired_rev}],
   redeliver[...], resend_receipts[...], harness_settings[...],
   harness_probe_dir?, harness_probe_dirs?, launcher_definitions[...], telemetry?, quiet_hours?, disk_watch?}` — the optional probe directories are the
   project folders mapped to that machine (`harness_probe_dir` the first, `harness_probe_dirs` all of them in project order,
@@ -3555,7 +3555,7 @@ CLI takes that same lock before opening the database to snapshot it.
   so a removal it cannot exempt is answered `worktree_owned` and stays kept.
   The server answers ownership and active-process state and the supervisor
   also checks its own live turns and command cwd. An owned or in-use target is
-  refused before removal or an `ensure_guarded` switch.
+  refused before removal or an `ensure_guarded` switch. The supervisor announces `supports_worktree_guard` in `hello` and sends `worktree_guard` only to a server whose `hello_ack` carried it; a guarded mutation asked of a server that did not advertise the flag fails with an unsupported-ownership-check error and changes nothing, and a server that predates the flag still answers a legacy `worktree_guard` frame unconditionally.
 - S→M `agent_log_read{v,req_id,agent_id,log_lines?,log_max_bytes?,log_stream?,log_turn_id?}`; M→S
   `agent_log_result{v,req_id,agent_id,details?,code?,message?}`. The server asks
   the machine that ran an agent for the end of one of that agent's two logs,
