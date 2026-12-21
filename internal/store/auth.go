@@ -742,6 +742,9 @@ func (tx *Tx) revokeAgent(id string, extra map[string]string) error {
 			return err
 		}
 	}
+	if err := tx.cancelDispatcherRoundsForRevokedResponder(id); err != nil {
+		return err
+	}
 	payload := map[string]string{"agent_id": id}
 	for key, value := range extra {
 		payload[key] = value

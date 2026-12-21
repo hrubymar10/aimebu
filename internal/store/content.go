@@ -788,6 +788,9 @@ func (tx *Tx) RemoveMember(roomID, kind, memberID string) error {
 				return err
 			}
 		}
+		if err := tx.cancelDispatcherRoundsForRemovedResponder(roomID, memberID); err != nil {
+			return err
+		}
 	}
 	_, err = tx.AppendEvent(Event{Kind: "room_member_left", ProjectID: projectID, RoomID: roomID,
 		PayloadJSON: payloadJSON(map[string]string{"member_kind": kind, "member_id": memberID})})

@@ -14,9 +14,15 @@ import (
 )
 
 const (
-	dispatcherStallWakeReason = "dispatcher_stall"
-	dispatcherStallEventKind  = "dispatcher_stall_notice"
-	dispatcherStallSweepLimit = 200
+	dispatcherStallWakeReason      = "dispatcher_stall"
+	dispatcherStallEventKind       = "dispatcher_stall_notice"
+	dispatcherRoundCanceledEvent   = "dispatcher_round_canceled"
+	dispatcherRoundCauseRoomClosed = "room_closed"
+	dispatcherRoundCauseGone       = "responder_gone"
+	dispatcherRoundCauseRevoked    = "responder_revoked"
+	dispatcherRoundCauseAgedOut    = "aged_out"
+	dispatcherRoundStaleAfter      = 7 * 24 * time.Hour
+	dispatcherStallSweepLimit      = 200
 	// dispatcherStallHistoryPage bounds one pagination chunk of a round's history; the walk itself is unbounded and reads
 	// every chunk, so a long room history can no longer hide a qualifying reply or advance behind a hard cap.
 	dispatcherStallHistoryPage = 200
@@ -55,6 +61,9 @@ type dispatcherReplyRef struct {
 // restart re-detects the same round until the durable dispatcher_stall_notice event records its one alert. now is the
 // clock tests pin.
 func (s *Store) SweepDispatcherStalls(ctx context.Context, now time.Time) error {
+	if err := s.closeStaleDispatcherRounds(ctx, now); err != nil {
+		return err
+	}
 	candidates, err := s.stallCandidates(ctx)
 	if err != nil {
 		return err
@@ -70,6 +79,189 @@ func (s *Store) SweepDispatcherStalls(ctx context.Context, now time.Time) error 
 }
 
 type stallCandidate struct{ assignmentID, dispatcherID, projectID string }
+
+type staleRoundCandidate struct {
+	assignmentID, projectID, roomID, dispatcherID, cause, responderID string
+}
+
+// closeStaleDispatcherRounds bounds the open-round set before the stall sweep judges alerts: a bounded batch of rounds
+// whose room is closed, whose expected responder left the room or was revoked, or whose assignment is older than
+// dispatcherRoundStaleAfter is canceled and gets its one dispatcher_round_canceled event. The cause precedence is
+// room_closed, responder_gone, responder_revoked, aged_out; every cause applies whether or not the round already
+// alerted, and canceling never withdraws a delivered stall notice. Rounds of a stopped, lost or revoked dispatcher stay
+// for failover to supersede, except that an aged round is still stale.
+func (s *Store) closeStaleDispatcherRounds(ctx context.Context, now time.Time) error {
+	cutoff := now.UTC().Add(-dispatcherRoundStaleAfter).Format(timestampLayout)
+	rows, err := s.db.QueryContext(ctx, `WITH open_rounds AS (
+		SELECT dr.assignment_message_id,dr.project_id,dr.room_id,dr.dispatcher_id,dr.created_at,dr.alerted_at,
+			CASE WHEN json_valid(dr.expected_json) THEN dr.expected_json ELSE '[]' END AS expected_json,
+			(r.lifecycle='closed') AS room_closed,
+			EXISTS(SELECT 1 FROM agent da WHERE da.id=dr.dispatcher_id
+				AND da.desired<>'stopped' AND da.observed<>'lost' AND da.revoked_at IS NULL) AS dispatcher_live
+		FROM dispatcher_round dr JOIN room r ON r.id=dr.room_id
+		WHERE dr.superseded_at IS NULL AND dr.canceled_at IS NULL
+	), caused AS (
+		SELECT o.*, CASE
+			WHEN o.room_closed AND o.dispatcher_live THEN '`+dispatcherRoundCauseRoomClosed+`'
+			WHEN o.dispatcher_live AND EXISTS (
+				SELECT 1 FROM json_each(o.expected_json) e
+				WHERE EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=o.room_id
+					AND rm.member_kind='agent' AND rm.member_id=e.value AND rm.left_at IS NOT NULL)
+				AND NOT EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=o.room_id
+					AND rm.member_kind='agent' AND rm.member_id=e.value AND rm.left_at IS NULL)
+			) THEN '`+dispatcherRoundCauseGone+`'
+			WHEN o.dispatcher_live AND EXISTS (
+				SELECT 1 FROM json_each(o.expected_json) e JOIN agent ra ON ra.id=e.value
+				WHERE ra.revoked_at IS NOT NULL
+			) THEN '`+dispatcherRoundCauseRevoked+`'
+			WHEN o.created_at < ? THEN '`+dispatcherRoundCauseAgedOut+`'
+		END AS cause
+		FROM open_rounds o
+	)
+	SELECT c.assignment_message_id,c.project_id,c.room_id,c.dispatcher_id,c.cause,
+		CASE c.cause
+			WHEN '`+dispatcherRoundCauseGone+`' THEN COALESCE((SELECT MIN(e.value) FROM json_each(c.expected_json) e
+				WHERE NOT EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=c.room_id
+					AND rm.member_kind='agent' AND rm.member_id=e.value AND rm.left_at IS NULL)),'')
+			WHEN '`+dispatcherRoundCauseRevoked+`' THEN COALESCE((SELECT MIN(e.value) FROM json_each(c.expected_json) e
+				JOIN agent ra ON ra.id=e.value WHERE ra.revoked_at IS NOT NULL),'')
+			ELSE ''
+		END
+	FROM caused c WHERE c.cause IS NOT NULL
+	ORDER BY c.created_at,c.assignment_message_id LIMIT ?`, cutoff, dispatcherStallSweepLimit)
+	if err != nil {
+		return err
+	}
+	var candidates []staleRoundCandidate
+	for rows.Next() {
+		var c staleRoundCandidate
+		if err := rows.Scan(&c.assignmentID, &c.projectID, &c.roomID, &c.dispatcherID, &c.cause, &c.responderID); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, c := range candidates {
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			_, err := tx.cancelDispatcherRound(c.assignmentID, c.projectID, c.roomID, c.dispatcherID, c.responderID, c.cause, cutoff)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type dispatcherRoundCancelKey struct {
+	assignmentID, projectID, roomID, dispatcherID string
+}
+
+// cancelDispatcherRound claims one open round with its guarded update and writes its single cancellation event. The
+// guard for the non-age causes also keeps a round that belongs to a stopped, lost or revoked dispatcher for failover.
+func (tx *Tx) cancelDispatcherRound(assignmentID, projectID, roomID, dispatcherID, responderID, cause string, createdBefore string) (bool, error) {
+	query := `UPDATE dispatcher_round SET canceled_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL`
+	args := []any{timestamp(), assignmentID}
+	if cause == dispatcherRoundCauseAgedOut {
+		query += ` AND created_at < ?`
+		args = append(args, createdBefore)
+	} else {
+		query += ` AND EXISTS(SELECT 1 FROM agent da WHERE da.id=? AND da.desired<>'stopped' AND da.observed<>'lost' AND da.revoked_at IS NULL)`
+		args = append(args, dispatcherID)
+	}
+	res, err := tx.Exec(query, args...)
+	if err != nil {
+		return false, err
+	}
+	claimed, err := res.RowsAffected()
+	if err != nil || claimed == 0 {
+		return false, err
+	}
+	payload := map[string]string{
+		"assignment_message_id": assignmentID,
+		"dispatcher_id":         dispatcherID,
+		"room_id":               roomID,
+		"cause":                 cause,
+	}
+	if responderID != "" {
+		payload["responder_id"] = responderID
+	}
+	if _, err := tx.AppendEvent(Event{Kind: dispatcherRoundCanceledEvent, ProjectID: projectID, RoomID: roomID, AgentID: dispatcherID,
+		PayloadJSON: payloadJSON(payload)}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (tx *Tx) selectDispatcherRoundsToCancel(query string, args ...any) ([]dispatcherRoundCancelKey, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []dispatcherRoundCancelKey
+	for rows.Next() {
+		var k dispatcherRoundCancelKey
+		if err := rows.Scan(&k.assignmentID, &k.projectID, &k.roomID, &k.dispatcherID); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
+func (tx *Tx) cancelDispatcherRoundKeys(keys []dispatcherRoundCancelKey, responderID, cause string) error {
+	for _, k := range keys {
+		if _, err := tx.cancelDispatcherRound(k.assignmentID, k.projectID, k.roomID, k.dispatcherID, responderID, cause, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (tx *Tx) cancelDispatcherRoundsForClosedRoom(roomID string) error {
+	keys, err := tx.selectDispatcherRoundsToCancel(`SELECT dr.assignment_message_id,dr.project_id,dr.room_id,dr.dispatcher_id
+		FROM dispatcher_round dr JOIN room r ON r.id=dr.room_id
+		WHERE dr.room_id=? AND dr.superseded_at IS NULL AND dr.canceled_at IS NULL AND r.lifecycle='closed'
+			AND EXISTS(SELECT 1 FROM agent da WHERE da.id=dr.dispatcher_id
+				AND da.desired<>'stopped' AND da.observed<>'lost' AND da.revoked_at IS NULL)`, roomID)
+	if err != nil {
+		return err
+	}
+	return tx.cancelDispatcherRoundKeys(keys, "", dispatcherRoundCauseRoomClosed)
+}
+
+func (tx *Tx) cancelDispatcherRoundsForRemovedResponder(roomID, responderID string) error {
+	keys, err := tx.selectDispatcherRoundsToCancel(`SELECT dr.assignment_message_id,dr.project_id,dr.room_id,dr.dispatcher_id
+		FROM dispatcher_round dr
+		WHERE dr.room_id=? AND dr.superseded_at IS NULL AND dr.canceled_at IS NULL
+			AND EXISTS(SELECT 1 FROM agent da WHERE da.id=dr.dispatcher_id
+				AND da.desired<>'stopped' AND da.observed<>'lost' AND da.revoked_at IS NULL)
+			AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(dr.expected_json) THEN dr.expected_json ELSE '[]' END) e
+				WHERE e.value=?)`, roomID, responderID)
+	if err != nil {
+		return err
+	}
+	return tx.cancelDispatcherRoundKeys(keys, responderID, dispatcherRoundCauseGone)
+}
+
+func (tx *Tx) cancelDispatcherRoundsForRevokedResponder(responderID string) error {
+	keys, err := tx.selectDispatcherRoundsToCancel(`SELECT dr.assignment_message_id,dr.project_id,dr.room_id,dr.dispatcher_id
+		FROM dispatcher_round dr
+		WHERE dr.superseded_at IS NULL AND dr.canceled_at IS NULL
+			AND EXISTS(SELECT 1 FROM agent da WHERE da.id=dr.dispatcher_id
+				AND da.desired<>'stopped' AND da.observed<>'lost' AND da.revoked_at IS NULL)
+			AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(dr.expected_json) THEN dr.expected_json ELSE '[]' END) e
+				WHERE e.value=?)`, responderID)
+	if err != nil {
+		return err
+	}
+	return tx.cancelDispatcherRoundKeys(keys, responderID, dispatcherRoundCauseRevoked)
+}
 
 // stallCandidates picks the next bounded batch of open rounds to judge, fairly: a keyset cursor on the Store rotates
 // through the whole open set across sweeps. Each sweep judges the rounds after the cursor and then wraps to the oldest

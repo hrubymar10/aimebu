@@ -632,7 +632,6 @@ func TestDispatcherStallQuietGatesStoppedAndInaccessibleLeadRetry(t *testing.T) 
 		{"dispatcher in turn", `UPDATE agent SET observed='in_turn' WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET observed='idle' WHERE id='` + f.dispatcher.ID + `'`},
 		{"dispatcher recovery blocked", `UPDATE agent SET recovery_block=1 WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET recovery_block=0 WHERE id='` + f.dispatcher.ID + `'`},
 		{"dispatcher revoked", `UPDATE agent SET revoked_at='` + timestamp() + `' WHERE id='` + f.dispatcher.ID + `'`, `UPDATE agent SET revoked_at=NULL WHERE id='` + f.dispatcher.ID + `'`},
-		{"room closed", `UPDATE room SET lifecycle='closed' WHERE id='` + f.room.ID + `'`, `UPDATE room SET lifecycle='open' WHERE id='` + f.room.ID + `'`},
 		{"room gated", `UPDATE room SET gate='paused' WHERE id='` + f.room.ID + `'`, `UPDATE room SET gate='open' WHERE id='` + f.room.ID + `'`},
 		{"room control paused", `UPDATE room SET control_desired='paused' WHERE id='` + f.room.ID + `'`, `UPDATE room SET control_desired='active' WHERE id='` + f.room.ID + `'`},
 		{"project gated", `UPDATE project SET gate='paused' WHERE id='` + f.project.ID + `'`, `UPDATE project SET gate='open' WHERE id='` + f.project.ID + `'`},
@@ -1206,7 +1205,9 @@ func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stampIncomplete, stampComplete := "2026-01-01T00:00:00.000000000Z", "2026-02-01T00:00:00.000000000Z"
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	stampIncomplete := now.Add(-2 * time.Hour).Format(timestampLayout)
+	stampComplete := now.Add(-time.Hour).Format(timestampLayout)
 	for i := 0; i < dispatcherStallSweepLimit; i++ {
 		a := f.assignment(t, fmt.Sprintf("@stall-w1 stalled batch %d", i), []string{f.workers[0].ID}, "")
 		if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "noise", ReplyTo: side.ID}); err != nil {
@@ -1229,17 +1230,24 @@ func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
 	for _, a := range complete {
 		f.reply(t, f.workers[1], a, "done")
 	}
+	sweep := func() {
+		t.Helper()
+		f.settleDispatcher(t)
+		if err := f.s.SweepDispatcherStalls(context.Background(), now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Two sweeps: the first judges the incomplete window, the second rotates to the complete ones.
-	f.sweep(t)
+	sweep()
 	if got := f.events(t); got != 0 {
 		t.Fatalf("events after first sweep = %d, want 0", got)
 	}
-	f.sweep(t)
+	sweep()
 	if got := f.events(t); got != len(complete) {
 		t.Fatalf("events after second sweep = %d, want %d (complete rounds must not starve)", got, len(complete))
 	}
 	// The rotation keeps working: the incomplete rounds stay open and are judged again without alerting.
-	f.sweep(t)
+	sweep()
 	if got := f.events(t); got != len(complete) {
 		t.Fatalf("events after third sweep = %d, want %d", got, len(complete))
 	}
@@ -1723,4 +1731,292 @@ func TestDispatcherStallAlertsAMovedRoundToItsNewDispatcher(t *testing.T) {
 	if eventDispatcher != second.ID {
 		t.Fatalf("stall event names dispatcher %q; want the new owner %s", eventDispatcher, second.ID)
 	}
+}
+
+func assertRoundCanceledCause(t *testing.T, f *stallFixture, assignment Message, cause, responderID string) {
+	t.Helper()
+	var canceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, assignment.ID).Scan(&canceled); err != nil {
+		t.Fatalf("round lookup: %v", err)
+	}
+	if canceled == "" {
+		t.Fatalf("round %s was not canceled", assignment.ID)
+	}
+	var events int
+	var gotCause, gotResponder, gotRoom, gotAgent string
+	if err := f.s.db.QueryRow(`SELECT COUNT(*),COALESCE(MAX(json_extract(payload_json,'$.cause')),''),
+		COALESCE(MAX(json_extract(payload_json,'$.responder_id')),''),COALESCE(MAX(room_id),''),COALESCE(MAX(agent_id),'')
+		FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`,
+		dispatcherRoundCanceledEvent, assignment.ID).Scan(&events, &gotCause, &gotResponder, &gotRoom, &gotAgent); err != nil {
+		t.Fatalf("cancel event lookup: %v", err)
+	}
+	if events != 1 || gotCause != cause || gotResponder != responderID || gotRoom != assignment.RoomID || gotAgent != f.dispatcher.ID {
+		t.Fatalf("cancel event = count %d cause %q responder %q room %q agent %q; want 1, %q, %q, %q, %q",
+			events, gotCause, gotResponder, gotRoom, gotAgent, cause, responderID, assignment.RoomID, f.dispatcher.ID)
+	}
+}
+
+func TestDispatcherStallSweepCancelsOldRoundsInSilentBoundedBatch(t *testing.T) {
+	ctx := context.Background()
+	f := newStallFixture(t)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-dispatcherRoundStaleAfter - time.Hour).Format(timestampLayout)
+	const total = dispatcherStallSweepLimit + 50
+	for i := 0; i < total; i++ {
+		f.assignment(t, fmt.Sprintf("@stall-w1 old open round %d", i), []string{f.workers[0].ID}, "")
+	}
+	if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=?`, old); err != nil {
+		t.Fatal(err)
+	}
+	count := func(query string) int {
+		t.Helper()
+		var n int
+		if err := f.s.db.QueryRow(query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	messagesBefore := count(`SELECT COUNT(*) FROM message`)
+	notesBefore := count(`SELECT COUNT(*) FROM note`)
+	stallEventsBefore := count(`SELECT COUNT(*) FROM event WHERE kind='` + dispatcherStallEventKind + `'`)
+	f.settleDispatcher(t)
+	if err := f.s.SweepDispatcherStalls(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	canceled := count(`SELECT COUNT(*) FROM dispatcher_round WHERE canceled_at IS NOT NULL`)
+	open := count(`SELECT COUNT(*) FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL`)
+	events := count(`SELECT COUNT(*) FROM event WHERE kind='` + dispatcherRoundCanceledEvent + `'`)
+	distinct := count(`SELECT COUNT(DISTINCT json_extract(payload_json,'$.assignment_message_id')) FROM event WHERE kind='` + dispatcherRoundCanceledEvent + `'`)
+	stallEvents := count(`SELECT COUNT(*) FROM event WHERE kind='` + dispatcherStallEventKind + `'`)
+	messagesAfter := count(`SELECT COUNT(*) FROM message`)
+	notesAfter := count(`SELECT COUNT(*) FROM note`)
+	if canceled != dispatcherStallSweepLimit || open != total-dispatcherStallSweepLimit {
+		t.Fatalf("canceled=%d open=%d; want %d and %d", canceled, open, dispatcherStallSweepLimit, total-dispatcherStallSweepLimit)
+	}
+	if events != dispatcherStallSweepLimit || distinct != dispatcherStallSweepLimit {
+		t.Fatalf("cancel events=%d distinct=%d; want %d each", events, distinct, dispatcherStallSweepLimit)
+	}
+	if stallEvents != stallEventsBefore || messagesAfter != messagesBefore || notesAfter != notesBefore {
+		t.Fatalf("first stale pass was not silent: stall events %d->%d messages %d->%d notes %d->%d",
+			stallEventsBefore, stallEvents, messagesBefore, messagesAfter, notesBefore, notesAfter)
+	}
+	if got := count(`SELECT COUNT(*) FROM event WHERE kind='` + dispatcherRoundCanceledEvent + `'
+		AND (json_extract(payload_json,'$.cause')<>'` + dispatcherRoundCauseAgedOut + `'
+			OR json_extract(payload_json,'$.dispatcher_id')<>'` + f.dispatcher.ID + `'
+			OR json_extract(payload_json,'$.room_id')<>room_id OR agent_id<>'` + f.dispatcher.ID + `'
+			OR json_extract(payload_json,'$.responder_id') IS NOT NULL)`); got != 0 {
+		t.Fatalf("cancel events with wrong payload = %d", got)
+	}
+}
+
+func TestDispatcherStallSweepStaleCausePrecedence(t *testing.T) {
+	ctx := context.Background()
+	f := newStallFixture(t)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-dispatcherRoundStaleAfter - time.Hour).Format(timestampLayout)
+	recent := now.Add(-time.Hour).Format(timestampLayout)
+	alerted := now.Add(-time.Minute).Format(timestampLayout)
+	closedRoom, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "closed stale", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedRound := f.assignmentIn(t, closedRoom.ID, "@stall-w1 closed", []string{f.workers[0].ID}, "")
+	goneRound := f.assignment(t, "@stall-w1 gone and revoked", []string{f.workers[0].ID}, "")
+	revokedRound := f.assignment(t, "@stall-w2 revoked", []string{f.workers[1].ID}, "")
+	agedRound := f.assignment(t, "@stall-w3 aged", []string{f.workers[2].ID}, "")
+	alertedAgedRound := f.assignment(t, "@stall-w4 alerted aged", []string{f.workers[3].ID}, "")
+	malformedRound := f.assignment(t, "@stall-w2 malformed", []string{f.workers[1].ID}, "")
+	for _, id := range []string{closedRound.ID, goneRound.ID, revokedRound.ID, agedRound.ID, alertedAgedRound.ID, malformedRound.ID} {
+		if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=? WHERE assignment_message_id=?`, old, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, closedRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET alerted_at=? WHERE assignment_message_id=?`, alerted, alertedAgedRound.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET expected_json='not-json' WHERE assignment_message_id=?`, malformedRound.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE room_member SET left_at=? WHERE room_id=? AND member_kind='agent' AND member_id=?`, timestamp(), f.room.ID, f.workers[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{f.workers[0].ID, f.workers[1].ID} {
+		if _, err := f.s.db.Exec(`UPDATE agent SET revoked_at=? WHERE id=?`, timestamp(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alertedGoneRoom, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "alerted gone", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(ctx, alertedGoneRoom.ID, "agent", f.workers[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	alertedGoneRound := f.assignmentIn(t, alertedGoneRoom.ID, "@stall-w1 alerted gone recent", []string{f.workers[0].ID}, "")
+	if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=?,alerted_at=? WHERE assignment_message_id=?`, recent, alerted, alertedGoneRound.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE room_member SET left_at=? WHERE room_id=? AND member_kind='agent' AND member_id=?`, timestamp(), alertedGoneRoom.ID, f.workers[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	f.settleDispatcher(t)
+	if err := f.s.SweepDispatcherStalls(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	assertRoundCanceledCause(t, f, closedRound, dispatcherRoundCauseRoomClosed, "")
+	assertRoundCanceledCause(t, f, goneRound, dispatcherRoundCauseGone, f.workers[0].ID)
+	assertRoundCanceledCause(t, f, revokedRound, dispatcherRoundCauseRevoked, f.workers[1].ID)
+	assertRoundCanceledCause(t, f, agedRound, dispatcherRoundCauseAgedOut, "")
+	assertRoundCanceledCause(t, f, alertedAgedRound, dispatcherRoundCauseAgedOut, "")
+	assertRoundCanceledCause(t, f, malformedRound, dispatcherRoundCauseAgedOut, "")
+	assertRoundCanceledCause(t, f, alertedGoneRound, dispatcherRoundCauseGone, f.workers[0].ID)
+}
+
+func TestDispatcherRoundClosesWithClosedRoom(t *testing.T) {
+	ctx := context.Background()
+	f := newStallFixture(t)
+	room, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "closing with a round", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignmentIn(t, room.ID, "@stall-w1 close with room", []string{f.workers[0].ID}, "")
+	room, err = f.s.RoomByID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.BeginRoomClose(ctx, room.ID, f.lead.ID, room.LifecycleRev, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := f.s.AdvanceRoomClosures(ctx, 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance room close: err=%v failures=%v", err, failures)
+	}
+	assertRoundCanceledCause(t, f, a, dispatcherRoundCauseRoomClosed, "")
+}
+
+func TestDispatcherRoundAlertedCloseKeepsDeliveredNotice(t *testing.T) {
+	ctx := context.Background()
+	f := newStallFixture(t)
+	room, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "alerted then closed", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignmentIn(t, room.ID, "@stall-w1 alerted close", []string{f.workers[0].ID}, "")
+	f.reply(t, f.workers[0], a, "done")
+	f.settleDispatcher(t)
+	if err := f.s.SweepDispatcherStalls(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := f.expectNotice(t)
+	var eventID, messageID, alertedAt string
+	if err := f.s.db.QueryRow(`SELECT alerted_event_id,alerted_message_id,alerted_at FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).
+		Scan(&eventID, &messageID, &alertedAt); err != nil {
+		t.Fatal(err)
+	}
+	if eventID == "" || messageID == "" || alertedAt == "" {
+		t.Fatalf("round was not alerted: event=%q message=%q at=%q", eventID, messageID, alertedAt)
+	}
+	room, err = f.s.RoomByID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.BeginRoomClose(ctx, room.ID, f.lead.ID, room.LifecycleRev, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := f.s.AdvanceRoomClosures(ctx, 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance room close: err=%v failures=%v", err, failures)
+	}
+	assertRoundCanceledCause(t, f, a, dispatcherRoundCauseRoomClosed, "")
+	var gotEvent, gotMessage, gotAlerted string
+	if err := f.s.db.QueryRow(`SELECT alerted_event_id,alerted_message_id,alerted_at FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).
+		Scan(&gotEvent, &gotMessage, &gotAlerted); err != nil {
+		t.Fatal(err)
+	}
+	if gotEvent != eventID || gotMessage != messageID || gotAlerted != alertedAt {
+		t.Fatalf("closing changed alert fields: event %q->%q message %q->%q at %q->%q", eventID, gotEvent, messageID, gotMessage, alertedAt, gotAlerted)
+	}
+	if got := f.events(t); got != 1 {
+		t.Fatalf("stall notices after close = %d, want 1", got)
+	}
+	var body string
+	if err := f.s.db.QueryRow(`SELECT body FROM message WHERE id=?`, first.ID).Scan(&body); err != nil || body != first.Body {
+		t.Fatalf("delivered notice message changed: %q err=%v", body, err)
+	}
+	if err := f.s.SweepDispatcherStalls(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.events(t); got != 1 {
+		t.Fatalf("stall notices after later sweep = %d, want 1", got)
+	}
+	assertRoundCanceledCause(t, f, a, dispatcherRoundCauseRoomClosed, "")
+}
+
+func TestDispatcherRoundCloseHookLeavesStoppedDispatcherRound(t *testing.T) {
+	ctx := context.Background()
+	f := newStallFixture(t)
+	room, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "closing stopped dispatcher", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignmentIn(t, room.ID, "@stall-w1 stopped dispatcher", []string{f.workers[0].ID}, "")
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	room, err = f.s.RoomByID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.BeginRoomClose(ctx, room.ID, f.lead.ID, room.LifecycleRev, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := f.s.AdvanceRoomClosures(ctx, 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance room close: err=%v failures=%v", err, failures)
+	}
+	assertRoundCanceled(t, f, a, false, "stopped dispatcher round on room close")
+}
+
+func TestDispatcherRoundResponderLifecycleHooks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("removed responder cancels only its rooms rounds", func(t *testing.T) {
+		f := newStallFixture(t)
+		a := f.assignment(t, "@stall-w1 removed", []string{f.workers[0].ID}, "")
+		b := f.assignment(t, "@stall-w2 stays", []string{f.workers[1].ID}, "")
+		if err := f.s.RemoveMember(ctx, f.room.ID, "agent", f.workers[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		assertRoundCanceledCause(t, f, a, dispatcherRoundCauseGone, f.workers[0].ID)
+		assertRoundCanceled(t, f, b, false, "other responder round")
+	})
+
+	t.Run("stopped responder is not immediately canceled", func(t *testing.T) {
+		f := newStallFixture(t)
+		a := f.assignment(t, "@stall-w3 stopped", []string{f.workers[2].ID}, "")
+		if _, err := f.s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.workers[2].ID); err != nil {
+			t.Fatal(err)
+		}
+		assertRoundCanceled(t, f, a, false, "stopped responder round")
+	})
+
+	t.Run("revoked responder cancels its rounds", func(t *testing.T) {
+		f := newStallFixture(t)
+		a := f.assignment(t, "@stall-w1 revoked", []string{f.workers[0].ID}, "")
+		b := f.assignment(t, "@stall-w2 stays", []string{f.workers[1].ID}, "")
+		if err := f.s.RevokeAgent(ctx, f.workers[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		assertRoundCanceledCause(t, f, a, dispatcherRoundCauseRevoked, f.workers[0].ID)
+		assertRoundCanceled(t, f, b, false, "other responder round")
+	})
+
+	t.Run("revoked dispatcher keeps its own rounds for failover", func(t *testing.T) {
+		f := newStallFixture(t)
+		a := f.assignment(t, "@stall-w1 legacy self", []string{f.dispatcher.ID}, "")
+		if err := f.s.RevokeAgent(ctx, f.dispatcher.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertRoundCanceled(t, f, a, false, "revoked dispatcher round")
+	})
 }

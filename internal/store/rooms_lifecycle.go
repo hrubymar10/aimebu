@@ -724,8 +724,10 @@ func (s *Store) AdvanceRoomClosures(ctx context.Context, grace time.Duration) ([
 			if err := tx.settleRoomInbox(id); err != nil {
 				return err
 			}
-			_, err = tx.AppendEvent(Event{Kind: "room_closed", ProjectID: projectID, RoomID: id, PayloadJSON: payloadJSON(map[string]string{"room_id": id})})
-			return err
+			if _, err := tx.AppendEvent(Event{Kind: "room_closed", ProjectID: projectID, RoomID: id, PayloadJSON: payloadJSON(map[string]string{"room_id": id})}); err != nil {
+				return err
+			}
+			return tx.cancelDispatcherRoundsForClosedRoom(id)
 		})
 		if err != nil {
 			failures = append(failures, RoomCloseFailure{RoomID: id, Err: err})

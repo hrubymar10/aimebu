@@ -2038,7 +2038,15 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   as a reply to a round only when the room's owner is that dispatcher or it is
   the project's sole active dispatcher; an explicit id or slug always addresses
   one dispatcher. When a dispatcher fails over, its open rounds are superseded
-  in the same transaction with a summary notice to the lead. A bounded sweep beside the idle-worker checks re-checks a rotating
+  in the same transaction with a summary notice to the lead. Open rounds also
+  close when their room or responders are gone: a room's final close
+  (`lifecycle='closed'`; a closing or paused room does not) cancels its open
+  rounds with `room_closed`; removing an expected responder from the room
+  (`room_member.left_at`) cancels its rounds with `responder_gone`; and
+  revoking an expected responder cancels its rounds with `responder_revoked`.
+  Stopping an expected responder does not cancel its rounds until the age
+  cutoff. A stopped, lost or revoked dispatcher's own rounds are left for
+  failover rather than canceled by the room-close or responder rules. A bounded sweep beside the idle-worker checks re-checks a rotating
   keyset batch of the open rounds in its own transaction — the cursor rotates through the whole open set across
   sweeps, so coverage is fair and no round starves behind the same oldest window — and alerts only when every
   expected responder has at least one committed reply to the assignment (linked by explicit `reply_to` or by its
@@ -2069,7 +2077,15 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   accessible open lead seat — the assignment room when the lead is seated there, else the lead's
   home/oldest open project seat — with safe assignment and reply references (`#N` and message IDs in
   the same room; message and room IDs across rooms), plus one `dispatcher_stall_notice` event naming
-  the assignment, dispatcher, room, lead and notice message as the durable dedupe record. If no lead
+  the assignment, dispatcher, room, lead and notice message as the durable dedupe record. A round
+  is stale after 7 days, so a round left open with live responders for 7 days is silently canceled
+  instead of alerting on a later sweep, whether or not it already alerted. Before judging alerts a
+  bounded pre-pass of the sweep cancels at most 200 qualifying rounds per sweep with cause
+  precedence `room_closed`, `responder_gone`, `responder_revoked`, `aged_out`, writing `canceled_at`
+  and one `dispatcher_round_canceled` event per claimed round naming the assignment, dispatcher,
+  room and cause, and for responder causes the responder (`responder_id`); every cause applies
+  whether or not the round already alerted, and canceling never withdraws a delivered stall notice.
+  The cancellation event is durable bookkeeping and not part of the system-events feed. If no lead
   seat is available nothing is written and no delivery is recorded, so a later sweep retries. A reply "completes" the round only
   when it is a handoff (`handoff` or a handoff note), carries a non-empty `outcome`, or the responder's current role is not
   `worker`; a worker's plain or interim reply never completes it, even while its command job is open or its prose describes next
