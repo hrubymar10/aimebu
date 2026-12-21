@@ -192,6 +192,8 @@ var answerMetadataStatements = []string{
 	"SELECT project_id FROM agent WHERE id=?",
 	"EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=r.id AND m.member_kind='user'",
 	"SELECT 1 FROM room WHERE id=?",
+	"SELECT project_id,lifecycle,kind FROM room WHERE id=?",
+	"SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL",
 }
 
 // answerPerMessageStatements are reads that stay per message by design: they

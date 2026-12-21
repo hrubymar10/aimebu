@@ -188,7 +188,8 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 			}
 			// The turn that answers decides whether a handoff needs an outcome: a correction runs under the supervisor it was
 			// dispatched to, which may not be its parent's.
-			reason, detail, err := tx.validateAnswer(parent, input, turn.handoffOutcomeRequired, &receipt.Warnings, &dropped)
+			meta := newAnswerMeta()
+			reason, detail, err := tx.validateAnswer(meta, parent, input, turn.handoffOutcomeRequired, &receipt.Warnings, &dropped)
 			if err != nil {
 				return err
 			}
@@ -199,7 +200,7 @@ func (s *Store) ApplyAnswer(ctx context.Context, input AnswerInput) (AnswerRecei
 			if reason == "" {
 				receipt.Result = "committed"
 				input.Phases.Mark(PhaseCallbackValidate)
-				if err := tx.commitAnswerMessages(newAnswerMeta(), parent, input, &receipt, dropped); err != nil {
+				if err := tx.commitAnswerMessages(meta, parent, input, &receipt, dropped); err != nil {
 					return err
 				}
 				input.Phases.Mark(PhaseCommitMessages)
@@ -392,7 +393,7 @@ func (tx *Tx) personDMRedirectAllowed(turnID, targetRoom string) (allowed bool, 
 	return false, personDMNoReference, personDMRedirectDetailNoReference, nil
 }
 
-func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome bool, warnings *[]string, dropped *[]droppedMessage) (reason, detail string, dbErr error) {
+func (tx *Tx) validateAnswer(meta *answerMeta, turn answerTurn, input AnswerInput, requireOutcome bool, warnings *[]string, dropped *[]droppedMessage) (reason, detail string, dbErr error) {
 	if input.ParseError != "" || input.Parsed == nil {
 		return "invalid_answer", input.ParseError, nil
 	}
@@ -425,7 +426,14 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 			}
 		}
 		var projectID, lifecycle, itemKind string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,lifecycle,kind FROM room WHERE id=?`, item.Room).Scan(&projectID, &lifecycle, &itemKind)
+		err := func() error {
+			room, err := meta.room(tx, item.Room)
+			if err != nil {
+				return err
+			}
+			projectID, lifecycle, itemKind = room.projectID, room.roomLifecycle, room.roomKind
+			return nil
+		}()
 		if errors.Is(err, sql.ErrNoRows) {
 			detail, err := tx.unknownRoomDetail(turn.agentID, item.Room, i)
 			return "invalid_answer", detail, err
@@ -447,11 +455,11 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 		}
 		if targetAgentChat && item.Room != turn.roomID {
 			// Membership first: a non-member gets the membership sentence, and only an active member's write goes through dm_agent's gate.
-			var memberEarly int
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, item.Room, turn.agentID).Scan(&memberEarly); err != nil {
+			memberEarly, err := meta.roomAgentMember(tx, item.Room, turn.agentID)
+			if err != nil {
 				return "", "", err
 			}
-			if memberEarly == 1 {
+			if memberEarly {
 				var foreignPeer bool
 				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member rm JOIN agent a ON a.id=rm.member_id
 					WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id<>? AND rm.left_at IS NULL AND a.project_id<>?)`,
@@ -473,11 +481,12 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 			}
 			// A non-member falls through to the membership check below, which says so.
 		}
-		var member int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, item.Room, turn.agentID).Scan(&member); err != nil {
+		var member bool
+		member, err = meta.roomAgentMember(tx, item.Room, turn.agentID)
+		if err != nil {
 			return "", "", err
 		}
-		if member != 1 {
+		if !member {
 			detail := notMemberDetail
 			if item.Force {
 				detail += " Force does not allow posting into a room you are not a member of."
@@ -510,11 +519,12 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 				*warnings = append(*warnings, fmt.Sprintf("message %d: reply_to %s dropped: no message carries that reference; the message was posted without the reply link", i, safeReplyRef(item.ReplyTo)))
 			case refRoom == item.Room:
 			default:
-				var member int
-				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, refRoom, turn.agentID).Scan(&member); err != nil {
+				var member bool
+				member, err = meta.roomAgentMember(tx, refRoom, turn.agentID)
+				if err != nil {
 					return "", "", err
 				}
-				if member == 1 {
+				if member {
 					*warnings = append(*warnings, fmt.Sprintf("message %d: reply_to %s dropped: message is in another room; the message was posted without the reply link", i, safeReplyRef(item.ReplyTo)))
 				} else {
 					*warnings = append(*warnings, fmt.Sprintf("message %d: reply_to %s dropped: message is in a room you are not a member of; the message was posted without the reply link", i, safeReplyRef(item.ReplyTo)))

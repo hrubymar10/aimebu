@@ -130,6 +130,32 @@ func (m *answerMeta) leadDirectoryFor(tx *Tx, projectID string) (leadDirectory, 
 	return directory, nil
 }
 
+// roomAgentMember says whether the agent holds a live room_member row in the
+// room: from the room's cached members when the room's metadata is known,
+// else one membership count on the transaction's connection. A nil cache
+// loads every time. The cached answer reads the same left_at IS NULL filter
+// the count does — roomRecipientsFrom only lists live members — so a member
+// who left inside this transaction is never reported as still a member; the
+// answer commit writes turn, outbox, message, note, event, attachment, inbox
+// and receipt rows only, and never room_member.
+func (m *answerMeta) roomAgentMember(tx *Tx, roomID, agentID string) (bool, error) {
+	if m != nil {
+		if cached, ok := m.rooms[roomID]; ok {
+			for _, member := range cached.members {
+				if member.kind == "agent" && member.id == agentID {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+	}
+	var count int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, agentID).Scan(&count); err != nil {
+		return false, err
+	}
+	return count == 1, nil
+}
+
 // loadRoomMeta reads one room's members, row and project name on the
 // transaction's connection: the same three reads the per-message path runs,
 // once instead of per message.
