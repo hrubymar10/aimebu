@@ -4289,8 +4289,9 @@ healthy dispatcher of the same project with the `reassign_room` agent tool
 (`POST /api/agent/rooms/{room}/reassign`, body `{dispatcher}` naming the
 target by agent id or slug). The moved subtree is the top room and its
 descendants that have no `team_flow_room_key`; every worker homed in those
-rooms, every open stall round and every open inbox item naming the previous
-owner moves with them in one transaction, the target is seated in every moved
+rooms, every open stall round, every open item of a moved worker and every
+open inbox item in the moved rooms naming the previous owner moves with them
+in one transaction, the target is seated in every moved
 room and woken in the top room, and the previous dispatcher leaves them. A
 move that would exceed the target's quota answers 429 `spawn_limit` before any
 row changes. The operation answers `{moved}` (the number of workers
