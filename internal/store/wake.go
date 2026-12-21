@@ -76,14 +76,14 @@ type roomUserRow struct {
 }
 
 // roomUserRows lists the humans addressable by `@login` in a room: its active
-// room_member user rows, plus, outside private chats (kind dm), every other
+// room_member user rows that are not disabled, plus, outside private chats (kind dm), every other
 // active (not disabled) member of the room's project. Project humans can read an ordinary room
 // anyway; a DM stays limited to its two peers. Rows are ordered by user id
 // (explicit and implicit members interleaved), the same for server addressing
 // and for the client's mention-users list.
 func roomUserRows(query func(context.Context, string, ...any) (*sql.Rows, error), ctx context.Context, roomID string) ([]roomUserRow, error) {
 	rows, err := query(ctx, `SELECT u.id,u.login,0 FROM room_member m JOIN user u ON u.id=m.member_id
-		WHERE m.room_id=? AND m.member_kind='user' AND m.left_at IS NULL
+		WHERE m.room_id=? AND m.member_kind='user' AND m.left_at IS NULL AND u.disabled_at IS NULL
 		UNION
 		SELECT u.id,u.login,1 FROM room r JOIN membership pm ON pm.project_id=r.project_id JOIN user u ON u.id=pm.user_id
 		WHERE r.id=? AND r.kind!='dm' AND u.disabled_at IS NULL AND NOT EXISTS (SELECT 1 FROM room_member m WHERE m.room_id=r.id

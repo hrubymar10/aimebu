@@ -398,6 +398,55 @@ func TestProjectHumansAreAddressableInOrdinaryRoomsOnly(t *testing.T) {
 	}
 }
 
+// A disabled explicit room member is not addressed by login and stays out of
+// the group tags and the logins listed for the client, the way a disabled
+// project member without a room_member row already is not.
+func TestADisabledExplicitMemberIsNotAddressed(t *testing.T) {
+	t.Parallel()
+	s, project, room, _, _ := wakeFixture(t)
+	ctx := context.Background()
+	for _, user := range []struct{ id, login string }{{"usr_bob", "bob"}, {"usr_dana", "dana"}, {"usr_carol", "carol"}} {
+		if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES (?,?,'hash','{}','now')`, user.id, user.login); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'operator')`, project.ID, user.id); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddMember(ctx, room.ID, "user", user.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE user SET disabled_at='now' WHERE id='usr_dana'`); err != nil {
+		t.Fatal(err)
+	}
+	targetsOf := func(body string) map[string]bool {
+		t.Helper()
+		message, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "usr_carol", Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		if err := json.Unmarshal([]byte(message.TargetsJSON), &ids); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, id := range ids {
+			got[id] = true
+		}
+		return got
+	}
+	if got := targetsOf("@dana @bob handover notes"); got["usr_dana"] || !got["usr_bob"] {
+		t.Fatalf("direct targets: disabled member addressed or active member missed: %v", got)
+	}
+	if got := targetsOf("@humans sync"); got["usr_dana"] || !got["usr_bob"] {
+		t.Fatalf("group targets: disabled member addressed or active member missed: %v", got)
+	}
+	logins, err := s.RoomUserLogins(ctx, room.ID)
+	if err != nil || strings.Join(logins, ",") != "bob,carol" {
+		t.Fatalf("client logins=%v err=%v", logins, err)
+	}
+}
+
 func TestRoomMemberCountSkipsDisabledUsers(t *testing.T) {
 	t.Parallel()
 	s, project, room, _, _ := wakeFixture(t)
