@@ -213,23 +213,26 @@ func writerLockRefusal(record writerLockOwnerRecord, freshLimit time.Duration) e
 // no record this build understands (too big, not a regular file, undecodable);
 // the open file is still returned then, so a takeover can take a corrupt
 // claim down the way it takes a stale one down. file is nil only when the
-// claim could not be opened at all; the caller closes every non-nil file.
-func readWriterLockClaimFile(claimPath string) (writerLockOwnerRecord, *os.File, bool) {
+// claim could not be opened at all, and the open error is returned with it
+// (a symlink refused by O_NOFOLLOW, the claim gone, a permission refusal),
+// so a caller that must report the claim can name why it could not be read;
+// the caller closes every non-nil file.
+func readWriterLockClaimFile(claimPath string) (writerLockOwnerRecord, *os.File, error, bool) {
 	fd, err := syscall.Open(claimPath, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return writerLockOwnerRecord{}, nil, false
+		return writerLockOwnerRecord{}, nil, err, false
 	}
 	file := os.NewFile(uintptr(fd), claimPath)
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return writerLockOwnerRecord{}, file, false
+		return writerLockOwnerRecord{}, file, nil, false
 	}
 	data := make([]byte, info.Size())
 	if _, err := file.ReadAt(data, 0); err != nil && !errors.Is(err, io.EOF) {
-		return writerLockOwnerRecord{}, file, false
+		return writerLockOwnerRecord{}, file, nil, false
 	}
 	record, ok := decodeWriterLockRecord(data)
-	return record, file, ok
+	return record, file, nil, ok
 }
 
 // writerLockClaimTakedownHook is a test hook: it runs in
@@ -246,7 +249,7 @@ var writerLockClaimTakedownHook func()
 // a reused pid — is linked back, never removed: the identity the read pinned,
 // not the path, decides what is taken down.
 func releaseWriterLockClaim(claimPath string, claim writerLockOwnerRecord) {
-	holder, file, ok := readWriterLockClaimFile(claimPath)
+	holder, file, _, ok := readWriterLockClaimFile(claimPath)
 	if file == nil {
 		return
 	}
@@ -368,13 +371,16 @@ func takeWriterLockClaim(lockPath string) (release func(), err error) {
 		if !errors.Is(linkErr, fs.ErrExist) {
 			return func() {}, nil
 		}
-		holder, file, ok := readWriterLockClaimFile(claimPath)
+		holder, file, openErr, ok := readWriterLockClaimFile(claimPath)
 		if file == nil {
-			// The claim cannot be opened (gone, or unreadable): the path may
-			// be free now, but nothing here says the link will take — bound
-			// the wait and try again.
+			// The claim cannot be opened at all (a symlink refused by
+			// O_NOFOLLOW, the claim gone, a permission refusal): nobody's
+			// record was read, so the holder is unknown — never print the
+			// zero record. The path may be free now, but nothing here says
+			// the link will take — name the open error and try again until
+			// the deadline.
 			if time.Now().After(deadline) {
-				return nil, fmt.Errorf("the writer lock %s is being claimed by a process on %s (pid %d) for more than %s; retry once it has finished, or remove %s if that host is gone", lockPath, holder.Host, holder.PID, writerLockClaimWait, claimPath)
+				return nil, fmt.Errorf("the writer lock %s is claimed, but its claim could not be read for more than %s (%v); remove %s if that claim is not a live holder's", lockPath, writerLockClaimWait, openErr, claimPath)
 			}
 			time.Sleep(writerLockClaimPoll)
 			continue

@@ -503,6 +503,40 @@ func TestWriterLockStaleTakeoverNeverRemovesAFreshClaim(t *testing.T) {
 	}
 }
 
+// A claim that cannot be opened at all — a symlink in the claim's place
+// (refused by O_NOFOLLOW), a permission refusal — holds no record, so its
+// holder is unknown: when the takeover gives up at the deadline the error
+// must say so and name the open error, never print the zero record with its
+// empty host and pid 0.
+func TestWriterLockTakeoverNamesAnUnopenableClaim(t *testing.T) {
+	dir := t.TempDir()
+	claimPath := testClaimPath(dir)
+	// A symlink where the claim would be: the open refuses it with ELOOP,
+	// readWriterLockClaimFile gets no file at all.
+	if err := os.Symlink(filepath.Join(dir, "not-a-claim"), claimPath); err != nil {
+		t.Fatal(err)
+	}
+	previousWait := writerLockClaimWait
+	writerLockClaimWait = 50 * time.Millisecond
+	t.Cleanup(func() { writerLockClaimWait = previousWait })
+	_, err := openServerLock(dir, true)
+	if err == nil {
+		t.Fatal("the lock was taken although the claim path holds an unopenable symlink")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "pid 0") || strings.Contains(msg, "process on ") {
+		t.Fatalf("the error prints a holder that was never read: %q", msg)
+	}
+	if !strings.Contains(msg, "could not be read") {
+		t.Fatalf("the error does not say the claim could not be read: %q", msg)
+	}
+	// The open error is named: the symlink refusal is ELOOP ("too many levels
+	// of symbolic links" on Linux, the same syscall error's text elsewhere).
+	if !strings.Contains(msg, "symbolic link") && !strings.Contains(msg, "ELOOP") {
+		t.Fatalf("the error does not name the open error: %q", msg)
+	}
+}
+
 // The heartbeat keeps the time the lock was taken and stops writing once
 // another host's record has replaced its own: it never overwrites a record that
 // is no longer its own.
