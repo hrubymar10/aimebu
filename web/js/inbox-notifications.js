@@ -145,7 +145,8 @@ export class InboxNotifications {
   // The global mute is the master switch for the sound; the desktop note only shows while the tab is hidden, as for the inbox.
   message(message, room, projects, me, watching) {
     if (!messageNotifies(room, message, me)) return;
-    this.onAttention?.();
+    const addressed = Array.isArray(message.targets) && message.targets.includes(me);
+    if (addressed) this.onAttention?.();
     if (this.recent(this.inboxClaimed, room.id) || this.recent(this.messageClaimed, room.id)) return;
     // The room being read is claimed too, without a sound: the Inbox item the same message opens must not chime for what is on screen.
     this.messageClaimed.set(room.id, Date.now());
@@ -153,7 +154,6 @@ export class InboxNotifications {
     if (!this.muted) this.play();
     if (!nativeMode && (!this.available || Notification.permission !== 'granted' || !document.hidden)) return;
     const project = projects.get(room.project_id)?.name;
-    const addressed = Array.isArray(message.targets) && message.targets.includes(me);
     const show = text => {
       // The text took a moment to arrive: the person may have come back to the tab, or taken the permission away, meanwhile.
       const body = `${project ? `${project} · ` : ''}${this.showText && text || (addressed ? 'A message for you' : 'New message')}`.slice(0, 180);

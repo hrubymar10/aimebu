@@ -137,6 +137,8 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   assert.equal(attention.length, 2, 'a message that addresses them');
   t.advance(10000); t.notifier.message(mention, room(), t.projects, 'me', true);
   assert.equal(attention.length, 3, 'also while they are looking at that room');
+  t.advance(10000); t.notifier.message(plain, room({ notify: 'all' }), t.projects, 'me', false);
+  assert.equal(attention.length, 3, 'an unaddressed message in an All-messages room is not attention');
   t.advance(10000);
   t.notifier.arrived([item], t.projects, new Map([['r1', room({ notify: 'none' })]]));
   t.notifier.message(plain, room(), t.projects, 'me', false);
