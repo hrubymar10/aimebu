@@ -85,6 +85,76 @@ func TestQueuedCompactFailsWhenStoppedAgentReactivates(t *testing.T) {
 	requestCompactForGeneration(t, s, agent.ID)
 }
 
+func TestClearContextSettlesQueuedManualCompact(t *testing.T) {
+	const reason = "agent context cleared before compaction ran"
+	for _, requester := range []string{"person", "agent"} {
+		t.Run(requester, func(t *testing.T) {
+			s, room, agent := compactGenerationFixture(t)
+			ctx := context.Background()
+			var requestID string
+			if requester == "person" {
+				requestID = requestCompactForGeneration(t, s, agent.ID)
+			} else {
+				card, err := s.AgentCardByID(ctx, agent.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Tx(ctx, func(tx *Tx) error {
+					_, err := tx.RequestAgentCompact(agent.ID, agent.ID, card.DesiredRev, true)
+					return err
+				}); err != nil {
+					t.Fatalf("queue agent compact: %v", err)
+				}
+				if err := s.db.QueryRow(`SELECT id FROM agent_context_compact WHERE agent_id=?`, agent.ID).Scan(&requestID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			card, err := s.AgentCardByID(ctx, agent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Tx(ctx, func(tx *Tx) error {
+				_, err := tx.RequestAgentContextClear(agent.ID, "usr_switch", card.DesiredRev)
+				return err
+			}); err != nil {
+				t.Fatalf("request clear: %v", err)
+			}
+			changed, err := s.AdvanceAgentContextClears(ctx)
+			if err != nil || len(changed) != 1 || changed[0].Generation != 1 {
+				t.Fatalf("advance clear=%+v err=%v", changed, err)
+			}
+			var cleared, rows int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='agent_context_cleared' AND agent_id=?`, agent.ID).Scan(&cleared); err != nil || cleared != 1 {
+				t.Fatalf("clear events=%d err=%v", cleared, err)
+			}
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM agent_context_compact WHERE id=?`, requestID).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("compact rows=%d err=%v", rows, err)
+			}
+			if requester == "person" {
+				requireFailedCompactAfterGenerationChange(t, s, room.ID, agent.ID, requestID)
+			}
+			kind := "agent_context_compact_result"
+			wantByKind, wantByID := "agent", agent.ID
+			if requester == "person" {
+				kind = "agent_compact_failed"
+				wantByKind, wantByID = "user", "usr_switch"
+			}
+			var status, gotReason, byKind, byID string
+			if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.status'),json_extract(payload_json,'$.error'),json_extract(payload_json,'$.requested_by_kind'),json_extract(payload_json,'$.requested_by_id') FROM event WHERE kind=? AND json_extract(payload_json,'$.request_id')=? AND agent_id=?`, kind, requestID, agent.ID).Scan(&status, &gotReason, &byKind, &byID); err != nil {
+				t.Fatalf("result event kind=%s: %v", kind, err)
+			}
+			if status != "failed" || gotReason != reason || byKind != wantByKind || byID != wantByID {
+				t.Fatalf("result status=%q reason=%q by=%s/%s, want failed %q %s/%s", status, gotReason, byKind, byID, reason, wantByKind, wantByID)
+			}
+			notice := "Compaction of @" + agent.ID + " failed: " + reason
+			var notices int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND body=? AND author_kind='system'`, room.ID, notice).Scan(&notices); err != nil || notices != 1 {
+				t.Fatalf("failure notice count=%d err=%v", notices, err)
+			}
+		})
+	}
+}
+
 func TestQueuedCompactFailsWhenSwitchSkipsHandoff(t *testing.T) {
 	s, room, agent := compactGenerationFixture(t)
 	ctx := context.Background()
