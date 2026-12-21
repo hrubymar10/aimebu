@@ -356,11 +356,11 @@ func TestSpawnDefaultSkipsOllamaAtLimit(t *testing.T) {
 	assertRoomNotice(t, f, "spawned per role default: codex/native/gpt-6-sol (skipped pi/native/ollama-cloud/gemma4:31b: usage limited)")
 }
 
-// snapshotProvider maps each spawn tool to the provider name the usage snapshot reports it under: pi serves ollama-cloud, opencode stays its
-// own provider (boundedAdapters pairs it with "opencode" and its models can name other providers), claude runs under claude-code, codex by
-// its own name.
+// snapshotProvider maps each spawn tool to the provider name the usage snapshot reports it under: pi serves ollama-cloud, vibe serves
+// mistral, opencode stays its own provider (boundedAdapters pairs it with "opencode" and its models can name other providers), claude
+// runs under claude-code, codex by its own name.
 func TestSnapshotProviderMapsPoolTools(t *testing.T) {
-	cases := map[string]string{"pi": "ollama-cloud", "opencode": "opencode", "claude": "claude-code", "codex": "codex"}
+	cases := map[string]string{"pi": "ollama-cloud", "vibe": "mistral", "opencode": "opencode", "claude": "claude-code", "codex": "codex"}
 	for tool, want := range cases {
 		if got := snapshotProvider(tool); got != want {
 			t.Fatalf("snapshotProvider(%q) = %q, want %q", tool, got, want)

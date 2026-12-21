@@ -48,12 +48,16 @@ func (s *Server) providerLoginRejected(provider string) bool {
 }
 
 // snapshotProvider maps a spawn tool to the provider name the usage snapshot reports it under: claude runs under "claude-code"
-// (usageProvider), and pi serves ollama-cloud models, which the snapshot tracks under "ollama-cloud" (boundedAdapters pairs pi with
-// ollama-cloud, agents.go). codex matches by its own name; opencode stays on its own "opencode" provider — boundedAdapters pairs it
-// with "opencode", and its models can name other providers, so an ollama-cloud cap must not skip an opencode entry.
+// (usageProvider), pi serves ollama-cloud models, which the snapshot tracks under "ollama-cloud", and vibe serves mistral models,
+// which the snapshot tracks under "mistral" (boundedAdapters pairs pi with ollama-cloud and vibe with mistral, agents.go). codex
+// matches by its own name; opencode stays on its own "opencode" provider — boundedAdapters pairs it with "opencode", and its models
+// can name other providers, so an ollama-cloud cap must not skip an opencode entry.
 func snapshotProvider(tool string) string {
 	if tool == "pi" {
 		return "ollama-cloud"
+	}
+	if tool == "vibe" {
+		return "mistral"
 	}
 	return usageProvider(tool)
 }
