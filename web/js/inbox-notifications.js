@@ -164,7 +164,9 @@ export class InboxNotifications {
     // throttles the room's own messages only, so an unrelated item in the room still speaks.
     const now = Date.now();
     this.prune(this.spokenMessages);
-    this.spokenMessages.set(message.message_id, now);
+    // A payload without an id claims nothing: the reads pair by the id an item or an ask carries, and an undefined key would be one
+    // shared bucket for all of them.
+    if (message.message_id) this.spokenMessages.set(message.message_id, now);
     this.roomClaimed.set(room.id, now);
     if (watching) return;
     // The burst limits the sound only: the note below still shows, so the OS note carries the newest message of the burst, not the first.
