@@ -66,7 +66,7 @@ var toolBodyUnread = map[string]string{
 var toolArgOverrides = map[string]any{
 	"room_id": "room_bodytest", "parent_id": "room_parent", "item_id": "inb_bodytest", "job_id": "cmd_bodytest", "schedule_id": "sch_bodytest",
 	"agent_id": "agt_bodytest", "target_agent_id": "agt_bodytest", "id": "knw_bodytest", "attachment_id": "att_bodytest",
-	"message_id": "msg_bodytest", "scope": "project", "emoji": "👍", "cmd": "true",
+	"message_id": "msg_bodytest", "scope": "project", "emoji": "👍", "cmd": "true", "stall_seconds": 60,
 }
 
 // toolArgVariants splits the arguments of a tool whose properties exclude each other into several calls; each call still sets every

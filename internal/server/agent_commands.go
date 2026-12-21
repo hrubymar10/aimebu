@@ -63,8 +63,8 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 	stallSeconds := protocol.CommandStallDefault
 	if req.StallSeconds != nil {
 		stallSeconds = *req.StallSeconds
-		if stallSeconds < 0 || stallSeconds > 0 && stallSeconds < protocol.CommandStallMin {
-			apiError(w, 400, "invalid_request", fmt.Sprintf("stall_seconds is 0 (no stall note) or at least %d seconds", protocol.CommandStallMin))
+		if stallSeconds < 0 || stallSeconds > 0 && (stallSeconds < protocol.CommandStallMin || stallSeconds > protocol.CommandStallMax) {
+			apiError(w, 400, "invalid_request", fmt.Sprintf("stall_seconds is 0 (no stall note) or between %d and %d seconds", protocol.CommandStallMin, protocol.CommandStallMax))
 			return
 		}
 	}

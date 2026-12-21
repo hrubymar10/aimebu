@@ -2070,7 +2070,7 @@ and the turn limits do not apply to it.
   the signature move starts a new clock. When the output has
   not grown for the job's `stall_seconds` — the `run_command` call's
   `stall_seconds`, default 900 (15 minutes), 0 to disable the watchdog, and
-  anything else at least 60, which the server bounds with a 400
+  anything else 60 to 21600, which the server bounds with a 400
   `invalid_request` — the server gets one `command_stalled` frame and posts a
   note that wakes the job's owner the way a finished command does: the job and
   its label, that the output has not changed for N min, the last lines of the

@@ -357,3 +357,39 @@ func TestRunCommandIdempotencyDigestCoversStallSeconds(t *testing.T) {
 		t.Fatalf("same key with another stall_seconds: %d %s", conflict.status, conflict.body)
 	}
 }
+
+// stall_seconds has an upper bound too: a value past the maximum command timeout (and anything that would overflow time.Duration) is
+// refused before a machine is asked to run it.
+func TestRunCommandStallSecondsUpperBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgentNamed(t, "role_worker_default", "stallupper")
+	for _, tc := range []struct {
+		name  string
+		stall any
+	}{
+		{"one-past-the-maximum", 21601},
+		{"four-billion", int64(1) << 40},
+	} {
+		data, err := json.Marshal(map[string]any{"cmd": "make test", "room_id": f.room.ID, "stall_seconds": tc.stall})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/commands", strings.NewReader(string(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "stall-upper-"+tc.name)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readAllBody(t, resp)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "stall_seconds") || !strings.Contains(string(body), "21600") {
+			t.Fatalf("%s: %d %s", tc.name, resp.StatusCode, body)
+		}
+	}
+}

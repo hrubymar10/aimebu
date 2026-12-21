@@ -1821,8 +1821,8 @@ with none of its keys), and when it ends the agent is woken with a note — exit
 code, duration, the tail of the output and the path to the full log in
 `<checkout>/.aimebu/commands/`. While the job runs, the supervisor watches its
 output: when it has not changed for the job's `stall_seconds` (default 900 —
-15 minutes; 0 disables the watchdog; anything else is at least 60, and the
-server refuses smaller values with a 400 `invalid_request`) the agent is woken
+15 minutes; 0 disables the watchdog; anything else is 60 to 21600, and the
+server refuses values outside that range with a 400 `invalid_request`) the agent is woken
 once with a stall note — the job, how long the output has been silent, the last
 lines of the log, and `cancel_command` or waiting as the two things it can do;
 a second note comes only after the output has grown and stalled again. Its optional `cwd` may be relative to that

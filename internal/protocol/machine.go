@@ -551,7 +551,7 @@ type CommandSpec struct {
 	Cwd             string   `json:"cwd"`
 	TimeoutSeconds  int      `json:"timeout_seconds"`
 	// StallSeconds is the stall-watchdog threshold the run_command call asked for: one note when the job's output has not grown for this
-	// long. 0 disables the watchdog; the server bounds the value (0, or at least 60) and resolves the default, so a supervisor that gets
+	// long. 0 disables the watchdog; the server bounds the value (0, or 60 to 21600) and resolves the default, so a supervisor that gets
 	// none (an older server) watches nothing.
 	StallSeconds int    `json:"stall_seconds,omitempty"`
 	LogPath      string `json:"log_path"`
@@ -596,11 +596,13 @@ type CommandStall struct {
 	Tail string `json:"tail,omitempty"`
 }
 
-// CommandStallDefault is the stall threshold a run_command call that names none gets, and CommandStallMin the smallest one it may name
-// (0 asks for no stall note at all). The server enforces both.
+// CommandStallDefault is the stall threshold a run_command call that names none gets, CommandStallMin and CommandStallMax the bounds
+// of one it may name (0 asks for no stall note at all; the maximum equals the longest command timeout, so multiplying it by time.Second
+// cannot overflow). The server enforces them, and the supervisor clamps a frame from an older server.
 const (
 	CommandStallDefault = 900
 	CommandStallMin     = 60
+	CommandStallMax     = 6 * 3600
 )
 
 // CommandCancelNotRunning is the Result of a CommandCancelResult when the supervisor runs no such command (it ended, or this supervisor never

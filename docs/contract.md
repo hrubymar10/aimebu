@@ -3439,7 +3439,7 @@ CLI takes that same lock before opening the database to snapshot it.
   message?,log_path?,visible_log_path?,visible_cwd?}`. One long command
   outside a turn, started by the agent's own toolbox (`run_command`); the
   request carries `stall_seconds` (0 to disable the job's stall watchdog,
-  otherwise at least 60, default 900 — the server bounds it with a 400
+  otherwise 60 to 21600, default 900 — the server bounds it with a 400
   `invalid_request` and resolves the default, so a supervisor that gets none
   watches nothing); the room
   the completion note goes to (the turn's room, or the `room_id` the call
@@ -4178,7 +4178,7 @@ Computed in the message-insert transaction; every decision → note or
   that is stopped or gone, or a room that is closed or left, gets no note: the
   event records `not_woken`, and the result stays in `list_commands`;
 - a running command whose output has not grown for its `stall_seconds`
-  (`command_job`, default 900, 0 disables, otherwise at least 60 — the server
+  (`command_job`, default 900, 0 disables, otherwise 60 to 21600 — the server
   bounds the value) → its agent, reason `command_stalled`, with the system
   message the report writes in the room the command was started from (the job
   and its label, that the output has not changed for N min, the last lines of

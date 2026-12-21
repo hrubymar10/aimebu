@@ -293,3 +293,18 @@ func TestFirstStallPollDoesNotResetTheSilenceClock(t *testing.T) {
 	}
 	endStallJob(t, c, "cmd_clock")
 }
+
+// A frame from a server without the upper bound is clamped in the supervisor too, before it can overflow time.Duration.
+func TestSupervisorClampsOversizedStallSeconds(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_clamp", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: t.TempDir(), Cmd: "sleep 60", TimeoutSeconds: 300, StallSeconds: 1 << 40})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	job := c.runner().get("cmd_clamp")
+	if job.spec.StallSeconds != protocol.CommandStallMax {
+		t.Fatalf("stall seconds %d, want %d", job.spec.StallSeconds, protocol.CommandStallMax)
+	}
+	endStallJob(t, c, "cmd_clamp")
+}

@@ -370,6 +370,9 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	if spec.StallSeconds < 0 {
 		spec.StallSeconds = 0 // an older server sends none: it would not know what to do with a stall report
 	}
+	if spec.StallSeconds > protocol.CommandStallMax {
+		spec.StallSeconds = protocol.CommandStallMax // a frame from a server without the bound would overflow time.Duration
+	}
 	if spec.TimeoutSeconds < 1 {
 		spec.TimeoutSeconds = 3600
 	}

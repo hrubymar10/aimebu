@@ -107,7 +107,7 @@ var catalog = []tool{
 		"cmd":             map[string]string{"type": "string", "description": "The command line to run"},
 		"cwd":             map[string]string{"type": "string", "description": "Working directory, relative to your checkout (default the checkout root)"},
 		"timeout_seconds": map[string]string{"type": "integer", "description": "Hard timeout in seconds (default 3600, at most 21600); the job is killed when it passes. A hard timeout includes time spent waiting for a queue or lock; if the job may wait through a known quiet window, allow for the wait plus the run within the maximum, or schedule or split the work"},
-		"stall_seconds":   map[string]string{"type": "integer", "description": "Stall watchdog: one wake note when the job's output has not changed for this many seconds. 0 disables it; minimum 60; default 900 (15 min)"},
+		"stall_seconds":   map[string]string{"type": "integer", "description": "Stall watchdog: one wake note when the job's output has not changed for this many seconds. 0 disables it; 60 to 21600; default 900 (15 min)"},
 		"label":           map[string]string{"type": "string", "description": "Short name for the job, shown in the notes and the room views"},
 		"room_id":         map[string]string{"type": "string", "description": "Where the completion note goes; defaults to the room your current turn runs in"},
 		"request_key":     map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
@@ -520,8 +520,8 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		}
 		var stall int64
 		hasStall := len(args["stall_seconds"]) > 0
-		if hasStall && (json.Unmarshal(args["stall_seconds"], &stall) != nil || stall < 0) {
-			return toolResult("stall_seconds must be 0 (disable the stall watchdog) or a positive number of seconds", true)
+		if hasStall && (json.Unmarshal(args["stall_seconds"], &stall) != nil || stall < 0 || stall > 0 && (stall < 60 || stall > 21600)) {
+			return toolResult("stall_seconds must be 0 (disable the stall watchdog) or between 60 and 21600 seconds", true)
 		}
 		body = map[string]any{"cmd": getString("cmd"), "cwd": getString("cwd"), "timeout_seconds": timeout,
 			"label": getString("label"), "room_id": getString("room_id")}
