@@ -116,28 +116,6 @@ func TestDispatcherMultiLegacyTitleOnlyRoutingRoom(t *testing.T) {
 		}
 	})
 
-	t.Run("sole dispatcher ensured for unowned legacy routing room", func(t *testing.T) {
-		t.Parallel()
-		s, path := testStore(t, Options{})
-		f := newDispatcherTrackFixture(t, s)
-		ctx := context.Background()
-		legacy := legacyTitleOnlyRoutingRoom(t, s, f, "")
-		if _, err := s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.dispA); err != nil {
-			t.Fatal(err)
-		}
-		s = reopenAfterLegacyRoutingKeyMigration(t, s, path)
-		if got := routingKeyOfRoom(t, s, legacy); got != "routing-legacy" {
-			t.Fatalf("legacy routing key after migration = %q, want routing-legacy", got)
-		}
-		if err := s.Tx(ctx, func(tx *Tx) error { return tx.ensureRoutingRoomOwnerFor(f.projectID, legacy) }); err != nil {
-			t.Fatal(err)
-		}
-		var owner string
-		if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, legacy).Scan(&owner); err != nil || owner != f.dispB {
-			t.Fatalf("ensured legacy routing owner = %q, %v; want %s", owner, err, f.dispB)
-		}
-	})
-
 	t.Run("pair close requested room keeps history and refuses resume", func(t *testing.T) {
 		t.Parallel()
 		s, path := testStore(t, Options{})

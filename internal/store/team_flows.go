@@ -820,10 +820,17 @@ func (tx *Tx) reseatExistingFlowRoomSeats(roomID, projectID string) error {
 }
 
 func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals []FlowRemoval) (TeamFlowApplied, error) {
-	return tx.applyTeamFlowTracks(projectID, userID, key, rev, removals, nil)
+	return tx.applyTeamFlowTracks(projectID, userID, key, rev, removals, nil, true)
 }
 
-func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, removals []FlowRemoval, tracks []string) (TeamFlowApplied, error) {
+// applyTeamFlowTracks applies the flow's rooms (with tracks for a setup or a
+// migration that adds dispatcher tracks). seatSoleDispatcher says whether the
+// project's single dispatcher may take the single open routing room now: a
+// flow switch seats an existing dispatcher, while a setup or migration whose
+// dispatcher is spawned afterwards leaves the room unowned for its spawn's
+// seat (and a migration with a live dispatcher must never hand the new track
+// to the old one).
+func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, removals []FlowRemoval, tracks []string, seatSoleDispatcher bool) (TeamFlowApplied, error) {
 	var out TeamFlowApplied
 	err := func() error {
 		if err := tx.refuseArchived(projectID); err != nil {
@@ -877,9 +884,12 @@ func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, remo
 				if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=restricted OR ?,purpose=CASE WHEN ? THEN 'general' ELSE purpose END WHERE id=?`, spec.Key, spec.Restricted, flowRoomIsGeneral(spec.Key), id); err != nil {
 					return err
 				}
-				if err := tx.ensureRoutingRoomOwner(id, projectID); err != nil {
-					return err
-				}
+				// A routing room stays unowned until its own dispatcher takes
+				// the seat: the flow apply never hands it to the project's
+				// existing dispatcher, whose spawn for a new track would
+				// otherwise die on the routing-room owner check. The seat
+				// paths (spawn's seat, a dispatcher's join claim, the sole
+				// dispatcher's adoption) assign the owner.
 				// Keying an existing room makes it the flow room of the role it now belongs to: every live agent already seated there
 				// applies the seat rule (Tx.setFlowRoomHome), so a dispatcher seated in a room the apply turns into the keyed routing
 				// room is re-homed there instead of keeping a task-room home that bulk control would miss.
@@ -910,9 +920,6 @@ func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, remo
 			if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=?,assigner_agent_id=? WHERE id=?`, spec.Key, spec.Restricted, nullableString(flowOwner), room.ID); err != nil {
 				return err
 			}
-			if err := tx.ensureRoutingRoomOwner(room.ID, projectID); err != nil {
-				return err
-			}
 			room.TeamFlowRoomKey = spec.Key
 			room.Restricted = spec.Restricted
 			out.CreatedRooms = append(out.CreatedRooms, room)
@@ -935,6 +942,14 @@ func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, remo
 			rows.Close()
 			if err != nil {
 				return err
+			}
+			if seatSoleDispatcher {
+				// A flow switch seats the dispatcher it already has: the sole
+				// dispatcher takes the single open routing room before the
+				// joins below, so its own auto-join admits it.
+				if err := tx.ensureRoutingRoomOwnerFor(projectID); err != nil {
+					return err
+				}
 			}
 			for _, roomID := range rooms {
 				if err := tx.joinLeadsToRoom(roomID, projectID); err != nil {

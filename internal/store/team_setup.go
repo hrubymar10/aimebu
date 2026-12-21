@@ -254,7 +254,7 @@ func (tx *Tx) CreateTeamSetup(projectID, actorID string, in TeamSetupInput) (Tea
 	if err != nil {
 		return out, err
 	}
-	flow, err := tx.applyTeamFlowTracks(projectID, actorID, in.FlowKey, in.FlowRev, in.RemoveMemberships, dispatcherTrackNames(specs))
+	flow, err := tx.applyTeamFlowTracks(projectID, actorID, in.FlowKey, in.FlowRev, in.RemoveMemberships, dispatcherTrackNames(specs), false)
 	if err != nil {
 		return out, err
 	}

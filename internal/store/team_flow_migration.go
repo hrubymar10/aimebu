@@ -1223,7 +1223,7 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 	if err != nil {
 		return nil, err
 	}
-	flow, err := tx.applyTeamFlowTracks(projectID, actorID, toKey, rev, saved.Input.RemoveMemberships, dispatcherTrackNames(specs))
+	flow, err := tx.applyTeamFlowTracks(projectID, actorID, toKey, rev, saved.Input.RemoveMemberships, dispatcherTrackNames(specs), false)
 	if err != nil {
 		return nil, err
 	}

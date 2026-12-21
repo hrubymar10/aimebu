@@ -338,9 +338,9 @@ func (tx *Tx) adoptUnownedTrack(projectID, dispatcherID string) error {
 		return err
 	}
 	if count != 1 {
-		return tx.ensureRoutingRoomOwnerFor(projectID, "")
+		return tx.ensureRoutingRoomOwnerFor(projectID)
 	}
-	if err := tx.ensureRoutingRoomOwnerFor(projectID, ""); err != nil {
+	if err := tx.ensureRoutingRoomOwnerFor(projectID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND assigner_agent_id IS NULL
@@ -357,14 +357,11 @@ func (tx *Tx) adoptUnownedTrack(projectID, dispatcherID string) error {
 	return err
 }
 
-// ensureRoutingRoomOwner gives an open routing room its sole dispatcher as
-// owner when the project has exactly one; with several dispatchers the room's
-// existing assigner is left untouched for explicit track assignment.
-func (tx *Tx) ensureRoutingRoomOwner(roomID, projectID string) error {
-	return tx.ensureRoutingRoomOwnerFor(projectID, roomID)
-}
-
-func (tx *Tx) ensureRoutingRoomOwnerFor(projectID, roomID string) error {
+// ensureRoutingRoomOwnerFor gives the project's single open routing room its
+// sole dispatcher as owner when the project has exactly one; with several
+// dispatchers the rooms' existing assigners are left untouched for explicit
+// track assignment.
+func (tx *Tx) ensureRoutingRoomOwnerFor(projectID string) error {
 	c, err := loadBackfillCandidates(tx.ctx, tx.tx, projectID)
 	if err != nil || c.dispatcherN != 1 {
 		return err
@@ -376,10 +373,6 @@ func (tx *Tx) ensureRoutingRoomOwnerFor(projectID, roomID string) error {
 	// A room a dispatcher already owns stays with it: a stopped dispatcher's
 	// routing room keeps its owner (failover deliberately leaves it), so the
 	// sole-dispatcher rule only fills NULL owners.
-	if roomID != "" {
-		_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND project_id=? AND lifecycle='open' AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, roomID, projectID)
-		return err
-	}
 	// With several tracks open the sole dispatcher must not be guessed onto
 	// them: each track is claimed explicitly by its own dispatcher (the seat
 	// preferred room, or a flow migration target). Only a single routing room

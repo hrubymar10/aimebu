@@ -1520,3 +1520,69 @@ func TestFlowMigrationAddsDispatcherTracks(t *testing.T) {
 		t.Fatalf("dispatcher count: %d %v", count, err)
 	}
 }
+
+// Adding a track to a project whose dispatcher is already seated must not hand
+// the new track's routing room to the existing dispatcher: the room stays
+// unowned until its own dispatcher takes the seat, so the spawn's seat claims
+// it instead of dying on the owner check in the routing-room join.
+func TestFlowMigrationAddsTrackWithLiveDispatcherLeavesNewRoutingRoomUnowned(t *testing.T) {
+	f, setup := flowMigrationFixture(t, "leader-dispatcher")
+	ctx := t.Context()
+	existingDispatcher := setup.Agents[1].AgentID
+	target := TeamSetupTarget{MachineID: "mch_members", Name: "dispatch-two", Path: f.project.Folder, Tool: "fake", Variant: "test", Model: "test", Provider: "fake"}
+	advisor := target
+	advisor.Name = "advice-one"
+	in := TeamFlowMigrationInput{FlowKey: "leader-advisor-dispatcher", FlowRev: setup.Flow.Rev,
+		Dispatchers: []TeamSetupDispatcher{{TeamSetupTarget: target, Track: "routing-2"}}, Advisor: &advisor}
+	if _, err := f.s.PreviewTeamFlowMigration(ctx, f.project.ID, f.alice, in); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) error { _, err := tx.BeginTeamFlowMigration(f.project.ID, f.alice, in); return err }); err != nil {
+		t.Fatal(err)
+	}
+	// The seated dispatcher's handoff (its track list changes) runs out its
+	// deadline instead of waiting for a fake-tool session to answer.
+	if _, err := f.s.db.Exec(`UPDATE switch_handoff SET overall_deadline='2000-01-01T00:00:00.000000000Z'`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := f.s.AdvanceTeamFlowMigrations(ctx); err != nil {
+			t.Fatalf("advance %d: %v", i, err)
+		}
+		state, err := f.s.TeamFlowState(ctx, f.project.ID, f.alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Key == "leader-advisor-dispatcher" {
+			break
+		}
+	}
+	state, err := f.s.TeamFlowState(ctx, f.project.ID, f.alice)
+	if err != nil || state.Key != "leader-advisor-dispatcher" {
+		progress, perr := f.s.TeamFlowMigrationProgress(ctx, f.project.ID, f.alice)
+		var migState string
+		_ = f.s.db.QueryRow(`SELECT state FROM team_flow_migration WHERE project_id=? ORDER BY created_at DESC LIMIT 1`, f.project.ID).Scan(&migState)
+		t.Fatalf("flow state: %+v %v (migration=%q progress=%+v perr=%v)", state, err, migState, progress, perr)
+	}
+	var status string
+	if err := f.s.db.QueryRow(`SELECT state FROM team_flow_migration WHERE project_id=? ORDER BY created_at DESC LIMIT 1`, f.project.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "applied" && status != "done" {
+		t.Fatalf("migration state = %q, want it to complete", status)
+	}
+	var ownerID, ownerSlug, homeKey string
+	if err := f.s.db.QueryRow(`SELECT r.assigner_agent_id,
+		COALESCE((SELECT a.slug FROM agent a WHERE a.id=r.assigner_agent_id),''),
+		COALESCE((SELECT tr.team_flow_room_key FROM agent ha JOIN room tr ON tr.id=ha.home_room_id WHERE ha.id=r.assigner_agent_id),'')
+		FROM room r WHERE r.project_id=? AND r.team_flow_room_key='routing-2' AND r.lifecycle='open'`, f.project.ID).Scan(&ownerID, &ownerSlug, &homeKey); err != nil {
+		t.Fatalf("added track room: %v", err)
+	}
+	if ownerID == "" || ownerID == existingDispatcher || ownerSlug == "" || homeKey != "routing-2" {
+		t.Fatalf("added track owner=%q/%q home=%q; want the new dispatcher seated in its own track", ownerID, ownerSlug, homeKey)
+	}
+	var count int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND r.role_key='dispatcher' AND a.revoked_at IS NULL`, f.project.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("dispatcher count: %d %v", count, err)
+	}
+}
