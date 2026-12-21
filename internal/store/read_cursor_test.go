@@ -148,7 +148,7 @@ func TestStoppedAgentMarkerStaysWhereItStopped(t *testing.T) {
 func TestRoomReadReceiptsReadNoEvents(t *testing.T) {
 	t.Parallel()
 	s, _, room, _, _ := wakeFixture(t)
-	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+roomReadReceiptsSQL, room.ID, room.ID, room.ID, room.ID)
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+roomReadReceiptsSQL, room.ID, room.ID, room.ID, room.ID, room.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
