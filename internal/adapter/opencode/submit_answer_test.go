@@ -206,3 +206,58 @@ func TestToolResultTextShapes(t *testing.T) {
 		}
 	}
 }
+
+// Accepting submit_answer ends the turn at the tool result, before OpenCode finishes the step, but the accepting step still spent tokens and
+// money: its own step_finish stays part of the turn's usage and cost, while anything after that step is ignored.
+func TestAcceptedAnswerKeepsAcceptingStepUsage(t *testing.T) {
+	root := t.TempDir()
+	var lines []byte
+	add := func(event any) {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(append(lines, raw...), '\n')
+	}
+	args := map[string]any{"messages": []any{map[string]any{"room": "room_1", "body": "answer"}}}
+	add(map[string]any{"type": "step_start", "sessionID": testSession})
+	add(map[string]any{"type": "tool_use", "sessionID": testSession, "part": map[string]any{"tool": "aimebu_submit_answer", "callID": "sub_1", "state": map[string]any{"status": "completed", "input": args, "output": agenttools.AnswerAccepted}}})
+	add(map[string]any{"type": "step_finish", "sessionID": testSession, "part": map[string]any{"reason": "tool-calls", "cost": 0.004, "tokens": map[string]any{"input": 5, "output": 2, "cache": map[string]any{"read": 7, "write": 3}}}})
+	add(map[string]any{"type": "step_start", "sessionID": testSession})
+	add(map[string]any{"type": "step_finish", "sessionID": testSession, "part": map[string]any{"reason": "stop", "cost": 9, "tokens": map[string]any{"input": 100, "output": 100, "cache": map[string]any{"read": 100, "write": 100}}}})
+	fixture := filepath.Join(root, "events.jsonl")
+	if err := os.WriteFile(fixture, lines, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "opencode")
+	script := "#!/bin/sh\ncat >/dev/null\ncat " + fixture + "\nsleep 30\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := (&Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(), spec(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, exit, err := drain(t, turn)
+	if err != nil || !exit.TerminalEvent || exit.ExitCode != 0 || exit.CancelIntent {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+	var usage *adapter.Usage
+	var answer string
+	for _, event := range events {
+		switch event.Kind {
+		case adapter.EventUsage:
+			usage = event.Usage
+		case adapter.EventFinalAnswer:
+			answer = string(event.Answer)
+		}
+	}
+	if usage == nil || usage.Partial || usage.TokensIn == nil || *usage.TokensIn != 5 || usage.TokensOut == nil || *usage.TokensOut != 2 ||
+		usage.TokensCacheRead == nil || *usage.TokensCacheRead != 7 || usage.TokensCacheWrite == nil || *usage.TokensCacheWrite != 3 ||
+		usage.ContextUsed == nil || *usage.ContextUsed != 15 || usage.CostEstimate == nil || *usage.CostEstimate != 0.004 {
+		t.Fatalf("usage=%+v, want the accepting step's non-partial usage and cost only", usage)
+	}
+	if !strings.Contains(answer, `"body":"answer"`) {
+		t.Fatalf("answer=%q", answer)
+	}
+}

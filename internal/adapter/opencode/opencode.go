@@ -800,8 +800,8 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	sessionSeen, stopped := false, false
 	firstSession := ""
 	// accepted is set when aimebu_submit_answer returned its acceptance: the answer is final, OpenCode is stopped, and what it prints
-	// while it dies is ignored.
-	accepted := false
+	// while it dies is ignored except the accepting step's step_finish, whose usage and cost still belong to this turn.
+	accepted, acceptingStepUsage := false, false
 	var scanError error
 	for scanner.Scan() {
 		t.lastOutput.Store(time.Now().UnixNano())
@@ -817,6 +817,10 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			transcribeTool(t.conv, scanner.Bytes())
 		}
 		if accepted {
+			if event.Type == "step_finish" && !acceptingStepUsage {
+				usage.add(event)
+				acceptingStepUsage = true
+			}
 			continue
 		}
 		if event.SessionID != "" {
