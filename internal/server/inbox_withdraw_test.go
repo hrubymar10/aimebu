@@ -39,12 +39,15 @@ func TestAgentWithdrawAskRoute(t *testing.T) {
 	item := items[0]
 	peer, peerKey := f.createToolAgentNamed(t, "role_t6", "peer")
 	_ = peer
-	call := func(auth, reason string) (int, string) {
+	call := func(auth, reason, idem string) (int, string) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{"reason": reason})
 		req, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/inbox/"+item.ID+"/withdraw", strings.NewReader(string(body)))
 		req.Header.Set("Authorization", "Bearer "+auth)
 		req.Header.Set("Content-Type", "application/json")
+		if idem != "" {
+			req.Header.Set("Idempotency-Key", idem)
+		}
 		resp, err := f.http.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -53,17 +56,26 @@ func TestAgentWithdrawAskRoute(t *testing.T) {
 		content, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(content)
 	}
-	if status, body := call(peerKey, "other did it"); status != 403 || !strings.Contains(body, "author") {
+	if status, body := call(key, "no key", ""); status != 400 || !strings.Contains(body, "Idempotency-Key") {
+		t.Fatalf("missing key=%d %s", status, body)
+	}
+	if status, body := call(peerKey, "other did it", "k-peer"); status != 403 || !strings.Contains(body, "author") {
 		t.Fatalf("peer=%d %s", status, body)
 	}
-	if status, body := call(key, " "); status != 400 || !strings.Contains(body, "reason") {
+	if status, body := call(key, " ", "k-blank"); status != 400 || !strings.Contains(body, "reason") {
 		t.Fatalf("blank=%d %s", status, body)
 	}
-	if status, body := call(key, strings.Repeat("x", 501)); status != 400 || !strings.Contains(body, "reason") {
+	if status, body := call(key, strings.Repeat("x", 501), "k-long"); status != 400 || !strings.Contains(body, "reason") {
 		t.Fatalf("long=%d %s", status, body)
 	}
-	if status, body := call(key, "answered in room #123"); status != 204 {
+	if status, body := call(key, "answered in room #123", "k-ok"); status != 204 {
 		t.Fatalf("author=%d %s", status, body)
+	}
+	if status, body := call(key, "answered in room #123", "k-ok"); status != 204 {
+		t.Fatalf("replay=%d %s", status, body)
+	}
+	if status, body := call(key, "another reason", "k-ok"); status != 409 || !strings.Contains(body, "conflict") {
+		t.Fatalf("key conflict=%d %s", status, body)
 	}
 	messagesResp := f.request(http.MethodGet, "/api/rooms/"+f.room.ID+"/messages", nil, false)
 	defer messagesResp.Body.Close()
@@ -107,7 +119,7 @@ func TestAgentWithdrawAskRoute(t *testing.T) {
 	if answerResp.StatusCode != 409 || !strings.Contains(string(answerResult), "already_withdrawn") {
 		t.Fatalf("answer withdrawn=%d %s", answerResp.StatusCode, answerResult)
 	}
-	if status, body := call(key, "again"); status != 409 || !strings.Contains(body, "withdrawn") {
+	if status, body := call(key, "again", "k-again"); status != 409 || !strings.Contains(body, "withdrawn") {
 		t.Fatalf("again=%d %s", status, body)
 	}
 }
@@ -159,12 +171,15 @@ func TestAgentWithdrawAskByNoRoute(t *testing.T) {
 		t.Fatalf("card/ask numbers not found: card=%d ask=%d", cardNo, askNo)
 	}
 	peer, peerKey := f.createToolAgentNamed(t, "role_t6", "peer")
-	byNo := func(auth string, payload map[string]any) (int, string) {
+	byNo := func(auth string, payload map[string]any, idem string) (int, string) {
 		t.Helper()
 		body, _ := json.Marshal(payload)
 		req, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/inbox/withdraw", strings.NewReader(string(body)))
 		req.Header.Set("Authorization", "Bearer "+auth)
 		req.Header.Set("Content-Type", "application/json")
+		if idem != "" {
+			req.Header.Set("Idempotency-Key", idem)
+		}
 		resp, err := f.http.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -173,19 +188,28 @@ func TestAgentWithdrawAskByNoRoute(t *testing.T) {
 		content, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(content)
 	}
-	if status, body := byNo(peerKey, map[string]any{"no": cardNo, "reason": "not mine"}); status != 404 {
+	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "no key"}, ""); status != 400 || !strings.Contains(body, "Idempotency-Key") {
+		t.Fatalf("missing key=%d %s", status, body)
+	}
+	if status, body := byNo(peerKey, map[string]any{"no": cardNo, "reason": "not mine"}, "k-peer"); status != 404 {
 		t.Fatalf("peer card no=%d %s", status, body)
 	}
-	if status, body := byNo(key, map[string]any{"no": cardNo, "item_id": "inb_x", "reason": "both"}); status != 400 {
+	if status, body := byNo(key, map[string]any{"no": cardNo, "item_id": "inb_x", "reason": "both"}, "k-both"); status != 400 {
 		t.Fatalf("both=%d %s", status, body)
 	}
-	if status, body := byNo(key, map[string]any{"reason": "neither"}); status != 400 || !strings.Contains(body, "no must be") {
+	if status, body := byNo(key, map[string]any{"reason": "neither"}, "k-neither"); status != 400 || !strings.Contains(body, "no must be") {
 		t.Fatalf("neither=%d %s", status, body)
 	}
-	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "moot, decided elsewhere"}); status != 204 {
+	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "moot, decided elsewhere"}, "k-card"); status != 204 {
 		t.Fatalf("card by no=%d %s", status, body)
 	}
-	if status, body := byNo(key, map[string]any{"no": askNo, "reason": "answered elsewhere"}); status != 204 {
+	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "moot, decided elsewhere"}, "k-card"); status != 204 {
+		t.Fatalf("card by no replay=%d %s", status, body)
+	}
+	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "different"}, "k-card"); status != 409 || !strings.Contains(body, "conflict") {
+		t.Fatalf("card by no conflict=%d %s", status, body)
+	}
+	if status, body := byNo(key, map[string]any{"no": askNo, "reason": "answered elsewhere"}, "k-ask"); status != 204 {
 		t.Fatalf("explicit ask by no=%d %s", status, body)
 	}
 	remaining := f.request(http.MethodGet, "/api/inbox", nil, false)
@@ -195,7 +219,7 @@ func TestAgentWithdrawAskByNoRoute(t *testing.T) {
 		t.Fatalf("inbox after withdrawals=%+v err=%v", after, err)
 	}
 	// The withdrawn card is final: no answer controls, a second withdraw says already_withdrawn.
-	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "again"}); status != 409 || !strings.Contains(body, "already_withdrawn") {
+	if status, body := byNo(key, map[string]any{"no": cardNo, "reason": "again"}, "k-card-again"); status != 409 || !strings.Contains(body, "already_withdrawn") {
 		t.Fatalf("again=%d %s", status, body)
 	}
 	_ = peer

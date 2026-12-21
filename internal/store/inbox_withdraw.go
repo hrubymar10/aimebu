@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,6 +29,24 @@ func (s *Store) WithdrawAgentAsk(ctx context.Context, itemID, agentID, reason st
 	})
 }
 
+// WithdrawAgentAskKeyed is WithdrawAgentAsk with an idempotency key from POST /api/agent/inbox/{item}/withdraw (withdraw_ask): the same key
+// and request replays the stored success without touching the item again, and the same key with a different request is a conflict.
+func (s *Store) WithdrawAgentAskKeyed(ctx context.Context, itemID, agentID, reason, idempotencyKey string) (bool, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || utf8.RuneCountInString(reason) > 500 {
+		return false, ErrInvalidAskReason
+	}
+	digest := withdrawAskDigest(struct {
+		ItemID string `json:"item_id"`
+		Reason string `json:"reason"`
+	}{itemID, reason})
+	_, reused, err := s.WithRequestKey(ctx, RequestKey{ActorKind: "agent", ActorID: agentID, Kind: "control",
+		Key: "withdraw_ask:item:" + idempotencyKey, Digest: digest}, func(tx *Tx) (string, error) {
+		return "", tx.withdrawAgentAsk(tx.ctx, itemID, agentID, reason)
+	})
+	return reused, err
+}
+
 // WithdrawAgentAskByNo closes the caller's open question or approval item by
 // its card message's number. The number is matched only against the caller's
 // own open items, so no other agent's card can be reached by number.
@@ -35,28 +56,55 @@ func (s *Store) WithdrawAgentAskByNo(ctx context.Context, no int64, agentID, rea
 		return ErrInvalidAskReason
 	}
 	return s.Tx(ctx, func(tx *Tx) error {
-		var itemID string
-		var count int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM inbox_item i JOIN message m ON m.id=i.message_id
-			WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval')
-			AND m.no=? AND m.author_kind='agent' AND m.author_id=?`, agentID, no, agentID).Scan(&count); err != nil {
-			return err
-		}
-		if count > 1 {
-			// Message numbers are unique per server and a card message has one item, so this cannot normally occur; it stays a defensive
-			// refusal so a future shape cannot withdraw an unintended item.
-			return ErrAmbiguousNo
-		}
-		if count == 0 {
-			return sql.ErrNoRows
-		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT i.id FROM inbox_item i JOIN message m ON m.id=i.message_id
-			WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval')
-			AND m.no=? AND m.author_kind='agent' AND m.author_id=?`, agentID, no, agentID).Scan(&itemID); err != nil {
-			return err
-		}
-		return tx.withdrawAgentAsk(tx.ctx, itemID, agentID, reason)
+		return tx.withdrawAgentAskByNo(tx.ctx, no, agentID, reason)
 	})
+}
+
+// WithdrawAgentAskByNoKeyed is WithdrawAgentAskByNo with an idempotency key from POST /api/agent/inbox/withdraw (withdraw_ask by number).
+func (s *Store) WithdrawAgentAskByNoKeyed(ctx context.Context, no int64, agentID, reason, idempotencyKey string) (bool, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || utf8.RuneCountInString(reason) > 500 {
+		return false, ErrInvalidAskReason
+	}
+	digest := withdrawAskDigest(struct {
+		No     int64  `json:"no"`
+		Reason string `json:"reason"`
+	}{no, reason})
+	_, reused, err := s.WithRequestKey(ctx, RequestKey{ActorKind: "agent", ActorID: agentID, Kind: "control",
+		Key: "withdraw_ask:no:" + idempotencyKey, Digest: digest}, func(tx *Tx) (string, error) {
+		return "", tx.withdrawAgentAskByNo(tx.ctx, no, agentID, reason)
+	})
+	return reused, err
+}
+
+func withdrawAskDigest(value any) string {
+	data, _ := json.Marshal(value)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (tx *Tx) withdrawAgentAskByNo(ctx context.Context, no int64, agentID, reason string) error {
+	var itemID string
+	var count int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM inbox_item i JOIN message m ON m.id=i.message_id
+		WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval')
+		AND m.no=? AND m.author_kind='agent' AND m.author_id=?`, agentID, no, agentID).Scan(&count); err != nil {
+		return err
+	}
+	if count > 1 {
+		// Message numbers are unique per server and a card message has one item, so this cannot normally occur; it stays a defensive
+		// refusal so a future shape cannot withdraw an unintended item.
+		return ErrAmbiguousNo
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT i.id FROM inbox_item i JOIN message m ON m.id=i.message_id
+		WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval')
+		AND m.no=? AND m.author_kind='agent' AND m.author_id=?`, agentID, no, agentID).Scan(&itemID); err != nil {
+		return err
+	}
+	return tx.withdrawAgentAsk(tx.ctx, itemID, agentID, reason)
 }
 
 func (tx *Tx) withdrawAgentAsk(ctx context.Context, itemID, agentID, reason string) error {

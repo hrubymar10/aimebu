@@ -155,7 +155,11 @@ func (s *Server) agentToolWithdrawAsk(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	s.withdrawAsk(w, r.Context(), r.PathValue("item"), 0, req.Reason, agentToolCaller(r).ID)
+	key, ok := toolRequestKey(w, r)
+	if !ok {
+		return
+	}
+	s.withdrawAsk(w, r.Context(), r.PathValue("item"), 0, req.Reason, agentToolCaller(r).ID, key)
 }
 
 // POST /api/agent/inbox/withdraw: the same withdrawal addressed by the card
@@ -170,15 +174,19 @@ func (s *Server) agentToolWithdrawAskByNo(w http.ResponseWriter, r *http.Request
 		apiError(w, 400, "invalid_request", "no must be a positive message number")
 		return
 	}
-	s.withdrawAsk(w, r.Context(), "", req.No, req.Reason, agentToolCaller(r).ID)
+	key, ok := toolRequestKey(w, r)
+	if !ok {
+		return
+	}
+	s.withdrawAsk(w, r.Context(), "", req.No, req.Reason, agentToolCaller(r).ID, key)
 }
 
-func (s *Server) withdrawAsk(w http.ResponseWriter, ctx context.Context, itemID string, no int64, reason, agentID string) {
+func (s *Server) withdrawAsk(w http.ResponseWriter, ctx context.Context, itemID string, no int64, reason, agentID, idempotencyKey string) {
 	var err error
 	if itemID != "" {
-		err = s.Store.WithdrawAgentAsk(ctx, itemID, agentID, reason)
+		_, err = s.Store.WithdrawAgentAskKeyed(ctx, itemID, agentID, reason, idempotencyKey)
 	} else {
-		err = s.Store.WithdrawAgentAskByNo(ctx, no, agentID, reason)
+		_, err = s.Store.WithdrawAgentAskByNoKeyed(ctx, no, agentID, reason, idempotencyKey)
 	}
 	switch {
 	case err == nil:
@@ -189,6 +197,8 @@ func (s *Server) withdrawAsk(w http.ResponseWriter, ctx context.Context, itemID 
 		apiError(w, 400, "invalid_request", err.Error())
 	case errors.Is(err, store.ErrAmbiguousNo):
 		apiError(w, 400, "ambiguous_no", "message number matches more than one open item")
+	case errors.Is(err, store.ErrConflict):
+		apiError(w, 409, "conflict", "request key reused with a different request")
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "only the author agent may withdraw its own ask or attention card")
 	case errors.Is(err, store.ErrAlreadyResolved):

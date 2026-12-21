@@ -2816,10 +2816,11 @@ compare-and-set on (state, rev) — an answer to an open item matches
   card message has one item, so the refusal is only a defensive check). The
   reason is required, trimmed, and at most 500 characters. The agent routes
   `POST /api/agent/inbox/{item}/withdraw` (by item id) and
-  `POST /api/agent/inbox/withdraw` (by message number) change
-  `open → withdrawn`, record the author and reason,
+  `POST /api/agent/inbox/withdraw` (by message number) require an
+  `Idempotency-Key` header (400 `invalid_request` when it is missing); they
+  change `open → withdrawn`, record the author and reason,
   emit `inbox_item_resolved`, and write a system notice in the room in one
-  transaction. Another author's card gets 403; an answered, withdrawn or
+  transaction. A keyed replay with the same body returns 204 without touching the item again, and the same key with a different body answers 409 `conflict`. Another author's card gets 403; an answered, withdrawn or
   superseded card gets 409 with its state named.
   An author withdraw (`withdraw_ask`) is final: it does not use the
   structured-choices exception, so the item leaves the Inbox listing and the
