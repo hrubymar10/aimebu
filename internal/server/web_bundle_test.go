@@ -509,8 +509,9 @@ func TestAcceptsGzip(t *testing.T) {
 // review fixes (literal room references in code, wizard name races) it
 // measures 649,833, so it goes to 650,240 = 635 x 1024. The rc.8 E2 web-notification fixes (the message-id pairing and the
 // burst's note replacement in web/js/inbox-notifications.js, watchingRoom in web/js/room-notify.js) measure 650,767, so the
-// entry ceiling goes to the next 1024 above (651,264 = 636 x 1024).
-const entryCeiling = 651_264
+// entry ceiling goes to the next 1024 above (651,264 = 636 x 1024). The rc.8 E1 web chat fixes on top take it to the next
+// 1024 above the E1 measure (653,312 = 638 x 1024).
+const entryCeiling = 653_312
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -548,8 +549,9 @@ const entryCeiling = 651_264
 // rc.7 stack measures 1,378,049 across scripts, so it goes to 1,378,304 =
 // 1,346 x 1024. With the rc.7 review fixes it measures 1,379,844, so it goes
 // to 1,380,352 = 1,348 x 1024. The rc.8 E2 web-notification fixes on top measure 1,380,770 across scripts, so the
-// all-scripts ceiling goes to the next 1024 above (1,381,376 = 1,349 x 1024). This is a ceiling-only commit.
-const allScriptsCeiling = 1_381_376
+// all-scripts ceiling goes to the next 1024 above (1,381,376 = 1,349 x 1024). The rc.8 E1 web chat fixes on top take it
+// to the next 1024 above the E1 measure (1,383,424 = 1,351 x 1024). This is a ceiling-only commit.
+const allScriptsCeiling = 1_383_424
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
