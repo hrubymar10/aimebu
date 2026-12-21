@@ -633,6 +633,8 @@ func TestSpawnUsesRoleDefaultAndReplaysSameChoice(t *testing.T) {
 	}
 }
 
+// A named launcher pins the model to the request: the pool must never answer a launcher's spawn with another entry's model, so the
+// request is an incomplete one and is refused (568.3), even when the launcher is itself a pool entry.
 func TestSpawnExplicitDefaultWithOmittedModel(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
@@ -667,16 +669,135 @@ func TestSpawnExplicitDefaultWithOmittedModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if response.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "model_required") {
+		t.Fatalf("launcher without model must be refused: %d %s", response.StatusCode, body)
+	}
+	defaults, err := f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "worker")
+	if err != nil || defaults.NextPosition != 0 {
+		t.Fatalf("cursor after refusal: %+v %v", defaults, err)
+	}
+}
+
+// A spawn that pins the harness (tool and variant, no launcher, no model) is answered by the pool entry that matches the pin, and a pin
+// that reaches past the cursor's entry leaves the rotation untouched: the next unpinned spawn still picks the cursor's entry.
+func TestSpawnPinnedVariantPastCursorLeavesTheRotation(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude", "opencode")
+	if _, err := f.exec(`UPDATE role SET spawn_pick_mode='in_turn' WHERE role_key='worker'`); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","tool":"claude","variant":"native"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f.csrf)
+	request.Header.Set("Idempotency-Key", "pin-past-cursor")
+	request.AddCookie(f.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var card store.AgentCard
 	if err := json.Unmarshal(body, &card); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusCreated || !card.DefaultUsed || card.Model != "gpt-6-sol" {
-		t.Fatalf("omitted model should use role default: %d %+v body=%s", response.StatusCode, card, body)
+	if response.StatusCode != http.StatusCreated || !card.DefaultUsed || card.Tool != "claude" || card.Model != "haiku" ||
+		card.DefaultSelection == nil {
+		t.Fatalf("pinned variant must use the matching pool entry: %d %s", response.StatusCode, body)
+	}
+	defaults, err := f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "worker")
+	if err != nil || defaults.NextPosition != 0 {
+		t.Fatalf("cursor must stay on the unpinned entry: %+v %v", defaults, err)
+	}
+	// The rotation is untouched: the next unpinned spawn picks the cursor's entry (codex), not the next one after the pinned spawn.
+	status, next := spawnRoleDefault(t, f, "pin-past-cursor-next")
+	if status != http.StatusCreated || !next.DefaultUsed || next.Tool != "codex" || next.Model != "gpt-6-sol" {
+		t.Fatalf("unpinned spawn after pin: %d %+v", status, next)
+	}
+	defaults, err = f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "worker")
+	if err != nil || defaults.NextPosition != 1 {
+		t.Fatalf("cursor after unpinned spawn: %+v %v", defaults, err)
+	}
+}
+
+// A spawn that pins the harness the cursor's own entry runs is that entry: the spawn is the default and the cursor advances past it.
+func TestSpawnPinnedVariantAtCursorAdvancesIt(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude", "opencode")
+	if _, err := f.exec(`UPDATE role SET spawn_pick_mode='in_turn' WHERE role_key='worker'`); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","tool":"codex","variant":"native"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f.csrf)
+	request.Header.Set("Idempotency-Key", "pin-at-cursor")
+	request.AddCookie(f.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card store.AgentCard
+	if err := json.Unmarshal(body, &card); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || card.Model != "gpt-6-sol" {
+		t.Fatalf("pinned variant at the cursor: %d %s", response.StatusCode, body)
 	}
 	defaults, err := f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "worker")
 	if err != nil || defaults.NextPosition != 1 {
-		t.Fatalf("cursor after omitted model: %+v %v", defaults, err)
+		t.Fatalf("cursor must advance past the pinned entry: %+v %v", defaults, err)
+	}
+}
+
+// A spawn that names only a model is answered by the pool entry configured with that model (523.1).
+func TestSpawnModelOnlyUsesThePoolEntryWithThatModel(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	if _, err := f.exec(`UPDATE role SET spawn_pick_mode='in_turn' WHERE role_key='worker'`); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","model":"haiku"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f.csrf)
+	request.Header.Set("Idempotency-Key", "model-only-pin")
+	request.AddCookie(f.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card store.AgentCard
+	if err := json.Unmarshal(body, &card); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated || !card.DefaultUsed || card.Tool != "claude" || card.Model != "haiku" ||
+		card.DefaultSelection == nil {
+		t.Fatalf("model-only pin must use the pool entry with that model: %d %s", response.StatusCode, body)
+	}
+	defaults, err := f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "worker")
+	if err != nil || defaults.NextPosition != 0 {
+		t.Fatalf("cursor must stay on the unpinned entry: %+v %v", defaults, err)
+	}
+	// The rotation is untouched: the next unpinned spawn picks the cursor's entry (codex), not the next one after the pinned spawn.
+	status, next := spawnRoleDefault(t, f, "model-only-pin-next")
+	if status != http.StatusCreated || !next.DefaultUsed || next.Tool != "codex" || next.Model != "gpt-6-sol" {
+		t.Fatalf("unpinned spawn after model-only pin: %d %+v", status, next)
+	}
+	defaults, err = f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "worker")
+	if err != nil || defaults.NextPosition != 1 {
+		t.Fatalf("cursor after unpinned spawn: %+v %v", defaults, err)
 	}
 }
 

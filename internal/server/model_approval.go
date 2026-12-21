@@ -32,13 +32,34 @@ func (s *Server) resolveSpawnChoice(w http.ResponseWriter, r *http.Request, proj
 		// The role's default pool decides every part of the choice; spawnAgentRequest fills it and refuses an empty pool itself.
 		return true
 	}
-	selection, defaultAvailable, err := s.nextRoleSpawnDefault(ctx, projectID, roleKey, req.MachineID)
+	// A named launcher pins the model to the request (the pool must never fill a launcher's spawn with another entry's model), so a
+	// strict request that names a launcher but no model is refused here, before the pool is consulted. A keyed replay is never refused:
+	// its stored result decides.
+	if strict && req.LauncherID != "" && req.Model == "" {
+		apiError(w, http.StatusBadRequest, "model_required", spawnModelRequiredText)
+		return false
+	}
+	pin, pinnable := spawnPinOf(req.Tool, req.Variant, req.LauncherID, req.Model)
+	var pinPtr *spawnPin
+	if pinnable {
+		pinPtr = &pin
+	}
+	walk, err := s.walkRoleSpawnDefaults(ctx, projectID, roleKey, req.MachineID, pinPtr)
 	if err != nil {
 		definitionError(w, err)
 		return false
 	}
-	if defaultAvailable && req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
-		// spawnAgentRequest fills this choice from the role's default pool, so the gate must judge what will run, not the part the caller named.
+	selection, defaultAvailable := walk.selection, walk.available
+	if defaultAvailable && pinnable && walk.pinMatched {
+		// spawnAgentRequest fills this choice from the pool entry the pin matches, so the gate must judge what will run, not the part the
+		// caller named. Filling the whole choice here also keeps a second walk in spawnAgentRequest stable for a randomly picked pool.
+		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = walk.pinned.Request.MachineID,
+			walk.pinned.Request.Tool, walk.pinned.Request.Variant, walk.pinned.Request.LauncherID, walk.pinned.Request.Model
+		return true
+	}
+	if !strict && defaultAvailable && req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
+		// A keyed replay of an older request: spawnAgentRequest used to fill a partial choice from the pool's pick, so the replay is
+		// resolved the same way instead of being refused for a shape the spawn that happened accepted.
 		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
 			selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
 		return true

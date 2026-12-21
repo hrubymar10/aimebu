@@ -1088,11 +1088,17 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	}
 	// The cursor is checked in the successful spawn transaction. Slow checkout
 	// preparation does not serialize spawns in unrelated rooms or projects.
-	selection, defaultAvailable, err := s.nextRoleSpawnDefault(r.Context(), room.ProjectID, req.RoleKey, req.MachineID)
+	pin, pinnable := spawnPinOf(req.Tool, req.Variant, req.LauncherID, req.Model)
+	var pinPtr *spawnPin
+	if pinnable {
+		pinPtr = &pin
+	}
+	walk, err := s.walkRoleSpawnDefaults(r.Context(), room.ProjectID, req.RoleKey, req.MachineID, pinPtr)
 	if err != nil {
 		definitionError(w, err)
 		return
 	}
+	selection, defaultAvailable := walk.selection, walk.available
 	defaultUsed, defaultUnavailable := false, len(selection.Defaults.DefaultAgents) > 0 && !defaultAvailable
 	needsPool := req.Tool == "" && req.Variant == "" && req.LauncherID == "" && req.Model == ""
 	if needsPool && len(selection.Defaults.DefaultAgents) == 0 {
@@ -1101,13 +1107,23 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		return
 	}
 	// A spawn that names part of the harness still gets what the pool decides for the rest: an omitted model with the harness pinned
-	// (a variant or launcher named) is the pool's pick, an omitted launcher follows the pool's machine — the pool is the one configured
-	// choice, not a default model. A spawn that names only the tool stays an incomplete request, refused with the pool choices.
-	if defaultAvailable && (needsPool || req.Model == "" && (req.Variant != "" || req.LauncherID != "")) {
+	// (a variant named, no launcher — a named launcher pins the model to the request) is the pool's matching entry, an omitted launcher
+	// follows the pool's machine — the pool is the one configured choice, not a default model. A pin no healthy pool entry answers, a
+	// spawn that names only the tool, or a launcher without a model, stays an incomplete request, refused with the pool choices.
+	pinFilled := false
+	if defaultAvailable && needsPool {
 		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
 			selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
+		pinFilled = true
+	} else if defaultAvailable && pinnable && walk.pinMatched {
+		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = walk.pinned.Request.MachineID,
+			walk.pinned.Request.Tool, walk.pinned.Request.Variant, walk.pinned.Request.LauncherID, walk.pinned.Request.Model
+		selection = walk.pinned
+		pinFilled = true
 	}
-	if defaultAvailable {
+	// Resolve an omitted machine against a matching default only for a request the pool did not already answer completely: a filled
+	// request carries the pool entry's machine, and an incomplete one is refused below without a model hunt that could 500.
+	if defaultAvailable && (pinFilled || req.Tool != "" && (req.Variant != "" || req.LauncherID != "") && req.Model != "") {
 		if err := s.inheritRoleDefaultMachine(r.Context(), &req, selection); err != nil {
 			fail(w, err)
 			return
@@ -1213,13 +1229,18 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		req.Model = model
 	}
 	if defaultAvailable {
-		launcherMatches := launcherID == selection.Request.LauncherID || launcherID == "" &&
-			(req.LauncherID == selection.Request.LauncherID || req.LauncherID == "" && req.Variant == selection.Request.Variant)
-		defaultUsed = req.Tool == selection.Request.Tool && req.Model == selection.Request.Model &&
-			launcherMatches && machine.id == selection.Request.MachineID
-		if !defaultUsed && actorKind == "agent" && req.Reason == "" {
-			apiError(w, 400, "reason_required", "give a reason for choosing a different harness or model than the role default")
-			return
+		if pinFilled {
+			// The pool answered the whole request (every field, a pin's included): the spawn is the default by construction.
+			defaultUsed = true
+		} else {
+			launcherMatches := launcherID == selection.Request.LauncherID || launcherID == "" &&
+				(req.LauncherID == selection.Request.LauncherID || req.LauncherID == "" && req.Variant == selection.Request.Variant)
+			defaultUsed = req.Tool == selection.Request.Tool && req.Model == selection.Request.Model &&
+				launcherMatches && machine.id == selection.Request.MachineID
+			if !defaultUsed && actorKind == "agent" && req.Reason == "" {
+				apiError(w, 400, "reason_required", "give a reason for choosing a different harness or model than the role default")
+				return
+			}
 		}
 	}
 	// Disk admission is checked before anything is prepared for the agent (a session copy or a worktree): a machine whose data-root
@@ -1447,7 +1468,9 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 					return "", err
 				}
 			}
-			if defaultUsed && selection.Defaults.PickMode == "in_turn" {
+			if defaultUsed && selection.Defaults.PickMode == "in_turn" && selection.Steps > 0 {
+				// A pin that reached past the cursor's entry leaves the rotation untouched (Steps 0); only a pick the unpinned walk
+				// would have made advances the cursor, and the store refuses steps below one.
 				if err := tx.AdvanceRoleSpawnCursor(room.ProjectID, selection.Defaults.RoleID, selection.Defaults.NextPosition, selection.Steps); err != nil {
 					return "", err
 				}
