@@ -966,7 +966,9 @@ waits for either a compaction boundary or an empty successful result. Its
 command and parser have fixture coverage; the paid live path is unverified.
 Codex resumes the stored thread (`thread/resume` with `excludeTurns`) and
 sends `thread/compact/start`, then waits for the `thread/compacted`
-notification. The app-server reports no token counts for that compaction, so
+notification; the notification completes the compaction even when the start
+request's reply is absent, while an app-server refusal or a context deadline
+still fails it. The app-server reports no token counts for that compaction, so
 the recorded event leaves them zero. OpenCode starts a private
 `opencode serve --pure` on a free loopback port against the agent's runtime
 database and posts `/session/{sessionID}/summarize` with the provider and

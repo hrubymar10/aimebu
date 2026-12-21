@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,12 +32,20 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"thread":{"id":"` + threadID + `"}}}\n' "$id"
       ;;
     *'"method":"thread/compact/start"'*)
-      if [ '` + compactResult + `' = 'fail' ]; then
-        printf '{"id":%s,"error":{"code":-32603,"message":"cannot compact"}}\n' "$id"
-      else
-        printf '{"id":%s,"result":{}}\n' "$id"
-        printf '{"method":"thread/compacted","params":{"threadId":"` + threadID + `"}}\n'
-      fi
+      case '` + compactResult + `' in
+        fail)
+          printf '{"id":%s,"error":{"code":-32603,"message":"cannot compact"}}\n' "$id"
+          ;;
+        notify-only)
+          printf '{"method":"thread/compacted","params":{"threadId":"` + threadID + `"}}\n'
+          ;;
+        hold)
+          ;;
+        *)
+          printf '{"id":%s,"result":{}}\n' "$id"
+          printf '{"method":"thread/compacted","params":{"threadId":"` + threadID + `"}}\n'
+          ;;
+      esac
       ;;
   esac
 done
@@ -105,6 +114,31 @@ func TestCompactReportsAppServerFailure(t *testing.T) {
 	_, err := a.Compact(ctx, compactSpec(root))
 	if err == nil || !strings.Contains(err.Error(), "cannot compact") {
 		t.Fatalf("error = %v, want the app-server refusal", err)
+	}
+}
+
+func TestCompactAcceptsCompactedNotificationWithoutStartReply(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "notify-only")
+	a := newTestAdapter(t)
+	a.Command = script
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := a.Compact(ctx, compactSpec(root)); err != nil {
+		t.Fatalf("compacted notification did not complete the compaction: %v", err)
+	}
+}
+
+func TestCompactHonorsContextDeadlineWhileWaitingForCompaction(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "hold")
+	a := newTestAdapter(t)
+	a.Command = script
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err := a.Compact(ctx, compactSpec(root))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context deadline exceeded", err)
 	}
 }
 

@@ -81,11 +81,29 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	w.mu.Lock()
 	w.compactDone = done
 	w.mu.Unlock()
-	if err := w.call(compactCtx, "thread/compact/start", map[string]any{"threadId": handle}, nil); err != nil {
-		return fail(err)
-	}
-	if err := w.awaitCompaction(compactCtx); err != nil {
-		return fail(err)
+	started := make(chan error, 1)
+	go func() {
+		started <- w.call(compactCtx, "thread/compact/start", map[string]any{"threadId": handle}, nil)
+	}()
+	select {
+	case err := <-started:
+		if err != nil {
+			return fail(err)
+		}
+		if err := w.awaitCompaction(compactCtx); err != nil {
+			return fail(err)
+		}
+	case <-done:
+		// The compacted notification is the completion evidence; the start RPC's reply can be absent or delayed.
+		select {
+		case err := <-started:
+			if err != nil {
+				return fail(err)
+			}
+		default:
+		}
+	case <-compactCtx.Done():
+		return fail(compactCtx.Err())
 	}
 	if err := w.Close(2 * time.Second); err != nil {
 		return adapter.Compaction{}, fmt.Errorf("Codex app-server did not end after the compaction: %w", err)
