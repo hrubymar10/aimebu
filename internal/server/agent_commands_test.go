@@ -986,10 +986,12 @@ func TestLeadOrDispatcherCancelsAnotherAgentsCommand(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	owner, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "stuckworker")
+	// The dispatcher owns the stuck worker it spawned; a person-spawned
+	// worker has no durable owner and only the lead or the people manage it.
+	dispatcher, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "thedispatcher")
+	owner, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "stuckworker", dispatcher.ID)
 	_, otherKey := f.createToolAgentNamed(t, "role_worker_default", "otherworker")
 	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "thelead")
-	_, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "thedispatcher")
 	if _, err := f.exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, f.project.ID); err != nil {
 		t.Fatal(err)
 	}

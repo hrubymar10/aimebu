@@ -29,15 +29,19 @@ func (f *fixture) createToolAgent(t *testing.T, roleID string) (store.Agent, str
 	return f.createToolAgentNamed(t, roleID, "toolagent")
 }
 
-func (f *fixture) createToolAgentNamed(t *testing.T, roleID, slug string) (store.Agent, string) {
+func (f *fixture) createToolAgentNamed(t *testing.T, roleID, slug string, createdBy ...string) (store.Agent, string) {
 	t.Helper()
+	creator := "test"
+	if len(createdBy) > 0 && createdBy[0] != "" {
+		creator = createdBy[0]
+	}
 	var agent store.Agent
 	err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_tools',?,?,'/tmp/toolbox')`, f.project.ID, f.machineID); err != nil {
 			return err
 		}
 		var err error
-		agent, err = tx.CreateAgent(store.Agent{Slug: slug, ProjectID: f.project.ID, RoleID: roleID, Tool: "fake", Variant: "test", Model: "test", Provider: "fake", MachineID: f.machineID, CheckoutID: "chk_tools", KeyHash: "placeholder", CreatedBy: "test"})
+		agent, err = tx.CreateAgent(store.Agent{Slug: slug, ProjectID: f.project.ID, RoleID: roleID, Tool: "fake", Variant: "test", Model: "test", Provider: "fake", MachineID: f.machineID, CheckoutID: "chk_tools", KeyHash: "placeholder", CreatedBy: creator})
 		if err != nil {
 			return err
 		}

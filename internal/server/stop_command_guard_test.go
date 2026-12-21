@@ -176,10 +176,13 @@ func TestAgentToolCommandsAcceptsAnAgentID(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	worker, workerKey := f.createToolAgentNamed(t, "role_worker_default", "guardworker")
+	// The dispatcher manages the worker it spawned; a person-spawned worker
+	// (the other one below) has no durable owner and stays with the lead and
+	// the people.
+	dispatcher, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "guarddispatcher")
+	worker, workerKey := f.createToolAgentNamed(t, "role_worker_default", "guardworker", dispatcher.ID)
 	other, otherKey := f.createToolAgentNamed(t, "role_worker_default", "otherworker")
 	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "guardlead")
-	_, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "guarddispatcher")
 	if _, err := f.exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, f.project.ID); err != nil {
 		t.Fatal(err)
 	}
