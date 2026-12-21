@@ -995,8 +995,8 @@ process is ended the way a stop's cancel ends one, the end is recorded like
 any other, and the row is settled), so the turn leaves the hello inventory,
 the pending exits and the pending answers: the next hello carries nothing for
 it and a drain whose only debt was that turn finishes. An older supervisor
-ignores the unknown ack field; the server keeps recording the unknown-turn or
-stale-turn event on every hello until it is upgraded.
+ignores the unknown ack field. The server records each event kind once per
+machine, journal and turn, even if later hellos repeat the turn.
 
 The journal uses SQLite WAL with `synchronous=FULL`. On `deliver`, the
 supervisor sends `ack persisted`, commits `turn_start`, opens the conversation

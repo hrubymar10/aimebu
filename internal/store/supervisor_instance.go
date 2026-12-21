@@ -241,6 +241,18 @@ func (s *Store) recordSupervisorJournalTurnEvents(ctx context.Context, machineID
 	}
 	return s.Tx(ctx, func(tx *Tx) error {
 		for _, turnID := range turnIDs {
+			// One event per machine, journal and turn: a supervisor that predates the unknown ack field names the same turn
+			// on every reconnecting hello, and the system-events feed must not repeat the line each time.
+			var seen bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE kind=?
+				AND json_extract(payload_json,'$.machine_id')=? AND json_extract(payload_json,'$.journal')=?
+				AND json_extract(payload_json,'$.turn_id')=?)`,
+				kind, machineID, journalID, turnID).Scan(&seen); err != nil {
+				return err
+			}
+			if seen {
+				continue
+			}
 			if _, err := tx.AppendEvent(Event{Kind: kind,
 				PayloadJSON: payloadJSON(map[string]string{"machine_id": machineID, "journal": journalID, "turn_id": turnID})}); err != nil {
 				return err
