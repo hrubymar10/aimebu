@@ -11,6 +11,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter/adaptertest"
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
@@ -183,6 +184,41 @@ func TestSubmitAnswerEndsTurnOnAcceptance(t *testing.T) {
 	_ = json.Unmarshal([]byte(`{"messages":[{"room":"room_1","body":"answer"}]}`), &wantObj)
 	if !reflect.DeepEqual(gotObj, wantObj) {
 		t.Fatalf("answer=%q", gotAnswer)
+	}
+}
+
+// After submit_answer is accepted, OpenCode may still emit trailing tool parts while it is stopped; those belong to no turn outcome and
+// must not reach the conversation log, while the accepting call itself stays logged.
+func TestAcceptedAnswerIgnoresLaterToolEvents(t *testing.T) {
+	type m = map[string]any
+	root := t.TempDir()
+	args := map[string]any{"messages": []any{map[string]any{"room": "room_1", "body": "answer"}}}
+	stream := adaptertest.ConversationStream(t, root,
+		m{"type": "step_start", "sessionID": testSession},
+		m{"type": "tool_use", "sessionID": testSession, "part": m{"tool": "aimebu_submit_answer", "callID": "sub_1", "state": m{"status": "completed", "input": args, "output": agenttools.AnswerAccepted}}},
+		m{"type": "tool_use", "sessionID": testSession, "part": m{"tool": "bash", "callID": "after_1", "state": m{"status": "completed", "input": m{"command": "echo after"}, "output": "after output"}}},
+		m{"type": "text", "sessionID": testSession, "part": m{"text": "late narration"}},
+		m{"type": "step_finish", "sessionID": testSession, "part": m{"reason": "stop"}},
+	)
+	path := filepath.Join(root, "opencode")
+	script := "#!/bin/sh\ncat >/dev/null\ncat '" + stream + "'\nsleep 30\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	records := adaptertest.ConversationRecords(t, &Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}, spec(t, root))
+	if len(records) != 2 {
+		t.Fatalf("conversation records after acceptance = %+v, want only the accepting call and its result", records)
+	}
+	if records[0].Kind != adapter.ConversationToolCall || !strings.HasPrefix(records[0].Text, "aimebu_submit_answer ") {
+		t.Fatalf("accepting tool call was not logged: %+v", records[0])
+	}
+	if records[1].Kind != adapter.ConversationToolResult || records[1].Text != "aimebu_submit_answer\n"+agenttools.AnswerAccepted {
+		t.Fatalf("accepting tool result was not logged: %+v", records[1])
+	}
+	for _, record := range records {
+		if strings.Contains(record.Text, "after_1") || strings.Contains(record.Text, "echo after") {
+			t.Fatalf("post-acceptance tool event reached the conversation log: %+v", record)
+		}
 	}
 }
 

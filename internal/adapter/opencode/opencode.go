@@ -812,16 +812,16 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			}
 			continue
 		}
-		if event.Type == "tool_use" {
-			// OpenCode reports a tool part once, already finished; the log keeps it even when the turn ends on this call.
-			transcribeTool(t.conv, scanner.Bytes())
-		}
 		if accepted {
 			if event.Type == "step_finish" && !acceptingStepUsage {
 				usage.add(event)
 				acceptingStepUsage = true
 			}
 			continue
+		}
+		if event.Type == "tool_use" {
+			// OpenCode reports a tool part once, already finished; the log keeps it even when the turn ends on this call.
+			transcribeTool(t.conv, scanner.Bytes())
 		}
 		if event.SessionID != "" {
 			switch {
