@@ -257,7 +257,7 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 	// Every expected responder needs at least one qualifying committed reply in the assignment room after the assignment.
 	// The replies come from exact linkage queries tied to this assignment, so a long room history neither hides one nor
 	// caps the scan; the collected reply IDs are the causal seeds an advance must be linked to.
-	repliesByResponder, err := tx.dispatcherRoundReplies(round)
+	repliesByResponder, err := tx.dispatcherRoundReplies(nil, round)
 	if err != nil {
 		return err
 	}
@@ -361,15 +361,15 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 // counts, and a mention-only reply counts when its originating turn was woken by the assignment note and the message
 // targets the dispatcher (not a broadcast or group tag). Thread root, reactions, held messages and messages after
 // other turns are never enough.
-func (tx *Tx) dispatcherRoundReplies(round dispatcherRound) (map[string][]dispatcherReplyRef, error) {
-	tokens, err := tx.dispatcherRoundTokens(round.dispatcherID, round.roomID)
+func (tx *Tx) dispatcherRoundReplies(meta *answerMeta, round dispatcherRound) (map[string][]dispatcherReplyRef, error) {
+	tokens, err := tx.dispatcherRoundTokens(meta, round.dispatcherID, round.roomID)
 	if err != nil {
 		return nil, err
 	}
 	result := make(map[string][]dispatcherReplyRef, len(round.expected))
 	for _, responder := range round.expected {
-		var roleKey string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?),'')`, responder).Scan(&roleKey); err != nil {
+		roleKey, err := meta.responderRoleKey(tx, responder)
+		if err != nil {
 			return nil, err
 		}
 		refs, err := tx.responderRoundReplies(round, responder, tokens, roleKey == "worker")
@@ -555,7 +555,7 @@ func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bo
 				return false, false, err
 			}
 			linked := seeds[m.replyTo]
-			turnLinked, err := tx.turnConsumedRoundReplies(m.sourceOutID, m.replyTo, seeds)
+			turnLinked, err := tx.turnConsumedRoundReplies(nil, m.sourceOutID, m.replyTo, seeds)
 			if err != nil {
 				return false, false, err
 			}
@@ -610,7 +610,7 @@ func (tx *Tx) dispatcherLeadReplyAfter(round dispatcherRound, seeds map[string]b
 			if seeds[m.replyTo] {
 				return true, nil
 			}
-			turnLinked, err := tx.turnConsumedRoundReplies(m.sourceOutID, m.replyTo, seeds)
+			turnLinked, err := tx.turnConsumedRoundReplies(nil, m.sourceOutID, m.replyTo, seeds)
 			if err != nil {
 				return false, err
 			}
@@ -701,69 +701,111 @@ func leadHoldOrder(body, createdAt string, now time.Time) (time.Time, bool, bool
 	return time.Time{}, false, true
 }
 
-// turnConsumedRoundReplies says a dispatcher message's originating turn was woken by a seed message of the round: the
-// assignment itself or one of its qualifying replies, and the turn's evidence names no other dispatcher round. Evidence
-// is the rounds the consumed note messages own plus the round the committed message's own reply_to owns, so a turn
-// whose evidence spans two assignments (an assignment note, a committed reply to one, or a qualified mention-only
-// reply for one) is ambiguous turn-only evidence: it must advance neither round, which stay independent; explicit
-// reply linkage takes precedence and is judged by the caller before this.
-func (tx *Tx) turnConsumedRoundReplies(sourceOutID, replyTo string, seeds map[string]bool) (bool, error) {
-	if sourceOutID == "" || len(seeds) == 0 {
-		return false, nil
+// roundTurnEvidence is the per-message turn evidence a dispatcher advance
+// check compares with each older round's seeds: the messages whose notes the
+// originating turn consumed, and the dispatcher rounds those notes plus the
+// committed message's own reply_to evidence, independent of any one round.
+// Loaded once per committed message, it answers consumed for every older round
+// without repeating the outbox, turn_note and owned-round queries.
+type roundTurnEvidence struct {
+	enabled bool
+	notes   []string
+	rounds  map[string]bool
+}
+
+// readRoundTurnEvidence loads one dispatcher message's turn evidence on the
+// transaction: the message IDs of the notes its turn consumed and the rounds
+// they and its explicit reply_to own. A message with no source outbox carries
+// no turn evidence and runs no query; the sweep passes a nil meta and reads
+// fresh, an answer commit reuses its cache.
+func (tx *Tx) readRoundTurnEvidence(meta *answerMeta, sourceOutID, replyTo string) (*roundTurnEvidence, error) {
+	evidence := &roundTurnEvidence{rounds: map[string]bool{}}
+	if sourceOutID == "" {
+		return evidence, nil
 	}
+	evidence.enabled = true
+	tx.store.dispatcherTurnEvidenceLoads.Add(1)
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT nm.id FROM outbox o
 		JOIN turn_note tn ON tn.turn_id=o.turn_id
 		JOIN note n ON n.id=tn.note_id JOIN message nm ON nm.id=n.message_id
 		WHERE o.id=?`, sourceOutID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	var notes []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return false, err
+			return nil, err
 		}
-		notes = append(notes, id)
+		evidence.notes = append(evidence.notes, id)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	seeded := false
-	rounds := map[string]bool{}
 	// The committed message's own explicit reply is evidence of its round too, so an explicit reply to one assignment
 	// plus turn-only consumption for another stays ambiguous for the other round.
 	if replyTo != "" {
-		owned, err := tx.ownedDispatcherRounds(replyTo)
+		owned, err := tx.ownedDispatcherRounds(meta, replyTo)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		for _, round := range owned {
-			rounds[round] = true
+			evidence.rounds[round] = true
 		}
 	}
-	for _, id := range notes {
+	for _, id := range evidence.notes {
+		owned, err := tx.ownedDispatcherRounds(meta, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, round := range owned {
+			evidence.rounds[round] = true
+		}
+	}
+	return evidence, nil
+}
+
+// consumed says the message's originating turn was woken by a seed message of
+// the round (the assignment itself or one of its qualifying replies) and its
+// evidence names no other dispatcher round. Evidence spanning two assignments
+// is ambiguous: it advances neither round. Explicit reply linkage takes
+// precedence and is judged by the caller before this.
+func (e *roundTurnEvidence) consumed(seeds map[string]bool) bool {
+	if e == nil || !e.enabled || len(seeds) == 0 {
+		return false
+	}
+	seeded := false
+	for _, id := range e.notes {
 		if seeds[id] {
 			seeded = true
-		}
-		owned, err := tx.ownedDispatcherRounds(id)
-		if err != nil {
-			return false, err
-		}
-		for _, round := range owned {
-			rounds[round] = true
+			break
 		}
 	}
-	return seeded && len(rounds) <= 1, nil
+	return seeded && len(e.rounds) <= 1
+}
+
+// turnConsumedRoundReplies reads one message's turn evidence and tests it
+// against the round's seeds; the sweep calls it with a nil meta.
+func (tx *Tx) turnConsumedRoundReplies(meta *answerMeta, sourceOutID, replyTo string, seeds map[string]bool) (bool, error) {
+	evidence, err := tx.readRoundTurnEvidence(meta, sourceOutID, replyTo)
+	if err != nil {
+		return false, err
+	}
+	return evidence.consumed(seeds), nil
 }
 
 // dispatcherRoundTokens lists the tokens that address a round's dispatcher in live prose: its agent ID and slug, plus its role key
 // only when it is the project's only dispatcher or the owner of the round's room (so a multi-dispatcher project's generic
 // @dispatcher in a track room still names that track's dispatcher and never another track's).
-func (tx *Tx) dispatcherRoundTokens(dispatcherID, roomID string) (map[string]bool, error) {
+func (tx *Tx) dispatcherRoundTokens(meta *answerMeta, dispatcherID, roomID string) (map[string]bool, error) {
+	return meta.roundTokensFor(tx, dispatcherID, roomID)
+}
+
+func (tx *Tx) loadDispatcherRoundTokens(dispatcherID, roomID string) (map[string]bool, error) {
+	tx.store.dispatcherTokenLoads.Add(1)
 	tokens := map[string]bool{strings.ToLower(dispatcherID): true}
 	var slug, roleKey, projectID string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.slug,r.role_key,a.project_id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&slug, &roleKey, &projectID); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -804,7 +846,7 @@ func (tx *Tx) dispatcherRoundTokens(dispatcherID, roomID string) (map[string]boo
 // assignment, addressing the round's dispatcher). A turn that consumed several assignments' notes evidences nothing, so
 // batched turns cannot advance the rounds they touched. Every seed of a round owns that round, so turn consumption of a
 // seed always evidences it.
-func (tx *Tx) ownedDispatcherRounds(messageID string) ([]string, error) {
+func (tx *Tx) ownedDispatcherRounds(meta *answerMeta, messageID string) ([]string, error) {
 	var roomID, authorID, replyTo, targetsJSON, body, outcome string
 	var seq int64
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT room_id,author_id,COALESCE(reply_to,''),targets_json,body,COALESCE(outcome,''),seq
@@ -876,7 +918,7 @@ func (tx *Tx) ownedDispatcherRounds(messageID string) ([]string, error) {
 	if !expectedMember {
 		return nil, nil
 	}
-	tokens, err := tx.dispatcherRoundTokens(dispatcherID, roomID)
+	tokens, err := tx.dispatcherRoundTokens(meta, dispatcherID, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -956,6 +998,17 @@ func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, it
 		return err
 	}
 	newAssignment := len(item.ExpectsReplies) > 0
+	handoff := message.Outcome != "" || tx.messageHasHandoffNote(message.ID)
+	report := leads.targeted(message.TargetsJSON, message.Body)
+	// No older round can change on this message: supersession needs a new
+	// assignment and cancellation needs a handoff/outcome or a lead report.
+	if !newAssignment && !handoff && !report {
+		return nil
+	}
+	evidence, err := tx.readRoundTurnEvidence(meta, message.SourceOutID, message.ReplyTo)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT assignment_message_id,room_id,expected_json
 		FROM dispatcher_round WHERE dispatcher_id=? AND assignment_message_id<>?
 		AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, turn.agentID, message.ID)
@@ -990,7 +1043,7 @@ func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, it
 		if err := json.Unmarshal([]byte(r.expectedJSON), &expected); err != nil || len(expected) == 0 {
 			continue
 		}
-		repliesByResponder, err := tx.dispatcherRoundReplies(dispatcherRound{
+		repliesByResponder, err := tx.dispatcherRoundReplies(meta, dispatcherRound{
 			assignmentID: r.id, roomID: r.roomID, dispatcherID: turn.agentID, expected: expected, assignmentSeq: assignmentSeq,
 		})
 		if err != nil {
@@ -1018,12 +1071,7 @@ func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, it
 			}
 		}
 		linked := seeds[message.ReplyTo]
-		turnLinked, err := tx.turnConsumedRoundReplies(message.SourceOutID, message.ReplyTo, seeds)
-		if err != nil {
-			return err
-		}
-		handoff := message.Outcome != "" || tx.messageHasHandoffNote(message.ID)
-		report := leads.targeted(message.TargetsJSON, message.Body)
+		turnLinked := evidence.consumed(seeds)
 		if newAssignment {
 			if linked || turnLinked || (r.roomID == message.RoomID && complete && message.Seq > completeSeq) {
 				if _, err := tx.Exec(`UPDATE dispatcher_round SET superseded_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, r.id); err != nil {
@@ -1042,6 +1090,7 @@ func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, it
 }
 
 func (tx *Tx) messageHasHandoffNote(messageID string) bool {
+	tx.store.dispatcherHandoffProbes.Add(1)
 	var found bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM note WHERE message_id=? AND wake_reason='handoff')`, messageID).Scan(&found); err != nil {
 		return false

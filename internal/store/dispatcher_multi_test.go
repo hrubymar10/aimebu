@@ -414,7 +414,7 @@ func TestDispatcherMultiF5RoundScopeMentionWakeAndAmbiguity(t *testing.T) {
 			if !ok {
 				return errors.New("round not open")
 			}
-			out, err = tx.dispatcherRoundReplies(round)
+			out, err = tx.dispatcherRoundReplies(nil, round)
 			return err
 		})
 		if err != nil {

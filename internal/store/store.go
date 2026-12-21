@@ -87,6 +87,13 @@ type Store struct {
 	// answeredAfterQueries counts answeredAfter lookups, for a test that shows
 	// the owes-work notice asks once per author and room, not once per address.
 	answeredAfterQueries atomic.Int64
+	// dispatcher* counts the round-commit lookups a test expects to stay flat as
+	// the number of older rounds grows: the handoff probe, round token and
+	// responder role loads, and per-message turn-evidence loads.
+	dispatcherHandoffProbes     atomic.Int64
+	dispatcherTokenLoads        atomic.Int64
+	dispatcherRoleLoads         atomic.Int64
+	dispatcherTurnEvidenceLoads atomic.Int64
 	// snapshotBeforeCopy is a test seam after the snapshot connection is reserved.
 	snapshotBeforeCopy func(*sql.DB)
 	// stallSweepMu guards the dispatcher-stall sweep's rotating keyset cursor: each sweep judges a bounded batch of open

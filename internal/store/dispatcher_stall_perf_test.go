@@ -1,0 +1,125 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
+)
+
+func (f *stallFixture) manyRounds(t *testing.T, n int) []Message {
+	t.Helper()
+	rounds := make([]Message, 0, n)
+	for i := 0; i < n; i++ {
+		rounds = append(rounds, f.assignment(t, fmt.Sprintf("@stall-w1 round %d", i), []string{f.workers[0].ID}, ""))
+	}
+	return rounds
+}
+
+func (f *stallFixture) seedMessagesAndNotes(t *testing.T, count int) {
+	t.Helper()
+	noiseRoom, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.project.ID, Kind: "task", Title: "noise history", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawTx.Rollback()
+	messageStmt, err := rawTx.Prepare(`INSERT INTO message(id,seq,no,room_id,author_kind,author_id,body,targets_json,created_at)
+		VALUES (?,?,?,?,'system','system','noise','[]',?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteStmt, err := rawTx.Prepare(`INSERT INTO note(id,agent_id,message_id,room_id,state,wake_reason,created_at)
+		VALUES (?,?,?,?,'done','mention',?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := 1000000
+	for i := 0; i < count; i++ {
+		messageID := fmt.Sprintf("msg_perf_%06d", i)
+		if _, err := messageStmt.Exec(messageID, base+i, base+i, noiseRoom.ID, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := noteStmt.Exec(fmt.Sprintf("note_perf_%06d", i), f.workers[0].ID, messageID, noiseRoom.ID, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := messageStmt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := noteStmt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawTx.Exec(`UPDATE seq_counter SET value=CASE WHEN value<? THEN ? ELSE value END WHERE id=1`, base+count, base+count); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawTx.Exec(`UPDATE message_no_counter SET value=CASE WHEN value<? THEN ? ELSE value END WHERE id=1`, base+count, base+count); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDispatcherRoundCommitManyRoundsAndNotesStayFast(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("timing assertion is skipped under the race detector")
+	}
+	f := newStallFixture(t)
+	const rounds = 300
+	older := f.manyRounds(t, rounds)
+	f.seedMessagesAndNotes(t, 60000)
+	target := older[0]
+	commit := func(message Message, item answer.Message) time.Duration {
+		t.Helper()
+		var elapsed time.Duration
+		err := f.s.Tx(context.Background(), func(tx *Tx) error {
+			created, err := tx.InsertMessage(message)
+			if err != nil {
+				return err
+			}
+			meta := newAnswerMeta()
+			start := time.Now()
+			err = tx.recordDispatcherCommit(meta, answerTurn{agentID: f.dispatcher.ID, roomID: f.room.ID}, item, created)
+			elapsed = time.Since(start)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return elapsed
+	}
+	handoffBody := "handoff complete"
+	handoffDuration := commit(Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: handoffBody,
+		ReplyTo: target.ID, Outcome: "done", SourceOutID: "out_perf_handoff"},
+		answer.Message{Room: f.room.ID, Body: handoffBody, ReplyTo: target.ID, Handoff: true, Outcome: "done"})
+	if handoffDuration >= 50*time.Millisecond {
+		t.Fatalf("handoff round commit took %s over %d rounds and 60000 notes, want under 50ms", handoffDuration, rounds)
+	}
+	assignmentBody := "@stall-w2 next batch"
+	assignmentDuration := commit(Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: assignmentBody,
+		SourceOutID: "out_perf_assignment"},
+		answer.Message{Room: f.room.ID, Body: assignmentBody, ExpectsReplies: []string{f.workers[1].ID}})
+	if assignmentDuration >= 50*time.Millisecond {
+		t.Fatalf("new-assignment round commit took %s over %d rounds and 60000 notes, want under 50ms", assignmentDuration, rounds)
+	}
+	t.Logf("round commit timings: handoff=%s new-assignment=%s", handoffDuration, assignmentDuration)
+	var total, canceled, open int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE canceled_at IS NOT NULL`).Scan(&canceled); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL`).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if total != rounds+1 || canceled != 1 || open != rounds {
+		t.Fatalf("rounds total=%d canceled=%d open=%d, want %d, 1, %d", total, canceled, open, rounds+1, rounds)
+	}
+}

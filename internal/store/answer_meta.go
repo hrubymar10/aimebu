@@ -42,10 +42,59 @@ type answerMeta struct {
 	agents       map[string]*agentMeta
 	missingRooms map[string]bool
 	leads        map[string]leadDirectory
+	// responderRoles and roundTokens serve the dispatcher round commit path:
+	// the responder's role key and the dispatcher's addressing tokens depend
+	// only on agent, role, project and room ownership, none of which an answer
+	// commit writes, so one answer sees one value per key.
+	responderRoles map[string]string
+	roundTokens    map[dispatcherTokenKey]map[string]bool
 }
 
+type dispatcherTokenKey struct{ dispatcherID, roomID string }
+
 func newAnswerMeta() *answerMeta {
-	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}, missingRooms: map[string]bool{}, leads: map[string]leadDirectory{}}
+	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}, missingRooms: map[string]bool{}, leads: map[string]leadDirectory{},
+		responderRoles: map[string]string{}, roundTokens: map[dispatcherTokenKey]map[string]bool{}}
+}
+
+// responderRoleKey is the responder's role key for the worker-completion rule:
+// cached per answer, or read fresh for a nil cache or the sweep.
+func (m *answerMeta) responderRoleKey(tx *Tx, agentID string) (string, error) {
+	if m == nil {
+		tx.store.dispatcherRoleLoads.Add(1)
+		var roleKey string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?),'')`, agentID).Scan(&roleKey)
+		return roleKey, err
+	}
+	if roleKey, ok := m.responderRoles[agentID]; ok {
+		return roleKey, nil
+	}
+	tx.store.dispatcherRoleLoads.Add(1)
+	var roleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?),'')`, agentID).Scan(&roleKey); err != nil {
+		return "", err
+	}
+	m.responderRoles[agentID] = roleKey
+	return roleKey, nil
+}
+
+// roundTokensFor caches the dispatcher's round addressing tokens per
+// (dispatcher, room), or reads them fresh for a nil cache or the sweep. The
+// returned map is shared read-only.
+func (m *answerMeta) roundTokensFor(tx *Tx, dispatcherID, roomID string) (map[string]bool, error) {
+	if m == nil {
+		return tx.loadDispatcherRoundTokens(dispatcherID, roomID)
+	}
+	key := dispatcherTokenKey{dispatcherID: dispatcherID, roomID: roomID}
+	if tokens, ok := m.roundTokens[key]; ok {
+		return tokens, nil
+	}
+	tokens, err := tx.loadDispatcherRoundTokens(dispatcherID, roomID)
+	if err != nil {
+		return nil, err
+	}
+	m.roundTokens[key] = tokens
+	return tokens, nil
 }
 
 // room returns the room's cached metadata, loading it on the transaction's

@@ -1064,6 +1064,74 @@ func TestDispatcherStallEmptyOrMalformedExpectedRoundNotVacuouslySuperseded(t *t
 	}
 }
 
+func (f *stallFixture) resetDispatcherLookupCounters() {
+	f.s.dispatcherHandoffProbes.Store(0)
+	f.s.dispatcherTokenLoads.Store(0)
+	f.s.dispatcherRoleLoads.Store(0)
+	f.s.dispatcherTurnEvidenceLoads.Store(0)
+}
+
+func (f *stallFixture) dispatcherLookupCounts() [4]int64 {
+	return [4]int64{
+		f.s.dispatcherHandoffProbes.Load(),
+		f.s.dispatcherTokenLoads.Load(),
+		f.s.dispatcherRoleLoads.Load(),
+		f.s.dispatcherTurnEvidenceLoads.Load(),
+	}
+}
+
+func TestDispatcherRoundCommitSkipsOrdinaryMessageRoundLookup(t *testing.T) {
+	f := newStallFixture(t)
+	rounds := f.manyRounds(t, 4)
+	f.resetDispatcherLookupCounters()
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"status noted","reply_to":%q}]}`, f.room.ID, rounds[0].ID)
+	receipt, _ := f.commitAnswer(t, f.dispatcher, raw)
+	if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+		t.Fatalf("ordinary dispatcher receipt=%+v", receipt)
+	}
+	if got := f.dispatcherLookupCounts(); got != [4]int64{1, 0, 0, 0} {
+		t.Fatalf("ordinary message lookups [handoff,token,role,turn]=%v, want [1 0 0 0]", got)
+	}
+	for _, round := range rounds {
+		assertRoundCanceled(t, f, round, false, "ordinary message")
+		var superseded string
+		if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, round.ID).Scan(&superseded); err != nil || superseded != "" {
+			t.Fatalf("ordinary message superseded_at=%q err=%v", superseded, err)
+		}
+	}
+}
+
+func TestDispatcherRoundCommitLookupCountsStayFlatAcrossRounds(t *testing.T) {
+	var counts [2][4]int64
+	for i, n := range []int{30, 300} {
+		f := newStallFixture(t)
+		rounds := f.manyRounds(t, n)
+		f.resetDispatcherLookupCounters()
+		raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing off","reply_to":%q,"handoff":true}]}`, f.room.ID, rounds[0].ID)
+		receipt, _ := f.commitAnswer(t, f.dispatcher, raw)
+		if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+			t.Fatalf("%d rounds: handoff receipt=%+v", n, receipt)
+		}
+		counts[i] = f.dispatcherLookupCounts()
+		if want := [4]int64{1, 1, 1, 1}; counts[i] != want {
+			t.Fatalf("%d rounds: lookups [handoff,token,role,turn]=%v, want %v", n, counts[i], want)
+		}
+		var canceled, open int
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE canceled_at IS NOT NULL`).Scan(&canceled); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL`).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		if canceled != 1 || open != n-1 {
+			t.Fatalf("%d rounds: canceled=%d open=%d, want 1 and %d", n, canceled, open, n-1)
+		}
+	}
+	if counts[0] != counts[1] {
+		t.Fatalf("lookup counts grew with rounds: 30=%v 300=%v", counts[0], counts[1])
+	}
+}
+
 func TestDispatcherStallMigrationMatchesFreshSchemaAndPreservesEditedBody(t *testing.T) {
 	ctx := context.Background()
 	old := databaseAtVersion(t, filepath.Join(t.TempDir(), "old.sqlite"), 204)
