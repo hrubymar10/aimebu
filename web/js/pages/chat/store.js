@@ -281,7 +281,7 @@ export class ChatStore {
   }
 
   async toggleReaction(id, emoji) {
-    if (!this.alive || !this.host.room) return;
+    if (!this.alive || !this.host.room || this.host.reactionsOff?.()) return;
     const generation = this.openGeneration;
     const own = this.reactions.get(id)?.find(entry => reactionKey(entry.emoji) === reactionKey(emoji) && entry.member_id === currentUser);
     const sent = own ? own.emoji : emoji;

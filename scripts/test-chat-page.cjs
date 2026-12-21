@@ -4583,6 +4583,37 @@ async function main() {
     await page.close();
   }
 
+  // A closed room disables reaction pills and reaction actions in the room list and the thread panel.
+  {
+    const page = await mount({ rooms: { rm_a: 5 } });
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      messages[3].reactions = [{ emoji: '👍', member_kind: 'user', member_id: 'usr_ann', member_name: 'ann' }];
+      messages[3].thread_count = 1;
+      messages.push({ id: 'rm_a_t1', seq: 6, no: 6, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'thread reply', created_at: '2026-01-10T09:06:00Z', reply_to: 'rm_a_m4', thread_root: 'rm_a_m4', reactions: [{ emoji: '🎉', member_kind: 'user', member_id: 'usr_ann', member_name: 'ann' }] });
+    });
+    await openRoom(page, 'rm_a', { lifecycle: 'closed' }); await opened(page); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#messages [data-message-id=rm_a_m4] .reaction-pill')].map(button => button.disabled)), [true], 'a closed room renders its reaction pill disabled');
+    await hover(page, '#messages [data-message-id=rm_a_m4] .chat-msg-bubble');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#messages [data-message-id=rm_a_m4] .message-quick, #messages [data-message-id=rm_a_m4] .message-find')].map(button => button.disabled)), [true, true, true, true], 'the reaction toolbar buttons are disabled in a closed room');
+    await page.click('#messages [data-message-id=rm_a_m4] .message-more');
+    await page.waitForSelector('.context-menu [data-action=react]');
+    assert.equal(await page.evaluate(() => document.querySelector('.context-menu [data-action=react]').disabled), true, 'Add reaction is disabled in the message menu');
+    await page.keyboard.press('Escape');
+    await chip(page, 'rm_a_m4');
+    await page.waitForFunction(() => document.querySelectorAll('#thread-messages article.thread-entry').length === 2); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#thread-messages [data-message-id=rm_a_m4] .reaction-pill, #thread-messages [data-message-id=rm_a_t1] .reaction-pill')].map(button => [button.textContent.trim(), button.disabled])), [['👍 1', true], ['🎉 1', true]], 'thread pills are disabled in a closed room');
+    await hover(page, '#thread-messages [data-message-id=rm_a_t1] .chat-msg-bubble');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#thread-messages [data-message-id=rm_a_t1] .message-quick, #thread-messages [data-message-id=rm_a_t1] .message-find')].map(button => button.disabled)), [true, true, true, true], 'thread reaction toolbar buttons are disabled');
+    await page.click('#thread-messages [data-message-id=rm_a_t1] .message-more');
+    await page.waitForSelector('.context-menu [data-action=react]');
+    assert.equal(await page.evaluate(() => document.querySelector('.context-menu [data-action=react]').disabled), true, 'thread menu Add reaction is disabled');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.__chat.toggleReaction('rm_a_m4', '👍')); await settle(page);
+    assert.equal(await count(page, 'PUT', '/reactions/'), 0, 'no reaction request is made in a closed room');
+    await page.close();
+  }
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

@@ -15,14 +15,16 @@ export function messageMenu(chat, message, { thread = false, anchor = null } = {
   const canRevoke = message.author_kind === 'user' && (author || chat.projectRole?.(chat.room?.project_id) === 'owner');
   const approvalAction = revoke => import('./approval-action.js').then(({ changeApproval }) => changeApproval(chat, message, revoke));
   const copy = text => copyText(text).catch(() => chat.say('Could not copy to the clipboard.'));
+  const reactionsOff = !!chat.reactionsOff?.();
+  const reactionTitle = reactionsOff ? 'Reactions are off in this room' : undefined;
   return {
     label: `Actions for message #${message.no}`,
     items: [
       { id: 'mark-unread', label: 'Mark unread from here', icon: 'message', hidden: !chat.markUnreadFrom || !(message.seq > 0) || !chat.room, onSelect: () => chat.markUnreadFrom(chat.room, message.seq) },
       { separator: true },
       // On a phone or a touch screen the toolbar is too narrow for the person's quick reactions, so they lead the menu (the same CSS breakpoint hides them there).
-      ...quickReactions.value.map((emoji, index) => ({ id: `quick-${index}`, label: `React ${emoji}`, icon: html`<span aria-hidden="true">${emoji}</span>`, hidden: system || !matchMedia('(max-width: 700px), (hover: none) and (pointer: coarse)').matches, onSelect: () => chat.toggleReaction(message.id, emoji) })),
-      { id: 'react', label: 'Add reaction…', icon: html`<${Icon} name="react" />`, hidden: system, onSelect: () => openEmojiPicker({ anchor: anchor?.querySelector('.message-actions') || anchor, onPick: glyph => chat.toggleReaction(message.id, glyph) }) },
+      ...quickReactions.value.map((emoji, index) => ({ id: `quick-${index}`, label: `React ${emoji}`, icon: html`<span aria-hidden="true">${emoji}</span>`, hidden: system || !matchMedia('(max-width: 700px), (hover: none) and (pointer: coarse)').matches, disabled: reactionsOff, title: reactionTitle, onSelect: () => { if (!reactionsOff) chat.toggleReaction(message.id, emoji); } })),
+      { id: 'react', label: 'Add reaction…', icon: html`<${Icon} name="react" />`, hidden: system, disabled: reactionsOff, title: reactionTitle, onSelect: () => { if (!reactionsOff) openEmojiPicker({ anchor: anchor?.querySelector('.message-actions') || anchor, onPick: glyph => chat.toggleReaction(message.id, glyph) }); } },
       { id: 'reply', label: `Reply to #${message.no}`, icon: html`<${Icon} name="reply" />`, hidden: system || thread, onSelect: () => chat.setReply(message) },
       { id: 'thread', label: chat.threadLabel(message.id), icon: html`<${Icon} name="thread" />`, hidden: system || thread, onSelect: () => chat.openConversation(message) },
       { id: 'make-standing', label: 'Make standing approval', icon: 'key', hidden: !author || message.approval_scope === 'standing' || !!message.approval_revoked_at, onSelect: () => approvalAction(false) },

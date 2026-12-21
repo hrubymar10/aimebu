@@ -459,6 +459,8 @@ export class Chat {
     else if (this.frameView.error.startsWith('Room closing blocked:')) this.say('');
     if (room.lifecycle !== 'closing') this.closeBlocked?.delete(room.id);
     const open = (!room.lifecycle || room.lifecycle === 'open') && !archivedProject;
+    const reactionsOff = !open, previousReactionsOff = this.reactionsOffValue;
+    this.reactionsOffValue = reactionsOff;
     // A viewer can read an ordinary room but not write in it or run agents there (a private chat between two members is the exception),
     // so those controls are off with the reason, rather than live and answering 403.
     // A chat between agents has no project of its own: the server says whether this person may write in it (a role in one of the agents' projects).
@@ -470,6 +472,7 @@ export class Chat {
     this.draft.disabled = !writable; this.emojiButton.disabled = !writable;
     this.form.querySelector('button[type=submit]').disabled = !writable || this.pendingUploads > 0;
     this.attachmentInput.disabled = !writable;
+    if (previousReactionsOff !== undefined && previousReactionsOff !== reactionsOff) { this.listUpdate(); this.threadUpdate(); }
     this.threadDraft.disabled = !writable; this.threadEmojiButton.disabled = !writable; this.threadAttachmentInput.disabled = !writable;
     this.threadForm.querySelector('button[type=submit], button:not([type])').disabled = !writable;
     const spawn = document.querySelector('#spawn-open');
@@ -481,6 +484,11 @@ export class Chat {
     // An archived project is read-only for everyone; the composer says why and where to undo it.
     const archivedNote = this.archivedNote ||= (() => { const control = new Control(RoomNote, { id: 'composer-archived-note', text: '', hidden: true }); this.form.before(control.host); return control; })();
     archivedNote.set({ hidden: !archivedProject, text: 'This project is archived and read-only. The owner or an admin can reopen it in the project\'s home-room settings.' });
+  }
+  reactionsOff() {
+    const room = this.room;
+    if (!room) return true;
+    return (!!room.lifecycle && room.lifecycle !== 'open') || !!this.projectArchived?.(room.project_id);
   }
   get renameForm() { return this.panel.renameForm; }
   get memorySection() { return this.panel.memorySection; }
@@ -781,10 +789,10 @@ export class Chat {
     const canDebug = this.room?.agent_chat ? this.room.can_write === true : ['owner', 'operator'].includes(this.projectRole?.(this.room?.project_id));
     const view = { author, answer, bodyKey, raw: this.raw, mentionKey: this.mentionIndex?.signature ?? '', usageTitle: message.usage ? usageTooltip(message.usage) : '', needsAttention: !!message.needs_attention, canDebug };
     view.flash = this.flashState === message.id;
-    view.pills = groupReactions(this.reactions.get(message.id) || [], currentUser); view.quote = this.quoteView(message);
+    view.pills = groupReactions(this.reactions.get(message.id) || [], currentUser); view.reactionsOff = this.reactionsOff(); view.quote = this.quoteView(message);
     view.articleClass = articleClass(message, currentUser); // the panel's entries wear the room's row classes, so one set of rules styles both
     view.copy = this.copyID === message.id ? this.copyKind : '';
-    let extra = `|${JSON.stringify(view.pills)}|f:${view.flash}|c:${view.copy}`;
+    let extra = `|${JSON.stringify(view.pills)}|f:${view.flash}|c:${view.copy}|${view.reactionsOff ? 'r' : ''}`;
     // The quote's text (author name included) is part of the draw key, so a name that becomes known later redraws the row.
     if (view.quote) extra += `|${view.quote.text}`;
     if (main) {

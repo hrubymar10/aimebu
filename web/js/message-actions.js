@@ -26,7 +26,7 @@ function IconButton({ name, label, className = '', title, buttonRef, ...rest }) 
 }
 
 // The full picker, for a reaction that is not one of the quick ones. `anchor` is the visible control it opens from.
-function findReaction(chat, message, anchor) { openEmojiPicker({ anchor, onPick: glyph => chat.toggleReaction(message.id, glyph) }); }
+function findReaction(chat, message, anchor) { if (chat.reactionsOff?.()) return; openEmojiPicker({ anchor, onPick: glyph => chat.toggleReaction(message.id, glyph) }); }
 
 // The toolbar's last button: it opens the message's shared menu (pages/chat/message-menu.js), the one a right-click opens, so
 // there is one list of items. It sits anchored below the button (the shared placement rules keep it on the screen), Escape and a
@@ -78,12 +78,13 @@ export function messageActionsProps(message) {
 }
 
 function Toolbar({ chat, message, label, thread }) {
-  const react = emoji => chat.toggleReaction(message.id, emoji);
+  const off = !!chat.reactionsOff?.();
+  const react = emoji => { if (!off) chat.toggleReaction(message.id, emoji); };
   const [find, setFind] = useState(null);
   // Inside the panel a send answers the conversation's last message, so neither a reply nor a thread button is offered there (reply to an older message from the room).
   // The person's three quick reactions come first: one click adds the reaction, the next removes it (hidden on a phone, where the message's menu has them).
-  const quick = quickReactions.value.map(emoji => html`<button type="button" class="btn-icon message-action message-quick" key=${emoji} title=${`React ${emoji}`} aria-label=${`React ${emoji}`} data-emoji=${emoji} onClick=${() => react(emoji)}><span aria-hidden="true">${emoji}</span></button>`);
-  return html`${quick}<${IconButton} name="find" label="Find another reaction" className="message-find" ref=${setFind} aria-haspopup="dialog" aria-expanded=${String(emojiPickerAnchor.value === find)} onClick=${event => findReaction(chat, message, event.currentTarget)} />
+  const quick = quickReactions.value.map(emoji => html`<button type="button" class="btn-icon message-action message-quick" key=${emoji} title=${off ? 'Reactions are off in this room' : `React ${emoji}`} aria-label=${`React ${emoji}`} data-emoji=${emoji} disabled=${off} onClick=${() => react(emoji)}><span aria-hidden="true">${emoji}</span></button>`);
+  return html`${quick}<${IconButton} name="find" label="Find another reaction" title=${off ? 'Reactions are off in this room' : undefined} className="message-find" ref=${setFind} aria-haspopup="dialog" aria-expanded=${String(emojiPickerAnchor.value === find)} disabled=${off} onClick=${event => findReaction(chat, message, event.currentTarget)} />
     ${!thread && html`<${IconButton} name="reply" label=${`Reply to #${message.no}`} className="message-reply" onClick=${() => chat.setReply(message)} />
     <${IconButton} name="thread" label=${label ?? chat.threadLabel(message.id)} className="thread-action" onClick=${() => chat.openConversation(message)} />`}
     <${MoreButton} chat=${chat} message=${message} thread=${thread} />`;
