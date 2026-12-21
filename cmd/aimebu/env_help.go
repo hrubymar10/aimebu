@@ -123,6 +123,8 @@ var environment = []envVar{
 		"How often the running server runs PRAGMA quick_check on its database (a Go",
 		"duration such as 30m; default 1h, 0 disables it); the first check runs two",
 		"minutes after start, and a failed one is reported to Sentry and the owner's notices"}, "server.db_check_interval"},
+	{[]string{"AIMEBU_COMPACTION_LOOP_LIMIT"}, []string{"Automatic compactions without progress that pause an agent as a compaction loop (default 3)"}, "server.compaction_loop_limit"},
+	{[]string{"AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES"}, []string{"Minutes the compaction-loop guard counts automatic compactions over (default 10)"}, "server.compaction_loop_window_minutes"},
 	{[]string{"AIMEBU_EVAL"}, []string{
 		"Set to 1 to let `make eval` (the live answer-robustness eval) run; without it the",
 		"runner refuses, because a live run spends subscription quota. See docs/eval.md"}, ""},
