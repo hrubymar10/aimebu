@@ -19,6 +19,29 @@ type LauncherFacts struct {
 	ConfirmsEnd bool
 }
 
+// launcherReadableRoots keeps both spellings of each visible root and path-map host, configured and resolved through symlinks, in order
+// without repeats, so an adapter can allow reads through either spelling.
+func launcherReadableRoots(row protocol.LauncherRow) []string {
+	var roots []string
+	add := func(root string) {
+		if root == "" || slices.Contains(roots, root) {
+			return
+		}
+		roots = append(roots, root)
+	}
+	addSpellings := func(root string) {
+		add(root)
+		add(resolveBestEffort(root))
+	}
+	for _, root := range row.VisibleRoots {
+		addSpellings(root)
+	}
+	for _, mapping := range row.PathMaps {
+		addSpellings(mapping.Host)
+	}
+	return roots
+}
+
 // ApplyLauncher fills the launcher fields of a turn spec from a launcher row, as every delivery does: the resolved command, its arguments and
 // environment references, the path maps, the checkout as the launcher sees it, the features it reports, the agent server address and the
 // harness version. spec.Agent.Tool and spec.CheckoutPath must already be set. It never changes anything but the spec, and it refuses a launcher
@@ -42,6 +65,11 @@ func ApplyLauncher(spec *adapter.TurnSpec, row protocol.LauncherRow, checkout st
 	spec.LauncherPathMaps = make([]adapter.LauncherPathMap, 0, len(row.PathMaps))
 	for _, mapping := range row.PathMaps {
 		spec.LauncherPathMaps = append(spec.LauncherPathMaps, adapter.LauncherPathMap{Host: resolveBestEffort(mapping.Host), Visible: mapping.Visible})
+	}
+	if row.Containerized {
+		spec.LauncherReadableRoots = launcherReadableRoots(row)
+	} else {
+		spec.LauncherReadableRoots = nil
 	}
 	if row.Containerized && spec.Agent.Tool == "codex" {
 		spec.LauncherCodexHome = row.CodexHome

@@ -164,9 +164,11 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		// string exactly as the pattern was written (the dialect is the same anchored glob). A catch-all key would deny every command, and
 		// OpenCode takes the last matching rule, so a project's own patterns are the only ones here. A denied call fails inside the tool, the
 		// process is never started, and the model reads the shared refusal (internal/commandguard).
-		if permission := commandguard.OpenCodePermission(spec.Agent.CommandGuardPatterns); permission != nil {
-			config["permission"] = map[string]any{"bash": permission}
+		permission := map[string]any{"external_directory": externalDirectoryPermission(spec, docker, visibleRuntime)}
+		if bash := commandguard.OpenCodePermission(spec.Agent.CommandGuardPatterns); bash != nil {
+			permission["bash"] = bash
 		}
+		config["permission"] = permission
 	} else {
 		// Diagnostic and correction turns may read but never act: the tools
 		// that act are denied, which removes them from the model's tool list.

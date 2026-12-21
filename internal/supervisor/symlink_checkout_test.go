@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -134,6 +135,38 @@ func TestApplyLauncherCanonicalizesPathMapHosts(t *testing.T) {
 	}
 	if missingRow.PathMaps[0].Host != missing {
 		t.Fatalf("the launcher row's own map was rewritten: %+v", missingRow.PathMaps)
+	}
+}
+
+// ApplyLauncher carries each visible root and path-map host of a containerized launcher as both its configured spelling and the folder it
+// resolves to, once each. A native launcher carries no readable roots: its checkout is the only adapter-visible root.
+func TestApplyLauncherCarriesConfiguredAndResolvedReadableRoots(t *testing.T) {
+	f := newSymlinkFixture(t)
+	row := protocol.LauncherRow{Available: true, Containerized: true,
+		VisibleRoots: []string{f.real},
+		PathMaps:     []protocol.LauncherPathMap{{Host: f.alias, Visible: "/workspace"}}}
+	spec := adapter.TurnSpec{Agent: adapter.AgentSpec{Tool: "fake"}, CheckoutPath: f.realCheckout}
+	if _, err := ApplyLauncher(&spec, row, f.realCheckout); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{f.real, f.alias}
+	if !reflect.DeepEqual(spec.LauncherReadableRoots, want) {
+		t.Fatalf("LauncherReadableRoots = %q, want %q", spec.LauncherReadableRoots, want)
+	}
+	if row.PathMaps[0].Host != f.alias {
+		t.Fatalf("the launcher row's own spelling was rewritten: %+v", row)
+	}
+
+	nativeRow := protocol.LauncherRow{Available: true,
+		VisibleRoots: []string{f.real},
+		PathMaps:     []protocol.LauncherPathMap{{Host: f.alias, Visible: "/workspace"}}}
+	nativeSpec := adapter.TurnSpec{Agent: adapter.AgentSpec{Tool: "fake"}, CheckoutPath: f.realCheckout,
+		LauncherReadableRoots: []string{"stale"}}
+	if _, err := ApplyLauncher(&nativeSpec, nativeRow, f.realCheckout); err != nil {
+		t.Fatal(err)
+	}
+	if len(nativeSpec.LauncherReadableRoots) != 0 {
+		t.Fatalf("a native launcher carried readable roots: %q", nativeSpec.LauncherReadableRoots)
 	}
 }
 

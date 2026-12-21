@@ -110,6 +110,9 @@ type TurnSpec struct {
 	// host's own config dir is the one the container uses. LauncherPathMaps are the launcher's host-to-container path prefixes.
 	LauncherSharesClaudeHome bool
 	LauncherPathMaps         []LauncherPathMap
+	// LauncherReadableRoots are a containerized launcher's visible roots and path-map hosts as host paths, both as configured and
+	// resolved through symlinks, deduplicated in order. A native turn has none: its checkout is the only adapter-visible root.
+	LauncherReadableRoots []string
 	// LauncherReportsContainer says the Docker launcher has turn_activity: asked to, it prints the ID of the container it starts the harness
 	// in before it does. A warm process is then started with that request, and its session is an adapter.ContainerSession that knows the ID.
 	LauncherReportsContainer bool

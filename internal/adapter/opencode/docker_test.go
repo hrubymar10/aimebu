@@ -174,7 +174,7 @@ func TestDockerTurnForwardsItsConfigurationByNameAndKeepsItOutOfArgv(t *testing.
 					Type, URL string
 					Headers   map[string]string
 				} `json:"mcp"`
-				Permission map[string]string `json:"permission"`
+				Permission map[string]any `json:"permission"`
 			}
 			line := ""
 			for _, l := range strings.Split(child, "\n") {
@@ -187,10 +187,13 @@ func TestDockerTurnForwardsItsConfigurationByNameAndKeepsItOutOfArgv(t *testing.
 			}
 			if tc.mcp {
 				server := config.MCP["aimebu"]
-				if server.Type != "remote" || !strings.HasPrefix(server.URL, "http://host.docker.internal:9897") || !strings.HasPrefix(server.Headers["Authorization"], "Bearer aak_") || len(config.Permission) != 0 {
-					t.Fatalf("a normal Docker turn reaches the server as the container sees it: %+v", config)
+				external, _ := config.Permission["external_directory"].(map[string]any)
+				if server.Type != "remote" || !strings.HasPrefix(server.URL, "http://host.docker.internal:9897") || !strings.HasPrefix(server.Headers["Authorization"], "Bearer aak_") ||
+					len(config.Permission) != 1 || external["*"] != "deny" || external[filepath.ToSlash(filepath.Join(tc.dir, "*"))] != "allow" ||
+					external[filepath.ToSlash(filepath.Join(tc.state, "*"))] != "allow" {
+					t.Fatalf("a normal Docker turn reaches the server and allows only its visible checkout and state: %+v", config)
 				}
-			} else if len(config.MCP) != 0 || config.Permission["bash"] != "deny" || config.Permission["edit"] != "deny" {
+			} else if len(config.MCP) != 0 || config.Permission["bash"] != "deny" || config.Permission["edit"] != "deny" || config.Permission["webfetch"] != "deny" || config.Permission["external_directory"] != "deny" {
 				t.Fatalf("a read-only turn denies the acting tools and carries no MCP: %+v", config)
 			}
 			if info, err := os.Stat(filepath.Join(checkout, ".aimebu", "opencode", agentHash("agt_test"))); err != nil || info.Mode().Perm() != 0700 {

@@ -38,23 +38,39 @@ func TestNormalTurnCarriesTheProjectCommandGuard(t *testing.T) {
 	if _, denied := permission["edit"]; denied {
 		t.Fatal("the guard denied a tool it does not own")
 	}
-	if _, denied := permission["external_directory"]; denied {
-		t.Fatal("a normal turn must not deny external directories: the checkout may be spelled through a link")
+	external, _ := permission["external_directory"].(map[string]any)
+	runtimeDir := filepath.Join(root, "runtime", agentHash("agt_test"))
+	if external["*"] != "deny" || external[filepath.ToSlash(filepath.Join(s.CheckoutPath, "*"))] != "allow" ||
+		external[filepath.ToSlash(filepath.Join(runtimeDir, "*"))] != "allow" {
+		t.Fatalf("permission.external_directory = %+v", external)
+	}
+	if _, broad := external[filepath.ToSlash(filepath.Join(root, "*"))]; broad {
+		t.Fatalf("permission.external_directory allowed the temp parent: %+v", external)
 	}
 }
 
-// A project with no pattern changes nothing about the turn: no permission block on a normal turn (only a diagnostic turn denies the tools that
-// act), so the guard ships off.
-func TestNormalTurnWithoutAGuardHasNoPermissionBlock(t *testing.T) {
+// A project with no pattern carries no bash guard, while the normal turn still denies every external directory except its own roots.
+func TestNormalTurnWithoutAGuardStillPoliciesExternalDirectories(t *testing.T) {
 	root := t.TempDir()
 	path, record := script(t, root, "cat "+fixture(t, "ok.jsonl")+"\n")
 	a := &Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}
-	if _, err := runProviderTurn(t, a, spec(t, t.TempDir())); err != nil {
+	s := spec(t, t.TempDir())
+	if _, err := runProviderTurn(t, a, s); err != nil {
 		t.Fatal(err)
 	}
 	config, raw := recordedConfig(t, record)
-	if permission, set := config["permission"]; set {
-		t.Fatalf("a project with no guard wrote %+v:\n%s", permission, raw)
+	permission, _ := config["permission"].(map[string]any)
+	if _, guarded := permission["bash"]; guarded {
+		t.Fatalf("a project with no guard wrote a bash rule: %+v\n%s", permission, raw)
+	}
+	external, _ := permission["external_directory"].(map[string]any)
+	runtimeDir := filepath.Join(root, "runtime", agentHash("agt_test"))
+	if external["*"] != "deny" || external[filepath.ToSlash(filepath.Join(s.CheckoutPath, "*"))] != "allow" ||
+		external[filepath.ToSlash(filepath.Join(runtimeDir, "*"))] != "allow" {
+		t.Fatalf("permission.external_directory = %+v\n%s", external, raw)
+	}
+	if _, broad := external[filepath.ToSlash(filepath.Join(root, "*"))]; broad {
+		t.Fatalf("permission.external_directory allowed the temp parent: %+v\n%s", external, raw)
 	}
 }
 
@@ -71,7 +87,7 @@ func TestDiagnosticTurnKeepsItsOwnDenialAndAddsNoGuard(t *testing.T) {
 	}
 	config, raw := recordedConfig(t, record)
 	permission, _ := config["permission"].(map[string]any)
-	if permission["bash"] != "deny" || permission["edit"] != "deny" {
+	if permission["bash"] != "deny" || permission["edit"] != "deny" || permission["webfetch"] != "deny" || permission["external_directory"] != "deny" {
 		t.Fatalf("a diagnostic turn lost its own denial: %+v\n%s", permission, raw)
 	}
 }

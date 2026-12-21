@@ -243,7 +243,7 @@ func TestArgsEnvironmentAndIsolation(t *testing.T) {
 					Type, URL string
 					Headers   map[string]string
 				} `json:"mcp"`
-				Permission map[string]string                 `json:"permission"`
+				Permission map[string]any                    `json:"permission"`
 				AutoUpdate bool                              `json:"autoupdate"`
 				Share      string                            `json:"share"`
 				Agent      map[string]struct{ Disable bool } `json:"agent"`
@@ -262,8 +262,14 @@ func TestArgsEnvironmentAndIsolation(t *testing.T) {
 			}
 			if tc.mcp {
 				server := config.MCP["aimebu"]
-				if server.Type != "remote" || !strings.HasPrefix(server.URL, "http://127.0.0.1:9897") || !strings.HasPrefix(server.Headers["Authorization"], "Bearer aak_") || len(config.Permission) != 0 {
-					t.Fatalf("normal turn needs the aimebu MCP and no deny rules: %+v", config)
+				external, _ := config.Permission["external_directory"].(map[string]any)
+				if server.Type != "remote" || !strings.HasPrefix(server.URL, "http://127.0.0.1:9897") || !strings.HasPrefix(server.Headers["Authorization"], "Bearer aak_") ||
+					len(config.Permission) != 1 || external["*"] != "deny" || external[filepath.ToSlash(filepath.Join(checkout, "*"))] != "allow" ||
+					external[filepath.ToSlash(filepath.Join(runtimeDir, "*"))] != "allow" {
+					t.Fatalf("normal turn needs the aimebu MCP and only its external directory policy: %+v", config)
+				}
+				if _, broad := external[filepath.ToSlash(filepath.Join(root, "*"))]; broad {
+					t.Fatalf("normal turn allowed the temp parent: %+v", external)
 				}
 			} else {
 				if len(config.MCP) != 0 || config.Permission["bash"] != "deny" || config.Permission["edit"] != "deny" || config.Permission["webfetch"] != "deny" || config.Permission["external_directory"] != "deny" {

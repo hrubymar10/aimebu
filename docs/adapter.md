@@ -1187,7 +1187,21 @@ the provider-limit gate.
 Normal turns run with `--auto` (permissions not explicitly denied are
 approved, like the Claude and Codex bypass modes) and get the aimebu MCP
 toolbox over HTTP through an inline `OPENCODE_CONFIG_CONTENT` with the agent's
-private bearer. A native turn also carries the `mcp` entries of the person's own global
+private bearer. The inline `permission.external_directory` object allows
+`<root>/*` for the checkout as the launcher sees it and OpenCode's private
+runtime and state root, plus, on containerized turns only, each launcher
+visible root and path-map host, each in both its configured and
+symlink-resolved spelling, with a catch-all `*` deny. Native turns receive no
+launcher roots: only their checkout and runtime/state root are allowed. It
+does not allow the machine temp directory, aimebu's config directory, command
+logs, or other checkout paths. OpenCode's glob `*` crosses path separators, so
+each rule covers nested paths, and the last matching rule wins (the JSON writer
+sorts `*` before the absolute paths, so the allow rules follow the deny). Every
+unlisted external path is denied rather than raising a permission ask that no
+one in the turn can answer; OpenCode's own tool-output rule stays after the
+inline rules and keeps tool output readable. A project command guard's
+`permission.bash` map sits beside `external_directory`. A native turn also
+carries the `mcp` entries of the person's own global
 `opencode.jsonc` / `opencode.json` there (comments allowed; an entry that reads a
 `{file:…}` is left out, and the `{env:NAME}` variables the others name pass through); an
 entry called `aimebu` is not copied, since OpenCode deep-merges same-named entries and a
