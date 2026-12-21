@@ -148,6 +148,40 @@ func TestWithdrawnCardStaysFinalWhenNothingCanAnswer(t *testing.T) {
 	}
 }
 
+// A system withdrawal is final even after the room reopens: a card withdrawn with a system resolver, a withdraw reason, or no resolver at all
+// is not listed as answerable and cannot be answered.
+func TestSystemWithdrawnStructuredCardStaysFinalAfterRoomReopen(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup string
+	}{
+		{"system resolver", `state='withdrawn',rev=rev+1,resolved_by='system (chat archived)',resolved_at='now'`},
+		{"withdraw reason", `state='withdrawn',rev=rev+1,resolved_by=NULL,resolved_at='now',options_json=json_set(COALESCE(options_json,'{}'),'$.withdraw_reason','room closed')`},
+		{"no resolver", `state='withdrawn',rev=rev+1,resolved_by=NULL,resolved_at='now'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			ctx := context.Background()
+			_, id, rev := structuredCard(t, s, f)
+			if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, f.room.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE inbox_item SET `+tc.setup+` WHERE id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE room SET lifecycle='open' WHERE id=?`, f.room.ID); err != nil {
+				t.Fatal(err)
+			}
+			if kept, err := s.SupersededAsksForUser(ctx, "usr_answers"); err != nil || len(kept) != 0 {
+				t.Fatalf("listed after reopen: %+v err=%v", kept, err)
+			}
+			if _, _, err := s.AnswerInbox(ctx, id, "usr_answers", "late", "A", rev+1); !errors.Is(err, ErrAlreadyWithdrawn) {
+				t.Fatalf("answer after reopen: %v", err)
+			}
+		})
+	}
+}
+
 // The Inbox's own rules do not change: it lists the open cards only, an agent's newer card in a room replaces its older ones (they leave the Inbox
 // as superseded, still answerable in the chat), and a card dismissed from the Inbox leaves it for good. Keeping choices answerable in the chat adds
 // nothing to the Inbox's list or counts.

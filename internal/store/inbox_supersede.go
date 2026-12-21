@@ -173,12 +173,14 @@ func askText(raw string) string {
 }
 
 // reanswerableSQL is whether a withdrawn card (alias i, its message ask) can still be answered: an agent's question or approval that offers structured
-// answers (proposed answers or open questions, no explicit ask), asked by an agent that still exists, in a room that is open, and not withdrawn by its
-// own author (an author withdraw_ask is final; a restart or a person's dismissal is not). A card with structured choices keeps them until a person
-// picks one (the chat shows them for as long as the answer can be sent), however the card left the Inbox: dismissed, or withdrawn by a restart. A
-// closed room or a removed agent cannot receive an answer, so those stay final.
+// answers (proposed answers or open questions, no explicit ask), asked by an agent that still exists, in a room that is open, withdrawn by someone
+// other than the system (a person's dismissal keeps it answerable; a system withdrawal, one with no resolver or a system resolver, is final), and not
+// withdrawn by its own author (an author withdraw_ask records a reason and is final). A card with structured choices keeps them until a person picks
+// one (the chat shows them for as long as the answer can be sent), however the card left the Inbox: dismissed, or withdrawn by a restart. A closed
+// room or a removed agent cannot receive an answer, so those stay final.
 const reanswerableSQL = `i.state='withdrawn' AND i.kind IN ('question','approval') AND i.requester_kind='agent' AND ask.ask_json IS NULL
 	AND ` + structuredAnswersSQL + `
+	AND COALESCE(i.resolved_by,'')<>'' AND i.resolved_by NOT LIKE 'system%'
 	AND COALESCE(json_extract(i.options_json,'$.withdraw_reason'),'')=''
 	AND NOT EXISTS(SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i.id)
 	AND NOT EXISTS(SELECT 1 FROM agent ag WHERE ag.id=i.agent_id AND ag.revoked_at IS NOT NULL)

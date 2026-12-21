@@ -2755,8 +2755,7 @@ that use one physical folder do not share a checkout record.
 ### 3.7 inbox item
 `open → resolved | withdrawn | superseded`, `superseded → resolved`, and
 `withdrawn → resolved` only for an agent's attention card with structured choices
-(proposed answers or open questions, no explicit `ask`) whose room is open and
-whose agent exists;
+(proposed answers or open questions, no explicit `ask`) withdrawn by a non-system actor with no withdraw reason, whose room is open and whose agent exists (a system withdrawal, one with no resolver or a `system` resolver, and an author `withdraw_ask` that records a reason are final);
 compare-and-set on (state, rev) — an answer to an open item matches
 `state=open`, an answer to a superseded ask matches `state=superseded`:
 - Boundary admission is a distinct use of `approval`: only a project owner
@@ -2804,9 +2803,9 @@ compare-and-set on (state, rev) — an answer to an open item matches
   Supersession also ends the manager wait: the same close clears `lead_due_at`, so a superseded routed ask lists in the people's Inbox again and answers there like any superseded ask, while the manager's `answer_ask` with a body still resolves it and `escalate:true` stays open-only.
 - Withdraw (requester or system): open → withdrawn. `resolved` stays final and
   rejects answers (`already_resolved`); so does `withdrawn` (`already_withdrawn`),
-  except a card with structured choices in an open room whose agent exists: its
+  except a card with structured choices withdrawn by a non-system actor with no withdraw reason in an open room whose agent exists: its
   choices wait for an answer, which is only a reply, so it answers like a
-  superseded ask and `GET /api/inbox` keeps listing it for the chat.
+  superseded ask and `GET /api/inbox` keeps listing it for the chat. A system withdrawal (a room close, a chat archive, an agent removal, or one with no resolver or a `system` resolver) is final, as is an author `withdraw_ask`.
   A person's dismissal of a routed item, and the author's `withdraw_ask`, clear `lead_due_at` the same way: a dismissed routed card with structured choices stays listed and answerable, a dismissed routed explicit ask stays final (`already_withdrawn`), and the manager's later `answer_ask` on a dismissed item answers `already_withdrawn`.
   The author agent may call `withdraw_ask{item_id|no,reason}` on its own
   open question or approval: an explicit ask, or its own attention card (a
