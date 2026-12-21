@@ -55,6 +55,8 @@ async function main() {
       await window.__events.load();
     }, history);
     const rows = () => page.evaluate(() => [...document.querySelectorAll('#system-events-popover .system-event-row')].map(row => ({ kind: row.dataset.kind, text: row.querySelector('.system-event-text').textContent, subject: row.querySelector('.system-event-subject')?.textContent || '', where: row.querySelector('.system-event-where')?.textContent || '', expandable: row.classList.contains('system-event-expandable'), detailsShown: !!row.querySelector('.system-event-details') && !row.querySelector('.system-event-details').hidden })));
+    const compactionLabels = await page.evaluate(async () => { const { describeEvent } = await import('/js/system-events.js'); return ['agent_compaction_loop', 'agent_compaction_loop_reset'].map(kind => describeEvent({ kind, payload_json: '{}' }).text); });
+    assert.deepEqual(compactionLabels, ['Agent paused: compaction loop', 'Compaction-loop guard reset'], 'new compaction-loop events use their labels, not the raw fallback');
     await page.click('#system-events-toggle'); await page.waitForSelector('#system-events-popover:not([hidden]) .system-event-row');
     // The page asks the server for the notable events (and nothing else decides), newest first: the two controls (one from a recovery decision) and the failures.
     assert.deepEqual(await page.evaluate(() => window.__urls), ['/api/system-events?limit=100&notable=1'], 'the history is the server\'s notable feed');

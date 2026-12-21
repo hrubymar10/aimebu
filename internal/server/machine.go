@@ -100,6 +100,8 @@ type machineConn struct {
 	supportsContainerCommands    bool
 	supportsHandoffOutcome       bool
 	supportsToolCatalogRev       bool
+	supportsToolProgress         bool
+	progressEpoch                int64
 	supportsCompactRequest       bool
 	supportsWarm                 bool
 	warmMu                       sync.Mutex
@@ -550,6 +552,12 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		conn.Close(websocket.StatusInternalError, "reconciliation error")
 		return
 	}
+	progressEpoch, err := s.Store.OpenProgressCapabilityEpoch(ctx, machineID, hello.JournalID, hello.SupportsToolProgress)
+	if err != nil {
+		telemetry.ReportError(ctx, "machine", fmt.Errorf("connection setup: progress capability epoch error: %w", err))
+		conn.Close(websocket.StatusInternalError, "progress capability error")
+		return
+	}
 	// A supervisor that runs commands says which it still runs and which ends it still owes: a job it knows nothing of can never be reported
 	// now, so it is settled here instead of counting against its agent forever.
 	var killCommands []store.CommandJob
@@ -599,7 +607,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsWorktreeCleanupGuard: hello.SupportsWorktreeCleanupGuard, supportsWorktreeScratch: hello.SupportsWorktreeScratch, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsAgentLogTurn: hello.SupportsAgentLogTurn, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
+	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsWorktreeCleanupGuard: hello.SupportsWorktreeCleanupGuard, supportsWorktreeScratch: hello.SupportsWorktreeScratch, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsAgentLogTurn: hello.SupportsAgentLogTurn, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsToolProgress: hello.SupportsToolProgress, progressEpoch: progressEpoch, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
 	c.keys = make(map[string]bool, len(hello.HeldKeys))
 	c.quietWindowValue = hello.QuietWindowValue
 	c.quietZoneValue = hello.QuietZoneValue
@@ -1391,7 +1399,22 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 		if err != nil {
 			return err
 		}
-		return s.Store.RecordTurnEvent(ctx, frame.TurnID, frame.AgentID, frame.SourceEventID, frame.Type, frame.Summary, data)
+		epoch := c.progressEpoch
+		if !c.supportsToolProgress {
+			epoch = 0
+		}
+		outcome, err := s.Store.RecordTurnEventWithProgress(ctx, frame.TurnID, frame.AgentID, frame.SourceEventID, frame.Type, frame.Summary, data, epoch)
+		if err != nil {
+			return err
+		}
+		if outcome.Tripped {
+			c.workers.Add(1)
+			telemetry.Go(ctx, func() {
+				defer c.workers.Done()
+				s.finishCompactionLoopGuard(ctx, c, outcome)
+			})
+		}
+		return nil
 	case protocol.NativeSessionStarted:
 		return s.Store.RecordNativeSessionStarted(ctx, frame.TurnID, frame.AgentID, frame.Generation,
 			frame.SourceEventID, frame.NativeSessionHandle)

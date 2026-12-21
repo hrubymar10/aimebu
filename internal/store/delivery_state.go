@@ -997,12 +997,21 @@ func (tx *Tx) advanceNotesToInTurn(turnID string) error {
 	return nil
 }
 
-// RecordTurnEvent dedupes supervisor event IDs inside the server transaction.
+// RecordTurnEvent dedupes supervisor event IDs inside the server transaction. It is the compatibility path for callers without
+// a progress-capable supervisor connection: progress epoch 0 means the compaction-loop guard does not evaluate its events.
 func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, kind, summary string, payload []byte) error {
+	_, err := s.RecordTurnEventWithProgress(ctx, turnID, agentID, sourceID, kind, summary, payload, 0)
+	return err
+}
+
+// RecordTurnEventWithProgress is RecordTurnEvent for a machine connection carrying a progress capability epoch. It returns the
+// compaction guard outcome so the server can send a committed turn interrupt and report its fallbacks.
+func (s *Store) RecordTurnEventWithProgress(ctx context.Context, turnID, agentID, sourceID, kind, summary string, payload []byte, progressEpoch int64) (CompactionGuardOutcome, error) {
+	var outcome CompactionGuardOutcome
 	if sourceID == "" || !json.Valid(payload) {
-		return fmt.Errorf("invalid supervisor event")
+		return outcome, fmt.Errorf("invalid supervisor event")
 	}
-	return s.Tx(ctx, func(tx *Tx) error {
+	err := s.Tx(ctx, func(tx *Tx) error {
 		var projectID, roomID, turnAgent string
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,t.room_id,t.agent_id FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.id=?`, turnID).Scan(&projectID, &roomID, &turnAgent); err != nil {
 			return err
@@ -1046,7 +1055,26 @@ func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, 
 				return nil
 			}
 		}
-		data, _ := json.Marshal(map[string]any{"source_event_id": sourceID, "summary": summary})
+		normalized := map[string]any{"source_event_id": sourceID, "summary": summary}
+		if kind == "activity" {
+			var activity struct {
+				Tools []struct {
+					Done bool `json:"done"`
+				} `json:"tools"`
+			}
+			if json.Unmarshal(payload, &activity) == nil {
+				done := 0
+				for _, tool := range activity.Tools {
+					if tool.Done {
+						done++
+					}
+				}
+				if done > 0 {
+					normalized["tools_done"] = done
+				}
+			}
+		}
+		data, _ := json.Marshal(normalized)
 		if _, err := tx.AppendEvent(Event{Kind: "supervisor_" + kind, ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID, PayloadJSON: string(data), RawHash: eventRawHash(payload)}); err != nil {
 			return err
 		}
@@ -1061,9 +1089,11 @@ func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, 
 				return err
 			}
 		}
-		if err := tx.recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind, payload); err != nil {
+		var guard CompactionGuardOutcome
+		if err := tx.recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind, payload, progressEpoch, &guard); err != nil {
 			return err
 		}
+		outcome = guard
 		if kind == "compaction" && strings.HasPrefix(sourceID, "manual-") {
 			var result struct {
 				Compaction *adapter.Compaction `json:"compaction"`
@@ -1083,6 +1113,7 @@ func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, 
 		}
 		return nil
 	})
+	return outcome, err
 }
 
 // errorEvidenceLabel names the harness a process's error event came from, for the evidence a person reads: the event is whatever that

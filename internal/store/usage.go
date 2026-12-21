@@ -199,7 +199,7 @@ func (s *Store) AgentUsage(ctx context.Context, agentID string) (*AgentUsage, er
 	return usage, nil
 }
 
-func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind string, payload []byte) error {
+func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind string, payload []byte, progressEpoch int64, guard *CompactionGuardOutcome) error {
 	var frame struct {
 		Usage *struct {
 			TokensIn            *int64   `json:"tokens_in"`
@@ -326,7 +326,7 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 		}
 		trigger := compactionTrigger(sourceID, turnID, compactSession)
 		if _, err := tx.AppendEvent(Event{Kind: "agent_context_compacted", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
-			PayloadJSON: payloadJSON(map[string]string{"pre_tokens": formatMeasuredTokenCount(frame.Compaction.PreTokens), "post_tokens": formatMeasuredTokenCount(frame.Compaction.PostTokens), "tool": compactTool, "model": compactModel, "trigger": trigger})}); err != nil {
+			PayloadJSON: payloadJSON(map[string]string{"pre_tokens": formatMeasuredTokenCount(frame.Compaction.PreTokens), "post_tokens": formatMeasuredTokenCount(frame.Compaction.PostTokens), "tool": compactTool, "model": compactModel, "trigger": trigger, "progress_epoch": strconv.Itoa(int(progressEpoch))})}); err != nil {
 			return err
 		}
 		// The notice names the agent by its stored @agt_<id> token (names are reusable); the human view translates it.
@@ -342,13 +342,24 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 		}
 		var pendingID string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM agent_context_compact WHERE agent_id=?`, agentID).Scan(&pendingID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		return tx.settleAgentCompact(pendingID, agentID, "done", "", turnID)
+		if err == nil {
+			if err := tx.settleAgentCompact(pendingID, agentID, "done", "", turnID); err != nil {
+				return err
+			}
+		}
+		if trigger == "auto" {
+			outcome, err := tx.evaluateCompactionLoop(turnID, agentID, projectID, roomID, progressEpoch)
+			if err != nil {
+				return err
+			}
+			if guard != nil {
+				*guard = outcome
+			}
+		}
+		return nil
 	}
 	return nil
 }

@@ -18,7 +18,7 @@ import (
 // attention, a person's access changed, a room could not close, a machine was cut off, and the clears of the limits (so the alert that came before has its end).
 var notableKinds = []string{
 	"agent_spawn_confirmed", "agent_spawn_failed", "agent_stopped", "agent_revoked", "agent_switch_failed",
-	"agent_turn_budget_exceeded", "turn_lost", "turn_never_started", "special_turn_abandoned", "answer_held", "notes_dropped", "loop_guard",
+	"agent_turn_budget_exceeded", "agent_compaction_loop", "turn_lost", "turn_never_started", "special_turn_abandoned", "answer_held", "notes_dropped", "loop_guard",
 	"credential_alert", "db_check_failed", "provider_limit_detected", "provider_limit_cleared", "usage_limit_threshold", "usage_limit_reset", "usage_login_rejected", "pricing_missing", "limit_guard_soft", "limit_guard_hard", "limit_guard_clear", "limit_guard_reached",
 	"quota_switch", "quota_switch_dry_run", "quota_dry_run_removed", "quota_hold", "quota_switch_failed", "quota_reset_seen", "quota_switcher_tripped",
 	"switch_overwritten",

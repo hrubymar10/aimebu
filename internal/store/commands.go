@@ -726,6 +726,9 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 	if job.ExitCode != nil {
 		payload["exit_code"] = fmt.Sprint(*job.ExitCode)
 	}
+	if job.State == "done" {
+		payload["completed"] = "true"
+	}
 	if notWoken != "" {
 		payload["not_woken"] = notWoken
 		if _, err := tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,

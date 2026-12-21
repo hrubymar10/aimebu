@@ -290,7 +290,7 @@ func TestAcceptedAnswerKeepsAcceptingStepUsage(t *testing.T) {
 	}
 	if usage == nil || usage.Partial || usage.TokensIn == nil || *usage.TokensIn != 5 || usage.TokensOut == nil || *usage.TokensOut != 2 ||
 		usage.TokensCacheRead == nil || *usage.TokensCacheRead != 7 || usage.TokensCacheWrite == nil || *usage.TokensCacheWrite != 3 ||
-		usage.ContextUsed == nil || *usage.ContextUsed != 15 || usage.CostEstimate == nil || *usage.CostEstimate != 0.004 {
+		usage.ContextUsed == nil || *usage.ContextUsed != 17 || usage.CostEstimate == nil || *usage.CostEstimate != 0.004 {
 		t.Fatalf("usage=%+v, want the accepting step's non-partial usage and cost only", usage)
 	}
 	if !strings.Contains(answer, `"body":"answer"`) {

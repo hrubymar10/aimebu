@@ -756,9 +756,15 @@ func (tx *Tx) handRecoveryToLead(id, projectID, roomID, agentID, originID, reaso
 		body = fmt.Sprintf("Agent @%s in room #%s answered twice in a row with an empty answer and no tool activity: its session looks broken. Item ID: %s. resolve_recovery with choice \"restart\" starts it on a fresh session; \"abandon\" leaves it as it is. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, id, roomID, agentID)
 	case turnBudgetReason:
 		body = fmt.Sprintf("Agent @%s in room #%s was paused after %d turns in %d minutes (loop budget). Item ID: %s. resolve_recovery with choice \"continue\" resets the budget and makes it active again; \"abandon\" aborts its queued notes. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, turnBudgetLimit, int(turnBudgetWindow.Minutes()), id, roomID, agentID)
+	case compactionLoopReason:
+		body = fmt.Sprintf("Agent @%s in room #%s was paused after repeated automatic compactions without progress (compaction loop). Item ID: %s. resolve_recovery with choice \"continue\" resets the guard and makes it active again; \"abandon\" aborts its queued notes in this room created at or before the pause. [Worker output](/api/rooms/%s/agents/%s/output).", agentID, roomID, id, roomID, agentID)
 	}
 	if leadRoom != roomID {
-		if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: "Recovery handed to the lead", OnlyTargets: []string{}}); err != nil {
+		notice := "Recovery handed to the lead"
+		if reason == compactionLoopReason {
+			notice = "Agent paused: compaction loop; recovery handed to the lead"
+		}
+		if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: notice, OnlyTargets: []string{}}); err != nil {
 			return false, err
 		}
 	}

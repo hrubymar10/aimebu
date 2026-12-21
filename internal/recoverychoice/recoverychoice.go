@@ -15,11 +15,12 @@ type Kind struct {
 // The kinds. A turn recovery covers an uncertain outcome, a failed start and a warm process that was not confirmed ended; the item itself may
 // offer fewer of its choices (a turn that did nothing offers Retry and Abandon only), see Offered.
 const (
-	Turn          = "turn"
-	BrokenSession = "broken_session"
-	AnswerHeld    = "answer_held"
-	Paused        = "paused"
-	OverlapWait   = "overlap_wait"
+	Turn           = "turn"
+	BrokenSession  = "broken_session"
+	AnswerHeld     = "answer_held"
+	Paused         = "paused"
+	OverlapWait    = "overlap_wait"
+	CompactionLoop = "compaction_loop"
 )
 
 var kinds = []Kind{
@@ -28,10 +29,11 @@ var kinds = []Kind{
 	{AnswerHeld, "a held answer", []string{"retry", "abandon", "abandon_stop"}},
 	{Paused, "a loop-budget pause", []string{"continue", "abandon", "abandon_stop"}},
 	{OverlapWait, "a wait for an old process to end", []string{"override", "abandon", "abandon_stop"}},
+	{CompactionLoop, "a compaction loop pause", []string{"continue", "abandon", "abandon_stop"}},
 }
 
 // ToolChoices is the enum of the resolve_recovery tool.
-var ToolChoices = []string{"resume", "retry", "abandon", "abandon_stop", "restart"}
+var ToolChoices = []string{"resume", "retry", "abandon", "abandon_stop", "restart", "continue", "override"}
 
 // Choices returns what a kind takes, or nil for an unknown kind.
 func Choices(kind string) []string {

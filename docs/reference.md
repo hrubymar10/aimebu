@@ -273,6 +273,13 @@ evidence delivered to the lead carries the same reason (the kill is the
 watchdog working, so it is only logged, not sent to telemetry).
 `AIMEBU_TURN_IDLE` separately bounds silence (default `30m`) and reports a
 stalled turn. Both accept Go durations. See [supervisor turn limits](supervisor.md).
+`AIMEBU_COMPACTION_LOOP_LIMIT` (default `3`) and
+`AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES` (default `10`) set the compaction-loop
+guard: an active agent whose automatic compactions reach the limit within the
+window without durable progress between adjacent compactions is paused with a
+`compaction_loop` recovery item (Continue or Abandon) and its running ordinary
+turn is interrupted without stopping the agent. Non-positive or unparsable
+values fall back to these defaults.
 
 `aimebu usages [provider] [--json|--plain]` prints the usage snapshots the server last
 cached, read straight from the config root (no login, no network, works with

@@ -1877,6 +1877,18 @@ reads the type and size with a HEAD request and fetches the bytes itself only fo
 come back inline (an image, or text up to 64 KB). A supervisor from before the frame never gets it; the
 tool then says the file cannot be saved, as it does when the machine is offline.
 
+The server can also **detect compaction loops** on an active agent. A supervisor that announces
+`supports_tool_progress` in `hello` sends the native tool events of an activity frame in its `tools`
+field (a completed tool carries `done:true`) and replays journaled completed-tool activity in
+chronological order with usage and compaction events after a reconnect. The server keeps only the
+completed count (`tools_done`) in its progress events, never tool names or arguments, and scopes the
+count to a durable machine progress-capability epoch so an older supervisor's compactions cannot
+become negative evidence. When the guard pauses an agent it records a `compaction_loop` recovery
+item and requests a `turn_interrupt` with `requeue` disposition; every refusal or failure (no
+`supports_turn_interrupt`, `not_running`, `unsupported_mode`, a failed send or timeout) leaves the
+pause, recovery item and queued notes in place, records the outcome on the item, and never falls back
+to stopping the agent.
+
 The server can also **interrupt one turn on purpose** without stopping its agent. A supervisor
 that announces `supports_turn_interrupt` in `hello` takes a `turn_interrupt` frame for one
 running ordinary turn and answers `ok`, `not_running` (it runs no such turn) or

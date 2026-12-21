@@ -80,21 +80,18 @@ func TestAgentRecoveryToolRequiresAssignedProjectLead(t *testing.T) {
 	}
 }
 
-// The overlap risk of a recovery waiting for the old process is a person's call: a lead may not override it through the tool.
-func TestAgentRecoveryToolRefusesOverride(t *testing.T) {
+// Every choice the tool enum offers is a valid choice: on an item that does not exist the server answers 404, not 400.
+func TestAgentRecoveryToolAcceptsEveryEnumChoice(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "overridelead")
 	path := "/api/agent/recoveries/inb_missing/decision"
-	resp := f.toolPost(t, path, leadKey, "override-refused", map[string]string{"choice": "override"})
-	resp.Body.Close()
-	if resp.StatusCode != 400 {
-		t.Fatalf("override status=%d, want 400", resp.StatusCode)
-	}
-	resp = f.toolPost(t, path, leadKey, "restart-missing", map[string]string{"choice": "restart"})
-	resp.Body.Close()
-	if resp.StatusCode != 404 {
-		t.Fatalf("restart on a missing item status=%d, want 404 (the choice is valid)", resp.StatusCode)
+	for _, choice := range []string{"override", "restart", "continue"} {
+		resp := f.toolPost(t, path, leadKey, "missing-"+choice, map[string]string{"choice": choice})
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatalf("%s on a missing item status=%d, want 404 (the choice is valid)", choice, resp.StatusCode)
+		}
 	}
 }
 
@@ -255,9 +252,10 @@ func TestAgentRecoveryRefusalNamesTheChoicesTheKindTakes(t *testing.T) {
 	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "choicelead")
 	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "choiceworker")
 	kinds := map[string]struct{ options, takes string }{
-		recoverychoice.Paused:        {``, "continue, abandon, abandon_stop"},
-		recoverychoice.BrokenSession: {`{"phase":"broken_session"}`, "restart, abandon, abandon_stop"},
-		recoverychoice.AnswerHeld:    {`{"phase":"answer_held"}`, "retry, abandon, abandon_stop"},
+		recoverychoice.Paused:         {``, "continue, abandon, abandon_stop"},
+		recoverychoice.BrokenSession:  {`{"phase":"broken_session"}`, "restart, abandon, abandon_stop"},
+		recoverychoice.AnswerHeld:     {`{"phase":"answer_held"}`, "retry, abandon, abandon_stop"},
+		recoverychoice.CompactionLoop: {`{"phase":"compaction_loop"}`, "continue, abandon, abandon_stop"},
 	}
 	n := 0
 	for kind, tc := range kinds {
@@ -268,6 +266,12 @@ func TestAgentRecoveryRefusalNamesTheChoicesTheKindTakes(t *testing.T) {
 			n++
 			itemID := fmt.Sprintf("inb_choice_%d", n)
 			err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+				if choice == "continue" {
+					// Continue resumes a paused agent; the synthetic item has no earlier pause of its own.
+					if _, err := tx.Exec(`UPDATE agent SET desired='not_accepting' WHERE id=?`, worker.ID); err != nil {
+						return err
+					}
+				}
 				_, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,lead_due_at,recovery_lead_id,created_at) VALUES (?,?,?,?,'agent',?,'recovery',?,'2099-01-01T00:00:00.000000000Z',?,?)`,
 					itemID, f.project.ID, f.room.ID, worker.ID, worker.ID, tc.options, lead.ID, "2026-01-01T00:00:00.000000000Z")
 				return err
@@ -275,6 +279,7 @@ func TestAgentRecoveryRefusalNamesTheChoicesTheKindTakes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			resetsBefore := compactionLoopResetCount(t, f, worker.ID)
 			resp := f.toolPost(t, "/api/agent/recoveries/"+itemID+"/decision", leadKey, "choice-"+itemID, map[string]string{"choice": choice})
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
@@ -288,6 +293,34 @@ func TestAgentRecoveryRefusalNamesTheChoicesTheKindTakes(t *testing.T) {
 			if refused && strings.Contains(string(body), "quarantine") {
 				t.Fatalf("%s %s: the refusal talks of a quarantine: %s", kind, choice, body)
 			}
+			if !refused && (kind == recoverychoice.Paused || kind == recoverychoice.CompactionLoop) && choice == "continue" {
+				want := 1
+				if kind == recoverychoice.Paused {
+					want = 0
+				}
+				if delta := compactionLoopResetCount(t, f, worker.ID) - resetsBefore; delta != want {
+					t.Fatalf("%s %s: compaction-loop resets delta=%d want %d", kind, choice, delta, want)
+				}
+			}
 		}
 	}
+}
+
+func compactionLoopResetCount(t *testing.T, f *fixture, agentID string) int {
+	t.Helper()
+	count := 0
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		rows, err := tx.QueryContextRows(`SELECT COUNT(*) FROM event WHERE agent_id=? AND kind='agent_compaction_loop_reset' AND json_extract(payload_json,'$.reason')='continue'`, agentID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if rows.Next() {
+			return rows.Scan(&count)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }

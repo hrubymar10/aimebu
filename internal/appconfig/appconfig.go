@@ -127,6 +127,10 @@ var registry = []Setting{
 		Doc: "Serve owner and admin profiling endpoints under /api/debug/pprof/ when set 1"},
 	{Env: "AIMEBU_DB_CHECK_INTERVAL", Table: "server", Key: "db_check_interval", Kind: KindDuration, Default: "1h", Restart: true,
 		Doc: "How often the server runs PRAGMA quick_check on its database (a Go duration such as 1h; 0 disables it)"},
+	{Env: "AIMEBU_COMPACTION_LOOP_LIMIT", Table: "server", Key: "compaction_loop_limit", Kind: KindInt, Default: "3", Restart: true,
+		Doc: "Automatic compactions without progress that pause an agent as a compaction loop (default 3)"},
+	{Env: "AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES", Table: "server", Key: "compaction_loop_window_minutes", Kind: KindInt, Default: "10", Restart: true,
+		Doc: "Minutes the compaction-loop guard counts automatic compactions over (default 10)"},
 
 	{Env: "AIMEBU_TLS_CERT", Table: "tls", Key: "cert", Kind: KindString, Sensitive: true, Restart: true,
 		Doc: "TLS certificate PEM path; set with key for HTTPS"},

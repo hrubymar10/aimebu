@@ -159,7 +159,7 @@ func TestDispatchContextCarriesTheFullBlocksOncePerSession(t *testing.T) {
 	settle(turn7)
 }
 
-// A harness whose adapter reports no compaction events (codex, opencode, vibe, and the test fake) always receives the full role body and
+// A harness whose adapter reports no compaction events (codex, vibe, and the test fake) always receives the full role body and
 // knowledge, and the store keeps no per-session delivery state for it.
 func TestDispatchContextAlwaysFullForHarnessesWithoutCompactionEvents(t *testing.T) {
 	t.Parallel()

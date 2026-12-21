@@ -22,7 +22,7 @@ var systemEventKinds = []string{
 	"agent_control_requested", "agent_control_applied",
 	"agent_context_cleared", "agent_context_compacted", "agent_compact_done", "agent_compact_failed",
 	"agent_switch_requested", "agent_switch_starting", "agent_switch_completed", "agent_switch_failed",
-	"agent_turn_budget_exceeded", "loop_guard",
+	"agent_turn_budget_exceeded", "agent_compaction_loop", "agent_compaction_loop_reset", "loop_guard",
 	"room_created", "room_renamed", "room_closing", "room_closed", "room_reopened", "room_close_cancelled", "room_close_blocked",
 	"dispatcher_failover", "dispatcher_pair_closed", "dispatcher_track_opened", "track_reassigned",
 	"room_member_joined", "room_member_left",

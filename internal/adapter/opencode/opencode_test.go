@@ -367,8 +367,8 @@ func TestMultiStepTurnAnswersWithTheFinalStepAndSumsUsage(t *testing.T) {
 	if usage == nil || *usage.TokensIn != 31 || *usage.TokensOut != 11 || usage.CostEstimate == nil || *usage.CostEstimate < 0.0029 || *usage.CostEstimate > 0.0031 {
 		t.Fatalf("usage must sum both steps: %+v", usage)
 	}
-	if usage.ContextUsed == nil || *usage.ContextUsed != 13 {
-		t.Fatalf("context used is the last step's prompt, cache reads included: %+v", usage.ContextUsed)
+	if usage.ContextUsed == nil || *usage.ContextUsed != 16 {
+		t.Fatalf("context used is the last step's input, output, reasoning and cache total: %+v", usage.ContextUsed)
 	}
 	if starts != 1 || ends != 1 {
 		t.Fatalf("the finished tool is reported as one start and one end: %d/%d", starts, ends)
@@ -530,7 +530,7 @@ func TestCatalogAndCapabilities(t *testing.T) {
 		t.Fatalf("identity=%s/%s", tool, variant)
 	}
 	supported := adapter.Environment{Variant: "native", OS: "linux"}
-	if caps := a.Capabilities(SupportedVersion, supported); !caps.NoActionMode || !caps.Cost || !caps.CancelConfirmed {
+	if caps := a.Capabilities(SupportedVersion, supported); !caps.NoActionMode || !caps.CompactionEvents || !caps.Cost || !caps.CancelConfirmed {
 		t.Fatalf("supported capabilities=%+v", caps)
 	}
 	for _, c := range []struct {
@@ -637,4 +637,65 @@ func TestReasoningPrefixedAnswerPassesTheParser(t *testing.T) {
 	if err != nil || parsed.Messages == nil || len(parsed.Messages) != 0 {
 		t.Fatalf("parsed=%+v err=%v", parsed, err)
 	}
+}
+
+func TestCompactionEventsFromContextDrops(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		steps     [][5]int64 // input, output, reasoning, cache read, cache write
+		emitted   int
+		pre, post int64
+	}{
+		{"drop 35 percent", [][5]int64{{700, 100, 100, 80, 20}, {200, 50, 25, 40, 20}}, 1, 1000, 335},
+		{"no drop", [][5]int64{{700, 100, 100, 80, 20}, {800, 150, 100, 100, 50}}, 0, 0, 0},
+		{"drop 25 percent", [][5]int64{{700, 100, 100, 80, 20}, {500, 100, 50, 70, 30}}, 0, 0, 0},
+		{"exact 30 percent", [][5]int64{{700, 100, 100, 80, 20}, {500, 80, 50, 50, 20}}, 1, 1000, 700},
+		{"peak resets after emission", [][5]int64{{700, 100, 100, 80, 20}, {200, 40, 30, 20, 10}, {210, 40, 30, 20, 10}}, 1, 1000, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			var lines []string
+			for i, step := range tc.steps {
+				reason := "tool-calls"
+				if i == len(tc.steps)-1 {
+					reason = "stop"
+				}
+				lines = append(lines, `{"type":"step_start","sessionID":"`+testSession+`","part":{"type":"step-start"}}`)
+				if i == len(tc.steps)-1 {
+					lines = append(lines, `{"type":"text","sessionID":"`+testSession+`","part":{"type":"text","text":"{\"messages\":[{\"room\":\"canary\",\"body\":\"done\"}]}"}}`)
+				}
+				lines = append(lines, `{"type":"step_finish","sessionID":"`+testSession+`","part":{"type":"step-finish","reason":"`+reason+`","tokens":{"input":`+
+					itoa(step[0])+`,"output":`+itoa(step[1])+`,"reasoning":`+itoa(step[2])+`,"cache":{"read":`+itoa(step[3])+`,"write":`+itoa(step[4])+`}},"cost":0.001}}`)
+			}
+			path, _ := script(t, root, "cat "+filepath.Join(root, "fixture.jsonl")+"\n")
+			if err := os.WriteFile(filepath.Join(root, "fixture.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			a := &Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}
+			turn, err := a.Start(context.Background(), spec(t, t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, exit, err := drain(t, turn)
+			if err != nil || !exit.TerminalEvent {
+				t.Fatalf("exit=%+v err=%v", exit, err)
+			}
+			var got []*adapter.Compaction
+			for _, event := range events {
+				if event.Kind == adapter.EventCompaction {
+					got = append(got, event.Compaction)
+				}
+			}
+			if len(got) != tc.emitted {
+				t.Fatalf("compactions=%d want %d: %+v", len(got), tc.emitted, got)
+			}
+			if tc.emitted == 1 && (got[0] == nil || got[0].PreTokens != tc.pre || got[0].PostTokens != tc.post) {
+				t.Fatalf("compaction=%+v want %d->%d", got[0], tc.pre, tc.post)
+			}
+		})
+	}
+}
+
+func itoa(v int64) string {
+	return strconv.Itoa(int(v))
 }

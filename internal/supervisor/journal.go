@@ -525,16 +525,17 @@ type PendingEvent struct {
 	Event           adapter.Event
 }
 
-// PendingUsageEvents lists journaled usage and compaction events whose turn
-// the server has not yet acknowledged as exited. A live send can be lost with
-// the socket; the server dedupes by source_event_id, and it processes a
-// socket's frames in order, so its process acknowledgement proves every
-// earlier event of that turn arrived.
+// PendingUsageEvents lists journaled usage, compaction and completed-tool activity events whose turn the server has not yet
+// acknowledged as exited. A live send can be lost with the socket; the server dedupes by source_event_id, and it processes a
+// socket's frames in order, so its process acknowledgement proves every earlier event of that turn arrived. Activity without a
+// completed tool is not replayed: the guard only counts completed tools.
 func (j *Journal) PendingUsageEvents(ctx context.Context) ([]PendingEvent, error) {
 	rows, err := j.db.QueryContext(ctx, `SELECT e.turn_id,t.agent_id,t.generation,e.payload_json
 		FROM journal_event e JOIN turn_start t ON t.turn_id=e.turn_id
-		WHERE e.kind IN (?,?) AND (t.exec='running' OR t.exit_acked=0)
-		ORDER BY e.created_at,e.source_event_id`, string(adapter.EventUsage), string(adapter.EventCompaction))
+		WHERE (e.kind IN (?,?) OR (e.kind=? AND EXISTS (
+			SELECT 1 FROM json_each(e.payload_json,'$.tools') j WHERE COALESCE(json_extract(j.value,'$.done'),0)=1)))
+			AND (t.exec='running' OR t.exit_acked=0)
+		ORDER BY e.created_at,e.source_event_id`, string(adapter.EventUsage), string(adapter.EventCompaction), string(adapter.EventActivity))
 	if err != nil {
 		return nil, err
 	}

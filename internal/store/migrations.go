@@ -2653,7 +2653,7 @@ CREATE TABLE IF NOT EXISTS machine_disk_threshold (
 );
 `}, {212, ""}, {213, `
 UPDATE role SET cardinality='multi' WHERE key='dispatcher' AND role_key='dispatcher' AND project_id IS NULL AND cardinality<>'multi';
-`}, {214, ""}, {215, ""}, {216, roleDispatcherTrackMigration()}, {217, roleDispatcherLeadChannelMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record. Migration 210 repairs the manager deadlines of superseded and dismissed routed asks; it is numbered after 209, which the knowledge-revision backfill took on the same base. Migration 211 adds the label metadata to machine_disk_volume (ensureMachineDiskVolumeLabelColumn) and the per-volume machine_disk_threshold overrides. Migration 212 adds nullable room.assigner_agent_id and agent.assigner_agent_id with their indexes and backfills existing ownership (migrateDispatcherTracks). Migration 213 makes the built-in dispatcher role cardinality multi: the number of dispatchers is flow policy and the fixed safety bound, not editable role text. Migration 214 fills the stored routing key of legacy open task rooms titled routing-<name> in a project whose flow has a dispatcher role unless that key is already used in the project (migrateLegacyRoutingRoomKeys); migration 212 runs the same idempotent step before its ownership backfill. Migration 215 adds settings_project.dispatcher_worker_quota (0 means unlimited; ensureDispatcherWorkerQuotaColumn). Migration 216 moves the unedited stored dispatcher body onto the own-track and own-routing-room wording (roleDispatcherTrackMigration). Migration 217 adds the dispatcher's lead-routing-room channel for coordinating with other dispatchers (roleDispatcherLeadChannelMigration).
+`}, {214, ""}, {215, ""}, {216, roleDispatcherTrackMigration()}, {217, roleDispatcherLeadChannelMigration()}, {218, ""}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis. Migration 203 is the single disk threshold per notice and refusal (migrateDiskThresholds). Migration 204 is the dispatcher silent-turn etiquette paragraph. Migration 205 adds note.delivery_body for sender-private note bodies (ensureNoteDeliveryBodyColumn). Migration 206 adds dispatcher_round and the dispatcher expects_replies/stall-after-replies rule. Migration 207 adds the partial inbox_open_agent_kind index for open recovery and delivery-failed items. Migration 208 adds section_updated_json to project_handbook and project_handbook_revision (ensureHandbookSectionUpdatedColumns). Migration 209 adds knowledge_revision snapshots and backfills the current revision of every project, task and global memory record. Migration 210 repairs the manager deadlines of superseded and dismissed routed asks; it is numbered after 209, which the knowledge-revision backfill took on the same base. Migration 211 adds the label metadata to machine_disk_volume (ensureMachineDiskVolumeLabelColumn) and the per-volume machine_disk_threshold overrides. Migration 212 adds nullable room.assigner_agent_id and agent.assigner_agent_id with their indexes and backfills existing ownership (migrateDispatcherTracks). Migration 213 makes the built-in dispatcher role cardinality multi: the number of dispatchers is flow policy and the fixed safety bound, not editable role text. Migration 214 fills the stored routing key of legacy open task rooms titled routing-<name> in a project whose flow has a dispatcher role unless that key is already used in the project (migrateLegacyRoutingRoomKeys); migration 212 runs the same idempotent step before its ownership backfill. Migration 215 adds settings_project.dispatcher_worker_quota (0 means unlimited; ensureDispatcherWorkerQuotaColumn). Migration 216 moves the unedited stored dispatcher body onto the own-track and own-routing-room wording (roleDispatcherTrackMigration). Migration 217 adds the dispatcher's lead-routing-room channel for coordinating with other dispatchers (roleDispatcherLeadChannelMigration). Migration 218 adds machine progress capability and epoch columns (ensureProgressColumns).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3378,6 +3378,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if err == nil && m.version == 215 {
 			err = ensureDispatcherWorkerQuotaColumn(ctx, tx)
 		}
+		if err == nil && m.version == 218 {
+			err = ensureProgressColumns(ctx, tx)
+		}
 		var dispatcherFacts []string
 		if err == nil && m.version == 212 {
 			dispatcherFacts, err = migrateDispatcherTracks(ctx, tx)
@@ -4081,6 +4084,27 @@ func removeReportChats(ctx context.Context, tx *sql.Tx) error {
 	}
 	for _, table := range []string{"report_schedules", "report_inbox", "report_notes", "report_turns", "report_messages", "report_rooms"} {
 		if _, err := tx.ExecContext(ctx, `DROP TABLE `+table); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureProgressColumns adds the per-machine progress capability and epoch state used by the compaction-loop guard.
+func ensureProgressColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, definition string }{
+		{"progress_epoch", "INTEGER NOT NULL DEFAULT 0"},
+		{"progress_capable", "INTEGER NOT NULL DEFAULT 0"},
+		{"progress_journal_id", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('machine') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE machine ADD COLUMN `+column.name+` `+column.definition); err != nil {
 			return err
 		}
 	}

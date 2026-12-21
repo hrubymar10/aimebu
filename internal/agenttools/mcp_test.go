@@ -710,7 +710,9 @@ func TestMCPResolveRecoveryDescriptionListsTheChoicesOfEachKind(t *testing.T) {
 			"a broken session takes restart, abandon, abandon_stop",
 			"a held answer takes retry, abandon, abandon_stop",
 			"left a warm process unconfirmed ended takes resume, retry, abandon, abandon_stop",
-			"a loop-budget pause takes abandon, abandon_stop",
+			"a loop-budget pause takes continue, abandon, abandon_stop",
+			"a wait for an old process to end takes override, abandon, abandon_stop",
+			"a compaction loop pause takes continue, abandon, abandon_stop",
 		} {
 			if !strings.Contains(tool.Description, want) {
 				t.Fatalf("the description lacks %q: %s", want, tool.Description)

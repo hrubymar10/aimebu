@@ -202,9 +202,11 @@ reports a usage event; an earlier activity event proves nothing about the
 session's persistence, and neither does a background usage (the spend of a
 result that is not the turn's answer, below). The marker is only sent to Claude:
 its compaction events are reported and its session loss is detected, so its
-session is provably still holding what an earlier turn delivered in full. Every
-other harness can compact without reporting it, or silently start a new session
-when its session files are gone, so it always receives the full text. For
+session is provably still holding what an earlier turn delivered in full. OpenCode
+native Linux reports compaction events too (including a synthetic event when a
+step's measured context drops by at least 30%), but it cannot prove the session
+still holds what was delivered, so it still receives the full text; every other
+harness remains as before. For
 Claude the role body additionally rides in the `--append-system-prompt`
 argument of every turn (`role_body_system` in the context, stripped from the
 turn JSON), so the system prompt and the warm process fingerprint stay stable.

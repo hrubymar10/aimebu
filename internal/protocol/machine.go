@@ -320,6 +320,10 @@ type Frame struct {
 	// SupportsToolCatalogRev says the supervisor reads Delivery.ToolCatalogRev and ends a warm harness process started under another tool
 	// catalogue revision at the next turn (docs/adapter.md, "Warm agents"). The server sends the field only to a supervisor that advertised it.
 	SupportsToolCatalogRev bool `json:"supports_tool_catalog_rev,omitempty"`
+	// SupportsToolProgress says the supervisor sends completed tool activity (Tools on an activity frame) and replays journaled
+	// completed-tool activity after a reconnect. A server uses it to open a progress-capability epoch for the compaction-loop guard;
+	// an older supervisor's activity and compaction rows are never treated as negative evidence.
+	SupportsToolProgress bool `json:"supports_tool_progress,omitempty"`
 	// SupportsCompactRequest says the supervisor recognizes a manual compaction request on deliver and reports its result.
 	SupportsCompactRequest bool `json:"supports_compact_request,omitempty"`
 	// CommandOpen and CommandExits, in hello, are the commands this supervisor still runs and the ends it has not been acknowledged for.
@@ -456,10 +460,13 @@ type Frame struct {
 	Summary           string              `json:"summary,omitempty"`
 	Usage             *adapter.Usage      `json:"usage,omitempty"`
 	Compaction        *adapter.Compaction `json:"compaction,omitempty"`
-	AnswerRev         int                 `json:"answer_rev,omitempty"`
-	Digest            string              `json:"digest,omitempty"`
-	Candidate         string              `json:"candidate,omitempty"`
-	AnswerTooLarge    bool                `json:"answer_too_large,omitempty"`
+	// Tools, on an activity frame, are the tool starts and completions inside the turn (adapter.ToolEvent). The server keeps only
+	// the count of completed tools as progress for the compaction-loop guard, never tool names or arguments.
+	Tools          []adapter.ToolEvent `json:"tools,omitempty"`
+	AnswerRev      int                 `json:"answer_rev,omitempty"`
+	Digest         string              `json:"digest,omitempty"`
+	Candidate      string              `json:"candidate,omitempty"`
+	AnswerTooLarge bool                `json:"answer_too_large,omitempty"`
 	// AnswerTool, on an answer frame, says whether that turn was offered the submit_answer tool: the supervisor sends what its adapter
 	// decided for the turn (adapter.OffersAnswerTool), and the server keeps it on the turn for the held-reply repair note. nil is an
 	// answer from a supervisor that does not report the fact, which the server judges by its fallback.

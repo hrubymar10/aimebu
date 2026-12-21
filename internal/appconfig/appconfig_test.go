@@ -662,3 +662,29 @@ func TestEffortSwitchIsRegisteredAndDefaultsOff(t *testing.T) {
 		t.Fatal("the file's effort_enabled must enable the switch")
 	}
 }
+
+func TestCompactionLoopSettingsRegisteredAndDocumented(t *testing.T) {
+	for _, want := range []struct{ env, key, def string }{
+		{"AIMEBU_COMPACTION_LOOP_LIMIT", "compaction_loop_limit", "3"},
+		{"AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES", "compaction_loop_window_minutes", "10"},
+	} {
+		setting, ok := byEnv[want.env]
+		if !ok || setting.Table != "server" || setting.Key != want.key || setting.Kind != KindInt || setting.Default != want.def || setting.Doc == "" {
+			t.Fatalf("%s setting=%+v ok=%v", want.env, setting, ok)
+		}
+	}
+	writeFile(t, "[server]\ncompaction_loop_limit = 5\ncompaction_loop_window_minutes = 7\n", 0o600)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Lookup("AIMEBU_COMPACTION_LOOP_LIMIT"); got != "5" {
+		t.Fatalf("file limit=%q", got)
+	}
+	if got := Lookup("AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES"); got != "7" {
+		t.Fatalf("file window=%q", got)
+	}
+	t.Setenv("AIMEBU_COMPACTION_LOOP_LIMIT", "9")
+	if got := Lookup("AIMEBU_COMPACTION_LOOP_LIMIT"); got != "9" {
+		t.Fatalf("env limit=%q", got)
+	}
+}

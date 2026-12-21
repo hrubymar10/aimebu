@@ -99,7 +99,7 @@ func (a *Adapter) Capabilities(version string, environment adapter.Environment) 
 	if version != SupportedVersion || environment.Variant != "native" || environment.OS != "linux" || a.variant() != "native" {
 		return adapter.Capabilities{}
 	}
-	return adapter.Capabilities{NoActionMode: true, Cost: true, CancelConfirmed: true}
+	return adapter.Capabilities{NoActionMode: true, CompactionEvents: true, Cost: true, CancelConfirmed: true}
 }
 
 func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Turn, error) {
@@ -714,30 +714,61 @@ func (t *turn) Wait() (adapter.ExitInfo, error) {
 	return t.exit, t.err
 }
 
+// ocTokens is the per-message token usage OpenCode reports on a step, a summary message or an explicit compaction marker.
+type ocTokens struct {
+	Input     *int64 `json:"input"`
+	Output    *int64 `json:"output"`
+	Reasoning *int64 `json:"reasoning"`
+	Cache     struct {
+		Read  *int64 `json:"read"`
+		Write *int64 `json:"write"`
+	} `json:"cache"`
+}
+
+func (t ocTokens) usable() bool {
+	return t.Input != nil || t.Output != nil || t.Reasoning != nil || t.Cache.Read != nil || t.Cache.Write != nil
+}
+
+// contextSize is what the next request of the session would carry: input, output, reasoning, cache reads and cache writes, the same
+// sum compact.go measures through OpenCode's message endpoint.
+func (t ocTokens) contextSize() int64 {
+	value := func(p *int64) int64 {
+		if p == nil {
+			return 0
+		}
+		return *p
+	}
+	return value(t.Input) + value(t.Output) + value(t.Reasoning) + value(t.Cache.Read) + value(t.Cache.Write)
+}
+
 type ocEvent struct {
-	Type      string `json:"type"`
-	SessionID string `json:"sessionID"`
-	Part      struct {
-		Type   string `json:"type"`
-		Text   string `json:"text"`
-		Reason string `json:"reason"`
-		CallID string `json:"callID"`
-		Tool   string `json:"tool"`
-		State  struct {
+	Type      string   `json:"type"`
+	SessionID string   `json:"sessionID"`
+	Summary   bool     `json:"summary"`
+	Tokens    ocTokens `json:"tokens"`
+	Message   struct {
+		Role    string `json:"role"`
+		Summary bool   `json:"summary"`
+	} `json:"message"`
+	Info struct {
+		Role    string   `json:"role"`
+		Summary bool     `json:"summary"`
+		Tokens  ocTokens `json:"tokens"`
+	} `json:"info"`
+	Part struct {
+		Type    string `json:"type"`
+		Text    string `json:"text"`
+		Reason  string `json:"reason"`
+		CallID  string `json:"callID"`
+		Tool    string `json:"tool"`
+		Summary bool   `json:"summary"`
+		State   struct {
 			Status string          `json:"status"`
 			Input  json.RawMessage `json:"input"`
 			Output json.RawMessage `json:"output"`
 		} `json:"state"`
-		Tokens struct {
-			Input     *int64 `json:"input"`
-			Output    *int64 `json:"output"`
-			Reasoning *int64 `json:"reasoning"`
-			Cache     struct {
-				Read  *int64 `json:"read"`
-				Write *int64 `json:"write"`
-			} `json:"cache"`
-		} `json:"tokens"`
-		Cost *float64 `json:"cost"`
+		Tokens ocTokens `json:"tokens"`
+		Cost   *float64 `json:"cost"`
 	} `json:"part"`
 	Error struct {
 		Name string `json:"name"`
@@ -746,6 +777,43 @@ type ocEvent struct {
 			StatusCode int    `json:"statusCode"`
 		} `json:"data"`
 	} `json:"error"`
+}
+
+// nativeCompaction reports an assistant summary or an explicit in-stream compaction marker for this session. The stream's marker is
+// checked before the synthetic step-drop rule.
+func nativeCompaction(e ocEvent) bool {
+	typ := strings.ToLower(e.Type)
+	if typ == "message_end" || typ == "turn_end" {
+		role := e.Message.Role
+		if role == "" {
+			role = e.Info.Role
+		}
+		if role != "" && !strings.EqualFold(role, "assistant") {
+			return false
+		}
+		if e.Summary || e.Part.Summary || e.Message.Summary || e.Info.Summary {
+			return true
+		}
+		partType := strings.ToLower(e.Part.Type)
+		return strings.Contains(partType, "compact") || partType == "summary" || partType == "summarized"
+	}
+	if strings.Contains(typ, "compact") {
+		return true
+	}
+	switch typ {
+	case "summarize", "summary", "summarized", "summary_end":
+		return true
+	}
+	return false
+}
+
+func (e ocEvent) contextTokens() (int64, bool) {
+	for _, tokens := range []ocTokens{e.Part.Tokens, e.Tokens, e.Info.Tokens} {
+		if tokens.usable() {
+			return tokens.contextSize(), true
+		}
+	}
+	return 0, false
 }
 
 // usageTotals sums the steps of one turn: a tool-using turn is several steps.
@@ -762,23 +830,23 @@ type usageTotals struct {
 func (u *usageTotals) add(e ocEvent) {
 	u.seen = true
 	tokens := e.Part.Tokens
-	var input int64
 	if tokens.Input != nil {
-		input = *tokens.Input
 		u.in += *tokens.Input
 	}
 	if tokens.Output != nil {
 		u.out += *tokens.Output
 	}
 	if tokens.Cache.Read != nil {
-		input += *tokens.Cache.Read
 		u.cacheRead, u.haveRead = u.cacheRead+*tokens.Cache.Read, true
 	}
 	if tokens.Cache.Write != nil {
-		input += *tokens.Cache.Write
 		u.cacheWrite, u.haveWrite = u.cacheWrite+*tokens.Cache.Write, true
 	}
-	u.contextNow = input
+	if tokens.usable() {
+		u.contextNow = tokens.contextSize()
+	} else {
+		u.contextNow = 0
+	}
 	if e.Part.Cost != nil {
 		u.cost += *e.Part.Cost
 		u.haveCost = true
@@ -804,6 +872,10 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 	var candidate []byte
 	var submitted []byte
 	var usage usageTotals
+	// peak is the highest context size since the last emitted compaction. The synthetic rule compares each step against it and
+	// resets it after a drop.
+	var peak int64
+	var suppressSynthetic bool
 	lastError := ""
 	sessionSeen, stopped := false, false
 	firstSession := ""
@@ -843,6 +915,16 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 				}
 			}
 		}
+		if nativeCompaction(event) {
+			pre := peak
+			if pre <= 0 {
+				pre = usage.contextNow
+			}
+			post, _ := event.contextTokens()
+			t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{PreTokens: pre, PostTokens: post}})
+			peak = post
+			suppressSynthetic = true
+		}
 		switch event.Type {
 		case "step_start":
 			// Only the final step's text is the answer; earlier steps narrate.
@@ -872,6 +954,21 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 		case "step_finish":
 			usage.add(event)
 			stopped = event.Part.Reason == "stop"
+			now, usable := event.contextTokens()
+			if !usable {
+				now = usage.contextNow
+			}
+			if suppressSynthetic {
+				suppressSynthetic = false
+				if now > peak {
+					peak = now
+				}
+			} else if now > 0 && peak > 0 && now*10 <= peak*7 {
+				t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{PreTokens: peak, PostTokens: now}})
+				peak = now
+			} else if now > peak {
+				peak = now
+			}
 		case "error":
 			lastError = formatError(event)
 			t.conv.Error(lastError)

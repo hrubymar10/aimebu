@@ -238,6 +238,12 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 					PayloadJSON: payloadJSON(map[string]string{"desired": "active", "actor": actorID})}); err != nil {
 					return "", err
 				}
+				if ask.Phase == compactionLoopReason {
+					if _, err := tx.AppendEvent(Event{Kind: "agent_compaction_loop_reset", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
+						PayloadJSON: payloadJSON(map[string]string{"reason": "continue", "actor": actorID})}); err != nil {
+						return "", err
+					}
+				}
 			} else {
 				if _, err := tx.Exec(`UPDATE note SET state='aborted' WHERE agent_id=? AND room_id=? AND state='queued' AND created_at<=?`, agentID, roomID, createdAt); err != nil {
 					return "", err
@@ -470,6 +476,8 @@ func recoveryKindOf(phase string, hasTurn bool) string {
 		return recoverychoice.AnswerHeld
 	case phase == brokenSessionReason:
 		return recoverychoice.BrokenSession
+	case phase == compactionLoopReason:
+		return recoverychoice.CompactionLoop
 	case !hasTurn:
 		return recoverychoice.Paused
 	case phase == "quiescence_wait":

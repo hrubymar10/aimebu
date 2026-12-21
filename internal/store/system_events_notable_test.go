@@ -8,7 +8,7 @@ import (
 // What the bell shows: failures, starts, stops and crashes, limits and credentials; not what is routine.
 func TestIsNotableSystemEvent(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"agent_spawn_confirmed", "agent_spawn_failed", "agent_stopped", "agent_revoked", "agent_switch_failed", "agent_turn_budget_exceeded", "turn_lost",
+	for _, kind := range []string{"agent_spawn_confirmed", "agent_spawn_failed", "agent_stopped", "agent_revoked", "agent_switch_failed", "agent_turn_budget_exceeded", "agent_compaction_loop", "turn_lost",
 		"turn_never_started", "loop_guard", "credential_alert", "provider_limit_detected", "provider_limit_cleared", "usage_limit_reset", "limit_guard_clear", "quota_reset_seen",
 		"quota_hold", "native_session_reset", "agent_context_cleared", "agent_context_compacted", "user_admin_changed", "user_deactivated", "room_close_blocked", "machine_revoked", "notes_dropped",
 		"dispatcher_failover", "dispatcher_pair_closed", "dispatcher_track_opened", "track_reassigned"} {
@@ -17,7 +17,7 @@ func TestIsNotableSystemEvent(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"agent_created", "agent_key_rotated", "agent_role_changed", "agent_spawn_requested", "agent_control_applied", "agent_switch_requested", "agent_switch_starting",
-		"agent_switch_completed", "room_created", "room_renamed", "room_closed", "room_member_joined", "project_created", "project_updated", "recovery_decision", "recovery_quiescent",
+		"agent_switch_completed", "room_created", "room_renamed", "room_closed", "room_member_joined", "project_created", "project_updated", "agent_compaction_loop_reset", "recovery_decision", "recovery_quiescent",
 		"machine_created", "machine_approved", "machine_key_rotated", "user_created", "user_invite_created", "user_invite_redeemed", "message_created", "turn_recorded"} {
 		if IsNotableSystemEvent(kind, "{}") {
 			t.Errorf("%s is routine", kind)

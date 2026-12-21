@@ -61,6 +61,21 @@ func TestLoopGuardIsASystemEventKind(t *testing.T) {
 	}
 }
 
+func TestCompactionLoopKindsAreSystemEvents(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"agent_compaction_loop", "agent_compaction_loop_reset"} {
+		if !IsSystemEventKind(kind) {
+			t.Fatalf("%s is not in the system events feed", kind)
+		}
+	}
+	if !IsNotableSystemEvent("agent_compaction_loop", "{}") {
+		t.Fatal("agent_compaction_loop should be notable")
+	}
+	if IsNotableSystemEvent("agent_compaction_loop_reset", "{}") {
+		t.Fatal("agent_compaction_loop_reset is routine and must not ring the bell")
+	}
+}
+
 func TestMessageDebugShowsAddressingNotesTurnsAndReceipts(t *testing.T) {
 	t.Parallel()
 	s, f, owner := recoveryFixture(t, false)

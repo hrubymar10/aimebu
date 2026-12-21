@@ -31,6 +31,8 @@ type fileConfig struct {
 		EffortEnabled             *bool   `toml:"effort_enabled"`
 		DebugPprof                *bool   `toml:"debug_pprof"`
 		DBCheckInterval           *string `toml:"db_check_interval"`
+		CompactionLoopLimit       *int    `toml:"compaction_loop_limit"`
+		CompactionLoopWindowMin   *int    `toml:"compaction_loop_window_minutes"`
 	} `toml:"server"`
 	TLS struct {
 		Cert *string `toml:"cert"`
