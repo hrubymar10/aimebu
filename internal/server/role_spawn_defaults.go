@@ -334,11 +334,17 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 		start = 0
 	}
 	available := []roleSpawnSelection{}
+	availableSkips := []int{}
 	pinAvailable := []roleSpawnSelection{}
+	pinAvailableSkips := []int{}
 	var skipped []store.SpawnSkip
 	var fallback *roleSpawnSelection
 	pinnedOffset := -1
 	unpinnedOffset := -1
+	// How many skipped entries the walk had recorded when each pick was made: a pool entry rejected after the pick in rotation
+	// order was never passed over by this spawn, so it must not be reported (the next spawn skips it and says so then).
+	unpinnedPickSkips := -1
+	pinnedPickSkips := -1
 	for offset := 0; offset < n; offset++ {
 		choice := defaults.DefaultAgents[(start+offset)%n]
 		launcher, err := s.Store.SpawnDefaultLauncher(ctx, choice.LauncherID)
@@ -419,19 +425,23 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 		matches := pin == nil || pinMatchesChoice(*pin, choice, launcher)
 		if defaults.PickMode == "randomly" {
 			available = append(available, item)
+			availableSkips = append(availableSkips, len(skipped))
 			if matches {
 				pinAvailable = append(pinAvailable, item)
+				pinAvailableSkips = append(pinAvailableSkips, len(skipped))
 			}
 		} else {
 			if walk.selection.Request.Model == "" {
 				walk.selection = item
 				walk.available = true
 				unpinnedOffset = offset
+				unpinnedPickSkips = len(skipped)
 			}
 			if matches && !walk.pinMatched {
 				walk.pinMatched = true
 				walk.pinned = item
 				pinnedOffset = offset
+				pinnedPickSkips = len(skipped)
 			}
 		}
 	}
@@ -441,23 +451,25 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 			if err != nil {
 				return roleSpawnWalk{}, err
 			}
-			picked := available[int(pick.Int64())]
-			picked.Skipped = skipped
-			walk.selection, walk.available, unpinnedOffset = picked, true, -1
+			at := int(pick.Int64())
+			picked := available[at]
+			picked.Skipped = skippedPrefix(skipped, availableSkips[at])
+			walk.selection, walk.available, unpinnedOffset, unpinnedPickSkips = picked, true, -1, availableSkips[at]
 		}
 		if pin != nil && len(pinAvailable) > 0 {
 			pick, err := rand.Int(rand.Reader, big.NewInt(int64(len(pinAvailable))))
 			if err != nil {
 				return roleSpawnWalk{}, err
 			}
-			picked := pinAvailable[int(pick.Int64())]
-			picked.Skipped = skipped
+			at := int(pick.Int64())
+			picked := pinAvailable[at]
 			picked.Steps = 0 // a random pick never moves the cursor; only an in_turn pool does
 			walk.pinMatched, walk.pinned = true, picked
+			pinnedPickSkips = pinAvailableSkips[at]
 		}
 	}
-	if walk.available {
-		walk.selection.Skipped = skipped
+	if walk.available && unpinnedPickSkips >= 0 {
+		walk.selection.Skipped = skippedPrefix(skipped, unpinnedPickSkips)
 	}
 	if fallback != nil && !walk.available {
 		// Every entry the pool could start was login-rejected: fall back to today's pick (the first skipped entry in rotation order) and
@@ -474,9 +486,18 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 		} else {
 			walk.pinned.Steps = 0
 		}
-		walk.pinned.Skipped = skipped
+		walk.pinned.Skipped = skippedPrefix(skipped, pinnedPickSkips)
 	}
 	return walk, nil
+}
+
+// skippedPrefix copies the skipped entries the walk had recorded up to a pick (three-index so no later append can alias into a
+// reported slice); the fallback that reports every entry unhealthy keeps the whole list instead.
+func skippedPrefix(skipped []store.SpawnSkip, upto int) []store.SpawnSkip {
+	if upto <= 0 {
+		return nil
+	}
+	return skipped[:upto:upto]
 }
 
 func (s *Server) projectRoleSpawnDefaultNext(w http.ResponseWriter, r *http.Request) {

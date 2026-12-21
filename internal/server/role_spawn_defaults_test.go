@@ -249,6 +249,50 @@ func setUsageProfiles(t *testing.T, f *fixture, profiles map[string]usages.Profi
 	f.useUsages(reader)
 }
 
+// A pool entry rejected after the pick in rotation order was never passed over: the spawn reports no skipped entries and the room
+// notice stays clean, on the unpinned pick and on a pinned pick alike (docs/api.md: skipped lists the entries the pick passed over).
+func TestSpawnPastARejectedEntryReportsNoSkips(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	setUsageProfile(t, f, "claude-code", "auth_missing")
+	status, card := spawnRoleDefault(t, f, "skip-after-pick")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || card.Model != "gpt-6-sol" {
+		t.Fatalf("healthy first entry must be picked: %d %+v", status, card)
+	}
+	if len(card.Skipped) != 0 || card.AllUnhealthy {
+		t.Fatalf("an entry after the pick is not a skip: %+v", card.Skipped)
+	}
+	for _, message := range func() []store.Message {
+		messages, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return messages
+	}() {
+		if strings.Contains(message.Body, "skipped") {
+			t.Fatalf("the room notice names an entry the pick never passed over: %q", message.Body)
+		}
+	}
+	// A pinned pick of the healthy first entry reports no skips either (its own walk, the cursor still on that entry).
+	f2 := roleDefaultPoolFixture(t, "codex", "claude")
+	setUsageProfile(t, f2, "claude-code", "auth_missing")
+	request, _ := http.NewRequest(http.MethodPost, f2.http.URL+"/api/rooms/"+f2.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","tool":"codex","variant":"native"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f2.csrf)
+	request.Header.Set("Idempotency-Key", "pin-skip-after-pick")
+	request.AddCookie(f2.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned store.AgentCard
+	json.NewDecoder(response.Body).Decode(&pinned)
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated || !pinned.DefaultUsed || pinned.Model != "gpt-6-sol" || len(pinned.Skipped) != 0 {
+		t.Fatalf("pinned pick past a rejected entry: %d %+v %+v", response.StatusCode, pinned, pinned.Skipped)
+	}
+}
+
 // A pool whose first entry's provider has an exhausted usage window must pick the next healthy entry and say the skip was a usage limit:
 // the same behavior the login_rejected skip already has (TestSpawnDefaultSkipsRejectedLoginAndReportsIt).
 func TestSpawnDefaultSkipsUsageLimitedEntry(t *testing.T) {
