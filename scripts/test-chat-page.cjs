@@ -4409,6 +4409,31 @@ async function main() {
   }
 
 
+  // A thread reply the panel loads outside the room's history window still shows and updates its reactions.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      messages.find(message => message.id === 'rm_a_m50').thread_count = 1;
+      messages.push({ id: 'rm_a_t1', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'panel reply', created_at: '2026-01-10T12:00:00Z', reply_to: 'rm_a_m50', thread_root: 'rm_a_m50', reactions: [{ emoji: '👍', member_kind: 'user', member_id: 'usr_ann', member_name: 'ann' }] });
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => window.__chat.jumpToMessage('rm_a_m10')); await settle(page);
+    assert.equal((await ids(page)).includes('rm_a_t1'), false, 'the panel-only reply is outside the room window');
+    await chip(page, 'rm_a_m50');
+    await page.waitForFunction(() => document.querySelector('#thread-messages [data-message-id=rm_a_t1] .reaction-pill')); await settle(page);
+    const pill = () => page.evaluate(() => { const node = document.querySelector('#thread-messages [data-message-id=rm_a_t1] .reaction-pill'); return node ? [node.textContent.trim(), node.getAttribute('aria-pressed')] : null; });
+    assert.deepEqual(await pill(), ['👍 1', 'false'], 'a panel-only reply keeps its stored reactions');
+    await page.evaluate(() => document.querySelector('#thread-messages [data-message-id=rm_a_t1] .reaction-pill').click());
+    await page.waitForFunction(() => document.querySelector('#thread-messages [data-message-id=rm_a_t1] .reaction-pill')?.textContent.trim() === '👍 2'); await settle(page);
+    assert.deepEqual(await pill(), ['👍 2', 'true'], 'a reaction added in the panel redraws the panel entry');
+    await page.evaluate(() => { window.__data.reactions.rm_a_t1 = [{ emoji: '🚀', member_kind: 'user', member_id: 'usr_ann', member_name: 'ann' }]; return window.__chat.refreshReactions('rm_a_t1'); }); await settle(page);
+    assert.equal(await page.evaluate(() => document.querySelector('#thread-messages [data-message-id=rm_a_t1] .reaction-pill')?.textContent.trim()), '🚀 1', 'a refreshed reaction repaints a reply outside the room rows');
+    assert.equal((await ids(page)).includes('rm_a_t1'), false, 'and the panel-only reply stays out of the room rows');
+    await page.close();
+  }
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'reaction_changed' && \(chat\.nodes\.has\(payload\.message_id\) \|\| chat\.threadEntryIDs\.has\(payload\.message_id\)\)/, 'app.js refreshes reactions for a panel-only reply too');
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

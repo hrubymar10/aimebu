@@ -263,7 +263,7 @@ export class ChatStore {
   }
 
   async refreshReactions(id) {
-    if (!this.alive || !this.host.nodes.has(id)) return;
+    if (!this.alive || !(this.host.nodes.has(id) || this.threadEntryIDs.has(id))) return;
     const generation = this.openGeneration, ticket = (this.reactionTickets.get(id) || 0) + 1;
     this.reactionTickets.set(id, ticket);
     const entries = await request(`/api/messages/${id}/reactions`);
@@ -274,6 +274,7 @@ export class ChatStore {
   showReactions(id, entries) {
     this.reactions.set(id, entries);
     if (this.host.nodes.has(id)) this.host.listUpdate();
+    if (this.threadEntryIDs.has(id)) this.host.threadUpdate();
   }
 
   async toggleReaction(id, emoji) {
@@ -359,6 +360,8 @@ export class ChatStore {
       }
       if (message.reply_to) this.quotes.set(message.id, this.quoteFor(message));
     }
+    // A reply the panel loads on its own can be outside the room rows; its reactions still belong to the panel entry.
+    if (Array.isArray(message.reactions) && !this.reactions.has(message.id)) this.reactions.set(message.id, message.reactions);
     if ((message.thread_root && panelOnly) || this.rowIDs.has(message.id)) return;
     this.rowIDs.add(message.id);
     const quiet = prepend || paged || this.rowBatching;
@@ -437,6 +440,7 @@ export class ChatStore {
   // The panel's entries: the root first, the replies by seq. An update renders at once, so callers read the rows back.
   insertThreadEntry(message) {
     if (this.threadEntryIDs.has(message.id)) return;
+    if (Array.isArray(message.reactions)) this.reactions.set(message.id, message.reactions);
     this.threadEntryIDs.add(message.id);
     let low = 1, high = this.threadEntries.length;
     while (low < high) {
@@ -446,6 +450,7 @@ export class ChatStore {
     }
     this.threadEntries = [...this.threadEntries.slice(0, low), message, ...this.threadEntries.slice(low)];
     if (!this.threadBatching) { this.host.threadUpdate(); this.host.threadInserted(message); }
+    if (!Array.isArray(message.reactions)) Promise.resolve(this.refreshReactions(message.id)).catch(() => {});
   }
 
   batchThreadEntries(fill, restore) {
