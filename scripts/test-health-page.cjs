@@ -173,6 +173,29 @@ async function main() {
       assert.deepEqual(await page.$$eval('#health-popover > *', nodes => nodes.map(node => node.className || node.tagName.toLowerCase())), ['health-title', 'health-ok', 'health-disk', 'health-limits', 'row-btn health-item', 'row-btn health-item', 'row-btn health-item'], 'the verdict line stands even with agents flagged: it counts both halves');
       await page.close();
     }
+    // An orphaned recovery block offers Clear block; a 409 is shown and a successful clear refreshes health.
+    {
+      const orphan = { agents: [{ id: 'a5', name: 'sam', room_ids: ['r1'], flags: [{ code: 'recovery_orphaned' }] }] };
+      const page = await mount({ auto: answerAll({ 'GET /api/health': orphan }) });
+      await page.waitForFunction(() => document.querySelector('#health-popover .health-item[data-code="recovery_orphaned"]'));
+      await open(page);
+      assert.deepEqual(await page.evaluate(() => { const item = document.querySelector('#health-popover .health-item-group'); return [item?.className, item?.querySelector('.health-item')?.dataset.code, item?.querySelector('.health-clear')?.textContent, getComputedStyle(item).display]; }), ['health-item-group', 'recovery_orphaned', 'Clear block', 'grid']);
+      await page.$eval('.health-clear', el => el.click());
+      const conflict = await waitRequest(page, 'POST', '/api/agents/a5/recovery/clear');
+      await answer(page, conflict, 409, { error: 'invalid_transition', message: 'a recovery hold remains; resolve it before clearing the block' });
+      await page.waitForFunction(() => document.querySelector('.health-clear-error')?.textContent === 'a recovery hold remains; resolve it before clearing the block');
+      assert.equal(await page.$eval('.health-clear-error', el => el.getAttribute('role')), 'alert');
+      const healthBefore = await count(page, 'GET', '/api/health');
+      await page.evaluate(() => {
+        window.__auto['GET /api/health'] = { agents: [{ id: 'a5', name: 'sam', room_ids: ['r1'], flags: [] }] };
+        window.__auto['POST /api/agents/a5/recovery/clear'] = { status: 204, body: {} };
+      });
+      await page.$eval('.health-clear', el => el.click());
+      await page.waitForFunction(() => !document.querySelector('#health-popover .health-item'));
+      assert.equal(await count(page, 'GET', '/api/health'), healthBefore + 1, 'a successful clear refreshes health');
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('.health-clear-error'), document.querySelector('.health-clear'), window.__requests.filter(request => request.method === 'POST').map(request => [request.path, request.body])]), [null, null, [['/api/agents/a5/recovery/clear', null], ['/api/agents/a5/recovery/clear', null]]]);
+      await page.close();
+    }
     // An entry closes the list and goes to its Inbox item; one without an item (or a flag the Inbox does not hold) opens the agent's room.
     {
       const page = await mount();

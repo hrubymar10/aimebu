@@ -558,8 +558,12 @@ const entryCeiling = 655_360
 // measures 1,383,333 across scripts, 91 bytes under, so it goes to 1,384,448 = 1,352 x 1024 to keep one KiB of room.
 // The rc.8 E6 web batch on master 5294116b measures 1,384,851 across scripts,
 // 403 bytes over, so the all-scripts ceiling goes to the next 1024 above the
-// measure (1,385,472 = 1,353 x 1024). This is a ceiling-only commit.
-const allScriptsCeiling = 1_385_472
+// measure (1,385,472 = 1,353 x 1024). This is a ceiling-only commit. The rc.8
+// A2 orphaned recovery block clear control and its Clear block button in the
+// Health popover measure 654,276 entry bytes and 1,385,513 across scripts on
+// base master a83c665e9276, so the entry ceiling stands and the all-scripts
+// ceiling goes to the next 1024 above the measure (1,386,496 = 1,354 x 1024).
+const allScriptsCeiling = 1_386_496
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

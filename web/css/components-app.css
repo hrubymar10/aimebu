@@ -1133,6 +1133,9 @@ html[data-debug-inspector="on"] dt.room-fact-debug, html[data-debug-inspector="o
 .health-item { display: grid; gap: var(--space-1); width: 100%; text-align: left; white-space: normal; }
 .health-item-title { color: var(--text-primary); font-weight: 600; }
 .health-item-hint { color: var(--text-secondary); font-size: var(--font-sm); font-weight: 400; line-height: 1.35; }
+.health-item-group { display: grid; gap: var(--space-2); }
+.health-clear { justify-self: start; }
+.health-clear-error { color: var(--red); margin: var(--space-2) 0 0; font-size: var(--font-sm); }
 /* Limit guard rows at the top of the health list: a usage bar with the soft and hard thresholds ticked on it. */
 .health-limits { display: grid; gap: var(--space-4); margin: 0 0 var(--space-4); }
 .health-limit { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); }

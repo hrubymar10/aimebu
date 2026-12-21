@@ -513,6 +513,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/projects/{project}/usage-limit", s.Auth.RequireUser(http.HandlerFunc(s.usageLimit)))
 	mux.Handle("PUT /api/projects/{project}/usage-limit", s.Auth.RequireUser(http.HandlerFunc(s.usageLimit)))
 	mux.Handle("POST /api/agents/{id}/control", s.Auth.RequireUser(http.HandlerFunc(s.agentControl)))
+	mux.Handle("POST /api/agents/{id}/recovery/clear", s.Auth.RequireUser(http.HandlerFunc(s.agentRecoveryClear)))
 	mux.Handle("PUT /api/agents/{id}/effort", s.Auth.RequireUser(http.HandlerFunc(s.agentEffortSet)))
 	mux.Handle("POST /api/agents/{id}/clear-context", s.Auth.RequireUser(http.HandlerFunc(s.agentClearContext)))
 	mux.Handle("POST /api/agents/{id}/compact", s.Auth.RequireUser(http.HandlerFunc(s.personAgentCompact)))

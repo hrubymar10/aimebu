@@ -1,6 +1,10 @@
 package store
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
 
 // turnRecoveryResolved says this turn's own recovery was already decided or its
 // old process positively confirmed gone. A later process report for it is
@@ -20,16 +24,7 @@ func (s *Store) RepairOrphanedRecoveryBlocks(ctx context.Context) (int, error) {
 	var repaired int
 	err := s.Tx(ctx, func(tx *Tx) error {
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM agent
-			WHERE recovery_block=1
-			AND EXISTS(SELECT 1 FROM event e JOIN turn t ON t.id=e.turn_id
-				WHERE t.agent_id=agent.id AND e.kind IN ('recovery_override','recovery_quiescent','recovery_overlap_override'))
-			AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.agent_id=agent.id AND t.exec IN ('pending','running'))
-			AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.agent_id=agent.id AND t.exec='lost'
-				AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_override','recovery_quiescent','recovery_overlap_override')))
-			AND NOT EXISTS(SELECT 1 FROM provider_limit p WHERE p.agent_id=agent.id)
-			AND NOT EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=agent.id AND i.kind='recovery' AND i.state='open'
-				AND NOT (COALESCE(json_extract(i.options_json,'$.phase'),'')='quiescence_wait' AND i.turn_id IS NOT NULL
-					AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=i.turn_id AND e.kind IN ('recovery_override','recovery_overlap_override'))))`)
+			WHERE recovery_block=1 AND NOT `+legitimateRecoveryHoldSQL("agent.id"))
 		if err != nil {
 			return err
 		}
@@ -63,4 +58,39 @@ func (s *Store) RepairOrphanedRecoveryBlocks(ctx context.Context) (int, error) {
 		return nil
 	})
 	return repaired, err
+}
+
+// ClearOrphanedRecoveryBlock lets a person clear a recovery block that no hold needs. The access check comes before any recovery
+// state is read, and an unknown agent id answers the same refusal as one the caller may not manage. Clearing an unblocked agent is
+// a no-op. A block an active hold still needs is refused with ErrInvalidTransition, and only recovery_block is ever changed.
+func (s *Store) ClearOrphanedRecoveryBlock(ctx context.Context, agentID, actorID string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		var projectID string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, agentID).Scan(&projectID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrForbidden
+		}
+		if err != nil {
+			return err
+		}
+		allowed, err := userReaches(tx.ctx, tx.tx, actorID, projectID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrForbidden
+		}
+		var blocked, held bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT recovery_block,`+legitimateRecoveryHoldSQL("agent.id")+` FROM agent WHERE id=?`, agentID).Scan(&blocked, &held); err != nil {
+			return err
+		}
+		if !blocked {
+			return nil
+		}
+		if held {
+			return ErrInvalidTransition
+		}
+		_, err = tx.Exec(`UPDATE agent SET recovery_block=0 WHERE id=? AND recovery_block=1`, agentID)
+		return err
+	})
 }

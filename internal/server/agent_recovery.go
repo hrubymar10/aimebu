@@ -129,6 +129,21 @@ func (s *Server) agentToolResolveRecovery(w http.ResponseWriter, r *http.Request
 	writeJSON(w, status, decision)
 }
 
+// agentRecoveryClear is POST /api/agents/{id}/recovery/clear: a project owner or operator, or the instance owner, clears a
+// recovery block no hold needs. The store decides who may act first (an unknown id gets the same 403 as one the caller may not
+// manage) and leaves a block with an active hold in place with 409 invalid_transition.
+func (s *Server) agentRecoveryClear(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.ClearOrphanedRecoveryBlock(r.Context(), r.PathValue("id"), userID(r)); err != nil {
+		if errors.Is(err, store.ErrInvalidTransition) {
+			apiError(w, 409, "invalid_transition", "a recovery hold remains; resolve it before clearing the block")
+			return
+		}
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // recoveryRefusalText says why a recovery refused a choice, naming only the choices it takes now. The server holds nothing back: a choice it takes
 // is taken at once (a supervisor's own wait for a process to end happens before the recovery item exists), so no choice is described as later.
 func recoveryRefusalText(err error) string {

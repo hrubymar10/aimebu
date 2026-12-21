@@ -627,6 +627,9 @@ func (d *Dispatcher) Run(ctx context.Context, fallback time.Duration, caller fun
 				if err := d.Server.Store.SettleOrphanedInbox(ctx); err != nil && ctx.Err() == nil {
 					onError(err)
 				}
+				if _, err := d.Server.Store.RepairOrphanedRecoveryBlocks(ctx); err != nil && ctx.Err() == nil {
+					onError(err)
+				}
 				if err := d.Server.sweepUnconfirmedCommands(ctx); err != nil && ctx.Err() == nil {
 					onError(err)
 				}

@@ -91,12 +91,11 @@ the supervisor's memory only: no file and no argument list holds it (see
 The inbox offers a one-time higher cap or a pause until the next local day.
 Health flags identify stuck turns, provider quota, disconnected supervisors,
 held answers, recovery waiting, and an orphaned recovery block (a block with no
-open recovery or delivery-failed item, active diagnostic or continuation turn,
-or provider-limit hold) on agent cards, rooms, and the top bar. The agent card pills use plain words
+open recovery or delivery-failed item, no pending or running turn, no unresolved lost turn, and no provider-limit hold) on agent cards, rooms, and the top bar. The agent card pills use plain words
 ("Not responding", "Reply not delivered", "Needs your decision"), and the Health list gives each problem a sentence and a
-one-line explanation. A recovery block still held by a live diagnostic or continuation turn or a provider-limit hold shows "Recovery in progress" with no Inbox action until it finishes. A recovery with people opens its exact Inbox item; a
+one-line explanation. A recovery block still held by a pending or running turn, an unresolved lost turn or a provider-limit hold shows "Recovery in progress" with no Inbox action until the hold ends. A recovery with people opens its exact Inbox item; a
 manager-owned recovery names that manager and offers no personal Inbox action,
-and an orphaned block stays visible and opens the agent instead of a dead action;
+and an orphaned block stays visible and offers Clear block (409 while a hold remains);
 a missing or stale Inbox item is reported briefly rather than focusing another item. If the room or agent disappears while navigating, a brief
 notice explains why the profile could not open.
 
@@ -1320,7 +1319,7 @@ The inbox shows open questions,
 approvals, recovery items, and held deliveries, with a specific held reason
 when the server provides one. A recovery waiting on a manager says who owns it
 and is not offered as a personal Inbox action; a recovery block with no open item
-stays visible with an explanation instead of a dead action. The Health button counts affected agents across
+stays visible with an explanation and a Clear block action (409 while a hold remains). The Health button counts affected agents across
 rooms and opens a list that jumps to an affected room. Room badges count
 affected agents, while agent cards name each flag and show a known provider
 reset time. A provider limit pauses further turns, keeps the failed request
@@ -1880,9 +1879,9 @@ person resolves it.
 Agent cards and health entries carry that ownership (`recovery_state`, the exact
 `recovery_inbox_id`, and the manager id and slug) from both open recovery and
 `delivery_failed` items, people owned first, then manager owned, then oldest;
-a block that still has an open item, a pending or running diagnostic or
-continuation turn, or a provider-limit hold is not orphaned, and an orphaned
-recovery block remains visible until the block is repaired. Recovery decisions are available through the inbox API: uncertain turns can
+a block that still has an open item, a pending or running turn, an unresolved
+lost turn, or a provider-limit hold is not orphaned, and an orphaned
+recovery block remains visible until it is cleared or repaired. Recovery decisions are available through the inbox API: uncertain turns can
 Resume, Retry, or Abandon, and loop-budget pauses can Continue or Abandon.
 Project settings can opt into automatic continuation after a clean verified
 read-only diagnostic; the default is off because a model report can miss an

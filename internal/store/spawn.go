@@ -1442,6 +1442,11 @@ func (tx *Tx) stopAgentLifecycle(id, actorID, switchState string, confirmStopped
 	if err := tx.settleAgentInbox(id); err != nil {
 		return "", err
 	}
+	// Settling the Inbox can remove the last hold behind a recovery block; clear it now that the agent is stopped so the block does not
+	// outlive its hold.
+	if _, err := tx.Exec(`UPDATE agent SET recovery_block=0 WHERE id=? AND recovery_block=1 AND NOT `+legitimateRecoveryHoldSQL("agent.id"), id); err != nil {
+		return "", err
+	}
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT observed FROM agent WHERE id=?`, id).Scan(&observed); err != nil {
 		return "", err
 	}

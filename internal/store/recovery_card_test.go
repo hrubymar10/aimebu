@@ -36,6 +36,11 @@ func newRecoveryCardFixture(t *testing.T) recoveryCardFixture {
 	if _, err := s.db.Exec(`UPDATE agent SET recovery_block=1 WHERE id=?`, f.agent.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The seed turn is pending only to satisfy the turn row; a pending normal root turn is now a recovery hold, so mark it exited for
+	// tests that start from a true orphan.
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
 	return recoveryCardFixture{s: s, exec: f, owner: "usr_cards", lead: lead, room: f.room.ID, worker: f.agent.ID}
 }
 
@@ -68,6 +73,17 @@ func (f recoveryCardFixture) activeTurn(t *testing.T, id, mode, exec string) {
 	}
 	if _, err := f.s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,parent_turn_id,attempt,mode,exec)
 		VALUES (?,?,'ses_test',0,?,?,2,?,?)`, id, f.worker, f.room, f.exec.turn.ID, mode, exec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f recoveryCardFixture) rootTurn(t *testing.T, id, mode, exec string) {
+	t.Helper()
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, f.exec.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec)
+		VALUES (?,?,'ses_test',0,?,2,?,?)`, id, f.worker, f.room, mode, exec); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -348,17 +364,24 @@ func TestRecoveryBlockWithLiveDiagnosticOrContinuationIsHeld(t *testing.T) {
 		name string
 		mode string
 		exec string
+		root bool
 	}{
 		{name: "pending diagnostic", mode: "diagnostic", exec: "pending"},
 		{name: "running diagnostic", mode: "diagnostic", exec: "running"},
 		{name: "pending continuation", mode: "normal", exec: "pending"},
 		{name: "running continuation", mode: "normal", exec: "running"},
+		{name: "pending root normal", mode: "normal", exec: "pending", root: true},
+		{name: "running root normal", mode: "normal", exec: "running", root: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newRecoveryCardFixture(t)
 			ctx := context.Background()
-			f.activeTurn(t, "trn_hold", tc.mode, tc.exec)
+			if tc.root {
+				f.rootTurn(t, "trn_hold", tc.mode, tc.exec)
+			} else {
+				f.activeTurn(t, "trn_hold", tc.mode, tc.exec)
+			}
 			f.checkCard(t, ctx, "", "", "", "")
 			f.checkNoHealthFlag(t, ctx, "recovery_orphaned")
 		})
@@ -544,7 +567,11 @@ func TestRecoveryHoldTransitionsMatchSingleCard(t *testing.T) {
 	f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
 	f.checkHealth(t, ctx, "recovery_orphaned", "", "", "", "")
 
-	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, f.exec.turn.ID); err != nil {
+	// A pending normal root turn with no parent is a hold too, not just diagnostic and continuation turns.
+	f.rootTurn(t, "trn_hold_root_cycle", "normal", "pending")
+	f.checkCardMatchesOracle(t, ctx, "", "", "", "")
+	f.checkNoHealthFlag(t, ctx, "recovery_orphaned")
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited' WHERE id='trn_hold_root_cycle'`); err != nil {
 		t.Fatal(err)
 	}
 	f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
@@ -567,4 +594,43 @@ func TestRecoveryHoldTransitionsMatchSingleCard(t *testing.T) {
 	}
 	f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
 	f.checkHealth(t, ctx, "recovery_orphaned", "", "", "", "")
+}
+
+func TestRecoveryBlockWithLostTurnIsHeldUntilResolutionEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event string
+		held  bool
+	}{
+		{name: "unresolved", held: true},
+		{name: "recovery_override", event: "recovery_override"},
+		{name: "recovery_quiescent", event: "recovery_quiescent"},
+		{name: "recovery_overlap_override", event: "recovery_overlap_override"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecoveryCardFixture(t)
+			ctx := context.Background()
+			if _, err := f.s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,outcome,settle)
+				VALUES ('trn_lost_hold',?,'ses_test',0,?,2,'normal','lost','unknown','pending')`, f.worker, f.room); err != nil {
+				t.Fatal(err)
+			}
+			if tc.event != "" {
+				if err := f.s.Tx(ctx, func(tx *Tx) error {
+					_, err := tx.AppendEvent(Event{Kind: tc.event, ProjectID: f.exec.project.ID, RoomID: f.room, AgentID: f.worker, TurnID: "trn_lost_hold"})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.held {
+				f.checkCardMatchesOracle(t, ctx, "", "", "", "")
+				f.checkNoHealthFlag(t, ctx, "recovery_orphaned")
+			} else {
+				f.checkCardMatchesOracle(t, ctx, "orphaned", "", "", "")
+				f.checkHealth(t, ctx, "recovery_orphaned", "", "", "", "")
+			}
+		})
+	}
 }

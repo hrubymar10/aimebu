@@ -16,6 +16,7 @@ export class HealthStore {
     // What the server's own update check concluded (the state the update banner shows): a binary warning counts here too, so the popover and
     // the badge never say "all fine" while the banner is up. The signal is the app's, written by the banner's adapter.
     this.binaryState = binaryState || signal('');
+    this.clearError = signal('');
     this.guard = signal(null);
     this.guardUser = null;
     this.guardGone = false;
@@ -44,6 +45,20 @@ export class HealthStore {
     this.supervisorRestartPending.value = restartPending;
     this.supervisorUpgradeRequired.value = upgradeRequired;
     this.httpsOff.value = httpsOff;
+  }
+
+  async clearBlock(agentID) {
+    if (!this.alive) return;
+    this.clearError.value = '';
+    try { await request(`/api/agents/${encodeURIComponent(agentID)}/recovery/clear`, { method: 'POST' }); }
+    catch (failure) {
+      if (!this.alive) return;
+      this.clearError.value = failure?.message || 'Could not clear the recovery block.';
+      return;
+    }
+    if (!this.alive) return;
+    await this.refresh();
+    this.agents?.refresh?.();
   }
 
   async refreshLimits() {

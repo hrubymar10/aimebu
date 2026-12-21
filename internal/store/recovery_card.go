@@ -25,11 +25,14 @@ func recoveryItemOrderFor(alias string) string {
 }
 
 // legitimateRecoveryHoldSQL is the single test for a block an active hold still needs: an open recovery or delivery_failed item,
-// a pending or running diagnostic or continuation turn, or a provider-limit hold. The initial pending normal turn of a new session
-// is not a continuation and does not hold a block by itself.
+// a pending or running turn (normal, diagnostic or continuation), an unresolved lost turn with no recovery decision or quiescence
+// event, or a provider-limit hold.
 func legitimateRecoveryHoldSQL(agentID string) string {
 	return `(EXISTS(SELECT 1 FROM inbox_item hold_item WHERE hold_item.agent_id=` + agentID + ` AND hold_item.state='open' AND hold_item.kind IN ('recovery','delivery_failed'))
-		OR EXISTS(SELECT 1 FROM turn hold_turn WHERE hold_turn.agent_id=` + agentID + ` AND hold_turn.exec IN ('pending','running') AND (hold_turn.mode='diagnostic' OR hold_turn.parent_turn_id IS NOT NULL))
+		OR EXISTS(SELECT 1 FROM turn hold_turn WHERE hold_turn.agent_id=` + agentID + ` AND hold_turn.exec IN ('pending','running'))
+		OR EXISTS(SELECT 1 FROM turn lost_turn WHERE lost_turn.agent_id=` + agentID + ` AND lost_turn.exec='lost'
+			AND NOT EXISTS(SELECT 1 FROM event lost_event WHERE lost_event.turn_id=lost_turn.id
+				AND lost_event.kind IN ('recovery_override','recovery_quiescent','recovery_overlap_override')))
 		OR EXISTS(SELECT 1 FROM provider_limit hold_limit WHERE hold_limit.agent_id=` + agentID + `))`
 }
 
