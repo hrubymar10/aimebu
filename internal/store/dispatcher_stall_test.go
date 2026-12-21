@@ -71,15 +71,19 @@ func newStallFixture(t *testing.T) *stallFixture {
 }
 
 func (f *stallFixture) assignment(t *testing.T, body string, expected []string, replyTo string) Message {
+	return f.assignmentIn(t, f.room.ID, body, expected, replyTo)
+}
+
+func (f *stallFixture) assignmentIn(t *testing.T, roomID, body string, expected []string, replyTo string) Message {
 	t.Helper()
-	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: body, ReplyTo: replyTo})
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: body, ReplyTo: replyTo})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(expected) > 0 {
 		data, _ := json.Marshal(expected)
 		if _, err := f.s.db.Exec(`INSERT INTO dispatcher_round(assignment_message_id,project_id,room_id,dispatcher_id,expected_json,created_at)
-			VALUES (?,?,?,?,?,?)`, m.ID, f.project.ID, f.room.ID, f.dispatcher.ID, string(data), timestamp()); err != nil {
+			VALUES (?,?,?,?,?,?)`, m.ID, f.project.ID, roomID, f.dispatcher.ID, string(data), timestamp()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,7 +92,11 @@ func (f *stallFixture) assignment(t *testing.T, body string, expected []string, 
 
 func (f *stallFixture) reply(t *testing.T, worker Agent, assignment Message, body string) Message {
 	t.Helper()
-	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID, Outcome: "done"})
+	roomID := assignment.RoomID
+	if roomID == "" {
+		roomID = f.room.ID
+	}
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID, Outcome: "done"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +105,11 @@ func (f *stallFixture) reply(t *testing.T, worker Agent, assignment Message, bod
 
 func (f *stallFixture) plainReply(t *testing.T, worker Agent, assignment Message, body string) Message {
 	t.Helper()
-	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID})
+	roomID := assignment.RoomID
+	if roomID == "" {
+		roomID = f.room.ID
+	}
+	m, err := f.s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: "agent", AuthorID: worker.ID, Body: body, ReplyTo: assignment.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1582,4 +1594,65 @@ func TestDispatcherStallReviewerPlainAnswerCompletes(t *testing.T) {
 	f.plainReply(t, reviewer, a, "Review complete; no blocking findings.")
 	f.sweep(t)
 	f.expectNotice(t)
+}
+
+// A round that moved with a reassigned track keeps the assignment message's
+// original author while its dispatcher is the new owner: the stall sweep must
+// alert the new dispatcher, not stay quiet because the author differs.
+func TestDispatcherStallAlertsAMovedRoundToItsNewDispatcher(t *testing.T) {
+	f := newStallFixture(t)
+	ctx := context.Background()
+	taskRoom, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "Stall track", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.s.CreateAgent(ctx, Agent{Slug: "stall-dispatcher-2", ProjectID: f.project.ID, RoleID: "role_stall_disp",
+		Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test",
+		KeyHash: "hash-stall-dispatcher-2", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='active',observed='idle',recovery_block=0,revoked_at=NULL WHERE id=?`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=?`, f.dispatcher.ID, taskRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, worker := range f.workers[:2] {
+		if _, err := f.s.db.Exec(`UPDATE agent SET home_room_id=?,assigner_agent_id=? WHERE id=?`, taskRoom.ID, f.dispatcher.ID, worker.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assignment := f.assignmentIn(t, taskRoom.ID, "@stall-w1 @stall-w2 review the patch", []string{f.workers[0].ID, f.workers[1].ID}, "")
+	for _, worker := range f.workers[:2] {
+		f.reply(t, worker, assignment, "review done")
+	}
+	if _, err := f.s.ReassignTaskRoom(ctx, taskRoom.ID, second.ID, f.lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	var roundDispatcher, authorID string
+	if err := f.s.db.QueryRow(`SELECT dr.dispatcher_id,am.author_id FROM dispatcher_round dr JOIN message am ON am.id=dr.assignment_message_id WHERE dr.assignment_message_id=?`, assignment.ID).
+		Scan(&roundDispatcher, &authorID); err != nil {
+		t.Fatal(err)
+	}
+	if roundDispatcher != second.ID || authorID != f.dispatcher.ID {
+		t.Fatalf("moved round dispatcher=%s author=%s; want dispatcher %s with the original author %s", roundDispatcher, authorID, second.ID, f.dispatcher.ID)
+	}
+	// The reassign wakes the new dispatcher in the moved room; that queued wake is a durable wait, so settle it the way
+	// a handled wake would before judging the round.
+	if _, err := f.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=? AND state IN ('queued','dispatched','in_turn','unknown')`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, second.ID) {
+		t.Fatalf("moved-round notice must name the new dispatcher: %q", message.Body)
+	}
+	var eventDispatcher string
+	if err := f.s.db.QueryRow(`SELECT json_extract(payload_json,'$.dispatcher_id') FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&eventDispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if eventDispatcher != second.ID {
+		t.Fatalf("stall event names dispatcher %q; want the new owner %s", eventDispatcher, second.ID)
+	}
 }

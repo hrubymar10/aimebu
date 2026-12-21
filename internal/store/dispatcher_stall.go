@@ -178,14 +178,24 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 	if already {
 		return nil
 	}
-	// The assignment must still be a committed agent message in the round room by the named dispatcher.
+	// The assignment must still be a committed agent message in the round room
+	// by a dispatcher of the project. A round that moved with a reassigned
+	// track keeps its original author while its dispatcher is the new owner,
+	// so the author need not be the round's current dispatcher.
 	var authorKind, authorID, messageRoom string
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT author_kind,author_id,room_id FROM message WHERE id=?`, assignmentID).Scan(&authorKind, &authorID, &messageRoom)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (authorKind != "agent" || authorID != dispatcherID || messageRoom != round.roomID) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (authorKind != "agent" || messageRoom != round.roomID) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	var authorDispatcher int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=? AND r.role_key='dispatcher')`, authorID, projectID).Scan(&authorDispatcher); err != nil {
+		return err
+	}
+	if authorDispatcher != 1 {
+		return nil
 	}
 	// Active, healthy and settled idle dispatcher: role, desired/observed state, recovery and revocation.
 	var roleKey, desired, observed, revokedAt string
