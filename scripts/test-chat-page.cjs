@@ -4509,6 +4509,80 @@ async function main() {
     await page.close();
   }
 
+  // A send whose room was left and reopened does not touch a newer reply, upload or draft, and shows no stale notice.
+  for (const outcome of ['ok', 'fail']) {
+    const page = await mount();
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => { window.__chat.setReply(window.__chat.messages.get('rm_a_m120')); window.__adding = window.__chat.addFiles([new File(['old'], 'old.txt', { type: 'text/plain' })]); });
+    await page.evaluate(() => window.__adding); await settle(page);
+    await hold(page, 'POST', '/messages$');
+    await typeDraft(page, 'held send'); await submit(page);
+    const held = await waitRequest(page, 'POST', '/messages$');
+    await openRoom(page, 'rm_b'); await opened(page); await settle(page);
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => { window.__chat.setReply(window.__chat.messages.get('rm_a_m119')); window.__newUpload = window.__chat.store.addFiles([new File(['new'], 'new.txt', { type: 'text/plain' })]); });
+    await page.evaluate(() => window.__newUpload); await settle(page);
+    await typeDraft(page, 'new draft');
+    if (outcome === 'ok') await serve(page, held); else await answer(page, held, 500, { message: 'stale failure' });
+    await page.evaluate(() => window.__sending); await settle(page);
+    const after = await page.evaluate(() => ({ draft: document.querySelector('#composer textarea[name=body]').value, notice: document.querySelector('.composer-notice')?.textContent || '', replyVisible: !document.querySelector('#reply-chip').hidden, reply: document.querySelector('#reply-chip-jump')?.textContent || '', pending: window.__chat.pendingAttachments.map(item => item.name), pendingDom: document.querySelectorAll('#pending-attachments .attachment-pending-item').length }));
+    assert.equal(after.draft, 'new draft', `${outcome}: the late send leaves the new draft`);
+    assert.deepEqual([after.pending, after.pendingDom], [['file2.txt'], 1], `${outcome}: the new attachment survives the late send`);
+    assert.deepEqual([after.replyVisible, /Replying to ann: rm_a message 119/.test(after.reply)], [true, true], `${outcome}: the new reply link survives the late send`);
+    assert.equal(after.notice, '', `${outcome}: the late send shows no stale notice`);
+    if (outcome === 'ok') assert.equal(await page.evaluate(() => !!document.querySelector('#messages [data-message-id=rm_a_m131]')), true, 'the sent message still lands in its room');
+    await page.close();
+  }
+
+  // A late answer send after leaving and returning leaves a newer reply and draft alone.
+  for (const outcome of ['ok', 'fail']) {
+    const page = await mount();
+    await page.evaluate(() => {
+      window.__data.rooms.rm_a.messages[119] = { ...window.__data.rooms.rm_a.messages[119], author_kind: 'agent', author_id: 'agt_zed', author_name: 'zed', body: 'Which way?', ask: { kind: 'question', text: 'Which way?', options: ['Ship', 'Hold'], free_text: true } };
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => {
+      window.__chat.agents = new Map([['agt_zed', { slug: 'zed' }]]);
+      window.__answerGate = null;
+      window.__chat.setInbox({ answer: (item, text) => { window.__answered = [item.id, text]; return new Promise((resolve, reject) => { window.__answerGate = { resolve, reject }; }); } });
+      window.__chat.updateAnswerControls([{ id: 'inb_late', rev: 0, kind: 'question', message_id: 'rm_a_m120', options: ['Ship', 'Hold'], free_text: true, can_decide: true }]);
+      window.__chat.enterAnswerMode(window.__chat.messages.get('rm_a_m120'), '@zed Ship');
+    });
+    await settle(page);
+    await submit(page);
+    await page.waitForFunction(() => !!window.__answerGate); await settle(page);
+    await openRoom(page, 'rm_b'); await opened(page); await settle(page);
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => { window.__chat.setReply(window.__chat.messages.get('rm_a_m119')); });
+    await typeDraft(page, 'new answer draft');
+    await page.evaluate(outcome => { if (outcome === 'ok') window.__answerGate.resolve(true); else window.__answerGate.reject(new Error('answer failed')); }, outcome);
+    await page.evaluate(() => window.__sending); await settle(page);
+    const after = await page.evaluate(() => ({ draft: document.querySelector('#composer textarea[name=body]').value, notice: document.querySelector('.composer-notice')?.textContent || '', replyVisible: !document.querySelector('#reply-chip').hidden, reply: document.querySelector('#reply-chip-jump')?.textContent || '' }));
+    assert.equal(after.draft, 'new answer draft', `${outcome}: a late answer leaves the new draft`);
+    assert.equal(after.notice, '', `${outcome}: a late answer shows no stale notice`);
+    assert.deepEqual([after.replyVisible, /rm_a message 119/.test(after.reply)], [true, true], `${outcome}: a late answer leaves the new reply link`);
+    await page.close();
+  }
+
+  // An upload started before leaving a room and completed after returning is deleted, and the new composition's file stays.
+  {
+    const page = await mount();
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await hold(page, 'POST', '/attachments$');
+    await page.evaluate(() => { window.__oldUpload = window.__chat.store.addFiles([new File(['old'], 'old.txt', { type: 'text/plain' })]); });
+    const old = await waitRequest(page, 'POST', '/attachments$');
+    await openRoom(page, 'rm_b'); await opened(page); await settle(page);
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await release(page, '/attachments$');
+    await page.evaluate(() => { window.__newUpload = window.__chat.store.addFiles([new File(['new'], 'new.txt', { type: 'text/plain' })]); });
+    await page.evaluate(() => window.__newUpload); await settle(page);
+    await serve(page, old);
+    await page.evaluate(() => window.__oldUpload); await settle(page);
+    const after = await page.evaluate(() => ({ names: window.__chat.pendingAttachments.map(item => item.name), deletes: window.__requests.filter(request => request.method === 'DELETE' && /\/attachments\//.test(request.path)).length }));
+    assert.deepEqual(after, { names: ['file1.txt'], deletes: 1 }, 'the late upload from the old visit is deleted and the new file stays');
+    await page.close();
+  }
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

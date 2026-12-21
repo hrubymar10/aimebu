@@ -691,21 +691,26 @@ export class ChatStore {
   async send() {
     if (!this.alive || !this.host.room) return;
     const input = this.host.sendInput(); if (!input) return;
-    const room = this.host.room.id, session = this.sessionGeneration, { body, reply, attachments } = input;
+    const room = this.host.room.id, session = this.sessionGeneration, open = this.openGeneration, { body, reply, attachments } = input;
     if (this.host.answerInFlight(reply, attachments, body)) return; // keeps the typed text; nothing is cleared or posted
     const token = this.host.beginSend();
+    // The send owns the composer's reply, attachments and notice only while its room view and send token are still current.
+    const ownsUI = () => this.current(session, room) && open === this.openGeneration && this.host.sendToken === token;
     let sentID = null;
     try {
-      if (await this.host.sendAsAnswer(reply, attachments, body, () => this.current(session, room), token)) return;
+      if (await this.host.sendAsAnswer(reply, attachments, body, ownsUI, token)) return;
       const message = await request(`/api/rooms/${room}/messages`, { method: 'POST', body: { body, attachments, ...(reply ? { reply_to: reply.id } : {}) } });
       sentID = message.id;
       if (this.current(session, room)) {
-        this.pendingAttachments = [];
-        this.host.sentMessage(token);
-        // A history window does not show the live end, so appending there would put the message among old ones: show the latest instead.
-        if (this.contextMode) await this.reopenLatest(); else { this.add(message); this.trimLive(); }
+        if (ownsUI()) {
+          const sent = new Set(attachments);
+          this.pendingAttachments = this.pendingAttachments.filter(item => !sent.has(item.id));
+          this.host.sentMessage(token, reply?.id ?? null);
+          // A history window does not show the live end, so appending there would put the message among old ones: show the latest instead.
+          if (this.contextMode) await this.reopenLatest(); else { this.add(message); this.trimLive(); }
+        } else if (!this.contextMode) { this.add(message); this.trimLive(); }
       }
-    } catch (error) { if (this.current(session, room)) this.host.sendFailed(error.message, token); }
+    } catch (error) { if (ownsUI()) this.host.sendFailed(error.message, token); }
     finally { this.host.sendFinished(sentID); }
   }
 
@@ -737,9 +742,10 @@ export class ChatStore {
     const room = this.host.room;
     if (!this.alive || !room || room.lifecycle !== 'open') return;
     this.host.notice.clear(); // a new pick, paste or drop starts over: what was said about the last one no longer holds
-    const roomID = room.id, session = this.sessionGeneration;
+    const roomID = room.id, session = this.sessionGeneration, open = this.openGeneration;
+    const live = () => this.current(session, roomID) && open === this.openGeneration;
     for (const file of files) {
-      if (!this.current(session, roomID)) return;
+      if (!live()) return;
       const name = file.name || 'The file';
       if (this.pendingAttachments.length + this.pendingUploads >= 4) { this.host.notice.show('Up to four files per message.', { append: true }); break; }
       if (!file.size) { this.host.notice.show(`${name} is empty.`, { append: true }); continue; }
@@ -748,20 +754,21 @@ export class ChatStore {
       this.pendingUploads++; this.host.renderPending();
       try {
         const attachment = await upload(`/api/rooms/${roomID}/attachments`, file, { signal: controller.signal });
-        if (this.current(session, roomID)) this.pendingAttachments = [...this.pendingAttachments, attachment];
+        if (live()) this.pendingAttachments = [...this.pendingAttachments, attachment];
         else await request(`/api/rooms/${roomID}/attachments/${attachment.id}`, { method: 'DELETE' }).catch(() => {});
-      } catch (error) { if (this.current(session, roomID)) this.host.notice.show(`${name}: ${error.message}`, { append: true }); }
+      } catch (error) { if (live()) this.host.notice.show(`${name}: ${error.message}`, { append: true }); }
       finally { this.uploadRequests.delete(controller); if (session === this.sessionGeneration) { this.pendingUploads--; this.host.renderPending(); } }
     }
   }
 
   async removeAttachment(attachment) {
     if (!this.alive || !this.host.room) return;
-    const roomID = this.host.room.id, session = this.sessionGeneration;
+    const roomID = this.host.room.id, session = this.sessionGeneration, open = this.openGeneration;
+    const live = () => this.current(session, roomID) && open === this.openGeneration;
     try {
       await request(`/api/rooms/${roomID}/attachments/${attachment.id}`, { method: 'DELETE' });
-      if (!this.current(session, roomID)) return;
+      if (!live()) return;
       this.pendingAttachments = this.pendingAttachments.filter(item => item.id !== attachment.id); this.host.renderPending();
-    } catch (error) { if (this.current(session, roomID)) this.host.say(error.message); }
+    } catch (error) { if (live()) this.host.say(error.message); }
   }
 }

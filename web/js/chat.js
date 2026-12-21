@@ -964,9 +964,10 @@ export class Chat {
     if (current()) { if (this.pendingDraft?.token === token) this.pendingDraft = null; if (this.recall) this.recall.index = null; this.resizeDraft(); this.setReply(null); }
     return true;
   }
-  sentMessage(token) {
+  sentMessage(token, replyID) {
     if (this.pendingDraft?.token === token) this.pendingDraft = null;
-    if (this.recall) this.recall.index = null; this.resizeDraft(); this.renderPending(); this.setReply(null);
+    if (this.recall) this.recall.index = null; this.resizeDraft(); this.renderPending();
+    if (replyID === undefined || this.reply?.id === replyID) this.setReply(null);
   }
   sendFailed(message, token) {
     this.notice.show(message);
