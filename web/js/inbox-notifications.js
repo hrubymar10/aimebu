@@ -24,8 +24,9 @@ export class InboxNotifications {
     this.onAttention = null; this.onPermission = null; this.onToast = null;
     // Messages and items pair by the message id an ask or attention item carries; the burst throttle is a room's own messages only.
     this.spokenMessages = new Map(); this.spokenItems = new Map(); this.roomClaimed = new Map();
-    // What the desktop note standing for a room says, and the order of the note requests: an addressed note is not overwritten by later
-    // chatter, and with the text setting on, two reads can resolve out of order.
+    // Whether the note a room last asked for — posted or still fetching its text — was for the person, and the order of the note
+    // requests: an addressed note is not overwritten or dropped by later chatter, and with the text setting on, two reads can resolve
+    // out of order.
     this.noteAddressed = new Map(); this.noteSeq = new Map();
     this.audio = new Audio('/sounds/chime.wav');
     this.audio.preload = 'auto';
@@ -170,13 +171,19 @@ export class InboxNotifications {
     if (!burst && !this.muted) this.play();
     if (!nativeMode && (!this.available || Notification.permission !== 'granted' || !document.hidden)) return;
     const project = projects.get(room.project_id)?.name;
+    // An addressed message always replaces the standing note, and an unaddressed one replaces only an unaddressed note, so "A message
+    // for you" is not overwritten by later chatter. The addressed-ness is recorded when the note is asked for, not only after it
+    // posts: while the text is still being fetched, a plain message inside the burst must neither take the note's place nor bump the
+    // order that would drop the addressed read when it arrives.
+    if (burst && !addressed && this.noteAddressed.get(room.id) === true) return;
     const seq = (this.noteSeq.get(room.id) || 0) + 1; this.noteSeq.set(room.id, seq);
+    this.noteAddressed.set(room.id, addressed);
     const show = text => {
       // The text took a moment to arrive: the person may have come back to the tab, or taken the permission away, meanwhile, and an older
       // read may resolve after a newer one.
       if (this.noteSeq.get(room.id) !== seq) return;
       const body = `${project ? `${project} · ` : ''}${this.showText && text || (addressed ? 'A message for you' : 'New message')}`.slice(0, 180);
-      if (nativeMode) { this.noteAddressed.set(room.id, addressed); postNative('notify', { title: `aimebu · ${room.title || 'a room'}`, body, room: room.id, msg_id: message.message_id, tag: `aimebu-room-${room.id}` }); return; }
+      if (nativeMode) { postNative('notify', { title: `aimebu · ${room.title || 'a room'}`, body, room: room.id, msg_id: message.message_id, tag: `aimebu-room-${room.id}` }); return; }
       if (!document.hidden || !this.available || Notification.permission !== 'granted') return;
       try {
         const note = new Notification(`aimebu · ${room.title || 'a room'}`, {
@@ -185,13 +192,9 @@ export class InboxNotifications {
           tag: `aimebu-room-${room.id}`,
           silent: true,
         });
-        this.noteAddressed.set(room.id, addressed);
         note.onclick = () => { window.focus(); this.onOpenRoom?.(room, message.message_id); note.close(); };
       } catch { /* Permission may have changed between the check and display. */ }
     };
-    // An addressed message always replaces the standing note; an unaddressed one replaces only an unaddressed note, so "A message for
-    // you" is not overwritten by later chatter.
-    if (burst && !addressed && this.noteAddressed.get(room.id) === true) return;
     // The text is asked for only now, when a note is really about to show, and only with the setting on; any failure shows the plain note.
     if (this.showText) this.snippetOf(room.id, message.message_id).then(show); else show('');
   }

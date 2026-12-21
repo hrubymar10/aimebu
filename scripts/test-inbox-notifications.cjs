@@ -287,6 +287,19 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   assert.equal(t.log.notes.at(-1).body, 'Project · newest text', 'the older read resolving later does not overwrite the newer note');
 })().catch(error => { console.error(error); process.exit(1); });
 
+(async () => { // The other direction: an addressed note whose text is still on its way keeps its turn — a plain message inside the burst
+  // neither takes the note's place nor bumps the order that would drop the addressed read when it arrives.
+  const t = setup(); t.notifier.showText = true;
+  const reads = [];
+  t.notifier.snippetOf = () => new Promise(resolve => { reads.push(resolve); });
+  t.notifier.message(mention, room(), t.projects, 'me', false);
+  t.advance(1000);
+  t.notifier.message(plain, room({ notify: 'all' }), t.projects, 'me', false);
+  reads[0]('for you text'); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(t.log.notes.map(note => note.body), ['Project · for you text'], 'the addressed note still shows after plain chatter inside the burst');
+  assert.equal(t.log.plays, 1, 'the burst stays one sound');
+})().catch(error => { console.error(error); process.exit(1); });
+
 { // A notice (a usage window reset) is good news, not a task: a toast, and a desktop note only while the tab is hidden; never a sound, never
   // a call for attention, whatever the mute.
   const notice = { id: 'usage_alert_0123456789abcdef01234568', kind: 'usage_notice', state: 'notice', question: 'Codex · work · session: the window reset; a fresh allowance is available.' };
