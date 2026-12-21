@@ -335,7 +335,7 @@ func TestPathProbeDoesNotReportAfterConnectionEnds(t *testing.T) {
 	}
 }
 
-func TestSpawnRejectsCheckoutAliasBeforeWritingAgentKey(t *testing.T) {
+func TestSpawnAcceptsCheckoutAliasAndWritesTheAgentKey(t *testing.T) {
 	root := t.TempDir()
 	real := filepath.Join(root, "real")
 	if err := os.Mkdir(real, 0700); err != nil {
@@ -352,12 +352,11 @@ func TestSpawnRejectsCheckoutAliasBeforeWritingAgentKey(t *testing.T) {
 	defer j.Close()
 	c := NewClient("machine", "key", "http://127.0.0.1:9897", j, adapter.NewFake())
 	frame := protocol.Frame{AgentID: "agt_alias", Generation: 0, AgentKey: "aak_" + strings.Repeat("a", 43), CheckoutPath: alias}
-	result := c.applySpawn(frame)
-	if result.Result != "error" || !strings.Contains(result.Message, "must be canonical") {
-		t.Fatalf("result: %+v", result)
+	if result := c.applySpawn(frame); result.Result != "ok" {
+		t.Fatalf("a checkout spelled through a link is admitted like the folder: %+v", result)
 	}
-	if c.keyOf(frame.AgentID) != "" {
-		t.Fatalf("agent key written despite checkout alias")
+	if c.keyOf(frame.AgentID) == "" {
+		t.Fatalf("an accepted spawn wrote no agent key")
 	}
 }
 

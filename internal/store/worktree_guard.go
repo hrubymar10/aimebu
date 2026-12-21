@@ -6,7 +6,16 @@ import (
 	"strings"
 )
 
+// pathContains says whether child is parent or lies inside it, both sides resolved through their symlinks first (best
+// effort: a path that does not exist on this machine keeps its spelling, as a remote machine's path does): a checkout or
+// target spelled through a link is the same folder as its resolved spelling, and only the folder decides.
 func pathContains(parent, child string) bool {
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = filepath.Clean(resolved)
+	}
+	if resolved, err := filepath.EvalSymlinks(child); err == nil {
+		child = filepath.Clean(resolved)
+	}
 	parent, child = filepath.Clean(parent), filepath.Clean(child)
 	return parent == child || strings.HasPrefix(child, parent+string(filepath.Separator))
 }
@@ -44,7 +53,14 @@ func (s *Store) OwnedWorktreePaths(ctx context.Context, machineID, projectID str
 				rows.Close()
 				return nil, err
 			}
-			owned[filepath.Clean(path)] = true
+			// A record spelled through a link owns the folder the link resolves to, which is the form an orphan
+			// discovery walks; a path that is gone already keeps its spelling, as there is nothing on disk to match.
+			if resolved, err := filepath.EvalSymlinks(path); err == nil {
+				path = filepath.Clean(resolved)
+			} else {
+				path = filepath.Clean(path)
+			}
+			owned[path] = true
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()

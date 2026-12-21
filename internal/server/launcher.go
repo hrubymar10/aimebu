@@ -63,13 +63,17 @@ func (s *Server) validateLauncherCheckout(ctx context.Context, machine store.Mac
 		if err != nil {
 			return err
 		}
-		canonical, err := filepath.EvalSymlinks(path)
-		if err != nil || canonical != path {
-			return fmt.Errorf("checkout path is not canonical")
+		// A checkout spelled through a link is accepted: the folder it resolves to is what the visible roots must
+		// hold, and the probe is answered with that resolved folder, so a spelling that stopped resolving to the
+		// checkout (the link now points elsewhere, or the folder moved) is still caught.
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("checkout path does not resolve on this machine: %s", path)
 		}
+		resolved = filepath.Clean(resolved)
 		allowed := len(launcher.VisibleRoots) == 0
 		for _, root := range launcher.VisibleRoots {
-			if store.WithinFolder(root, canonical) {
+			if store.WithinFolder(root, resolved) {
 				allowed = true
 				break
 			}
@@ -77,11 +81,11 @@ func (s *Server) validateLauncherCheckout(ctx context.Context, machine store.Mac
 		if !allowed {
 			return fmt.Errorf("checkout is outside launcher visible roots")
 		}
-		verified, err := s.probeMachinePathForLauncher(ctx, machine.ID, path, launcherID)
+		verified, err := s.probeMachinePathForLauncher(ctx, machine.ID, resolved, launcherID)
 		if err != nil {
 			return err
 		}
-		if verified != path {
+		if verified != resolved {
 			return fmt.Errorf("checkout path changed on host machine")
 		}
 		return nil

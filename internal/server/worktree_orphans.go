@@ -51,7 +51,13 @@ func (s *Server) machineOrphans(ctx context.Context, machine store.Machine, root
 	}
 	out := make([]worktree.Orphan, 0, len(orphans))
 	for _, orphan := range orphans {
-		if owned[filepath.Clean(orphan.Path)] {
+		// An orphan discovered through a link spelling is the folder it resolves to, the form the owned records are
+		// normalized to; a dangling orphan path keeps its spelling, as there is nothing on disk for it to resolve to.
+		path := filepath.Clean(orphan.Path)
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			path = filepath.Clean(resolved)
+		}
+		if owned[path] {
 			continue
 		}
 		out = append(out, orphan)

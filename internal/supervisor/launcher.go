@@ -399,16 +399,27 @@ func withinLauncherRoot(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// resolveBestEffort resolves a path through its symlinks when it exists on this machine, and keeps its spelling when it does
+// not: a mapping, root or log path spelled through a link still matches the checkout's resolved folder, and a path that is
+// not on this machine at all keeps its spelling for the check that says so itself.
+func resolveBestEffort(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return path
+}
+
 func launcherCheckout(def protocol.LauncherDefinition, hostPath string) (string, error) {
 	// A path that is not on this machine at all is its own answer, the way the spawn check states it (applySpawn): a
 	// checkout whose task room closed had its worktree removed, and EvalSymlinks' bare "no such file or directory"
 	// would hide that behind the canonical message. A path that exists (a folder, a mapped file, a command's working
-	// directory) goes on to the canonical check as before.
+	// directory) is resolved through its symlinks, so a checkout spelled through a link is admitted by the folder it
+	// really is, and the visible-root and mapping checks below compare the folder, not the spelling.
 	if _, err := os.Stat(hostPath); err != nil && os.IsNotExist(err) {
 		return "", errors.New(protocol.SpawnCheckoutGonePrefix + hostPath)
 	}
 	canonical, err := filepath.EvalSymlinks(hostPath)
-	if err != nil || canonical != hostPath {
+	if err != nil {
 		return "", fmt.Errorf("checkout path must be canonical on this machine: %s", hostPath)
 	}
 	if len(def.VisibleRoots) > 0 {
@@ -426,12 +437,13 @@ func launcherCheckout(def protocol.LauncherDefinition, hostPath string) (string,
 	best := ""
 	translated := canonical
 	for _, mapping := range def.PathMaps {
-		if withinLauncherRoot(mapping.Host, canonical) && len(mapping.Host) > len(best) {
-			rel, err := filepath.Rel(mapping.Host, canonical)
+		host := resolveBestEffort(mapping.Host)
+		if withinLauncherRoot(host, canonical) && len(host) > len(best) {
+			rel, err := filepath.Rel(host, canonical)
 			if err != nil {
 				return "", err
 			}
-			best = mapping.Host
+			best = host
 			translated = filepath.Join(mapping.Visible, rel)
 		}
 	}

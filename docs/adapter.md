@@ -1487,7 +1487,12 @@ as the native CLIs. A configured path map translates Codex's `-C` checkout
 and output schema paths to their container-visible locations; Pi translates
 its session directory. The supervisor runs a bounded
 launcher version probe from the requested checkout before recording the agent;
-an unmounted path fails spawn with the launcher's error. The adapters create
+an unmounted path fails spawn with the launcher's error. The supervisor
+resolves the requested checkout through symlinks once and runs every launcher
+check and path translation against the resolved path; a symlinked spelling of
+the checkout therefore starts and maps exactly as the resolved one, a missing
+target still fails spawn with the gone message, and a resolved path outside
+the launcher's visible roots is still refused. The adapters create
 `<checkout>/.aimebu/` for generated state, write `.aimebu/.gitignore` containing `*` when missing, and add `.aimebu/` to the
 repository's `info/exclude` (shared by its worktrees, carried by no commit) so an agent's `git add -A` cannot publish that
 runtime state. Ordinary `git clean -fd` leaves ignored state alone; `git clean -fdx` can still remove it. The Docker

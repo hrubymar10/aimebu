@@ -1210,8 +1210,10 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 		result.Result, result.Message = "error", protocol.SpawnCheckoutGonePrefix+frame.CheckoutPath
 		return result
 	}
+	// Resolved once, here: every check below compares the checkout's real folder, so a checkout spelled through a link
+	// is admitted like the folder itself. A path that resolves nowhere keeps the gone prefix of the check above.
 	canonical, err := filepath.EvalSymlinks(frame.CheckoutPath)
-	if err != nil || canonical != frame.CheckoutPath {
+	if err != nil {
 		result.Result, result.Message = "error", "checkout path must be canonical on this machine: "+frame.CheckoutPath
 		return result
 	}
@@ -1235,7 +1237,7 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 			result.Result, result.Message = "error", "launcher unavailable: "+row.UnavailableReason
 			return result
 		}
-		if _, err := launcherCheckout(row.LauncherDefinition, frame.CheckoutPath); err != nil {
+		if _, err := launcherCheckout(row.LauncherDefinition, canonical); err != nil {
 			result.Result, result.Message = "error", err.Error()
 			return result
 		}
@@ -1247,7 +1249,7 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 			result.Result, result.Message = "error", "harness unavailable: "+row.UnavailableReason
 			return result
 		}
-		if err := adapter.DockerPreflight(frame.Agent.Tool, frame.CheckoutPath, row.LauncherPath); err != nil {
+		if err := adapter.DockerPreflight(frame.Agent.Tool, canonical, row.LauncherPath); err != nil {
 			result.Result, result.Message = "error", err.Error()
 			return result
 		}
@@ -1375,6 +1377,11 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	if delivery.TurnID == "" || delivery.AgentID == "" {
 		return errors.New("invalid delivery")
 	}
+	// The delivery names the checkout as the server stored it, which may be spelled through a link; every consumer
+	// below (the spec, the launcher, the active turn, the session copy, the work-tree state) compares and joins the
+	// checkout's real folder, so the spelling is resolved once here. A checkout that is gone keeps its spelling, so
+	// the launcher check still answers with the gone prefix the spawn check uses.
+	delivery.CheckoutPath = resolveBestEffort(delivery.CheckoutPath)
 	spec := adapter.TurnSpec{TurnID: delivery.TurnID, Agent: delivery.Agent, NativeSessionHandle: delivery.NativeSessionHandle,
 		NativeSessionStarted: delivery.NativeSessionStarted, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
 		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer, ToolCatalogRev: delivery.ToolCatalogRev,
@@ -2802,13 +2809,17 @@ func (c *Client) sweepAgentLogs(ctx context.Context) {
 
 // launchSpelling is the folder spelling a turn may start the harness in instead of its checkout: the one the server names, when it is an
 // absolute path that resolves to exactly the checkout. Anything else is ignored (the turn then starts in the checkout itself): the server
-// is trusted to say which spelling a session was saved under, never to point a harness at another folder.
+// is trusted to say which spelling a session was saved under, never to point a harness at another folder. Both sides are compared as
+// resolved, so a spelling of a checkout that is itself spelled through a link is accepted too.
 func launchSpelling(launch, checkout string) string {
 	if launch == "" || launch == checkout || !filepath.IsAbs(launch) || filepath.Clean(launch) != launch {
 		return ""
 	}
 	resolved, err := filepath.EvalSymlinks(launch)
-	if err != nil || filepath.Clean(resolved) != checkout {
+	if err != nil {
+		return ""
+	}
+	if filepath.Clean(resolved) != resolveBestEffort(checkout) {
 		return ""
 	}
 	return launch

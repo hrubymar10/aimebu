@@ -578,18 +578,19 @@ func TestDeliveryPreflightRefusalsEndTheTurnFailed(t *testing.T) {
 				}
 				return checkout
 			}, evidence: "checkout folder does not exist on this machine"},
-		{name: "checkout not canonical", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_link"},
+		{name: "symlinked checkout outside the visible roots", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_link_roots"},
 			setup: func(t *testing.T, c *Client) string {
+				root := t.TempDir()
 				target := t.TempDir()
 				link := filepath.Join(t.TempDir(), "link")
 				if err := os.Symlink(target, link); err != nil {
 					t.Fatal(err)
 				}
 				c.mu.Lock()
-				c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: "lch_link", Tool: "fake"}, Available: true}}
+				c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: "lch_link_roots", Tool: "fake", VisibleRoots: []string{root}}, Available: true}}
 				c.mu.Unlock()
 				return link
-			}, evidence: "checkout path must be canonical on this machine"},
+			}, evidence: "checkout is outside launcher visible roots"},
 		{name: "checkout outside the visible roots", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_roots"},
 			setup: func(t *testing.T, c *Client) string {
 				root := t.TempDir()

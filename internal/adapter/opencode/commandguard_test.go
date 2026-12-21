@@ -38,6 +38,9 @@ func TestNormalTurnCarriesTheProjectCommandGuard(t *testing.T) {
 	if _, denied := permission["edit"]; denied {
 		t.Fatal("the guard denied a tool it does not own")
 	}
+	if _, denied := permission["external_directory"]; denied {
+		t.Fatal("a normal turn must not deny external directories: the checkout may be spelled through a link")
+	}
 }
 
 // A project with no pattern changes nothing about the turn: no permission block on a normal turn (only a diagnostic turn denies the tools that

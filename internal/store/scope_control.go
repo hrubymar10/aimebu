@@ -554,6 +554,9 @@ func (s *Store) ProjectFolderContains(ctx context.Context, projectID, machineID,
 		if canonical, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
 			root = filepath.Clean(canonical)
 		}
+		if canonical, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
+			path = filepath.Clean(canonical)
+		}
 	}
 	return WithinFolder(root, path), nil
 }

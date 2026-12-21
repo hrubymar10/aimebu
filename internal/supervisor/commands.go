@@ -355,6 +355,11 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	if spec.CheckoutPath == "" || !filepath.IsAbs(spec.CheckoutPath) {
 		return fail(errors.New("the agent's checkout is required"))
 	}
+	// The server names the checkout as it stored it, which may be spelled through a link; the command runs, and its
+	// log is written, in the checkout's real folder. The log does not exist yet, so a server-provided log path spelled
+	// under the stored checkout cannot be resolved as a whole: its checkout prefix is swapped onto the resolved folder.
+	storedCheckout := spec.CheckoutPath
+	spec.CheckoutPath = resolveBestEffort(spec.CheckoutPath)
 	if strings.TrimSpace(spec.Cwd) == "" {
 		spec.Cwd = "."
 	}
@@ -372,6 +377,8 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	}
 	if spec.LogPath == "" {
 		spec.LogPath = filepath.Join(spec.CheckoutPath, ".aimebu", "commands", spec.JobID+".log")
+	} else {
+		spec.LogPath = swapCheckoutPrefix(storedCheckout, spec.CheckoutPath, spec.LogPath)
 	}
 	if !withinDir(spec.CheckoutPath, spec.LogPath) {
 		return fail(errors.New("the job log must live inside the agent's checkout"))
@@ -1183,6 +1190,17 @@ func commandDirRealPath(checkout, dir string, pinned *os.File) (string, error) {
 func withinDir(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// swapCheckoutPrefix rewrites a path spelled under a checkout's stored spelling onto the checkout's resolved folder: a
+// job log does not exist yet, so its whole path resolves nowhere and only the checkout prefix can be swapped. A path
+// outside the stored checkout is returned as it is.
+func swapCheckoutPrefix(stored, resolved, path string) string {
+	prefix := filepath.Clean(stored) + string(filepath.Separator)
+	if !strings.HasPrefix(filepath.Clean(path)+string(filepath.Separator), prefix) {
+		return path
+	}
+	return filepath.Join(resolved, strings.TrimPrefix(filepath.Clean(path), filepath.Clean(stored)))
 }
 
 // commandGuardSpec is the turn-like spec the command's git guard is built from (adapter.CheckoutGuardEnv, docs/adapter.md): the agent's id

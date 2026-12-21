@@ -270,21 +270,41 @@ func (s *Store) noteHeld(ctx context.Context, agentID string, text func(agentRef
 	})
 }
 
-// agentLaunchPath is the spelling the agent's harness is started in when it differs from the checkout's canonical path (agent.launch_path):
-// the folder a Claude Code session was made under, kept as spelled because Claude keys its sessions by it. Empty for every agent that was not
-// started from such a session, for an agent that is not (or no longer) a Claude agent, and when the spelling is the canonical path itself.
-func (tx *Tx) agentLaunchPath(agentID, tool, checkoutPath string) (string, error) {
+// agentLaunchPath is the spelling the agent's harness is started in (agent.launch_path): the folder a Claude Code session was made
+// under, kept as spelled because Claude keys its sessions by it. Empty for every agent that was not started from such a session,
+// for an agent that is not (or no longer) a Claude agent, and for a spelling that does not resolve to the checkout. On the host
+// machine the spelling is validated against the checkout's resolved folder, and a spelling written identically to the stored
+// checkout path is kept too (the checkout itself may be spelled through a link, and the harness must start there for Claude to
+// find the session); a remote machine's paths cannot be resolved here, so its spelling is sent as written when it differs.
+func (tx *Tx) agentLaunchPath(agentID, tool, machineID, checkoutPath string) (string, error) {
 	if tool != "claude" {
 		return "", nil
 	}
 	var launch string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT launch_path FROM agent WHERE id=?`, agentID).Scan(&launch); err != nil {
+	var host bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.launch_path,m.is_host FROM agent a JOIN machine m ON m.id=a.machine_id WHERE a.id=?`, agentID).Scan(&launch, &host); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
 		return "", err
 	}
-	if launch == "" || launch == checkoutPath || !filepath.IsAbs(launch) {
+	if launch == "" || !filepath.IsAbs(launch) {
+		return "", nil
+	}
+	if !host {
+		// A remote machine's paths cannot be resolved here: the spelling is sent as written, and the remote
+		// supervisor validates it against the checkout's resolved path on its own machine.
+		return launch, nil
+	}
+	resolvedLaunch, err := filepath.EvalSymlinks(launch)
+	if err != nil {
+		return "", nil
+	}
+	resolvedCheckout, err := filepath.EvalSymlinks(checkoutPath)
+	if err != nil {
+		return "", nil
+	}
+	if filepath.Clean(resolvedLaunch) != filepath.Clean(resolvedCheckout) {
 		return "", nil
 	}
 	return launch, nil

@@ -943,11 +943,18 @@ Roles, agents
   authenticate, so a stop on the same instance — whose supervisor dropped its
   copy at the stop ack — does not leave the reactivated agent keyless). A pause
   or resume raises no generation and keeps the key.
-  `launch_path` (migration 87) is the spelling of the
-  checkout's folder a Claude Code session was saved under (a link to it), when it
-  differs from the canonical `checkout.canonical_path`: the harness is started
-  there (`launch_path` on the delivery), and it is ignored once the agent is not a
-  Claude agent and cleared when a switch moves it to another checkout
+  `launch_path` (migration 87) is a spelling of the
+  checkout's folder a Claude Code session was saved under (a link to it). The server
+  validates the spelling against the checkout's resolved path on the host machine: a
+  spelling that resolves to the checkout's folder — even one written identically to
+  the stored checkout path — is kept in `agent.launch_path` and sent as `launch_path`
+  on the delivery, and a spelling that resolves to a different folder keeps the hold
+  for a supervisor whose hello lacks `supports_launch_path`. The harness is started
+  in the spelling (`launch_path` on the delivery), and it is ignored once the agent is
+  not a Claude agent and cleared when a switch moves it to another checkout
+  (for a remote machine the server does not resolve: the launch spelling is kept and
+  sent unresolved, and the remote supervisor validates it against the checkout's
+  resolved path on its own machine)
   (a removed agent — `DELETE /api/agents/{id}` — is revoked; its `slug` is
   rewritten to a tombstone and `removed_slug` keeps the name its messages are
   shown under). **A slug is unique only among live agents** (migration 137
@@ -3224,8 +3231,10 @@ CLI takes that same lock before opening the database to snapshot it.
 - S→M `deliver` carries `launch_path` for an agent started from a Claude Code session
   that was saved under another spelling of its folder (a link): the folder the harness is
   started in (`cmd.Dir` and `PWD`), because Claude keys sessions by the folder as spelled.
-  The checkout stays the canonical path; the supervisor ignores a `launch_path` that does
-  not resolve to exactly it. Sent only to supervisors whose hello has `supports_launch_path`,
+  The checkout keeps its stored spelling; the supervisor accepts a `launch_path` when it
+  resolves to exactly the checkout's realpath — including a spelling written identically to
+  the stored checkout path — and ignores one that resolves elsewhere. Sent only to
+  supervisors whose hello has `supports_launch_path`,
   with the same per-delivery check and hold as `fork_session`.
 - S→M `deliver` carries `agent_is_lead` for a turn whose agent's role holds `cap_is_lead`:
   a bool, omitted when false. The supervisor's main-checkout guard exempts such a turn
@@ -3546,7 +3555,16 @@ CLI takes that same lock before opening the database to snapshot it.
   `spawn_result` confirms the request. The raw `agent_key` is held only in
   server memory for retries. After a server restart, a new key is issued;
   only its verifier is stored durably. The supervisor never writes the raw
-  key to its journal or logs.
+  key to its journal or logs. A stored `checkout_path` may reach the
+  supervisor through symlinks: the supervisor resolves it on its own machine
+  (`filepath.EvalSymlinks`) and uses the resolved path for every check and
+  translation that follows — the launcher's visible roots and path maps, the
+  Docker preflight, the guard's checkout, the command and worktree checks. A
+  folder that does not exist is still refused with the
+  `checkout folder does not exist on this machine: ` message, and a path whose
+  resolved target lies outside the launcher's visible roots is still refused; a
+  spelling that resolves inside them starts and translates exactly as its
+  resolved path would.
 
 ### 4.2 Agent channel frames (bound to agent_id + generation)
 - M→S `spawn_result{v, req_id, agent_id, generation, result:"ok"|"error",
@@ -4384,8 +4402,9 @@ existing projects), a spawn into its home room needs a role with
 touched); idempotent via request_key; system message + event for each.
 Folder admission runs before a new supervisor process starts. The host project
 folder and an owner-admitted remote project's mapped folder are allowed
-roots. Paths are canonicalized on the owning machine and compared by path
-components. Outside roots and unadmitted remote machines create an owner
+roots. Paths are compared by path components after both sides are resolved on
+the owning machine, so a stored spelling that reaches the folder through
+symlinks admits exactly what its resolved path admits. Outside roots and unadmitted remote machines create an owner
 approval inbox item; the pending agent or switch does not dispatch. A grant
 is one-time per `(agent_id,machine_id,canonical_path)`. Existing processes
 continue at deployment and are checked at the next spawn, switch, or
@@ -4404,8 +4423,10 @@ machine creates the equivalent worktree in its mapped project root, and the
 folder boundary validates the resulting path. Creation is retriable after
 failure; no agent starts in a pending or failed worktree.
 Launcher admission then checks the selected machine's enabled launcher,
-reported availability, container network bind, canonical checkout, visible
-host roots, and longest-prefix host-to-visible path mapping. A containerized
+reported availability, container network bind, the checkout path resolved
+through symlinks to its realpath (a symlinked spelling is accepted; every
+later check uses the realpath), visible host roots, and longest-prefix
+host-to-visible path mapping. A containerized
 launcher may specify an agent-reachable server origin; toolbox availability
 is reported per launcher, subject to the adapter's actual credential channel.
 The server passes launcher commands and argument arrays without a shell.

@@ -80,6 +80,11 @@ func (tx *Tx) boundaryAllowed(projectID, agentID, machineID, path string) (bool,
 		if canonical, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
 			root = filepath.Clean(canonical)
 		}
+		// The checkout spelling is resolved the same way, so a spawn spelled through a link is admitted by the folder
+		// it really is, and a grant made for one spelling holds for every other spelling of the same folder.
+		if canonical, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
+			path = filepath.Clean(canonical)
+		}
 	}
 	if agentID != "" {
 		var granted bool
@@ -115,10 +120,19 @@ func (tx *Tx) createBoundaryPending(projectID, roomID, agentID, machineID, path,
 		return "", err
 	}
 	var mappedRoot string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT CASE WHEN m.is_host=1 THEN p.folder ELSE COALESCE(f.folder,'') END
+	var host bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT CASE WHEN m.is_host=1 THEN p.folder ELSE COALESCE(f.folder,'') END,m.is_host
 		FROM project p JOIN machine m ON m.id=? LEFT JOIN project_machine_folder f ON f.project_id=p.id AND f.machine_id=m.id
-		WHERE p.id=?`, machineID, projectID).Scan(&mappedRoot); err != nil {
+		WHERE p.id=?`, machineID, projectID).Scan(&mappedRoot, &host); err != nil {
 		return "", err
+	}
+	// The pending is keyed on the folder the path resolves to on the host, the same key the boundary check grants on,
+	// so an approval made for one spelling of the checkout holds for the others. The question names the spelling that
+	// was asked for.
+	if host {
+		if canonical, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
+			path = filepath.Clean(canonical)
+		}
 	}
 	// An Inbox question is a written text like any notice: it names the agent it is about as an @agt_<id> token
 	// (names are reusable), and the human view translates it; the machine keeps its id (machines are not named).

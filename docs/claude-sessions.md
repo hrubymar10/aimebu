@@ -120,11 +120,12 @@ so it cannot use a worktree. If that folder no longer exists the start is refuse
 after the folder it is started in, as spelled, so a session made through a link
 (saved under the link's name, for example a home folder that is a link to another
 volume) is not found from the resolved path. When the session's folder and the
-resolved one are the **same directory**, the agent keeps the canonical checkout
-(for boundary and launcher checks), and its turns
+resolved one are the **same directory**, the agent keeps its stored checkout
+spelling and every boundary and launcher check runs against the checkout's
+resolved path, and its turns
 start Claude **in the session's own spelling** (`launch_path` on the delivery; the
 supervisor starts the harness there with `PWD` set, and uses it only when it
-resolves to exactly the checkout). It is kept on the agent (`agent.launch_path`) for its
+resolves to the checkout's realpath). It is kept on the agent (`agent.launch_path`) for its
 life: a copy's later turns resume under the same spelling. The same holds for an
 imported v1 agent started with its session: v1 ran Claude in the folder as it
 spelled it, and that spelling is used. The agent uses it only while it is a Claude

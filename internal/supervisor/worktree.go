@@ -16,7 +16,13 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
+// guardPathContains says whether child is parent or lies inside it, both sides resolved through their symlinks first: a
+// checkout or target spelled through a link is the same folder as its resolved spelling, and only the folder decides.
 func guardPathContains(parent, child string) bool {
+	return rawGuardPathContains(resolveBestEffort(parent), resolveBestEffort(child))
+}
+
+func rawGuardPathContains(parent, child string) bool {
 	parent, child = filepath.Clean(parent), filepath.Clean(child)
 	return parent == child || strings.HasPrefix(child, parent+string(filepath.Separator))
 }

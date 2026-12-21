@@ -37,8 +37,11 @@ func ApplyLauncher(spec *adapter.TurnSpec, row protocol.LauncherRow, checkout st
 	spec.LauncherEnvRefs = row.EnvRefs
 	spec.LauncherContainerized = row.Containerized
 	spec.LauncherSharesClaudeHome = row.Containerized && slices.Contains(row.Features, "claude_home_shared")
+	// A fresh slice, never the row's own: the spec's host spellings are resolved through symlinks (a mapping spelled
+	// through a link maps the checkout's real folder), while the launcher row stays as its owner configured it.
+	spec.LauncherPathMaps = make([]adapter.LauncherPathMap, 0, len(row.PathMaps))
 	for _, mapping := range row.PathMaps {
-		spec.LauncherPathMaps = append(spec.LauncherPathMaps, adapter.LauncherPathMap{Host: mapping.Host, Visible: mapping.Visible})
+		spec.LauncherPathMaps = append(spec.LauncherPathMaps, adapter.LauncherPathMap{Host: resolveBestEffort(mapping.Host), Visible: mapping.Visible})
 	}
 	if row.Containerized && spec.Agent.Tool == "codex" {
 		spec.LauncherCodexHome = row.CodexHome

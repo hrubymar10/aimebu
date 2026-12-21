@@ -461,8 +461,10 @@ certificate files; see [HTTPS setup](tls.md). A standalone supervisor may set
 `AIMEBU_INSECURE_SKIP_VERIFY=1` for a self-signed development server, which
 disables certificate verification for pairing and subsequent connections.
 Each project needs a folder mapping for the remote
-machine before it can receive a spawn; that folder must exist on that host
-and use its canonical path rather than a symlink alias.
+machine before it can receive a spawn; that folder must exist on that host.
+A symlink alias is accepted: the supervisor resolves it on its own machine and
+checks the resolved path against the same roots, so the mapping may be spelled
+either way.
 The host machine uses the project's ordinary folder automatically.
 The owner or an admin can limit any machine to selected projects in Settings →
 Machines. **All projects** is the default. An empty selected-project list admits
