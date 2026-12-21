@@ -107,7 +107,10 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 	job := store.CommandJob{AgentID: caller.ID, Generation: agent.Generation, MachineID: agent.MachineID, JournalID: conn.journalID,
 		ProjectID: caller.ProjectID, RoomID: roomID, Label: req.Label, Cmd: req.Cmd, Cwd: req.Cwd,
 		TimeoutSeconds: req.TimeoutSeconds, CheckoutPath: checkout}
-	raw, _ := json.Marshal(job)
+	raw, _ := json.Marshal(struct {
+		Job          store.CommandJob `json:"job"`
+		StallSeconds int              `json:"stall_seconds"`
+	}{job, stallSeconds})
 	digest := sha256.Sum256(raw)
 	if prior, found, err := s.Store.CommandJobRequestReplay(r.Context(), "agent", caller.ID, key, hex.EncodeToString(digest[:])); err != nil {
 		commandError(w, err)

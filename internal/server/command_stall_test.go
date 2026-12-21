@@ -299,3 +299,61 @@ func TestCommandStallOfAGoneOwnerReachesItsManager(t *testing.T) {
 		t.Fatal("the stopped owner was woken anyway")
 	}
 }
+
+// run_command's idempotency digest covers stall_seconds: reusing a key with another stall threshold is a conflict, not a replay of the
+// first job. The same key with the same resolved value still replays the first job.
+func TestRunCommandIdempotencyDigestCoversStallSeconds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgentNamed(t, "role_worker_default", "stalldigest")
+	conn := f.dialCommandMachine(t, nil, nil)
+	post := func(stall int) chan commandCall {
+		answer := make(chan commandCall, 1)
+		data, err := json.Marshal(map[string]any{"cmd": "make test", "room_id": f.room.ID, "stall_seconds": stall})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/commands", strings.NewReader(string(data)))
+			if err != nil {
+				answer <- commandCall{0, nil}
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "stall-digest-key")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				answer <- commandCall{0, nil}
+				return
+			}
+			raw, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			answer <- commandCall{resp.StatusCode, raw}
+		}()
+		return answer
+	}
+	answer := post(60)
+	run := readRawMachineFrame(t, conn, func(frame map[string]any) bool { return frame["type"] == "command_run" })
+	rawFrame, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var typed protocol.Frame
+	if err := json.Unmarshal(rawFrame, &typed); err != nil {
+		t.Fatal(err)
+	}
+	writeCommandFrame(t, conn, commandStartedFrame(typed))
+	if call := waitCommandCall(t, answer); call.status != http.StatusCreated {
+		t.Fatalf("first run_command %d %s", call.status, call.body)
+	}
+	replay := waitCommandCall(t, post(60))
+	if replay.status != http.StatusOK || !strings.Contains(string(replay.body), typed.JobID) {
+		t.Fatalf("same-key same-stall replay %d %s", replay.status, replay.body)
+	}
+	conflict := waitCommandCall(t, post(120))
+	if conflict.status != http.StatusConflict || !strings.Contains(string(conflict.body), "conflict") {
+		t.Fatalf("same key with another stall_seconds: %d %s", conflict.status, conflict.body)
+	}
+}
