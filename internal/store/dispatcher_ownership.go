@@ -373,8 +373,11 @@ func (tx *Tx) ensureRoutingRoomOwnerFor(projectID, roomID string) error {
 	for id := range c.dispatchers {
 		owner = id
 	}
+	// A room a dispatcher already owns stays with it: a stopped dispatcher's
+	// routing room keeps its owner (failover deliberately leaves it), so the
+	// sole-dispatcher rule only fills NULL owners.
 	if roomID != "" {
-		_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, roomID, projectID)
+		_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND project_id=? AND lifecycle='open' AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, roomID, projectID)
 		return err
 	}
 	// With several tracks open the sole dispatcher must not be guessed onto
@@ -388,7 +391,7 @@ func (tx *Tx) ensureRoutingRoomOwnerFor(projectID, roomID string) error {
 	if open != 1 {
 		return nil
 	}
-	_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND lifecycle='open' AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, projectID)
+	_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND lifecycle='open' AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, projectID)
 	return err
 }
 
