@@ -885,6 +885,47 @@ func TestSpawnModelOnlyPinWithoutAMatchIsRefusedModelRequired(t *testing.T) {
 	}
 }
 
+// A model-only pin may name the model the way a caller does — a friendly label or a case difference — and still picks the pool
+// entry whose slug it names, on both routes and without a reason or an approval (docs/api.md: the model may be a friendly name).
+func TestSpawnModelOnlyPinResolvesLabelAndCase(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	if _, err := f.exec(`UPDATE role SET spawn_pick_mode='priority' WHERE role_key='worker'`); err != nil {
+		t.Fatal(err)
+	}
+	for i, model := range []string{"GPT-6 Sol", "GPT-6-SOL"} {
+		key := fmt.Sprintf("model-pin-label-%d", i)
+		request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+			strings.NewReader(`{"role_key":"worker","model":"`+model+`"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-CSRF-Token", f.csrf)
+		request.Header.Set("Idempotency-Key", key)
+		request.AddCookie(f.cookie)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		var card store.AgentCard
+		json.Unmarshal(raw, &card)
+		if response.StatusCode != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || card.Model != "gpt-6-sol" ||
+			card.DefaultSelection == nil || card.DefaultSelection.Model != "gpt-6-sol" {
+			t.Fatalf("model-only pin %q must pick the entry whose model it names: %d %s", model, response.StatusCode, raw)
+		}
+	}
+	// The agent route resolves the same way, before the approval gate: an in-pool pin needs no approved_by.
+	_, key := f.createToolAgent(t, "role_leader_default")
+	resp := f.toolPost(t, "/api/agent/agents", key, "model-pin-label-agent",
+		map[string]string{"room_id": f.room.ID, "role_key": "worker", "model": "GPT-6 Sol", "reason": "a second worker for the queue"})
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var card store.AgentCard
+	json.Unmarshal(raw, &card)
+	if resp.StatusCode != http.StatusCreated || !card.DefaultUsed || card.Model != "gpt-6-sol" {
+		t.Fatalf("agent route model-only pin by label: %d %+v", resp.StatusCode, card)
+	}
+}
+
 func TestLeadSpawnMatchesDefaultByVariantWithoutLauncherID(t *testing.T) {
 	f := newFixture(t)
 	f.seed()

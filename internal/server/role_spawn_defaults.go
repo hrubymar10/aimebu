@@ -264,6 +264,9 @@ type spawnPin struct {
 // the launcher's tool and variant, and the entry's model, each compared only
 // when the pin names it. The same matching spawnChoiceInPool uses judges a
 // finished choice, so a filled pin and the gate agree on what is in the pool.
+// The comparison stays exact: a pin model that is not the entry's verbatim
+// slug is resolved against the entry's harness models by the walk before this
+// answer is taken as final.
 func pinMatchesChoice(pin spawnPin, choice store.SpawnDefaultChoice, launcher store.SpawnDefaultLauncher) bool {
 	if pin.LauncherID != "" && pin.LauncherID != choice.LauncherID {
 		return false
@@ -284,7 +287,9 @@ func pinMatchesChoice(pin spawnPin, choice store.SpawnDefaultChoice, launcher st
 // complete: a pinned harness without a model (a tool and variant named, no
 // launcher — a named launcher pins the model to the request, which the pool
 // must never fill with another entry's model), or a model without a harness
-// (the pool's entry for that exact model). A request that names nothing needs
+// (the pool's entry whose model the request's model names, resolved against
+// the entry's harness models, so a friendly label or a case difference
+// matches the entry whose slug it is). A request that names nothing needs
 // the whole pool, and a tool or variant alone, a launcher with or without a
 // model, or a tool and model without a variant, is an incomplete request no
 // pool entry completes.
@@ -422,7 +427,23 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 		if unpinnedOffset < 0 {
 			unpinnedOffset = offset
 		}
-		matches := pin == nil || pinMatchesChoice(*pin, choice, launcher)
+		matches := false
+		if pin == nil {
+			matches = true
+		} else if pinMatchesChoice(*pin, choice, launcher) {
+			matches = true
+		} else if pin.Model != "" && pin.Model != choice.Model {
+			// A model-only pin may name the model the way a caller does — a friendly label or a case difference — while the pool
+			// entry stores the harness slug: resolve the pin's model against the entry's harness models the way a final spawn
+			// resolves it (resolveHarnessModel), and match the entry whose model it names. A name that resolves to nothing or to
+			// several models matches no entry here and keeps its own refusal in the request's model check.
+			resolved, listed, err := s.checkSpawnModel(ctx, launcher.MachineID, launcher.Tool, variant, choice.LauncherID, pin.Model)
+			var ambiguous ambiguousModelError
+			if err != nil && !errors.As(err, &ambiguous) {
+				return roleSpawnWalk{}, err
+			}
+			matches = err == nil && listed && resolved == choice.Model
+		}
 		if defaults.PickMode == "randomly" {
 			available = append(available, item)
 			availableSkips = append(availableSkips, len(skipped))
