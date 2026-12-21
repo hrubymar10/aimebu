@@ -348,8 +348,11 @@ func (tx *Tx) adoptUnownedTrack(projectID, dispatcherID string) error {
 		dispatcherID, projectID, RoomPurposeTask); err != nil {
 		return err
 	}
+	// Only agents an agent created follow the sole dispatcher: a person-spawned
+	// agent has no durable owner and stays with the people (inferAgentOwner).
 	_, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND assigner_agent_id IS NULL
-		AND EXISTS (SELECT 1 FROM role r WHERE r.id=agent.role_id AND r.cap_is_lead=0 AND r.role_key NOT IN ('dispatcher','advisor'))`,
+		AND EXISTS (SELECT 1 FROM role r WHERE r.id=agent.role_id AND r.cap_is_lead=0 AND r.role_key NOT IN ('dispatcher','advisor'))
+		AND EXISTS (SELECT 1 FROM agent creator WHERE creator.id=agent.created_by AND creator.project_id=agent.project_id)`,
 		dispatcherID, projectID)
 	return err
 }
