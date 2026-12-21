@@ -224,6 +224,33 @@ async function main() {
     await page.close();
   }
 
+  // Switching from the interval form to Cron: an interval has no cron expression to offer, so the expression starts empty and asks for no
+  // preview; a cron the person entered is kept when they switch to another form and back to Cron.
+  {
+    const page = await mount();
+    await load(page, roomOf('r1'));
+    const previewPath = (expr, zone) => `/api/cron/preview?expr=${encodeURIComponent(expr)}&timezone=${encodeURIComponent(zone)}`;
+    const cronValue = () => page.evaluate(() => {
+      const root = document.querySelector('#room-schedules');
+      return { shown: !root.querySelector('.schedule-cron').hidden, value: root.querySelector('[name=cron]').value };
+    });
+    await page.$eval('#room-schedules [name=timezone]', el => { el.value = 'Europe/Prague'; });
+    await page.select('#room-schedules [name=kind]', 'interval'); await settle(page);
+    await page.$eval('#room-schedules [name=minutes]', el => { el.value = '30'; });
+    const before = await page.evaluate(() => window.__requests.length);
+    await page.select('#room-schedules [name=kind]', 'cron'); await settle(page);
+    assert.deepEqual(await cronValue(), { shown: true, value: '' }, 'an interval has no cron expression to offer');
+    assert.equal(await page.evaluate(() => window.__requests.length), before, 'an empty expression asks for no preview');
+    await page.type('#room-schedules [name=cron]', '15 6 * * *');
+    await answer(page, await waitRequest(page, 'GET', previewPath('15 6 * * *', 'Europe/Prague')), 200, { cron: '15 6 * * *', description: 'at 06:15, every day', next: ['2026-11-20T05:15:00Z'] }); await settle(page);
+    await page.select('#room-schedules [name=kind]', 'daily'); await settle(page);
+    await page.select('#room-schedules [name=kind]', 'cron'); await settle(page);
+    await answer(page, await waitRequest(page, 'GET', previewPath('15 6 * * *', 'Europe/Prague')), 200, { cron: '15 6 * * *', description: 'at 06:15, every day', next: ['2026-11-20T05:15:00Z'] }); await settle(page);
+    assert.deepEqual(await cronValue(), { shown: true, value: '15 6 * * *' }, 'an entered cron survives a switch to another form and back');
+    assert.equal(await page.$eval('#room-schedules .schedule-cron-description', el => el.textContent), 'Runs at 06:15, every day');
+    await page.close();
+  }
+
   // A closed room cannot get a new schedule or resume a paused one; a read that fails says why; an answer for a room that was left is dropped.
   {
     const page = await mount();
