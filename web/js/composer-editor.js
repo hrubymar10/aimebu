@@ -322,7 +322,7 @@ export class EditorBridge {
     this.view.state.doc.descendants((node, pos) => {
       if (!node.isTextblock) return true;
       if (blocks.length) offset += 1;
-      blocks.push({ text: offset, pos: pos + 1, size: node.content.size });
+      blocks.push({ text: offset, pos: pos + 1, size: node.content.size, code: !!node.type.spec.code });
       offset += node.content.size;
       return false;
     });
@@ -357,13 +357,16 @@ export class EditorBridge {
     const within = blocks.find(item => start >= item.text && end <= item.text + item.size);
     const from = this.textToPos(start), to = this.textToPos(end);
     if (within) {
-      this.view.dispatch(inline.length ? state.tr.replaceWith(from, to, inline) : state.tr.delete(from, to));
+      // A code block holds only text: literal newlines in one text node, never a hard_break (which would split the block).
+      const nodes = within.code ? (value ? [schema.text(value)] : []) : inline;
+      this.view.dispatch(nodes.length ? state.tr.replaceWith(from, to, nodes) : state.tr.delete(from, to));
       return;
     }
     // A range across blocks: delete it (which joins the blocks) and put the structured text in at the join, rather than flattening
     // the whole document through plain paragraphs.
     const tr = state.tr.delete(from, to);
-    if (inline.length) tr.insert(tr.mapping.map(from), inline);
+    const at = tr.mapping.map(from);
+    if (value) tr.insert(at, tr.doc.resolve(at).parent.type.spec.code ? schema.text(value) : inline);
     this.view.dispatch(tr);
   }
   set value(next) {

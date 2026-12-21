@@ -4409,6 +4409,80 @@ async function main() {
   }
 
 
+  // A multiline macro inside a code block stays one code block: its lines are literal newlines in one text node (no hard_break,
+  // no split), undo restores the trigger, empty replacement deletes in place, and a selection leaving the block inserts valid text.
+  {
+    const page = await mount({ rooms: { rm_a: 3 } });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(async () => {
+      const chat = window.__chat, input = chat.formatting.input;
+      window.__macros = { multi: 'line one\nline two' };
+      chat.formatting.loadMarkdown('```js\nlet a = <multi\nlet b = 2;\n```');
+      const pos = input.value.indexOf('<multi') + '<multi'.length;
+      chat.macroAutocomplete.reset();
+      input.setSelectionRange(pos, pos);
+      await chat.macroAutocomplete.refresh();
+      chat.macroAutocomplete.pick(0);
+    });
+    const rich = await page.evaluate(() => {
+      const chat = window.__chat, editor = chat.formatting.editor, doc = editor.view.state.doc.toJSON();
+      const code = (doc.content[0]?.content || []).map(node => node.text ?? node.type);
+      return {
+        blocks: doc.content.map(node => node.type),
+        code,
+        hardBreaks: (JSON.stringify(doc).match(/"type":"hard_break"/g) || []).length,
+        markdown: editor.markdown(),
+        caret: chat.formatting.input.selectionStart,
+        expectedCaret: chat.formatting.input.value.indexOf('line one') + 'line one\nline two'.length,
+      };
+    });
+    assert.deepEqual(rich.blocks, ['code_block'], 'the macro keeps one code block');
+    assert.equal(rich.hardBreaks, 0, 'the code block holds no hard_break node');
+    assert.equal(rich.code.length, 1, 'the macro lines are one text node inside the code block');
+    assert.equal(rich.code[0].includes('let a = line one\nline two'), true, 'both macro lines land inside the code block');
+    assert.equal(rich.code[0].includes('let b = 2;'), true, 'the code after the macro stays in the same block');
+    assert.equal((rich.markdown.match(/```/g) || []).length, 2, 'the Markdown is one fenced code block');
+    assert.equal(rich.markdown.includes('line one\nline two'), true, 'both macro lines are inside the fence');
+    assert.equal(rich.caret, rich.expectedCaret, 'the caret follows the inserted macro inside the code block');
+    const history = await page.evaluate(() => {
+      const chat = window.__chat, editor = chat.formatting.editor, { PM, view } = editor;
+      PM.undo(view.state, tr => view.dispatch(tr));
+      const before = view.state.doc.toJSON();
+      const undone = { blocks: before.content.map(node => node.type), value: chat.formatting.input.value, hardBreaks: (JSON.stringify(before).match(/"type":"hard_break"/g) || []).length };
+      PM.redo(view.state, tr => view.dispatch(tr));
+      const after = view.state.doc.toJSON();
+      return { undone, redone: { blocks: after.content.map(node => node.type), value: chat.formatting.input.value } };
+    });
+    assert.deepEqual(history.undone.blocks, ['code_block'], 'undo keeps one code block');
+    assert.equal(history.undone.value.includes('<multi'), true, 'undo restores the macro trigger inside the code block');
+    assert.equal(history.undone.hardBreaks, 0, 'undo leaves no hard_break');
+    assert.deepEqual(history.redone.blocks, ['code_block'], 'redo keeps one code block');
+    assert.equal(history.redone.value.includes('line one\nline two'), true, 'redo restores both macro lines');
+    const edges = await page.evaluate(() => {
+      const chat = window.__chat, input = chat.formatting.input, editor = chat.formatting.editor;
+      const hardBreaks = doc => (JSON.stringify(doc).match(/"type":"hard_break"/g) || []).length;
+      chat.formatting.loadMarkdown('```js\nlet a = 1;\nlet b = 2;\n```');
+      let value = input.value, atB = value.indexOf('let b');
+      input.setRangeText('', atB, atB + 'let b'.length);
+      const emptyDoc = editor.view.state.doc.toJSON();
+      const empty = { blocks: emptyDoc.content.map(node => node.type), text: (emptyDoc.content[0]?.content || []).map(node => node.text || '').join(''), hardBreaks: hardBreaks(emptyDoc) };
+      chat.formatting.loadMarkdown('```js\nlet a = 1;\nlet b = 2;\n```\n\nafter');
+      value = input.value;
+      const start = value.indexOf('let b'), end = value.indexOf('after') + 3;
+      input.setRangeText('X\nY', start, end);
+      const crossDoc = editor.view.state.doc.toJSON();
+      const cross = { blocks: crossDoc.content.map(node => node.type), code: (crossDoc.content[0]?.content || []).map(node => node.text || '').join(''), doc: JSON.stringify(crossDoc), hardBreaks: hardBreaks(crossDoc) };
+      return { empty, cross };
+    });
+    assert.deepEqual(edges.empty.blocks, ['code_block'], 'an empty replacement inside a code block keeps one code block');
+    assert.equal(edges.empty.text.includes('let a = 1;\n = 2;'), true, 'an empty replacement deletes only the selected text inside the code block');
+    assert.equal(edges.empty.hardBreaks, 0, 'an empty replacement adds no hard_break');
+    assert.equal(edges.cross.blocks.includes('code_block'), true, 'a selection leaving the code block keeps a code block');
+    assert.equal(edges.cross.doc.includes('"type":"hard_break"'), false, 'a selection leaving the code block inserts no hard_break into the code block');
+    assert.equal(edges.cross.code.includes('X\nY'), true, 'a selection leaving the code block inserts the literal newline text');
+    await page.close();
+  }
+
   // A thread reply the panel loads outside the room's history window still shows and updates its reactions.
   {
     const page = await mount();
