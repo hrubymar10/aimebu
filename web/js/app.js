@@ -30,7 +30,7 @@ import { SystemEvents } from './system-events.js';
 import { signal } from './ui.js';
 import { retention } from './retention.js';
 import { agentIsolation } from './agent-isolation.js';
-import { loadPreferences } from './preferences.js';
+import { loadPreferences, savedPreference } from './preferences.js';
 import { applyTimeSettings, detectedZone } from './time.js';
 import { loadQuickReactions, resetQuickReactions } from './quick-reactions.js';
 import { RoomMenu } from './pages/room-menu/page.js';
@@ -437,10 +437,14 @@ const setHarnessSkipped = async (skipped, generation = sessionGeneration) => {
 const harnessSeen = () => { if (harnessSkipStored) void setHarnessSkipped(false).catch(() => {}); };
 settings.harnessSettings.onReady = harnessSeen;
 const onboarding = new LazyOnboarding({ create: createFirstProject, spawn: () => agents.openSpawn(), harnessReady: anyHarnessReady, canSetUp: () => rights.owner, onSkip: () => setHarnessSkipped(true), onReady: harnessSeen });
+const resumeStep = () => {
+  const step = savedPreference('onboarding_step', currentUser);
+  return step === 'how' || (step === 'harnesses' && rights.owner);
+};
 // The empty-pool popup: checked at login and whenever the server says a room started using a role with an empty pool (pool_gap_detected).
 const poolGaps = new LazyPoolGaps(projectID => rights.admin || ['owner', 'operator'].includes(chat.projectRole(projectID)), () => onboarding.open || importWizard.open);
-// Skipping or postponing the v1 import closes its dialog; with no project yet the onboarding takes its place.
-importWizard.onClose(() => { if (!appView.hidden && sidebar.projects.size === 0 && !onboarding.open) onboarding.show(); });
+// Skipping or postponing the v1 import closes its dialog; with no project yet, or a saved Harnesses/How step to resume, the onboarding takes its place.
+importWizard.onClose(() => { if (!appView.hidden && !onboarding.open && (sidebar.projects.size === 0 || resumeStep())) onboarding.show(); });
 const usagesPopover = new UsagesPopover(settings.source, () => settings.open('usages'), () => rights.owner);
 // An Inbox usage alert's "Open Usages": leave the Inbox for the chat and show the side panel the top-bar toggle opens.
 inbox.openUsages = item => { inbox.hide(); return usagesPopover.show(item && { provider: item.provider, profile: item.profile }); };
@@ -811,8 +815,10 @@ async function signedIn(session) {
     if (rights.owner) try { await importWizard.maybeOpen(startupAbort.signal, active); } catch (error) { if (startupActive()) { console.error('v1 import status:', error); captureError(error, 'startup.import-status'); } }
     if (!startupActive()) return;
     refreshEmptyState();
-    // The last step of the first run: with no project yet (nothing imported, or the import skipped) the owner makes the first one.
-    if (!importWizard.open && sidebar.projects.size === 0) { onboarding.show(); poolGaps.yield(); }
+    // The last step of the first run: with no project yet (nothing imported, or the import skipped) the owner makes the first one. A saved
+    // Harnesses or How step is resumed even when a project already exists; an import still goes first.
+    const resume = resumeStep();
+    if (!importWizard.open && (sidebar.projects.size === 0 || resume)) { onboarding.show(); poolGaps.yield(); }
     if (signin.pendingInvite) signin.openDialog();
     startupSucceeded = true;
     // Once the page is up, the screens a session is likely to open are fetched when the browser is idle, so opening one is instant in practice.
@@ -822,7 +828,7 @@ async function signedIn(session) {
     // The owner, with no harness that has a model, is offered the Harnesses step (after a v1 import, which carries no harness over; on
     // a first sign-in from another browser; when every harness was removed): nothing can be spawned without one. The answer comes from the
     // server, and so does a skip. Outside the startup deadline: a slow supervisor must not turn a loaded workspace into a timeout.
-    if (!importWizard.open && !onboarding.open && sidebar.projects.size > 0) {
+    if (!importWizard.open && !onboarding.open && sidebar.projects.size > 0 && !resume) {
       if (rights.owner) onboarding.preload(); // only the owner is offered the Harnesses step, so only the owner's page has a use for its chunk
       harnessOffer = offerHarnessSetup({
         user: currentUser, canSetUp: rights.owner, skipped: harnessSkipStored, configured: () => anyHarnessConfigured(request),

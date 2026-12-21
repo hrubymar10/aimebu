@@ -100,7 +100,7 @@ export function attachFolderField(input, getHome = () => rights.hostHome, getMac
   input.addEventListener('blur', () => { ++serial; clearTimeout(timer); close(); });
   input.addEventListener('keydown', event => {
     if (list.hidden) return;
-    if (event.key === 'Escape') { event.preventDefault(); ++serial; clearTimeout(timer); close(); return; }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); ++serial; clearTimeout(timer); close(); return; }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       highlight(selected < 0 ? (event.key === 'ArrowDown' ? 0 : names.length - 1) :

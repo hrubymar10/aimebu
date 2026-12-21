@@ -9,7 +9,9 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'preferences.js'), 'utf8')
   .replace(/^import \{ captureError \}.*$/gm, 'const captureError = () => false;')
   .replace(/^import .*$/gm, 'const request = () => { throw new Error("no network in this test"); }; let currentUser = "user1";').replace(/^export /gm, '');
-const context = { Object, Promise, String, Map };
+const defaultCache = new Map();
+const localStorage = { getItem: key => defaultCache.has(key) ? defaultCache.get(key) : null, setItem: (key, value) => defaultCache.set(key, value), removeItem: key => defaultCache.delete(key) };
+const context = { Object, Promise, String, Map, localStorage };
 vm.createContext(context);
 vm.runInContext(source + '\nglobalThis.api = { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, setSession: id => { currentUser = id; } };', context);
 const { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, setSession } = context.api;
@@ -123,5 +125,24 @@ const { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, set
   assert.deepEqual(JSON.parse(JSON.stringify(soundCalls)), [{ inbox_sound: 'builtin:chime' }]);
   assert.equal(sounds.inbox_sound, 'builtin:chime');
   assert.equal(storage.getItem(soundKey), 'builtin:chime');
+  // Without an explicit storage the browser's own cache receives server values and keeps a failed save for retry.
+  setSession('user5');
+  await loadPreferences('user5', { send: async () => ({ preferences: { markdown_mode: 'raw' } }) });
+  assert.equal(localStorage.getItem(PREFERENCE_KEYS.markdown_mode('user5')), 'raw', 'the default storage caches server values');
+  await savePreference('markdown_mode', 'rendered', { send: async () => { throw new Error('offline'); } });
+  assert.equal(localStorage.getItem('aimebu2.ui.pending.markdown_mode.user5'), 'rendered', 'the default storage keeps a failed save');
+  // A save still in flight when the page goes is retried on the next load instead of letting an older server value win.
+  setSession('user6');
+  const raceCache = new Map();
+  const raceStorage = { getItem: key => raceCache.has(key) ? raceCache.get(key) : null, setItem: (key, value) => raceCache.set(key, value), removeItem: key => raceCache.delete(key) };
+  const stepKey = PREFERENCE_KEYS.onboarding_step('user6');
+  raceStorage.setItem(stepKey, '');
+  await loadPreferences('user6', { send: async () => ({ preferences: {} }), storage: raceStorage });
+  savePreference('onboarding_step', '', { send: () => new Promise(() => {}), storage: raceStorage });
+  assert.equal(raceStorage.getItem('aimebu2.ui.pending.onboarding_step.user6'), '', 'an in-flight save is marked pending at once');
+  const retriedNow = [];
+  await loadPreferences('user6', { send: async (url, options) => { if (options) retriedNow.push(options.body.preferences); return { preferences: { onboarding_step: 'how' } }; }, storage: raceStorage });
+  assert.deepEqual(JSON.parse(JSON.stringify(retriedNow)), [{ onboarding_step: '' }], 'a reload retries the in-flight clear before applying the older server step');
+  assert.equal(raceStorage.getItem(stepKey), '');
   console.log('preferences test passed');
 })().catch(error => { console.error(error); process.exit(1); });

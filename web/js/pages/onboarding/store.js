@@ -1,6 +1,6 @@
 import { batch, signal } from '../../ui.js';
 import { currentUser } from '../../api.js';
-import { ONBOARDING_STEP_KEY, savePreference } from '../../preferences.js';
+import { ONBOARDING_STEP_KEY, savePreference, savedPreference } from '../../preferences.js';
 import { HARNESS_MISSING, NO_MODEL_NOTE, checkProject, harnessStatusText, howView } from './model.js';
 import { captureError } from '../../telemetry.js';
 
@@ -47,7 +47,7 @@ export class OnboardingStore {
   savedStep() {
     const user = currentUser;
     if (!user) return '';
-    try { return localStorage.getItem(ONBOARDING_STEP_KEY(user)) || ''; } catch { return ''; }
+    return savedPreference('onboarding_step', user);
   }
 
   show() {

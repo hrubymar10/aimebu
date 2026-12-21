@@ -12,6 +12,23 @@ const MISSING = 'No harness with a model yet. Tick a detected harness, or add on
 const shown = page => page.evaluate(() => ({ root: !document.querySelector('#onboarding-view').hidden, steps: Object.fromEntries([...document.querySelectorAll('#onboarding-view [data-step]')].map(step => [step.dataset.step, !step.hidden])) }));
 const prefs = async owner => ((await owner('/api/me/preferences')).body || {}).preferences || (await owner('/api/me/preferences')).body || {};
 
+async function waitForPref(owner, name, value) {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if (String((await prefs(owner))[name] ?? '') === value) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`preference ${name} did not become ${JSON.stringify(value)}`);
+}
+
+const blockOnboardingCache = page => page.evaluateOnNewDocument(() => {
+  const blocked = key => typeof key === 'string' && key.startsWith('aimebu2.onboarding.step.');
+  const original = { getItem: Storage.prototype.getItem, setItem: Storage.prototype.setItem, removeItem: Storage.prototype.removeItem };
+  Storage.prototype.getItem = function (key) { if (blocked(key)) throw new DOMException('blocked', 'SecurityError'); return original.getItem.call(this, key); };
+  Storage.prototype.setItem = function (key, value) { if (blocked(key)) throw new DOMException('blocked', 'SecurityError'); return original.setItem.call(this, key, value); };
+  Storage.prototype.removeItem = function (key) { if (blocked(key)) throw new DOMException('blocked', 'SecurityError'); return original.removeItem.call(this, key); };
+});
+
 async function signInAndEnter(page, origin) {
   await gotoPage(page, origin);
   await page.waitForSelector('#login-view:not([hidden])');
@@ -109,6 +126,65 @@ async function main() {
     await fourth.close();
 
     assert.deepEqual(server.errors, [], `the pages reported errors: ${server.errors.join(' | ')}`);
+
+    // A saved Harnesses or How step resumes after a reload even with a project and the browser cache blocked; an explicit clear keeps it closed.
+    {
+      const resume = await scratch({ env: MODULES });
+      try {
+        const resumeOwner = await resume.ownerClient();
+        const page = await resume.open({ context: await resume.context() });
+        await blockOnboardingCache(page);
+        await signInAndEnter(page, resume.origin);
+        await page.waitForSelector('#onboarding-view:not([hidden])');
+        assert.deepEqual(await shown(page), { root: true, steps: { project: true, harnesses: false, how: false } }, 'with no saved step and an unavailable cache the first run starts at the project step');
+        const folder = path.join(resume.tmp, 'resume-repo'); fs.mkdirSync(folder);
+        await page.type('#onboarding-form [name=name]', 'Resume Project');
+        await page.type('#onboarding-form [name=folder]', folder);
+        await page.$eval('#onboarding-form', form => form.requestSubmit());
+        await page.waitForSelector('[data-step="harnesses"]:not([hidden])');
+        await waitForPref(resumeOwner, 'onboarding_step', 'harnesses');
+        await page.reload(); await page.waitForSelector('#onboarding-view:not([hidden])');
+        assert.deepEqual(await shown(page), { root: true, steps: { project: false, harnesses: true, how: false } }, 'a saved Harnesses step resumes after reload with a project and the cache blocked');
+        await page.click('#onboarding-harnesses-skip'); await page.waitForSelector('#app-dialog[open]'); await page.click('#app-dialog .app-dialog-ok');
+        await page.waitForSelector('[data-step="how"]:not([hidden])');
+        await waitForPref(resumeOwner, 'onboarding_step', 'how');
+        await waitForPref(resumeOwner, 'harness_setup_skipped', '1');
+        await page.reload(); await page.waitForSelector('#onboarding-view:not([hidden])');
+        assert.deepEqual(await shown(page), { root: true, steps: { project: false, harnesses: false, how: true } }, 'a saved How step resumes after reload with a project and the cache blocked');
+        await page.keyboard.press('Escape');
+        assert.equal((await shown(page)).root, false, 'Escape closes the resumed step');
+        await waitForPref(resumeOwner, 'onboarding_step', '');
+        await page.reload(); await page.waitForSelector(APP); await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.equal((await shown(page)).root, false, 'an explicitly cleared step stays closed after reload with the cache blocked');
+        assert.deepEqual(resume.errors, [], `the resume page reported errors: ${resume.errors.join(' | ')}`);
+        await page.close();
+      } finally { await resume.stop(); }
+    }
+
+    // Escape closes the folder suggestions without closing the onboarding or losing what was typed.
+    {
+      const suggestion = await scratch({ env: MODULES });
+      try {
+        const page = await suggestion.open({ context: await suggestion.context() });
+        await page.setRequestInterception(true);
+        page.on('request', request => {
+          if (new URL(request.url()).pathname === '/api/machines/directories') request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ directories: ['alpha', 'alpine'] }) });
+          else request.continue();
+        });
+        await signInAndEnter(page, suggestion.origin);
+        await page.waitForSelector('#onboarding-view:not([hidden])');
+        await page.type('#onboarding-form [name=name]', 'Suggested');
+        await page.type('#onboarding-form [name=folder]', '/srv/al');
+        await page.waitForSelector('#onboarding-form .folder-suggestions [role=option]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.querySelector('#onboarding-form .folder-suggestions').hidden);
+        assert.deepEqual(await page.evaluate(() => ({ root: !document.querySelector('#onboarding-view').hidden, project: !document.querySelector('[data-step="project"]').hidden, name: document.querySelector('#onboarding-form [name=name]').value, folder: document.querySelector('#onboarding-form [name=folder]').value, focus: document.activeElement?.name })),
+          { root: true, project: true, name: 'Suggested', folder: '/srv/al', focus: 'folder' }, 'Escape with suggestions open leaves the wizard and its entered values intact');
+        assert.deepEqual(suggestion.errors, [], `the suggestion page reported errors: ${suggestion.errors.join(' | ')}`);
+        await page.close();
+      } finally { await suggestion.stop(); }
+    }
+
       // a double submit creates one project
     {
       const second = await scratch({ env: MODULES });
@@ -347,6 +423,7 @@ async function main() {
       assert.equal((await view()).calls.ready, 2, 'leaving looks at the readiness again');
       await run('late.step.destroy()'); await answer('ready', 1, 'resolve', false); await settle();
       assert.equal((await view()).calls.skip.length, 0, 'a skip is not recorded for a page that is gone');
+
       await page.close();
     }
 

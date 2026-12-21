@@ -36,14 +36,28 @@ const limitOf = name => PREFERENCE_LIMITS[name] || 256;
 const pendingKey = (name, owner) => `aimebu2.ui.pending.${name}.${owner}`;
 
 let user = '';
+let server = {};
+let cache;
+try { cache = globalThis.localStorage; } catch { /* private browsing has no cache */ }
+
+// Read the cached value, or the server's copy when the cache is unavailable or has no key. An explicit empty string is a cleared value and wins over the server.
+export function savedPreference(name, userID) {
+  try {
+    const local = cache?.getItem(PREFERENCE_KEYS[name](userID));
+    if (local != null) return local;
+  } catch { /* cache blocked */ }
+  return server[name] || '';
+}
 
 // Called once after sign-in: server values replace the cache; values only the cache has (set before this feature, or offline) are
 // uploaded, so an existing browser's choices are not lost. Answers what the server holds (an empty object when it could not be read), for
 // the preferences that have no browser cache because they only matter at sign-in.
-export async function loadPreferences(userID, { send = request, storage = localStorage } = {}) {
+export async function loadPreferences(userID, { send = request, storage = cache } = {}) {
   user = userID;
+  server = {};
   let stored;
   try { stored = (await send('/api/me/preferences')).preferences || {}; } catch { return {}; }
+  server = { ...stored };
   const upload = {};
   for (const [name, keyOf] of Object.entries(PREFERENCE_KEYS)) {
     const key = keyOf(userID);
@@ -55,7 +69,7 @@ export async function loadPreferences(userID, { send = request, storage = localS
         if (wanted !== null && wanted.length <= limitOf(name)) {
           try {
             await send('/api/me/preferences', { method: 'PUT', body: { preferences: { [name]: wanted } } });
-            stored[name] = wanted;
+            stored[name] = server[name] = wanted;
             storage.removeItem(pendingKey(name, userID));
           } catch { continue; } // Keep the local choice until a later sign-in can save it.
         } else if (wanted !== null) continue;
@@ -65,7 +79,12 @@ export async function loadPreferences(userID, { send = request, storage = localS
       else { const local = storage.getItem(key); if (local !== null && local.length <= limitOf(name)) upload[name] = local; }
     } catch { /* private browsing: the server copy still applies on the next load */ }
   }
-  if (Object.keys(upload).length) { try { await send('/api/me/preferences', { method: 'PUT', body: { preferences: upload } }); } catch (error) { captureError(error, 'preferences.upload'); /* retried on the next sign-in */ } }
+  if (Object.keys(upload).length) {
+    try {
+      await send('/api/me/preferences', { method: 'PUT', body: { preferences: upload } });
+      Object.assign(server, upload);
+    } catch (error) { captureError(error, 'preferences.upload'); /* retried on the next sign-in */ }
+  }
   return stored;
 }
 
@@ -75,16 +94,22 @@ export async function loadPreferences(userID, { send = request, storage = localS
 // signed in on this page), it is dropped, so it can never reach another person's preferences with their cookie. A caller that outlives its
 // own use (a list that was reset) passes `live`: a queued save it no longer wants is dropped the same way.
 const chains = new Map();
-export function savePreference(name, value, { send = request, live = () => true, storage = globalThis.localStorage } = {}) {
+export function savePreference(name, value, { send = request, live = () => true, storage = cache } = {}) {
   if (!user || !Object.hasOwn(PREFERENCE_KEYS, name)) return Promise.resolve();
+  const text = String(value);
   const owner = user, key = `${owner}\n${name}`;
+  try { storage?.setItem(pendingKey(name, owner), text); } catch { /* private mode */ }
   const next = (chains.get(key) || Promise.resolve()).then(async () => {
-    if (owner !== user || owner !== currentUser || !live()) return;
+    if (owner !== user || owner !== currentUser || !live()) {
+      try { if (storage?.getItem(pendingKey(name, owner)) === text) storage.removeItem(pendingKey(name, owner)); } catch { /* private mode */ }
+      return;
+    }
     try {
-      await send('/api/me/preferences', { method: 'PUT', body: { preferences: { [name]: String(value) } } });
-      try { if ([null, String(value)].includes(storage?.getItem(PREFERENCE_KEYS[name](owner)))) storage.removeItem(pendingKey(name, owner)); } catch { /* private mode */ }
+      await send('/api/me/preferences', { method: 'PUT', body: { preferences: { [name]: text } } });
+      if (owner === user) server[name] = text;
+      try { if (storage?.getItem(pendingKey(name, owner)) === text) storage.removeItem(pendingKey(name, owner)); } catch { /* private mode */ }
     } catch {
-      try { storage?.setItem(pendingKey(name, owner), String(value)); } catch { /* private mode */ }
+      try { storage?.setItem(pendingKey(name, owner), text); } catch { /* private mode */ }
     }
   });
   chains.set(key, next);

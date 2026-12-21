@@ -3214,7 +3214,7 @@ async function main() {
       {
         const setupTmp = fs.mkdtempSync(path.join(tempRoot, 'aimebu-ui-setup-'));
         const { child: setupServer, origin: setupOrigin, logs: setupLogs } = await startServer(binary, port => {
-          const setupEnv = { ...isolatedEnv, AIMEBU_CONFIG_DIR: setupTmp, AIMEBU_EMBEDDED_SUPERVISOR: '0', AIMEBU_USAGES: '0', AIMEBU_SENTRY_DSN: 'off', AIMEBU_PORT: String(port) };
+          const setupEnv = { ...isolatedEnv, AIMEBU_CONFIG_DIR: setupTmp, AIMEBU_EMBEDDED_SUPERVISOR: '0', AIMEBU_USAGES: '0', AIMEBU_SENTRY_DSN: 'off', AIMEBU_WEB_BUNDLE: 'off', AIMEBU_PORT: String(port) };
           delete setupEnv.AIMEBU_OWNER_LOGIN; delete setupEnv.AIMEBU_OWNER_PASSWORD;
           return setupEnv;
         }, { label: 'setup server' });
