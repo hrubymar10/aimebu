@@ -833,6 +833,31 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'decision').at(-1).slice(1, 3)), ['ul1', 'retry']);
       await page.close();
     }
+    // A bulk run that met a stale revision drops the failed item's cached idempotency key, so the run after it sends a fresh key
+    // over the refreshed revision; the mock source (web/js/inbox-source.js) refuses a reused key after a stale revision, as the
+    // server does, so the store test runs over it with staleOnce set.
+    {
+      const page = await mount({ list: [], refresh: false });
+      await page.evaluate(async () => {
+        const { MockInboxSource } = await import('/js/inbox-source.js');
+        const source = window.__bulkSource = new MockInboxSource();
+        source.items = [
+          { id: 'bulk_a', project_id: 'p1', room_id: 'r1', kind: 'recovery', question: 'A failed turn', turn_id: 't1', rev: 1, state: 'open', can_decide: true },
+          { id: 'bulk_b', project_id: 'p1', room_id: 'r1', kind: 'recovery', question: 'Another failed turn', turn_id: 't2', rev: 1, state: 'open', can_decide: true },
+        ];
+        source.staleOnce = true;
+        window.__inbox.store.source = source;
+        return window.__inbox.store.refresh({ notify: false });
+      });
+      await waitList(page);
+      await page.evaluate(() => window.__inbox.store.retrySelected(['bulk_a', 'bulk_b']));
+      assert.equal(await page.evaluate(() => window.__inbox.store.error.peek()), 'This item changed, reload item.', 'the stale item reports itself');
+      assert.deepEqual(await page.evaluate(() => window.__bulkSource.items.map(item => [item.id, item.state, item.rev])), [['bulk_a', 'open', 2], ['bulk_b', 'resolved', 1]], 'the stale item stays open at its new revision, the other one lands');
+      assert.equal(await page.evaluate(() => window.__inbox.store.keys.size), 0, 'the failed run leaves no cached key behind');
+      await page.evaluate(() => window.__inbox.store.retrySelected(['bulk_a']));
+      assert.deepEqual(await page.evaluate(() => [window.__inbox.store.error.peek(), window.__bulkSource.items.map(item => item.state)]), ['', ['resolved', 'resolved']], 'the run after the stale revision sends a fresh key and lands');
+      await page.close();
+    }
     // A pool change: one card with the room-grouped list of agents it would switch (each counted once under its own room, never an id), and the
     // two decisions, the respawn first and the default. Someone who cannot decide sees no buttons.
     {

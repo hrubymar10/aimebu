@@ -122,7 +122,8 @@ export class InboxStore {
 
   // One Retry after another over the chosen items, each with its own idempotency key and revision, then one refresh. The first
   // failure is shown; the items before it stay decided, and the rest of the run still goes out, so a mid-run refusal does not
-  // silently drop the remainder.
+  // silently drop the remainder. A stale revision drops the failed item's cached key, so the next run sends a fresh one over the
+  // refreshed revision (a reused key is refused).
   async retrySelected(ids) {
     const chosen = (this.items.peek() || []).filter(item => ids.includes(item.id));
     if (!this.alive || !chosen.length || this.bulkBusy.peek()) return;
@@ -134,7 +135,7 @@ export class InboxStore {
         if (!this.owns(generation)) return;
         const key = this.attempt(item.id, 'retry');
         try { await this.source.decision(item.id, 'retry', key, item.rev); this.keys.delete(item.id); }
-        catch (caught) { failure ||= caught; }
+        catch (caught) { failure ||= caught; if (caught.code === 'stale_rev') this.keys.delete(item.id); }
       }
     } finally { if (this.alive) this.bulkBusy.value = false; }
     if (!this.owns(generation)) return;
