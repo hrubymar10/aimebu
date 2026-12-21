@@ -310,7 +310,7 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		item := roleSpawnSelection{Choice: choice, Defaults: defaults, Steps: int64(offset + 1), Request: spawnRequest{
 			MachineID: launcher.MachineID, Tool: launcher.Tool, Variant: variant, LauncherID: choice.LauncherID, Model: choice.Model,
 		}}
-		provider := usageProvider(launcher.Tool)
+		provider := snapshotProvider(launcher.Tool)
 		// A provider login the usage snapshot already knows is rejected would kill the agent at once: pick the next healthy entry in
 		// rotation order instead, and remember the first skipped one in case every entry turns out unhealthy.
 		if s.providerLoginRejected(provider) {
