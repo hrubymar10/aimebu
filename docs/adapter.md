@@ -1057,7 +1057,10 @@ stream that ended without `finish_reason` as a provider error (pi-ai `openai-com
 without finish_reason"), which the adapter already keeps, so those turns are not cut streams; their
 last thinking blocks were 227 to 11055 characters long and their runs lasted 19 to 90 s, so neither a
 fixed output limit nor a timeout explains them. Whether the stop reason was `stop` or `length` was not
-logged; the label and the turn log's event line now carry it (`stop reason: length` for an output cut). "Pi exited 0 before the end of a model turn" is the case of no
+logged; the label and the turn log's event line now carry it (`stop reason: length` for an output cut). The
+reasoning-only label fires even when an earlier message in the run had text: the stale text of an
+earlier assistant message is no longer delivered as the answer, so the reasoning-only final message is
+named instead. "Pi exited 0 before the end of a model turn" is the case of no
 `turn_end` event at all.
 
 If Pi reports that the native session it was asked to resume is missing and
