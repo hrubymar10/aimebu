@@ -52,9 +52,11 @@ func (s *Server) resolveSpawnChoice(w http.ResponseWriter, r *http.Request, proj
 	selection, defaultAvailable := walk.selection, walk.available
 	if defaultAvailable && pinnable && walk.pinMatched {
 		// spawnAgentRequest fills this choice from the pool entry the pin matches, so the gate must judge what will run, not the part the
-		// caller named. Filling the whole choice here also keeps a second walk in spawnAgentRequest stable for a randomly picked pool.
+		// caller named. Filling the whole choice here also keeps a second walk in spawnAgentRequest stable for a randomly picked pool;
+		// the filled entry is carried on the request so the spawn counts as the role default without walking the pool again.
 		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = walk.pinned.Request.MachineID,
 			walk.pinned.Request.Tool, walk.pinned.Request.Variant, walk.pinned.Request.LauncherID, walk.pinned.Request.Model
+		req.pinFilled = &walk.pinned
 		return true
 	}
 	if !strict && defaultAvailable && req.Model == "" && (req.Variant != "" || req.LauncherID != "") {

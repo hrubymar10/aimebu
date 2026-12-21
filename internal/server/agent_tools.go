@@ -363,6 +363,9 @@ type agentSpawnRequest struct {
 	// ApprovedBy names the message of a person that approved this exact harness and model choice outside the role's default pool;
 	// without it such a choice is refused (409 model_not_approved).
 	ApprovedBy string `json:"approved_by"`
+	// pinFilled is the pool entry resolveSpawnChoice filled a pinned harness choice from: carried onto the spawnRequest so
+	// spawnAgentRequest treats the spawn as the role default without walking the pool a second time.
+	pinFilled *roleSpawnSelection
 }
 
 // agentStopRequest is the body of POST /api/agent/agents/{id}/stop, the stop_agent tool.
@@ -595,7 +598,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	req = prepared.req
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: prepared.approvedBy, Effort: req.Effort, askedModel: prepared.askedModel, clientRequest: prepared.sent, roleApproved: prepared.roleApproved}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: prepared.approvedBy, Effort: req.Effort, askedModel: prepared.askedModel, clientRequest: prepared.sent, roleApproved: prepared.roleApproved, pinFilled: req.pinFilled}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {

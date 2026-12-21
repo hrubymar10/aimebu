@@ -75,6 +75,10 @@ type spawnRequest struct {
 	// a new routing room under home for this normalized track (possibly empty,
 	// meaning the default routing track) and seats the dispatcher in it.
 	newRoutingTrack *string
+	// pinFilled is the pool entry the model-approval gate filled a pinned
+	// harness choice from (agent route only): the spawn is the role default by
+	// construction, so spawnAgentRequest walks no pool and demands no reason.
+	pinFilled *roleSpawnSelection
 }
 
 const (
@@ -1088,38 +1092,45 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	}
 	// The cursor is checked in the successful spawn transaction. Slow checkout
 	// preparation does not serialize spawns in unrelated rooms or projects.
-	pin, pinnable := spawnPinOf(req.Tool, req.Variant, req.LauncherID, req.Model)
-	var pinPtr *spawnPin
-	if pinnable {
-		pinPtr = &pin
-	}
-	walk, err := s.walkRoleSpawnDefaults(r.Context(), room.ProjectID, req.RoleKey, req.MachineID, pinPtr)
-	if err != nil {
-		definitionError(w, err)
-		return
-	}
-	selection, defaultAvailable := walk.selection, walk.available
-	defaultUsed, defaultUnavailable := false, len(selection.Defaults.DefaultAgents) > 0 && !defaultAvailable
-	needsPool := req.Tool == "" && req.Variant == "" && req.LauncherID == "" && req.Model == ""
-	if needsPool && len(selection.Defaults.DefaultAgents) == 0 {
-		// The role's effective pool is empty and there is no default model to fall back on: refuse with the fix, never silently.
-		apiError(w, 409, "empty_pool", emptyPoolText(selection.Defaults.RoleLabel))
-		return
-	}
-	// A spawn that names part of the harness still gets what the pool decides for the rest: an omitted model with the harness pinned
-	// (a variant named, no launcher — a named launcher pins the model to the request) is the pool's matching entry, an omitted launcher
-	// follows the pool's machine — the pool is the one configured choice, not a default model. A pin no healthy pool entry answers, a
-	// spawn that names only the tool, or a launcher without a model, stays an incomplete request, refused with the pool choices.
-	pinFilled := false
-	if defaultAvailable && needsPool {
-		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
-			selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
-		pinFilled = true
-	} else if defaultAvailable && pinnable && walk.pinMatched {
-		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = walk.pinned.Request.MachineID,
-			walk.pinned.Request.Tool, walk.pinned.Request.Variant, walk.pinned.Request.LauncherID, walk.pinned.Request.Model
-		selection = walk.pinned
-		pinFilled = true
+	var selection roleSpawnSelection
+	defaultAvailable, defaultUnavailable, defaultUsed, pinFilled := false, false, false, false
+	if req.pinFilled != nil {
+		// The agent route's gate already filled this pinned choice from the pool entry that matches it and checked the pool: no second
+		// walk here, and the spawn is the role default by construction — an agent caller owes no reason for a pool entry.
+		selection, defaultAvailable, defaultUsed, pinFilled = *req.pinFilled, true, true, true
+	} else {
+		pin, pinnable := spawnPinOf(req.Tool, req.Variant, req.LauncherID, req.Model)
+		var pinPtr *spawnPin
+		if pinnable {
+			pinPtr = &pin
+		}
+		walk, err := s.walkRoleSpawnDefaults(r.Context(), room.ProjectID, req.RoleKey, req.MachineID, pinPtr)
+		if err != nil {
+			definitionError(w, err)
+			return
+		}
+		selection, defaultAvailable = walk.selection, walk.available
+		defaultUnavailable = len(selection.Defaults.DefaultAgents) > 0 && !defaultAvailable
+		needsPool := req.Tool == "" && req.Variant == "" && req.LauncherID == "" && req.Model == ""
+		if needsPool && len(selection.Defaults.DefaultAgents) == 0 {
+			// The role's effective pool is empty and there is no default model to fall back on: refuse with the fix, never silently.
+			apiError(w, 409, "empty_pool", emptyPoolText(selection.Defaults.RoleLabel))
+			return
+		}
+		// A spawn that names part of the harness still gets what the pool decides for the rest: an omitted model with the harness pinned
+		// (a variant named, no launcher — a named launcher pins the model to the request) is the pool's matching entry, an omitted launcher
+		// follows the pool's machine — the pool is the one configured choice, not a default model. A pin no healthy pool entry answers, a
+		// spawn that names only the tool, or a launcher without a model, stays an incomplete request, refused with the pool choices.
+		if defaultAvailable && needsPool {
+			req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
+				selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
+			pinFilled = true
+		} else if defaultAvailable && pinnable && walk.pinMatched {
+			req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = walk.pinned.Request.MachineID,
+				walk.pinned.Request.Tool, walk.pinned.Request.Variant, walk.pinned.Request.LauncherID, walk.pinned.Request.Model
+			selection = walk.pinned
+			pinFilled = true
+		}
 	}
 	// Resolve an omitted machine against a matching default only for a request the pool did not already answer completely: a filled
 	// request carries the pool entry's machine, and an incomplete one is refused below without a model hunt that could 500.
