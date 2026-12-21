@@ -643,6 +643,12 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	accepted := false
 	lastStop := ""
 	lastShape := ""
+	// erroredNoMessage records that the newest assistant message ended with a
+	// provider error that carried no error message: no auto-retry event named
+	// a failure either, so lastError stays empty and the exit would otherwise
+	// end without any provider-error label. erroredMessageHadText says whether
+	// that message carried any text, for the label's wording.
+	erroredNoMessage, erroredMessageHadText := false, false
 	for scanner.Scan() {
 		t.lastOutput.Store(time.Now().UnixNano())
 		var event piEvent
@@ -684,6 +690,8 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			if event.Message.Role == "assistant" {
 				lastShape = replyShape(event.Message.Content)
 				lastStop = event.Message.StopReason
+				erroredNoMessage = event.Message.StopReason == "error" && event.Message.ErrorMessage == ""
+				erroredMessageHadText = assistantText(event.Message.Content) != ""
 				if event.Type == "turn_end" {
 					sawTurnEnd = true
 				}
@@ -777,6 +785,16 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		exit.StderrTail = withoutSessionNotice(tail.String())
 		if lastError != "" {
 			exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: " + lastError)
+		} else if erroredNoMessage {
+			// The newest assistant message ended with a provider error that named
+			// no error message and no retry named one either: the exit keeps a
+			// provider-error label anyway, a generic one when the message carries
+			// no text to quote.
+			if erroredMessageHadText {
+				exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: the provider ended the assistant message with an error but reported no error message; its partial text is not the answer")
+			} else {
+				exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: the provider ended the assistant message with an error but reported no error message")
+			}
 		} else if exit.ExitCode == 0 && !sawTurnEnd {
 			exit.ErrorEvent = adapter.SilentExitMarker + "Pi exited 0 before the end of a model turn (no turn_end event, no provider error)"
 		} else if exit.ExitCode == 0 && lastShape == "reasoning only" {

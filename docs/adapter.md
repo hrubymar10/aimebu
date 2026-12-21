@@ -1007,7 +1007,10 @@ Pi retries retryable provider failures itself (three retries, 2, 4 and 8
 seconds apart) and can exit 0 when they run out, with no settled run. The
 adapter treats that as a non-terminal exit and keeps the last provider error
 Pi reported in the exit evidence, so recovery shows the real cause rather than
-a clean exit code. Only that provider error counts, and only wording such as
+a clean exit code. When Pi ends an assistant message with an error but reports
+no error message for it and no retry names one either, the exit still carries
+a provider-error label: a generic one when that message carries no text, and
+one that says its partial text is not the answer when it does. Only that provider error counts, and only wording such as
 `usage limit`, `usage_limit` or a weekly, hourly, monthly or daily limit (never a
 plain `rate limit`) routes into the provider-limit gate.
 A provider refusal whose error carries the code `uncached_tokens_limit` (an
