@@ -229,3 +229,65 @@ func TestSpawnCardCarriesMachineIsHost(t *testing.T) {
 		t.Fatalf("spawn card on a remote machine says machine_is_host=true: %+v", card)
 	}
 }
+
+// The pool grew once by 242 approved names; this pins the exact composition so a later edit cannot silently
+// reorder the original names or drop part of the addition: the first 101 entries must be the original pool in its original order, the
+// next 242 must be the approved names in file order.
+var wantAgentNamePool = []string{
+	"alice", "bob", "carol", "dave", "eve", "frank", "grace", "hugo", "iris", "jack",
+	"kate", "leo", "mia", "nate", "olive", "pete", "quinn", "ruth", "sam", "tina",
+	"vera", "will", "xena", "yara", "zeke", "amy", "ben", "cora", "dan", "ella",
+	"finn", "gina", "hal", "ivy", "jade", "kai", "lena", "max", "nora", "otto",
+	"piper", "rhea", "seth", "theo", "una", "vince", "wren", "xavi", "yuki", "zoe",
+	"arlo", "beth", "cleo", "drew", "elsa", "felix", "gus", "hana", "ian", "june",
+	"kira", "luna", "milo", "nina", "owen", "penny", "rex", "sage", "tara", "uma",
+	"vlad", "wade", "xio", "yann", "zane", "ada", "boris", "cass", "deon", "emma",
+	"ford", "gwen", "hans", "ines", "jonas", "kyra", "lars", "mona", "nils", "opal",
+	"pia", "quin", "remi", "sven", "tessa", "umar", "viv", "wes", "xan", "yael",
+	"zeno", "abel", "adam", "alba", "alma", "amos", "anja", "anna", "ari", "asa",
+	"ash", "aster", "axel", "basil", "bea", "bela", "bram", "bria", "bruno", "cai",
+	"cal", "cara", "cato", "cece", "ciro", "clara", "cole", "dana", "dara", "della",
+	"dex", "dina", "dion", "dora", "duke", "edda", "eli", "elio", "emil", "enzo",
+	"erin", "esme", "ezra", "fay", "fern", "fido", "flo", "flynn", "fran", "freya",
+	"gail", "gale", "gemma", "gil", "glen", "greta", "gunn", "hale", "hazel", "heidi",
+	"hera", "hilda", "holt", "honor", "ida", "igor", "ilse", "imre", "inga", "isla",
+	"ivan", "jana", "jett", "joan", "jodi", "joel", "jory", "jude", "jules", "juno",
+	"kade", "kali", "karl", "kass", "keir", "kemp", "kit", "knut", "koda", "lana",
+	"lark", "leif", "lexi", "lia", "lily", "lior", "liv", "lola", "lorn", "lou",
+	"lyle", "lyra", "mabel", "mace", "mara", "mavis", "maya", "mel", "merle", "mika",
+	"mira", "moss", "myra", "nadia", "nell", "neve", "nico", "nola", "noor", "nova",
+	"nyla", "odin", "ola", "olaf", "omar", "orla", "oscar", "oswin", "pax", "paz",
+	"perry", "petra", "phil", "pim", "polly", "posy", "priya", "rafe", "ralf", "ravi",
+	"reed", "rena", "rhys", "rina", "rita", "roan", "rory", "rosa", "rune", "ryan",
+	"sasha", "saul", "scout", "shay", "sid", "sigrid", "silas", "sky", "sol", "sora",
+	"stan", "sue", "suki", "tad", "tal", "tam", "tate", "teo", "thea", "tilda",
+	"tobi", "tor", "troy", "tycho", "ugo", "ula", "ulla", "uri", "ursa", "val",
+	"vale", "vanya", "vesna", "vic", "vida", "vito", "wally", "wanda", "wilma", "wynn",
+	"xander", "xia", "yago", "yana", "yuri", "yves", "zara", "zed", "zelda", "zia",
+	"ziva", "zola", "alder", "aria", "bay", "birch", "briar", "cedar", "clay", "dale",
+	"dune", "eden", "elm", "fable", "fen", "flint", "gray", "hart", "heath", "holly",
+	"iona", "jasper", "juniper", "kestrel", "lake", "linden", "maple", "marsh", "moor", "oak",
+	"pike", "reef", "ridge", "robin", "rook", "rowan", "rush", "sable", "sorrel", "teal",
+	"thorn", "willow", "yarrow",
+}
+
+func TestAgentNamePoolExactComposition(t *testing.T) {
+	if len(agentNamePool) != len(wantAgentNamePool) {
+		t.Fatalf("agentNamePool holds %d names, want %d", len(agentNamePool), len(wantAgentNamePool))
+	}
+	for i, name := range wantAgentNamePool {
+		if agentNamePool[i] != name {
+			t.Fatalf("agentNamePool[%d] = %q, want %q", i, agentNamePool[i], name)
+		}
+	}
+}
+
+func TestAgentNamePoolNoDuplicates(t *testing.T) {
+	seen := map[string]bool{}
+	for _, name := range agentNamePool {
+		if seen[name] {
+			t.Errorf("agentNamePool holds %q twice", name)
+		}
+		seen[name] = true
+	}
+}
