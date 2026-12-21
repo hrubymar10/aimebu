@@ -961,8 +961,10 @@ ignores the unknown ack field; the server keeps recording the unknown-turn or
 stale-turn event on every hello until it is upgraded.
 
 The journal uses SQLite WAL with `synchronous=FULL`. On `deliver`, the
-supervisor sends `ack persisted`, commits `turn_start`, sends `ack accepted`,
-then starts the adapter process. Before the turn is admitted, the delivery's
+supervisor sends `ack persisted`, commits `turn_start`, opens the conversation
+log and writes its `turn_start`, sends `ack accepted` with `conversation_start`
+(`written`, `failed`, or `unavailable`; a failed write is reported and the turn
+still runs), then starts the adapter process. Before the turn is admitted, the delivery's
 per-agent checks refuse a turn that cannot start on this machine: a launcher
 or harness row that is unavailable, a checkout folder that is missing, not
 canonical or outside the launcher's visible roots, OpenCode providers that do
@@ -2214,7 +2216,8 @@ directory as `stderr.log`, with rotated backups `conversation.log.1` to `.3`.
   turn's input (the context: role, roster, room history) is the same from turn
   to turn and is not repeated in the log. A keep-alive ping is not work and
   writes nothing. A log that cannot be opened is reported and the turn runs
-  without one.
+  without one; a failed `turn_start` write is reported in the accepted ack as
+  `failed` (open failure or logging disabled is `unavailable`).
 - **Format.** One record per event: a line `<UTC time> <kind> <text>`, and the
   rest of the record's text on following lines that each start with a tab, so a
   line of a tool's output can never pass for a record of its own. Control
@@ -2262,8 +2265,14 @@ directory as `stderr.log`, with rotated backups `conversation.log.1` to `.3`.
   record, going back past the lines asked for when the cut falls inside one;
   only a record longer than the read's byte limit comes as its end behind a
   line `... earlier part cut`. A read is never empty while the log has
-  content. The page also names the turn its first records are in (`turn`) when
-  that turn's start is before the page.
+  content. The page also names the turn its first records belong to (`turn`)
+  only when that attribution is proven: a tail names the open turn whose
+  `turn_start` is before the page with no later `turn_end` before the cut, and
+  is empty when the nearest retained boundary is a `turn_end` or no boundary
+  exists. Exact-turn reads (`log_turn_id`, advertised as
+  `supports_agent_log_turn`) scan retained files oldest-to-newest for the
+  turn's `turn_start`, never attribute a newer turn to it, and answer
+  `turn_not_found` when that start is no longer retained.
 - **Private chats.** The log is one per agent, whichever room a turn served,
   and the route that reads it checks only the room it is asked through. The
   server therefore looks up the rooms of every turn on the page (the turn's own
@@ -2309,7 +2318,7 @@ directory as `stderr.log`, with rotated backups `conversation.log.1` to `.3`.
     worker recovery handed to the lead, reason `worker_recovery`, or a person's
     stop of a worker handed to the lead, reason `worker_stopped`) carries
     `worker_output` on its delivered note: `{untrusted, agent_id, turn_id,
-    text?, truncated?, withheld?}`, the end of that one turn's records, at most
+    text?, truncated?, withheld?, reason?}`, the end of that one turn's records, at most
     2 KiB, cut at a line. The server starts reading it from the worker's
     machine in the background when the notice is written (each read at most
     3 s, at most 8 at once, kept in memory for an hour per worker turn and
@@ -2320,7 +2329,7 @@ directory as `stderr.log`, with rotated backups `conversation.log.1` to `.3`.
     recipient's room access when the read is made and again, from the
     membership at that moment, on the first delivery that uses a kept read,
     so a lead removed from a room meanwhile gets `room_not_readable`. A turn
-    sent again carries the notes it carried first. Without text, `withheld` says why: `room_not_readable` (the turn served a room the recipient may not read), `not_found` (the turn is no longer in the end of the worker's log), `unreadable` (the machine is offline or too old, or the read failed) or `not_ready` (the read had not finished when the note was delivered). An older
+    sent again carries the notes it carried first. Without text, `withheld` says why: `room_not_readable` (the turn served a room the recipient may not read), `output_rotated` (the turn's output is older than the kept logs; a rotation limitation, never newly reported as `not_found` for a known turn), `unreadable` (the machine is offline or too old, the turn's start marker was not written, the supervisor's start status is uncertain, or the read failed) or `not_ready` (the read had not finished when the note was delivered). `reason` explains a withheld result when available. Legacy stored `not_found` values remain readable data. An older
     supervisor drops the field and the notice reads as before.
   - The `agent_output` tool (`GET /api/agent/agents/{id}/output`, see
     [the API](api.md)) reads a worker's latest turns (1–10, 32 KiB) for an

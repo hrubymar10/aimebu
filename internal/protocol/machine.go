@@ -263,7 +263,10 @@ type Frame struct {
 	// SupportsAgentConversationLog says the supervisor keeps each agent's conversation log and answers an agent_log_read that names the
 	// stream. An older one ignores log_stream and would answer with stderr, so the server never asks it for a conversation.
 	SupportsAgentConversationLog bool `json:"supports_agent_conversation_log,omitempty"`
-	SupportsStopReplay           bool `json:"supports_stop_replay,omitempty"`
+	// SupportsAgentLogTurn says the supervisor accepts an exact-turn conversation read (LogTurnID) and answers a missing retained turn
+	// with the typed turn_not_found code.
+	SupportsAgentLogTurn bool `json:"supports_agent_log_turn,omitempty"`
+	SupportsStopReplay   bool `json:"supports_stop_replay,omitempty"`
 	// SupportsTurnInterrupt says the supervisor cuts one turn on a turn_interrupt frame and leaves its agent running. An older one does not
 	// know the frame, so the server keeps to stopping the agent and starting it again.
 	SupportsTurnInterrupt bool `json:"supports_turn_interrupt,omitempty"`
@@ -412,7 +415,10 @@ type Frame struct {
 	LogLines      int  `json:"log_lines,omitempty"`
 	LogMaxBytes   int  `json:"log_max_bytes,omitempty"`
 	// LogStream names the log an agent_log_read asks for: "stderr" (also when empty) or "conversation".
-	LogStream            string             `json:"log_stream,omitempty"`
+	LogStream string `json:"log_stream,omitempty"`
+	// LogTurnID names one exact turn for an agent_log_read of the conversation stream; empty asks for the tail. The server sends it only
+	// to a supervisor that advertised supports_agent_log_turn.
+	LogTurnID            string             `json:"log_turn_id,omitempty"`
 	AttachmentBearer     string             `json:"attachment_bearer,omitempty"`
 	TurnID               string             `json:"turn_id,omitempty"`
 	Mode                 adapter.Mode       `json:"mode,omitempty"`
@@ -439,18 +445,21 @@ type Frame struct {
 	CompactRequestID string `json:"compact_request_id,omitempty"`
 	// LaunchPath is the spelling of CheckoutPath a Claude Code session was made under, when that differs from it (a link to the folder):
 	// Claude keys its sessions by the folder it is started in, so the harness is started there, not in the canonical path.
-	LaunchPath     string              `json:"launch_path,omitempty"`
-	Level          string              `json:"level,omitempty"`
-	Ref            string              `json:"ref,omitempty"`
-	SourceEventID  string              `json:"source_event_id,omitempty"`
-	Kind           string              `json:"kind,omitempty"`
-	Summary        string              `json:"summary,omitempty"`
-	Usage          *adapter.Usage      `json:"usage,omitempty"`
-	Compaction     *adapter.Compaction `json:"compaction,omitempty"`
-	AnswerRev      int                 `json:"answer_rev,omitempty"`
-	Digest         string              `json:"digest,omitempty"`
-	Candidate      string              `json:"candidate,omitempty"`
-	AnswerTooLarge bool                `json:"answer_too_large,omitempty"`
+	LaunchPath string `json:"launch_path,omitempty"`
+	Level      string `json:"level,omitempty"`
+	Ref        string `json:"ref,omitempty"`
+	// ConversationStart, on an accepted ack, says whether the turn's conversation log start was written: written, failed (the log
+	// opened but the start write failed), or unavailable (logs disabled or the log could not be opened). Omitted when unknown.
+	ConversationStart string              `json:"conversation_start,omitempty"`
+	SourceEventID     string              `json:"source_event_id,omitempty"`
+	Kind              string              `json:"kind,omitempty"`
+	Summary           string              `json:"summary,omitempty"`
+	Usage             *adapter.Usage      `json:"usage,omitempty"`
+	Compaction        *adapter.Compaction `json:"compaction,omitempty"`
+	AnswerRev         int                 `json:"answer_rev,omitempty"`
+	Digest            string              `json:"digest,omitempty"`
+	Candidate         string              `json:"candidate,omitempty"`
+	AnswerTooLarge    bool                `json:"answer_too_large,omitempty"`
 	// AnswerTool, on an answer frame, says whether that turn was offered the submit_answer tool: the supervisor sends what its adapter
 	// decided for the turn (adapter.OffersAnswerTool), and the server keeps it on the turn for the held-reply repair note. nil is an
 	// answer from a supervisor that does not report the fact, which the server judges by its fallback.
@@ -883,6 +892,9 @@ type WorkerOutput struct {
 	Truncated bool `json:"truncated,omitempty"`
 	// Withheld says why there is no text: the turn served a room the recipient may not read, or the output could not be read.
 	Withheld string `json:"withheld,omitempty"`
+	// Reason explains a withheld output when available, such as a missing turn start marker, an outdated or uncertain supervisor, or a
+	// turn older than the retained logs.
+	Reason string `json:"reason,omitempty"`
 }
 
 // OutputSource names the worker turn a notice is about.

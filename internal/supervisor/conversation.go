@@ -20,34 +20,51 @@ func (t *turnConversation) end(text string) { t.once.Do(func() { t.conv.TurnEnd(
 // openConversation opens the agent's conversation log for a turn, writes the turn's start and what the agent was asked, and gives the
 // spec the sink the adapter writes the rest to. It returns what closes the log: with the error when the harness never started, with nil
 // once the turn has ended. A log that cannot be opened is reported and the turn runs without one, as with the output log.
-func (c *Client) openConversation(delivery protocol.Delivery, spec *adapter.TurnSpec) func(startErr error) {
-	if c.AgentLogs == nil {
-		return func(error) {}
+type conversationLog interface {
+	adapter.ConversationSink
+	Close() error
+}
+
+func (c *Client) openConversation(delivery protocol.Delivery, spec *adapter.TurnSpec) (func(error), string) {
+	if c.AgentLogs == nil && c.openConversationLog == nil {
+		return func(error) {}, "unavailable"
 	}
-	sink, err := c.AgentLogs.OpenConversation(delivery.AgentID)
+	var sink conversationLog
+	var err error
+	if c.openConversationLog != nil {
+		sink, err = c.openConversationLog(delivery.AgentID)
+	} else {
+		sink, err = c.AgentLogs.OpenConversation(delivery.AgentID)
+	}
 	if err != nil {
 		c.report("a turn conversation log could not be written", fmt.Errorf("agent %s turn %s: conversation log: %w", delivery.AgentID, delivery.TurnID, err))
-		return func(error) {}
+		return func(error) {}, "unavailable"
 	}
 	spec.ConversationSink = sink
 	turn := &turnConversation{conv: adapter.NewConversation(sink)}
 	c.conversations.Store(delivery.TurnID, turn)
-	turn.conv.TurnStart(fmt.Sprintf("turn %s gen %d %s %s/%s %s", oneLine(delivery.TurnID), delivery.Generation, oneLine(string(delivery.Mode)),
-		oneLine(spec.Agent.Tool), oneLine(spec.Agent.Variant), oneLine(spec.Agent.Model)))
-	// The notes are what the agent was asked this turn. The rest of its input (the context: its role, the roster, the room's history) is
-	// the same from turn to turn and is not repeated here.
+	status := "written"
+	if err := turn.conv.TurnStart(fmt.Sprintf("turn %s gen %d %s %s/%s %s", oneLine(delivery.TurnID), delivery.Generation, oneLine(string(delivery.Mode)),
+		oneLine(spec.Agent.Tool), oneLine(spec.Agent.Variant), oneLine(spec.Agent.Model))); err != nil {
+		status = "failed"
+		c.report("a turn conversation start could not be written", fmt.Errorf("agent %s turn %s: conversation log start: %w", delivery.AgentID, delivery.TurnID, err))
+	}
 	if notes := strings.TrimSpace(string(spec.NotesJSON)); notes != "" && notes != "[]" && notes != "null" {
 		turn.conv.Prompt(notes)
 	}
-	return func(startErr error) {
-		if startErr != nil {
-			turn.conv.Error("the harness did not start: " + startErr.Error())
-			turn.end("not started")
-		}
-		turn.end("ended with no exit recorded")
-		c.conversations.Delete(delivery.TurnID)
-		_ = sink.Close()
+	var once sync.Once
+	closeFn := func(startErr error) {
+		once.Do(func() {
+			if startErr != nil {
+				turn.conv.Error("the harness did not start: " + startErr.Error())
+				turn.end("not started")
+			}
+			turn.end("ended with no exit recorded")
+			c.conversations.Delete(delivery.TurnID)
+			_ = sink.Close()
+		})
 	}
+	return closeFn, status
 }
 
 // conversationTurnEnd writes how a turn ended to its conversation log, from the exit the supervisor is about to journal.

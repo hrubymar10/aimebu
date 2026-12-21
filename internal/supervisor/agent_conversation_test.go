@@ -55,8 +55,8 @@ echo 'a warning on stderr' >&2
 	}
 	done := make(chan error, 1)
 	go func() { done <- peer.ran(c.RunOnce(ctx)) }()
-	if hello := <-peer.hellos; !hello.SupportsAgentConversationLog {
-		t.Fatal("the supervisor does not say it keeps the conversation log")
+	if hello := <-peer.hellos; !hello.SupportsAgentConversationLog || !hello.SupportsAgentLogTurn {
+		t.Fatal("the supervisor does not say it keeps the conversation log and answers exact-turn reads")
 	}
 	read := func(stream string) protocol.Frame {
 		peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.AgentLogRead, ReqID: "r-" + stream, AgentID: agentID, LogLines: 50, LogStream: stream}
@@ -126,6 +126,27 @@ echo 'a warning on stderr' >&2
 	if result := read(""); result.Code != "" || json.Unmarshal(result.Details, &stderr) != nil ||
 		!strings.Contains(stderr.Text, "a warning on stderr") || strings.Contains(stderr.Text, "tool_call") {
 		t.Errorf("the stderr stream: %+v %q", result, stderr.Text)
+	}
+	// A new-contract exact-turn read names log_turn_id and returns only that turn, with its proven turn id.
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.AgentLogRead, ReqID: "r-exact", AgentID: agentID, LogLines: 50, LogStream: "conversation", LogTurnID: "turn-conv"}
+	if result := peer.next(t, protocol.AgentLogResult); result.ReqID != "r-exact" || result.Code != "" {
+		t.Fatalf("the exact turn: %+v", result)
+	} else {
+		var exact agentlog.Page
+		if err := json.Unmarshal(result.Details, &exact); err != nil {
+			t.Fatal(err)
+		}
+		if exact.Turn != "turn-conv" || !strings.Contains(exact.Text, " turn_start turn turn-conv ") || !strings.Contains(exact.Text, " turn_end ") {
+			t.Fatalf("the exact turn page: turn=%q text=\n%s", exact.Turn, exact.Text)
+		}
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.AgentLogRead, ReqID: "r-missing", AgentID: agentID, LogLines: 50, LogStream: "conversation", LogTurnID: "turn-gone"}
+	if result := peer.next(t, protocol.AgentLogResult); result.ReqID != "r-missing" || result.Code != "turn_not_found" || len(result.Details) != 0 {
+		t.Fatalf("a turn no longer retained: %+v", result)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.AgentLogRead, ReqID: "r-bad", AgentID: agentID, LogLines: 50, LogStream: "stdout", LogTurnID: "turn-conv"}
+	if result := peer.next(t, protocol.AgentLogResult); result.ReqID != "r-bad" || result.Code != "invalid_stream" {
+		t.Fatalf("an exact turn read of another stream: %+v", result)
 	}
 	cancel()
 	<-done

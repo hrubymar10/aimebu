@@ -28,6 +28,8 @@ type outputFixture struct {
 	answer  func(protocol.Frame) protocol.Frame
 	// oldConversation makes the next connect a supervisor that keeps agent output but predates the conversation log.
 	oldConversation bool
+	// oldTurnRead makes the next connect a supervisor that keeps the conversation log but has no exact-turn read.
+	oldTurnRead bool
 }
 
 func newOutputFixture(t *testing.T) *outputFixture {
@@ -62,7 +64,7 @@ func newOutputFixture(t *testing.T) *outputFixture {
 
 // connect puts the machine online, with or without support for agent output, answering reads in the background.
 func (o *outputFixture) connect(supports bool) {
-	machine := &machineConn{id: o.machineID, supportsAgentLogs: supports, supportsAgentConversation: supports && !o.oldConversation, sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{}), pathPending: map[string]chan protocol.Frame{}}
+	machine := &machineConn{id: o.machineID, supportsAgentLogs: supports, supportsAgentConversation: supports && !o.oldConversation, supportsAgentLogTurn: supports && !o.oldConversation && !o.oldTurnRead, sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{}), pathPending: map[string]chan protocol.Frame{}}
 	o.machine = machine
 	o.srv.machineMu.Lock()
 	o.srv.machines[o.machineID] = machine
@@ -385,6 +387,12 @@ func (o *outputFixture) conversationTurn(t *testing.T, id, roomID string, noteRo
 		t.Fatal(err)
 	}
 	if _, err := o.exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec) VALUES (?,?,'ses_conv',0,?,1,'normal','exited')`, id, o.agent.ID, roomID); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.AppendEvent(store.Event{Kind: "turn_ack_accepted", ProjectID: o.project.ID, RoomID: roomID, AgentID: o.agent.ID, TurnID: id, PayloadJSON: `{"turn_id":"` + id + `","conversation_start":"written"}`})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for i, noteRoom := range noteRooms {

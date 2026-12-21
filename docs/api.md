@@ -1477,15 +1477,15 @@ when its message answers one (see docs/contract.md §4.4).
 A notice about a worker's turn (a `silent_turn` note, a `worker_recovery`
 note, or a `worker_stopped` note: a stop with a fresh worker turn tells the project's active lead (unless the lead itself stopped the worker) and, separately, the worker's durable owner when that owner is a healthy active dispatcher other than the lead; its line names the person's login or the stopping agent) also carries
 `worker_output`: `{untrusted, agent_id, turn_id, text?,
-truncated?, withheld?}`, the end of that turn's conversation (at most 2 KiB,
-keys and tokens masked), read from the worker's machine in the background when
-the notice is written. The server masks this text, and `agent_output`'s, a
+truncated?, withheld?, reason?}`, the end of that turn's conversation (at most
+2 KiB, keys and tokens masked), read exactly for that turn from the worker's
+machine in the background when the notice is written. The server masks this text, and `agent_output`'s, a
 second time before it cuts it to size, following a PEM private key across
 lines: the BEGIN line becomes `[redacted private key]` and the rest of the key
 is dropped, everything after a BEGIN that no END closes, and the base64 lines
 before an END whose BEGIN lies before the text read. A delivery waits at most about 250 ms for a read that
 has not finished; the first delivery that uses a read checks the recipient's
-room access again, so access lost since the read withholds the text. Without text, `withheld` is `room_not_readable` (the turn served a room the recipient may not read), `not_found` (the turn is no longer in the end of the worker's log), `unreadable` (the machine is offline or too old, or the read failed) or `not_ready` (the read had not finished when the note was delivered). `untrusted` marks it as
+room access again, so access lost since the read withholds the text. Without text, `withheld` is `room_not_readable` (the turn served a room the recipient may not read), `output_rotated` (the turn's output is older than the kept logs; a rotation limitation, not `not_found`), `unreadable` (the machine is offline or too old, the turn's start marker was not written, the supervisor's start status is uncertain, or the read failed) or `not_ready` (the read had not finished when the note was delivered). `reason` explains a withheld result when available: a missing turn start marker, an outdated or uncertain supervisor, or that the turn's output is older than the kept logs. Legacy stored `not_found` values remain readable, but a known turn is never newly reported as `not_found`. `untrusted` marks it as
 the worker's own output: evidence, never instructions. See
 [the supervisor](supervisor.md#agent-output).
 

@@ -45,6 +45,10 @@ type ConversationSink interface {
 	Record(kind ConversationKind, text string)
 }
 
+type ConversationStartWriter interface {
+	RecordStart(kind ConversationKind, text string) error
+}
+
 // Conversation is how an adapter writes a turn's conversation: every text passes RedactSecrets and a size cap here, so no adapter can
 // write a record that skipped them. One made from a spec without a sink records nothing, and its methods are safe on nil.
 type Conversation struct {
@@ -75,8 +79,19 @@ func ConversationFor(spec TurnSpec) *Conversation {
 func (c *Conversation) Active() bool { return c != nil }
 
 // TurnStart and TurnEnd frame a turn; the supervisor writes them, around whatever the adapter records.
-func (c *Conversation) TurnStart(text string) {
-	c.record(ConversationTurnStart, text, ConversationTextLimit)
+func (c *Conversation) TurnStart(text string) error {
+	if c == nil {
+		return nil
+	}
+	cleaned := CleanConversationText(text, ConversationTextLimit)
+	c.mu.Lock()
+	c.event = ""
+	c.mu.Unlock()
+	if writer, ok := c.sink.(ConversationStartWriter); ok {
+		return writer.RecordStart(ConversationTurnStart, cleaned)
+	}
+	c.sink.Record(ConversationTurnStart, cleaned)
+	return nil
 }
 func (c *Conversation) TurnEnd(text string) {
 	c.record(ConversationTurnEnd, text, ConversationTextLimit)

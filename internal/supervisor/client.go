@@ -63,9 +63,12 @@ type Client struct {
 	commandBeforeStart func()
 	// commandAfterVerify is a test seam between the final check and Start.
 	commandAfterVerify func()
-	MachineID          string
-	MachineKey         string
-	ServerURL          string
+	// openConversationLog and beforeStartTurn are test seams for conversation ownership and stopped-before-start paths.
+	openConversationLog func(string) (conversationLog, error)
+	beforeStartTurn     func() error
+	MachineID           string
+	MachineKey          string
+	ServerURL           string
 	// AllowPlainHTTP lets this supervisor reach a server on another machine over plain http (the --insecure flag); without it only https, or this machine, is used.
 	AllowPlainHTTP bool
 	// OnTelemetry takes the server's telemetry settings (in hello_ack, and again whenever they change). Nil means this supervisor does not take them: it
@@ -507,7 +510,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsWorktreeCleanupGuard: true, SupportsWorktreeScratch: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsWorktreeCleanupGuard: true, SupportsWorktreeScratch: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsAgentLogTurn: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -848,6 +851,21 @@ func (c *Client) RunOnce(ctx context.Context) error {
 			result := protocol.Frame{V: protocol.Version, Type: protocol.AgentLogResult, ReqID: frame.ReqID, AgentID: frame.AgentID}
 			if c.AgentLogs == nil {
 				result.Code, result.Message = "no_log", "this machine keeps no agent output"
+			} else if frame.LogTurnID != "" && frame.LogStream != string(agentlog.StreamConversation) {
+				result.Code, result.Message = "invalid_stream", "an exact turn read needs the conversation stream"
+			} else if frame.LogTurnID != "" {
+				page, err := c.AgentLogs.ReadTurn(frame.AgentID, frame.LogTurnID, frame.LogLines, frame.LogMaxBytes)
+				switch {
+				case errors.Is(err, agentlog.ErrNoLog):
+					result.Code, result.Message = "no_log", "no output has been captured for this agent on this machine"
+				case errors.Is(err, agentlog.ErrTurnNotFound):
+					result.Code, result.Message = "turn_not_found", "the turn is no longer in the retained conversation log"
+				case err != nil:
+					result.Code, result.Message = "log_failed", "the output could not be read"
+					c.report("an agent output log could not be opened", fmt.Errorf("agent %s output log: %w", frame.AgentID, err))
+				default:
+					result.Details, _ = json.Marshal(page)
+				}
 			} else if stream, err := agentlog.ParseStream(frame.LogStream); err != nil {
 				result.Code, result.Message = "invalid_stream", "this supervisor keeps no such output stream"
 			} else if page, err := c.AgentLogs.TailStream(frame.AgentID, stream, frame.LogLines, frame.LogMaxBytes); errors.Is(err, agentlog.ErrNoLog) {
@@ -1543,7 +1561,16 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	if _, err := c.Journal.RecordStart(ctx, start); err != nil {
 		return err
 	}
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: delivery.AgentID, Generation: delivery.Generation, TurnID: delivery.TurnID, Ref: delivery.TurnID, Level: "accepted"}); err != nil {
+	closeConversation, conversationStart := c.openConversation(delivery, &spec)
+	conversationTransferred := false
+	conversationEndErr := error(nil)
+	defer func() {
+		if !conversationTransferred {
+			closeConversation(conversationEndErr)
+		}
+	}()
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: delivery.AgentID, Generation: delivery.Generation, TurnID: delivery.TurnID, Ref: delivery.TurnID, Level: "accepted", ConversationStart: conversationStart}); err != nil {
+		conversationEndErr = err
 		return err
 	}
 	cred := credentials{}
@@ -1567,9 +1594,6 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			spec.StderrSink = sink
 		}
 	}
-	// The conversation log is opened the same way and for the same time: the supervisor frames the turn in it (its start, what the agent
-	// was asked, its end) and the adapter writes what the harness's event stream says in between.
-	closeConversation := c.openConversation(delivery, &spec)
 	c.applyWarmIdle(delivery.WarmIdleSeconds)
 	c.keepAliveRemember(spec, delivery.KeepAliveSettings, cred, sharesHome)
 	var sinkWriter io.Writer
@@ -1580,7 +1604,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		if sink != nil {
 			_ = sink.Close()
 		}
-		closeConversation(err)
+		conversationEndErr = err
 		return c.reportStartFailurePreflight(ctx, conn, delivery, err)
 	}
 	// A queued manual request and a provider-limit continuation share one explicit
@@ -1595,7 +1619,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		if sink != nil {
 			_ = sink.Close()
 		}
-		closeConversation(err)
+		conversationEndErr = err
 		if errors.Is(err, errStoppedWhileWaiting) {
 			return c.reportStoppedBeforeStart(ctx, conn, delivery)
 		}
@@ -1616,8 +1640,10 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	}
 	release = false
 	tracked = false
+	conversationTransferred = true
 	go func() {
 		defer telemetry.Recover(ctx)
+		defer closeConversation(nil)
 		var restart func() (adapter.Turn, error)
 		if containerized {
 			// A Docker launcher that found its container being replaced started nothing: the same turn is started again (see containerRestart).
@@ -1628,7 +1654,6 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			// The adapter closes its event stream only after it has read the harness's stderr to the end, so nothing is written after this.
 			_ = sink.Close()
 		}
-		closeConversation(nil)
 	}()
 	return nil
 }

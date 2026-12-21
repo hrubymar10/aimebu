@@ -50,10 +50,14 @@ const (
 	withheldForAgentText = "turn served a room you may not read: content withheld"
 	unknownForAgentText  = "turn the server cannot place: content withheld"
 	// The withheld reasons of a notice's worker_output.
-	noticeOutputWithheld   = "room_not_readable" // the turn served a room the recipient may not read
-	noticeOutputNotFound   = "not_found"         // the turn is no longer in the end of the worker's log
-	noticeOutputUnreadable = "unreadable"        // the machine is offline or too old, or the read failed
-	noticeOutputNotReady   = "not_ready"         // the read had not finished when the notice was delivered
+	noticeOutputWithheld           = "room_not_readable" // the turn served a room the recipient may not read
+	noticeOutputNotFound           = "not_found"         // legacy stored value only; new reads never emit it for a known turn
+	noticeOutputRotated            = "output_rotated"    // the turn's output is older than the kept logs
+	noticeOutputUnreadable         = "unreadable"        // the machine is offline or too old, or the read failed
+	noticeOutputNotReady           = "not_ready"         // the read had not finished when the notice was delivered
+	noticeStartMarkerReason        = "the turn's start marker was not written"
+	noticeOutdatedSupervisorReason = "the supervisor is outdated or its turn start status is uncertain"
+	noticeOutputRotatedReason      = "the turn's output is older than the kept logs"
 )
 
 // turnSlice is the records of one turn in a conversation page.
@@ -348,10 +352,38 @@ func (s *Server) noticeWorkerOutput(ctx context.Context, readerID string, source
 		output.Withheld = noticeOutputUnreadable
 		return output, nil
 	}
-	page, err := s.machineAgentLog(ctx, machineID, source.AgentID, agentlog.StreamConversation, noticeOutputLines)
+	startStatus, err := s.Store.TurnConversationStartStatus(ctx, source.TurnID)
 	if err != nil {
+		log.Printf("worker output: conversation start status of %s's turn %s: %v", source.AgentID, source.TurnID, err)
 		output.Withheld = noticeOutputUnreadable
-		return output, nil
+		return output, rooms
+	}
+	switch startStatus {
+	case "failed", "unavailable":
+		output.Withheld = noticeOutputUnreadable
+		output.Reason = noticeStartMarkerReason
+		return output, rooms
+	case "unknown":
+		output.Withheld = noticeOutputUnreadable
+		output.Reason = noticeOutdatedSupervisorReason
+		return output, rooms
+	}
+	page, err := s.machineAgentLogTurn(ctx, machineID, source.AgentID, source.TurnID, noticeOutputLines)
+	if err != nil {
+		switch {
+		case errors.Is(err, agentlog.ErrTurnNotFound):
+			output.Withheld = noticeOutputRotated
+			output.Reason = noticeOutputRotatedReason
+		case errors.Is(err, errAgentLogTurnUnsupported):
+			output.Withheld = noticeOutputUnreadable
+			output.Reason = noticeOutdatedSupervisorReason
+		default:
+			output.Withheld = noticeOutputUnreadable
+			if err.Error() != "" {
+				output.Reason = err.Error()
+			}
+		}
+		return output, rooms
 	}
 	var text strings.Builder
 	for _, slice := range splitTurns(page) {
@@ -360,8 +392,9 @@ func (s *Server) noticeWorkerOutput(ctx context.Context, readerID string, source
 		}
 	}
 	if text.Len() == 0 {
-		output.Withheld = noticeOutputNotFound
-		return output, nil
+		output.Withheld = noticeOutputUnreadable
+		output.Reason = "the turn's records could not be read"
+		return output, rooms
 	}
 	output.Text, output.Truncated = lastBytes(redactOutput(text.String()), noticeOutputBytes)
 	return output, rooms

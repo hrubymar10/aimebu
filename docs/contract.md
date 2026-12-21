@@ -2113,13 +2113,13 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A stale `lifecycle_rev` returns 409 `stale_rev` with the room's current `lifecycle_rev` in the body, so the caller can retry without listing rooms; `list_rooms` takes an optional `room_id` that narrows the answer to that one room (still only a room the caller is a member of; an unknown or foreign id answers an empty list), so one room's `lifecycle_rev` can be read without the whole list. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent; a stopped lead cannot be resumed, and a dispatcher resumes only while its track stays open (a closed track answers 409 `track_closed`), so the room stays open. A routing room closes through its pair transaction instead, and a worker's home room in a task room stays closable. A task room has no child rooms, so `cascade` closes only the room itself. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.
   **Worker output on a notice:** a delivered `silent_turn`, `worker_recovery` or
   `worker_stopped` note names the stopping person's login or the stopping agent and carries `worker_output` `{untrusted, agent_id, turn_id, text?,
-  truncated?, withheld?}`: the end of that turn's conversation records (at most
-  2 KiB, cut at a line, keys and tokens masked again), read from the worker's
-  machine, never stored on the server and never posted to the room. The read
+  truncated?, withheld?, reason?}`: the end of that turn's conversation records (at most
+  2 KiB, cut at a line, keys and tokens masked again), read exactly for that turn from the worker's
+  machine through `agent_log_read` with `log_turn_id`, never stored on the server and never posted to the room. The read
   starts in the background when the notice is written (at most 3 s, a bounded
   number at once) and is kept in memory per worker turn and recipient; a
-  delivery waits for an unfinished one at most about 250 ms. Without text,
-  `withheld` is `room_not_readable` (the turn served a room the recipient may not read), `not_found` (the turn is no longer in the end of the worker's log), `unreadable` (the machine is offline or too old, or the read failed) or `not_ready` (the read had not finished when the note was delivered). The turn is judged by the agent room-read rule, and
+  delivery waits for an unfinished one at most about 250 ms. The server decides from the durable accepted-ack start status before reading: `failed` or `unavailable` gives `unreadable` with `reason` saying the turn's start marker was not written; `unknown`, or a supervisor without `supports_agent_log_turn`, gives `unreadable` with `reason` naming the outdated or uncertain supervisor. A `written` status with exact-read `turn_not_found` gives `output_rotated` with `reason` "the turn's output is older than the kept logs"; this is a rotation limitation, not a `not_found`. Other machine/offline/read failures give `unreadable`, with `reason` when available. The server never tail-filters a known turn or returns tail-derived text from an outdated supervisor. Without text,
+  `withheld` is also `room_not_readable` (the turn served a room the recipient may not read) or `not_ready` (the read had not finished when the note was delivered); legacy stored `not_found` values remain readable data, but new code never emits `not_found` for a known turn. The turn is judged by the agent room-read rule, and
   its served rooms are recorded as `turn_room_read` of the recipient's turn
   before the text is delivered. A turn sent again carries the notes it carried
   first. The `silent_turn` event payload names its notice messages
@@ -3055,7 +3055,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -3365,7 +3365,7 @@ CLI takes that same lock before opening the database to snapshot it.
   the server answers ownership and active-process state and the supervisor
   also checks its own live turns and command cwd. An owned or in-use target is
   refused before removal.
-- S→M `agent_log_read{v,req_id,agent_id,log_lines?,log_max_bytes?,log_stream?}`; M→S
+- S→M `agent_log_read{v,req_id,agent_id,log_lines?,log_max_bytes?,log_stream?,log_turn_id?}`; M→S
   `agent_log_result{v,req_id,agent_id,details?,code?,message?}`. The server asks
   the machine that ran an agent for the end of one of that agent's two logs,
   only for a project's owner or an admin who asked (`GET
@@ -3375,14 +3375,24 @@ CLI takes that same lock before opening the database to snapshot it.
   sends `conversation` only when the hello advertised
   `supports_agent_conversation_log`, because a supervisor that predates the
   field ignores it and would answer with stderr; for stderr it leaves the field
-  out, so that frame is unchanged. `details` is `{text, bytes, files, truncated,
+  out, so that frame is unchanged. `log_turn_id` asks for one exact turn of the
+  conversation stream and is sent only to a supervisor that advertised
+  `supports_agent_log_turn`; it never falls back to a tail read. The exact reader
+  scans retained conversation files oldest-to-newest for that turn's
+  `turn_start`, returns only records through its `turn_end` or before the next
+  `turn_start`, and answers `turn_not_found` when no retained file has its
+  start. `details` is `{text, bytes, files, truncated,
   updated_at, turn?}`: at most `log_lines` lines (default 200, never more than 2000)
   and `log_max_bytes` bytes (never more than 256 KiB), cut at a line start. A
   conversation is cut at the first line of a record, so it may hold more lines
   than `log_lines`; only when one record is longer than `log_max_bytes` does it
   begin with the line `... earlier part cut` and the end of that record. `turn`
-  (a conversation only) is the id of the turn the page's first records belong
-  to when that turn's `turn_start` is before the page. The server needs the
+  (a conversation only) is a proven attribution: on a tail it names the open
+  turn whose `turn_start` precedes the page with no later `turn_end` before the
+  cut, and is empty when the nearest boundary is a `turn_end` or no boundary is
+  retained; an exact read returns the requested turn only when populated by the
+  exact reader. The server treats an older supervisor's unprovable prefix
+  `turn` as unknown. The server needs the
   turn of every record: the rooms a turn served are its own room, the room of
   each message it was given, and each room in `turn_room_read` (content a tool
   result or its context carried, which the log records too; for a turn with no
@@ -3399,8 +3409,9 @@ CLI takes that same lock before opening the database to snapshot it.
   in a room, which includes the records before the first `turn_start` of a page
   that carries no `turn`;
   `code` is `no_log` when nothing was captured for the agent in that stream,
-  `invalid_stream` for a stream the supervisor does not keep, and `log_failed`
-  when it could not be read. The frame names an agent id, never a path.
+  `turn_not_found` when an exact turn read has no retained `turn_start` for
+  that turn, `invalid_stream` for a stream the supervisor does not keep, and
+  `log_failed` when it could not be read. The frame names an agent id, never a path.
 - S→M `agent_log_usage{v,req_id}`; M→S `agent_log_usage_result{v,req_id,
   details?,code?,message?}`. The server asks a remote machine how much
   agent output it keeps, for the Health disk report, only when the hello
@@ -3675,7 +3686,13 @@ CLI takes that same lock before opening the database to snapshot it.
   or at once when the agent is stopped or the supervisor shuts down. `reason`
   is a few words for the supervisor's log. What becomes of the turn's notes is
   the server's decision, recorded before the frame is sent (§3.4).
-- M→S `ack{v, agent_id, generation, ref, level[persisted|accepted]}`
+- M→S `ack{v, agent_id, generation, ref, level[persisted|accepted], conversation_start?[written|failed|unavailable]}` —
+  on `accepted`, `conversation_start` reports whether the turn's conversation
+  `turn_start` was written (`written`), the log opened but the write failed
+  (`failed`, the turn still runs), or logging was unavailable or the log could
+  not be opened (`unavailable`); omitted means unknown, as for an older
+  supervisor. The server stores it in `turn_ack_accepted` and carries a prior
+  valid status forward on a replayed accepted ack without the field.
 - M→S `activity{…, turn_id, source_event_id, kind, summary}`,
   `usage{…, source_event_id, tokens_in?, tokens_out?, tokens_cache_read?,
   tokens_cache_write?, context_used?, context_window?, compaction_threshold?, cost_est?,

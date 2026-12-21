@@ -60,6 +60,8 @@ var ErrNoLog = errors.New("no captured output for this agent")
 // ErrUnknownStream says a read named a stream this store does not keep.
 var ErrUnknownStream = errors.New("unknown output stream")
 
+var ErrTurnNotFound = errors.New("no such turn in the retained conversation log")
+
 // Stream names one of the two logs an agent has.
 type Stream string
 
@@ -395,27 +397,60 @@ func TurnOfStart(text string) string {
 	return id
 }
 
-// turnBefore is the id of the last turn that starts in the first n bytes of a conversation log's text: the turn the record at n is in.
-func turnBefore(log string, n int) string {
-	if n <= 0 || n > len(log) {
+func conversationHeader(line string) (adapter.ConversationKind, string, bool) {
+	line = strings.TrimSuffix(line, "\r")
+	if len(line) < 21 || line[0] == '\t' || line[20] != ' ' {
+		return "", "", false
+	}
+	if _, err := time.Parse("2006-01-02T15:04:05Z", line[:20]); err != nil {
+		return "", "", false
+	}
+	kind, text, _ := strings.Cut(line[21:], " ")
+	return adapter.ConversationKind(kind), text, true
+}
+
+func turnBoundaryBefore(names []string, cut int64) string {
+	if cut <= 0 {
 		return ""
 	}
-	marker := " " + string(adapter.ConversationTurnStart) + " "
-	for before := log[:n]; ; {
-		at := strings.LastIndex(before, marker)
-		if at < 0 {
-			return ""
+	current := ""
+	var pos int64
+	for i := len(names) - 1; i >= 0 && pos < cut; i-- {
+		data, err := os.ReadFile(names[i])
+		if err != nil {
+			continue
 		}
-		line := strings.LastIndexByte(before[:at], '\n') + 1
-		// Only a record's own first line counts: the same words in a tool's output are on a line that starts with a tab.
-		if !strings.HasPrefix(before[line:], continuation) && !strings.ContainsAny(before[line:at], " \t") {
-			end := strings.IndexByte(log[at:], '\n')
-			if end < 0 {
-				end = len(log) - at
+		limit := cut - pos
+		if limit > int64(len(data)) {
+			limit = int64(len(data))
+		}
+		scanConversationHeaders(data, int(limit), func(kind adapter.ConversationKind, text string) {
+			switch kind {
+			case adapter.ConversationTurnStart:
+				current = TurnOfStart(text)
+			case adapter.ConversationTurnEnd:
+				current = ""
 			}
-			return TurnOfStart(log[at+len(marker) : at+end])
+		})
+		pos += int64(len(data))
+	}
+	return current
+}
+
+func scanConversationHeaders(data []byte, limit int, visit func(adapter.ConversationKind, string)) {
+	for pos := 0; pos < len(data) && pos < limit; {
+		end := indexByte(data[pos:], '\n')
+		lineEnd := len(data)
+		if end >= 0 {
+			lineEnd = pos + end
 		}
-		before = before[:line]
+		if kind, text, ok := conversationHeader(string(data[pos:lineEnd])); ok {
+			visit(kind, text)
+		}
+		if end < 0 {
+			break
+		}
+		pos = lineEnd + 1
 	}
 }
 
@@ -461,10 +496,18 @@ func (s *Store) OpenConversation(agentID string) (*Conversation, error) {
 
 // Record writes one record. It never fails the turn it is fed from.
 func (c *Conversation) Record(kind adapter.ConversationKind, text string) {
+	_ = c.record(kind, text)
+}
+
+func (c *Conversation) RecordStart(kind adapter.ConversationKind, text string) error {
+	return c.record(kind, text)
+}
+
+func (c *Conversation) record(kind adapter.ConversationKind, text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return
+		return nil
 	}
 	label := strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(string(kind)), "_"), "_")
 	if label == "" {
@@ -484,7 +527,8 @@ func (c *Conversation) Record(kind adapter.ConversationKind, text string) {
 			out.WriteString(continuation + cleanLine(line) + "\n")
 		}
 	}
-	_, _ = c.shared.writer.Write([]byte(out.String()))
+	_, err := c.shared.writer.Write([]byte(out.String()))
+	return err
 }
 
 // cleanLine keeps a line of a record from carrying a control character (a carriage return, an escape sequence's start) into the log; a
@@ -585,43 +629,186 @@ func (s *Store) TailStream(agentID string, stream Stream, lines, maxBytes int) (
 	if n := len(all); n > 0 && all[n-1] == "" {
 		all = all[:n-1]
 	}
-	whole := ""
 	if stream == StreamConversation {
-		whole = strings.Join(all, "")
+		text, tail, cut := trimConversationTail(strings.Join(all, ""), lines, maxBytes)
+		page.Truncated = cut
+		page.Text = strings.ToValidUTF8(text, "�")
+		page.Turn = turnBoundaryBefore(names, page.Bytes-int64(len(tail)))
+	} else {
+		if len(all) > lines {
+			start := len(all) - lines
+			if start > 0 {
+				all = all[start:]
+				page.Truncated = true
+			}
+		}
+		text := strings.Join(all, "")
+		if len(text) > maxBytes {
+			text = text[len(text)-maxBytes:]
+			if cut := strings.IndexByte(text, '\n'); cut >= 0 && cut+1 < len(text) {
+				text = text[cut+1:]
+			}
+			page.Truncated = true
+		}
+		page.Text = strings.ToValidUTF8(text, "�")
+	}
+	if int64(len(page.Text)) < page.Bytes {
+		page.Truncated = true
+	}
+	return page, nil
+}
+
+func trimConversationTail(joined string, lines, maxBytes int) (text, tail string, truncated bool) {
+	all := strings.SplitAfter(joined, "\n")
+	if n := len(all); n > 0 && all[n-1] == "" {
+		all = all[:n-1]
 	}
 	if len(all) > lines {
 		start := len(all) - lines
-		// A conversation tail begins at a record: when the cut falls inside one, the tail is extended back to that record's first line (the
-		// byte limit below still bounds it).
-		for stream == StreamConversation && start > 0 && strings.HasPrefix(all[start], continuation) {
+		for start > 0 && strings.HasPrefix(all[start], continuation) {
 			start--
 		}
 		if start > 0 {
 			all = all[start:]
-			page.Truncated = true
+			truncated = true
 		}
 	}
-	text := strings.Join(all, "")
+	text = strings.Join(all, "")
 	if len(text) > maxBytes {
 		text = text[len(text)-maxBytes:]
 		if cut := strings.IndexByte(text, '\n'); cut >= 0 && cut+1 < len(text) {
 			text = text[cut+1:]
 		}
-		page.Truncated = true
+		truncated = true
 	}
-	tail := text
-	if stream == StreamConversation && strings.HasPrefix(text, continuation) {
-		// One record is longer than a read may be: what fits of its end is kept, behind a line that says its beginning is not here. A read
-		// never comes back empty while the log has content.
+	tail = text
+	if strings.HasPrefix(text, continuation) {
 		text = CutMarker + "\n" + text
 	}
-	if stream == StreamConversation {
-		page.Turn = turnBefore(whole, len(whole)-len(tail))
+	return text, tail, truncated
+}
+
+type conversationCollector struct {
+	records []string
+	head    int
+	bytes   int
+}
+
+func (c *conversationCollector) add(record string, maxBytes int) {
+	c.records = append(c.records, record)
+	c.bytes += len(record)
+	for c.head < len(c.records)-1 && c.bytes-len(c.records[c.head]) > maxBytes {
+		c.bytes -= len(c.records[c.head])
+		c.head++
 	}
+	if c.head > 64 && c.head > len(c.records)/2 {
+		c.records = append([]string(nil), c.records[c.head:]...)
+		c.head = 0
+	}
+}
+
+func (c *conversationCollector) joined() string {
+	if c.head >= len(c.records) {
+		return ""
+	}
+	return strings.Join(c.records[c.head:], "")
+}
+
+func (s *Store) ReadTurn(agentID, turnID string, lines, maxBytes int) (Page, error) {
+	if turnID == "" {
+		return Page{}, ErrTurnNotFound
+	}
+	if lines <= 0 {
+		lines = DefaultTailLines
+	}
+	if lines > MaxTailLines {
+		lines = MaxTailLines
+	}
+	if maxBytes <= 0 || maxBytes > MaxTailBytes {
+		maxBytes = MaxTailBytes
+	}
+	dir := s.agentDir(agentID)
+	names := logfile.Names(filepath.Join(dir, ConversationFileName), s.backups)
+	var page Page
+	for _, name := range names {
+		info, err := os.Stat(name)
+		if err != nil {
+			continue
+		}
+		if page.Files == 0 {
+			page.UpdatedAt = info.ModTime().UTC()
+		}
+		page.Files++
+		page.Bytes += info.Size()
+	}
+	if page.Files == 0 {
+		return Page{}, ErrNoLog
+	}
+	var collected conversationCollector
+	found, ended := false, false
+	for i := len(names) - 1; i >= 0 && !ended; i-- {
+		data, err := os.ReadFile(names[i])
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return Page{}, err
+		}
+		collecting := found
+		recordStart := -1
+		var recordKind adapter.ConversationKind
+		flush := func(end int) bool {
+			if recordStart < 0 {
+				return true
+			}
+			collected.add(string(data[recordStart:end]), maxBytes)
+			recordStart = -1
+			if recordKind == adapter.ConversationTurnEnd {
+				ended = true
+				return false
+			}
+			return true
+		}
+		for pos := 0; pos < len(data); {
+			rel := indexByte(data[pos:], '\n')
+			lineEnd := len(data)
+			if rel >= 0 {
+				lineEnd = pos + rel
+			}
+			kind, text, ok := conversationHeader(string(data[pos:lineEnd]))
+			if ok {
+				if !flush(pos) {
+					break
+				}
+				if collecting && kind == adapter.ConversationTurnStart {
+					ended = true
+					break
+				}
+				if !collecting && kind == adapter.ConversationTurnStart && TurnOfStart(text) == turnID {
+					collecting = true
+					found = true
+				}
+				if collecting {
+					recordStart = pos
+					recordKind = kind
+				}
+			}
+			if rel < 0 {
+				break
+			}
+			pos = lineEnd + 1
+		}
+		if !ended {
+			flush(len(data))
+		}
+	}
+	if !found {
+		return Page{}, ErrTurnNotFound
+	}
+	text, _, truncated := trimConversationTail(collected.joined(), lines, maxBytes)
 	page.Text = strings.ToValidUTF8(text, "�")
-	if int64(len(page.Text)) < page.Bytes {
-		page.Truncated = true
-	}
+	page.Turn = turnID
+	page.Truncated = truncated || int64(len(page.Text)) < page.Bytes
 	return page, nil
 }
 

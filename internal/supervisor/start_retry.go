@@ -59,6 +59,11 @@ func startFailureTransient(err error) bool {
 // connection that ended during the wait returns the last start error, which settles the turn the way any failed
 // start is settled.
 func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Delivery, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
+	if c.beforeStartTurn != nil {
+		if err := c.beforeStartTurn(); err != nil {
+			return nil, err
+		}
+	}
 	turn, err := c.startTurn(ctx, spec, sink, cred)
 	if err == nil || errors.Is(err, errStoppedWhileWaiting) {
 		return turn, err

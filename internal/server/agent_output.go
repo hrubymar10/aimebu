@@ -158,6 +158,8 @@ var errAgentLogsUnsupported = errors.New("supervisor does not keep agent output"
 // and answer with stderr, so it is never asked.
 var errAgentConversationUnsupported = errors.New("supervisor does not keep the conversation log")
 
+var errAgentLogTurnUnsupported = errors.New("supervisor does not support exact-turn reads")
+
 // machineAgentLog asks the machine for the end of one of an agent's logs and waits for its answer.
 func (s *Server) machineAgentLog(ctx context.Context, machineID, agentID string, stream agentlog.Stream, lines int) (agentlog.Page, error) {
 	conn, err := s.machineForID(machineID)
@@ -199,6 +201,66 @@ func (s *Server) machineAgentLog(ctx context.Context, machineID, agentID string,
 		}
 		if frame.Code != "" {
 			return agentlog.Page{}, errors.New(frame.Message)
+		}
+		var page agentlog.Page
+		if err := json.Unmarshal(frame.Details, &page); err != nil {
+			return page, err
+		}
+		if stream == agentlog.StreamConversation && !conn.supportsAgentLogTurn {
+			page.Turn = ""
+		}
+		return page, nil
+	case <-conn.done:
+		return agentlog.Page{}, ErrMachineUnavailable
+	case <-ctx.Done():
+		return agentlog.Page{}, ctx.Err()
+	case <-timer.C:
+		return agentlog.Page{}, errors.New("the machine did not answer")
+	}
+}
+
+func (s *Server) machineAgentLogTurn(ctx context.Context, machineID, agentID, turnID string, lines int) (agentlog.Page, error) {
+	conn, err := s.machineForID(machineID)
+	if err != nil {
+		return agentlog.Page{}, err
+	}
+	if !conn.supportsAgentLogs || !conn.supportsAgentConversation {
+		return agentlog.Page{}, errAgentLogTurnUnsupported
+	}
+	if !conn.supportsAgentLogTurn {
+		return agentlog.Page{}, errAgentLogTurnUnsupported
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return agentlog.Page{}, err
+	}
+	id := hex.EncodeToString(nonce[:])
+	channel := make(chan protocol.Frame, 1)
+	conn.harnessMu.Lock()
+	if conn.pathPending == nil {
+		conn.pathPending = make(map[string]chan protocol.Frame)
+	}
+	conn.pathPending[id] = channel
+	conn.harnessMu.Unlock()
+	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
+	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AgentLogRead, ReqID: id, AgentID: agentID, LogLines: lines, LogMaxBytes: agentlog.MaxTailBytes, LogStream: string(agentlog.StreamConversation), LogTurnID: turnID}); err != nil {
+		return agentlog.Page{}, err
+	}
+	timer := time.NewTimer(outputWait)
+	defer timer.Stop()
+	select {
+	case frame := <-channel:
+		switch frame.Code {
+		case "no_log":
+			return agentlog.Page{}, agentlog.ErrNoLog
+		case "turn_not_found":
+			return agentlog.Page{}, agentlog.ErrTurnNotFound
+		case "":
+		default:
+			if frame.Message != "" {
+				return agentlog.Page{}, errors.New(frame.Message)
+			}
+			return agentlog.Page{}, errors.New(frame.Code)
 		}
 		var page agentlog.Page
 		if err := json.Unmarshal(frame.Details, &page); err != nil {

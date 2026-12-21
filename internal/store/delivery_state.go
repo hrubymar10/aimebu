@@ -248,6 +248,10 @@ func (s *Store) AdmitTurn(ctx context.Context, input Admission) error {
 }
 
 func (s *Store) AckTurn(ctx context.Context, turnID, agentID string, generation int, level string) error {
+	return s.AckTurnWithStart(ctx, turnID, agentID, generation, level, "")
+}
+
+func (s *Store) AckTurnWithStart(ctx context.Context, turnID, agentID string, generation int, level, conversationStart string) error {
 	return s.Tx(ctx, func(tx *Tx) error {
 		var projectID, roomID, turnAgent, exec, observed string
 		var turnGeneration int
@@ -326,9 +330,53 @@ func (s *Store) AckTurn(ctx context.Context, turnID, agentID string, generation 
 				return err
 			}
 		}
-		_, err = tx.AppendEvent(Event{Kind: "turn_ack_" + level, ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID, PayloadJSON: payloadJSON(map[string]string{"turn_id": turnID})})
+		payload := map[string]string{"turn_id": turnID}
+		if level == "accepted" {
+			status := ""
+			switch conversationStart {
+			case "written", "failed", "unavailable":
+				status = conversationStart
+			default:
+				var prior string
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT payload_json FROM event WHERE turn_id=? AND kind='turn_ack_accepted' ORDER BY seq DESC LIMIT 1`, turnID).Scan(&prior); err == nil {
+					var values map[string]string
+					if json.Unmarshal([]byte(prior), &values) == nil {
+						switch values["conversation_start"] {
+						case "written", "failed", "unavailable":
+							status = values["conversation_start"]
+						}
+					}
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+			if status != "" {
+				payload["conversation_start"] = status
+			}
+		}
+		_, err = tx.AppendEvent(Event{Kind: "turn_ack_" + level, ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID, PayloadJSON: payloadJSON(payload)})
 		return err
 	})
+}
+
+func (s *Store) TurnConversationStartStatus(ctx context.Context, turnID string) (string, error) {
+	var payload string
+	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM event WHERE turn_id=? AND kind='turn_ack_accepted' ORDER BY seq DESC LIMIT 1`, turnID).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "unknown", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var values map[string]string
+	if json.Unmarshal([]byte(payload), &values) != nil {
+		return "unknown", nil
+	}
+	switch values["conversation_start"] {
+	case "written", "failed", "unavailable":
+		return values["conversation_start"], nil
+	}
+	return "unknown", nil
 }
 
 type HeldAnswer struct {
