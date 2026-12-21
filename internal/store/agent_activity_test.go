@@ -69,7 +69,8 @@ func TestAnAgentsLastActivityMovesOnlyForWhatItDoesItself(t *testing.T) {
 
 	// What the agent does itself does move it, each time.
 	previous := stopped
-	for _, kind := range []string{"agent_control_applied", "turn_ack_accepted", "turn_process_exit", "answer_committed", "supervisor_journal_changed", "native_session_started", "agent_spawn_confirmed"} {
+	for _, kind := range []string{"agent_control_applied", "turn_ack_accepted", "turn_process_exit", "answer_committed", "supervisor_journal_changed", "native_session_started", "agent_spawn_confirmed",
+		"command_started", "command_finished"} {
 		record(kind)
 		got := last()
 		if got <= previous {

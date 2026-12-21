@@ -823,12 +823,13 @@ func (s *Store) AgentSlugTaken(ctx context.Context, projectID, slug string) (boo
 }
 
 // agentOwnActivitySQL selects, among the events that name an agent, the ones that are its own doing: its process starting and stopping, its turns and
-// answers, its supervisor's journal. The rest name it too but are things done to it or about it: a message queued for it, a note dropped, a turn
+// answers, its supervisor's journal, the run_commands it starts and finishes. The rest name it too but are things done to it or about it: a message queued for it, a note dropped, a turn
 // dispatch decided or cancelled, its role changed, its key rotated, a control asked of it, an inbox item opened on its behalf. An agent's last
 // activity is the newest event of the first kind only, because anyone posting in a room it belongs to queues a note for it, and a stopped agent whose
 // state age restarted at every message would look as if it had just done something. A kind not listed here is not its own doing until it is added.
 const agentOwnActivitySQL = `(e.kind IN ('agent_created','agent_spawn_confirmed','agent_spawn_failed','agent_stopped','agent_control_applied','agent_worktree_recorded',
-	'native_session_started','native_session_reset','provider_limit_detected','turn_recorded','turn_process_exit','turn_finished','turn_lost','turn_never_started','warm_process_ended')
+	'native_session_started','native_session_reset','provider_limit_detected','turn_recorded','turn_process_exit','turn_finished','turn_lost','turn_never_started','warm_process_ended',
+	'command_started','command_finished')
 	OR e.kind LIKE 'turn\_ack\_%' ESCAPE '\' OR e.kind LIKE 'answer\_%' ESCAPE '\' OR e.kind LIKE 'supervisor\_%' ESCAPE '\')`
 
 // spawnRefusalClass turns the stored failure reason of the newest failed spawn
