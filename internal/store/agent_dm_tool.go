@@ -27,6 +27,8 @@ var (
 	ErrCrossProjectLeadOnly = errors.New("across projects you may message only that project's lead")
 	// ErrAdvisorConsultLeadOnly is any non-leader asking to message the project's advisor: only the leader consults the advisor.
 	ErrAdvisorConsultLeadOnly = errors.New("only the project leader may consult the advisor; bring the question to the leader instead")
+	// ErrDispatcherDMLeadOnly is one dispatcher asking to message another dispatcher: dispatchers coordinate through the lead.
+	ErrDispatcherDMLeadOnly = errors.New("dispatchers coordinate through the lead, each in its own routing room")
 )
 
 // SharedRoom is an open non-DM room two agents of one project are both in.
@@ -177,6 +179,7 @@ const (
 	dmFanOutCapText        = "you opened as many new chats this hour as allowed"
 	dmSelfText             = "you cannot message yourself, and a closed chat takes no messages"
 	dmAdvisorConsultText   = "only the project leader may consult the advisor; bring the question to the leader instead"
+	dmDispatcherDMText     = "dispatchers coordinate through the lead, each in its own routing room"
 )
 
 // AgentDMRefusalText is the refusal a dm_agent call answers with for err, which a held answer carries when dm_agent's rules refuse a final
@@ -195,6 +198,8 @@ func AgentDMRefusalText(err error) string {
 		return dmCrossProjectLeadText
 	case errors.Is(err, ErrAdvisorConsultLeadOnly):
 		return dmAdvisorConsultText
+	case errors.Is(err, ErrDispatcherDMLeadOnly):
+		return dmDispatcherDMText
 	case errors.Is(err, ErrAgentUnavailable):
 		return dmUnavailableText
 	case errors.Is(err, ErrProjectArchived):
@@ -212,7 +217,7 @@ func AgentDMRefusalText(err error) string {
 // IsAgentDMRefusal says whether text is one of dm_agent's own refusal texts, which a held answer into a chat between agents carries.
 func IsAgentDMRefusal(text string) bool {
 	switch text {
-	case dmForbiddenText, dmCrossProjectLeadText, dmAdvisorConsultText, dmUnavailableText, dmArchivedText, dmTurnCapText, dmFanOutCapText, dmSelfText:
+	case dmForbiddenText, dmCrossProjectLeadText, dmAdvisorConsultText, dmDispatcherDMText, dmUnavailableText, dmArchivedText, dmTurnCapText, dmFanOutCapText, dmSelfText:
 		return true
 	}
 	return false
@@ -280,6 +285,11 @@ func (tx *Tx) agentDMGateForTurn(c agentDMCaller, targetID, answeringTurnID stri
 	// before the generic membership and management rules.
 	if !c.lead && targetProject == c.project && targetRole == "advisor" {
 		return "", ErrAdvisorConsultLeadOnly
+	}
+	// Dispatchers coordinate through the lead, each in its own routing room; a
+	// dispatcher-to-dispatcher write is refused with its own reason.
+	if c.coordinator && targetProject == c.project && targetRole == "dispatcher" && targetID != c.id {
+		return "", ErrDispatcherDMLeadOnly
 	}
 	if c.member {
 		if targetProject != c.project || !targetLead && targetRole != "dispatcher" {

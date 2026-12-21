@@ -146,6 +146,8 @@ func toolDMError(w http.ResponseWriter, err error) {
 		apiError(w, 403, "forbidden", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrAdvisorConsultLeadOnly):
 		apiError(w, 403, "forbidden", store.AgentDMRefusalText(err))
+	case errors.Is(err, store.ErrDispatcherDMLeadOnly):
+		apiError(w, 403, "dispatcher_dm_lead_only", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrAgentUnavailable):
 		apiError(w, 409, "agent_unavailable", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrProjectArchived):

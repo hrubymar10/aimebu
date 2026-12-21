@@ -518,3 +518,41 @@ func TestCloseDispatcherTrackAcceptsBareTrackNames(t *testing.T) {
 		t.Fatalf("close answer ids = %+v; want %s -> %s / %s -> %s", out, f.dispA, f.dispB, f.routeA, f.routeB)
 	}
 }
+
+func TestCloseDispatcherTrackHandoffListsContextAndNotesOldDispatcher(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	if err := s.AddMember(ctx, f.roomA, "agent", f.dispA); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := s.InsertMessage(ctx, Message{RoomID: f.roomA, AuthorKind: "agent", AuthorID: f.workerA, Body: "reviewer blocked the change", OnlyTargets: []string{f.dispA}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+		VALUES ('inb_close_handoff',?,?,?,'agent',?,'recovery','{}','open',?,?)`,
+		f.projectID, f.roomA, f.workerA, f.dispA, f.dispA, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloseDispatcherTrack(ctx, "routing-a", "routing-b", f.lead, false); err != nil {
+		t.Fatal(err)
+	}
+	var targetBody string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='track_reassigned' AND n.room_id=? ORDER BY n.id DESC LIMIT 1`, f.dispB, f.roomA).Scan(&targetBody); err != nil {
+		t.Fatalf("target handoff note: %v", err)
+	}
+	for _, want := range []string{msg.ID, "inb_close_handoff"} {
+		if !strings.Contains(targetBody, want) {
+			t.Errorf("target handoff body missing %s:\n%s", want, targetBody)
+		}
+	}
+	var oldBody string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='track_reassigned' ORDER BY n.id DESC LIMIT 1`, f.dispA).Scan(&oldBody); err != nil {
+		t.Fatalf("old dispatcher left-track note: %v", err)
+	}
+	if !strings.Contains(oldBody, f.roomA) || !strings.Contains(oldBody, "left") || !strings.Contains(oldBody, "track") {
+		t.Errorf("old dispatcher note = %q; want it to say task room %s left its track", oldBody, f.roomA)
+	}
+}

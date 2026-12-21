@@ -255,6 +255,9 @@ const dispatcherTrackLeaderRule = `Decide how many dispatcher tracks the project
 
 const dispatcherMultiTrackRule = `The project may run several dispatcher tracks, which the leader opens and closes. Keep to your own track's rooms and workers; when the leader closes your track, its rooms move to another track and you are stopped.`
 
+// dispatcherLeadChannelRule tells dispatchers to coordinate with other dispatchers through the lead, each in its own routing room.
+const dispatcherLeadChannelRule = `Do not dm_agent another dispatcher: dispatchers coordinate through the lead, each in its own routing room.`
+
 // spawnApprovalRules are the model-approval sentences (A10-2): an agent spawns
 // from the role's default pool, and a harness or model outside it needs a
 // person's message cited as approved_by.
@@ -396,7 +399,8 @@ var priorSilentTurnDispatcherRoleBody = markerDispatcherRoleBody
 var silentTurnDispatcherRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + priorDispatcherSilentTurnRule
 var dispatcherStallRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + dispatcherSilentTurnRule
 var priorTrackDispatcherRoleBody = dispatcherStallRoleBody
-var dispatcherTrackRoleBody = strings.Replace(priorTrackDispatcherRoleBody, dispatcherRoleBody, dispatcherTrackRoleIntro, 1)
+var priorLeadChannelDispatcherRoleBody = strings.Replace(priorTrackDispatcherRoleBody, dispatcherRoleBody, dispatcherTrackRoleIntro, 1)
+var dispatcherTrackRoleBody = priorLeadChannelDispatcherRoleBody + "\n\n" + dispatcherLeadChannelRule
 
 // roleSilentTurnDispatcherMigration moves a stored built-in dispatcher body that still carries exactly the previously shipped
 // default onto the body with the silent-turn etiquette paragraph; an owner's edit, however small, stays untouched. It
@@ -428,7 +432,18 @@ func roleDispatcherTrackMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	return fmt.Sprintf("INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
 		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
-		quote(priorTrackDispatcherRoleBody), quote(dispatcherTrackRoleBody), quote(priorTrackDispatcherRoleBody))
+		quote(priorTrackDispatcherRoleBody), quote(priorLeadChannelDispatcherRoleBody), quote(priorTrackDispatcherRoleBody))
+}
+
+// roleDispatcherLeadChannelMigration moves a stored built-in dispatcher body that still carries exactly the body
+// migration 216 wrote onto the shipped default coordinating dispatchers through the lead, each in its own routing room; an
+// owner's edit, however small, stays untouched. The replaced body is archived only when builtin_role_body_archive has no
+// row for the role yet (INSERT OR IGNORE). Numbered 217 after roleDispatcherTrackMigration (216).
+func roleDispatcherLeadChannelMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(priorLeadChannelDispatcherRoleBody), quote(dispatcherTrackRoleBody), quote(priorLeadChannelDispatcherRoleBody))
 }
 
 func roleSelfCompactGuidanceMigration() string {

@@ -435,7 +435,9 @@ Projects, rooms, people
   the dispatcher and its researchers; dispatchers spawn workers, reviewers and
   researchers; no role spawns the advisor. Dispatchers escalate blockers and
   decisions to the leader, and failover to the leader works as in
-  `leader-dispatcher`. Migrating from `leader-advisor` lists existing leader
+  `leader-dispatcher`. Dispatchers coordinate with other dispatchers through the
+  lead, each in its own routing room, never by messaging another dispatcher.
+  Migrating from `leader-advisor` lists existing leader
   task-room memberships and the advisor's `general` membership as conflicts to
   remove.
   Migration 112 seeds the built-in advisor; if a custom global role already
@@ -1356,7 +1358,9 @@ Execution
   the sole live dispatcher when the project has exactly one); a non-leader
   message to the project's advisor is refused with 403 `forbidden` ("only the
   project leader may consult the advisor; bring the question to the leader
-  instead");
+  instead"); a dispatcher messaging another dispatcher is refused with 403
+  `dispatcher_dm_lead_only` ("dispatchers coordinate through the lead, each in
+  its own routing room");
   `dm_agent` from an agent to another agent of its own project with which it shares an open non-DM room (home, task or general) is refused with 409 `shared_room_exists`. The error names those rooms (id and title) and tells the caller to post there. `force:true` bypasses it. A chat that already exists between the two still receives a forced message. Cross-project lead chats are unaffected;
   the name resolves only among projects the people behind the
   turn may reach, `not_found` is answered only for a reachable project, and a note from an agent of another project carries its agent ID), dm_human (an agent's private message to a person of
@@ -3832,9 +3836,12 @@ CC/Codex, prompt-only on pi):
   it to set the field and to act after all expected replies arrive (§3.3 Dispatcher stall notice);
   migration 206 updates only an unedited stored dispatcher body and leaves owner-edited text unchanged.
   The shipped dispatcher body and both dispatcher-flow prompts speak of the
-  dispatcher's own routing room and track; migration 216 moves only the exact
-  unedited stored dispatcher body onto that text and leaves owner-edited text
-  unchanged.
+  dispatcher's own routing room and track, and the shipped dispatcher body
+  routes coordination with other dispatchers through the lead, each dispatcher
+  in its own routing room; migration 216 moves only the exact unedited stored
+  dispatcher body onto the own-track wording, migration 217 moves only the
+  exact unedited stored dispatcher body onto the lead-coordination sentence,
+  and both leave owner-edited text unchanged.
 - `handoff:true` = task-result handoff: it wakes the room's durable owner
   (reason `handoff`); a room with no owner is owned by the lead. A task room
   whose owner is a dispatcher wakes that dispatcher, not another dispatcher or
@@ -4292,7 +4299,12 @@ descendants that have no `team_flow_room_key`; every worker homed in those
 rooms, every open stall round, every open item of a moved worker and every
 open inbox item in the moved rooms naming the previous owner moves with them
 in one transaction, the target is seated in every moved
-room and woken in the top room, and the previous dispatcher leaves them. A
+room and woken in the top room. The top-room notice is the target's hand-off
+note: it lists by message ID the latest 20 messages in the moved rooms whose
+frozen `targets_json` names the previous owner (newest first, excluding the
+previous owner's own messages), and every open inbox item in the moved rooms
+by ID. The previous dispatcher gets a left-track note in a room it still
+receives and leaves the moved rooms. A
 move that would exceed the target's quota answers 429 `spawn_limit` before any
 row changes. The operation answers `{room_id, moved, moved_room_ids,
 moved_agent_ids, moved_item_ids}`: `room_id` is the reassigned top room,
@@ -4311,7 +4323,7 @@ project owner or operator may do the same from the room panel
 lead who made the move.
 
 `close_dispatcher_track` applies the same move to every open subtree a track
-owns.
+owns, including the same hand-off and left-track notes.
 
 An ACTIVE project lead or a dispatcher that owns the room may add an existing
 agent of the same project to an open task room with

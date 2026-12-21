@@ -495,3 +495,19 @@ func TestMessageGetAcrossProjects(t *testing.T) {
 		t.Fatal("a worker reads what a lead cited to another lead")
 	}
 }
+
+func TestDMAgentDispatcherToDispatcherNamesLeadChannel(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	err := s.Tx(context.Background(), func(tx *Tx) error {
+		_, err := tx.DMAgentAsTool(f.dispA, f.dispB, "hello", true)
+		return err
+	})
+	if !errors.Is(err, ErrDispatcherDMLeadOnly) {
+		t.Fatalf("dispatcher to dispatcher err=%v; want ErrDispatcherDMLeadOnly", err)
+	}
+	if got := AgentDMRefusalText(err); got != dmDispatcherDMText || !IsAgentDMRefusal(got) {
+		t.Fatalf("dispatcher refusal text=%q IsAgentDMRefusal=%t", got, IsAgentDMRefusal(got))
+	}
+}

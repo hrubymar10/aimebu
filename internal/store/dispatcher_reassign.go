@@ -68,8 +68,8 @@ func (tx *Tx) reassignTaskRoomNoQuota(roomID, targetRef, actorKind, actorID stri
 }
 
 func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID string, checkQuota bool) (RoomReassign, error) {
-	var projectID, kind, roomKey, oldAssigner, lifecycle string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,COALESCE(team_flow_room_key,''),COALESCE(assigner_agent_id,''),lifecycle FROM room WHERE id=?`, roomID).Scan(&projectID, &kind, &roomKey, &oldAssigner, &lifecycle); err != nil {
+	var projectID, kind, roomKey, oldAssigner, lifecycle, roomTitle string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,COALESCE(team_flow_room_key,''),COALESCE(assigner_agent_id,''),lifecycle,COALESCE(title,'') FROM room WHERE id=?`, roomID).Scan(&projectID, &kind, &roomKey, &oldAssigner, &lifecycle, &roomTitle); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return RoomReassign{}, ErrForbidden
 		}
@@ -323,12 +323,19 @@ func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID st
 	if actorKind == "person" {
 		notice = fmt.Sprintf("Person %s handed this task room to dispatcher %s; %d worker%s moved with it.", actorName, targetSlug, len(movedIDS), spawnPlural(len(movedIDS)))
 	}
+	notice, err = tx.trackHandoffNotice(projectID, oldAssigner, targetDispatcherID, notice, movedRoomIDs)
+	if err != nil {
+		return RoomReassign{}, err
+	}
 	message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
 		Body: notice})
 	if err != nil {
 		return RoomReassign{}, err
 	}
 	if _, err := tx.InsertNote(Note{AgentID: targetDispatcherID, MessageID: message.ID, RoomID: roomID, WakeReason: "track_reassigned"}); err != nil {
+		return RoomReassign{}, err
+	}
+	if err := tx.noteOldTrackOwner(projectID, oldAssigner, targetDispatcherID, targetSlug, roomID, roomTitle); err != nil {
 		return RoomReassign{}, err
 	}
 	fromOwner := oldAssigner
@@ -377,4 +384,145 @@ func (tx *Tx) addTrackOwnerMember(roomID, agentID string) error {
 	}
 	_, err := tx.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at,auto) VALUES (?,'agent',?,?,1)`, roomID, agentID, timestamp())
 	return err
+}
+
+const dispatcherHandoffRecentMessages = 20
+
+// trackHandoffNotice appends the bounded hand-off context to the moved-room notice: the latest messages addressed to
+// the outgoing owner in the moved rooms, and every open inbox item of those rooms.
+func (tx *Tx) trackHandoffNotice(projectID, oldAssigner, targetDispatcherID, notice string, movedRoomIDs []string) (string, error) {
+	oldOwner := oldAssigner
+	if oldOwner == "" {
+		lead, err := projectLeadID(tx.ctx, tx.tx, projectID, "")
+		if err != nil {
+			return "", err
+		}
+		oldOwner = lead
+	}
+	var recent []string
+	if oldOwner != "" && len(movedRoomIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(movedRoomIDs)), ",")
+		args := []any{oldOwner}
+		for _, id := range movedRoomIDs {
+			args = append(args, id)
+		}
+		args = append(args, oldOwner, dispatcherHandoffRecentMessages)
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.id FROM message m
+			WHERE EXISTS (SELECT 1 FROM json_each(m.targets_json) t WHERE t.value=?)
+			AND m.room_id IN (`+placeholders+`) AND COALESCE(m.author_id,'')<>?
+			ORDER BY m.seq DESC, m.id DESC LIMIT ?`, args...)
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return "", err
+			}
+			recent = append(recent, id)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return "", err
+		}
+	}
+	items := []string{}
+	if len(movedRoomIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(movedRoomIDs)), ",")
+		args := []any{projectID}
+		for _, id := range movedRoomIDs {
+			args = append(args, id)
+		}
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM inbox_item WHERE project_id=? AND state='open' AND room_id IN (`+placeholders+`) ORDER BY id`, args...)
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return "", err
+			}
+			items = append(items, id)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return "", err
+		}
+	}
+	var b strings.Builder
+	b.WriteString(notice)
+	fmt.Fprintf(&b, "\n\nRecent messages in the moved rooms whose frozen targets name the previous owner %s (latest %d by sequence):", oldOwner, dispatcherHandoffRecentMessages)
+	if len(recent) > 0 {
+		for _, id := range recent {
+			b.WriteString("\n- " + id)
+		}
+	} else {
+		b.WriteString(" none.")
+	}
+	if len(items) > 0 {
+		b.WriteString("\n\nOpen inbox items in the moved rooms: " + strings.Join(items, ", "))
+	} else {
+		b.WriteString("\n\nOpen inbox items in the moved rooms: none.")
+	}
+	return b.String(), nil
+}
+
+// noteOldTrackOwner records a left-track note for the outgoing dispatcher in a room it still receives from: its open
+// routing room, else its home or another open room it is an active member of.
+func (tx *Tx) noteOldTrackOwner(projectID, oldAssigner, targetDispatcherID, targetSlug, roomID, roomTitle string) error {
+	if oldAssigner == "" || oldAssigner == targetDispatcherID {
+		return nil
+	}
+	var roleKey string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.project_id=?`, oldAssigner, projectID).Scan(&roleKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if roleKey != "dispatcher" {
+		return nil
+	}
+	noteRoom, err := tx.dispatcherTrackNoteRoom(projectID, oldAssigner)
+	if err != nil {
+		return err
+	}
+	if noteRoom == "" {
+		return nil
+	}
+	body := fmt.Sprintf("Task room %s (%s) has left your track and now belongs to dispatcher %s.", roomID, roomTitle, targetSlug)
+	message, err := tx.InsertMessage(Message{RoomID: noteRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{}, Body: body})
+	if err != nil {
+		return err
+	}
+	_, err = tx.InsertNote(Note{AgentID: oldAssigner, MessageID: message.ID, RoomID: noteRoom, WakeReason: "track_reassigned"})
+	return err
+}
+
+func (tx *Tx) dispatcherTrackNoteRoom(projectID, agentID string) (string, error) {
+	queries := []string{
+		`SELECT id FROM room WHERE project_id=? AND kind='task' AND lifecycle='open' AND ` + routingRoomKeySQL("team_flow_room_key") + ` AND assigner_agent_id=? ORDER BY id LIMIT 1`,
+		`SELECT r.id FROM room r JOIN agent a ON a.home_room_id=r.id WHERE a.id=? AND a.project_id=? AND r.lifecycle='open' ORDER BY r.id LIMIT 1`,
+		`SELECT r.id FROM room r JOIN room_member m ON m.room_id=r.id AND m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL WHERE r.project_id=? AND r.lifecycle='open' ORDER BY r.id LIMIT 1`,
+		`SELECT id FROM room WHERE project_id=? AND kind='task' AND ` + routingRoomKeySQL("team_flow_room_key") + ` AND assigner_agent_id=? ORDER BY id LIMIT 1`,
+		`SELECT home_room_id FROM agent WHERE id=? AND project_id=? AND home_room_id IS NOT NULL`,
+	}
+	args := [][2]string{{projectID, agentID}, {agentID, projectID}, {agentID, projectID}, {projectID, agentID}, {agentID, projectID}}
+	for i, query := range queries {
+		var roomID string
+		err := tx.tx.QueryRowContext(tx.ctx, query, args[i][0], args[i][1]).Scan(&roomID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return roomID, nil
+	}
+	return "", nil
 }

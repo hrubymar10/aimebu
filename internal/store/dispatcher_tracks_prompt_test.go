@@ -321,8 +321,8 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 				}
 				return
 			}
-			if body != dispatcherTrackRoleBody {
-				t.Fatalf("unedited dispatcher body after migration = %q, want %q", body, dispatcherTrackRoleBody)
+			if body != priorLeadChannelDispatcherRoleBody {
+				t.Fatalf("unedited dispatcher body after migration = %q, want %q", body, priorLeadChannelDispatcherRoleBody)
 			}
 			// The pre-existing archive row (migration 139's copy, possibly the
 			// only copy of an owner's edited body) is never overwritten: the
@@ -336,7 +336,7 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 			if archived, count := readArchive(t, db); archived != olderArchiveBody || count != 1 {
 				t.Fatalf("replay changed archive body=%q count=%d", archived, count)
 			}
-			if body, _, _ := readRole(t, db); body != dispatcherTrackRoleBody {
+			if body, _, _ := readRole(t, db); body != priorLeadChannelDispatcherRoleBody {
 				t.Fatalf("replay changed dispatcher body=%q", body)
 			}
 		})
@@ -377,7 +377,70 @@ func TestDispatcherTrackRoleMigrationArchivesReplacedBodyWithoutARow(t *testing.
 	if err := db.QueryRow(`SELECT body FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL`).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body != dispatcherTrackRoleBody {
-		t.Fatalf("dispatcher body after migration = %q, want %q", body, dispatcherTrackRoleBody)
+	if body != priorLeadChannelDispatcherRoleBody {
+		t.Fatalf("dispatcher body after migration = %q, want %q", body, priorLeadChannelDispatcherRoleBody)
+	}
+}
+
+func dispatcherLeadChannelMigrationVersion(t *testing.T) int {
+	t.Helper()
+	sql := roleDispatcherLeadChannelMigration()
+	for _, m := range migrations {
+		if m.sql == sql {
+			return m.version
+		}
+	}
+	t.Fatal("roleDispatcherLeadChannelMigration is not in the migrations list")
+	return 0
+}
+
+func TestDispatcherLeadChannelMigrationRewritesOnlyUneditedBody(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	version := dispatcherLeadChannelMigrationVersion(t)
+	oldFingerprint := roleDefaultFingerprint("dispatcher", priorLeadChannelDispatcherRoleBody)
+	readRole := func(t *testing.T, db *sql.DB) (body, fingerprint, base string) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT body,COALESCE(default_body_fingerprint,''),COALESCE(default_body_base,'') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL`).
+			Scan(&body, &fingerprint, &base); err != nil {
+			t.Fatal(err)
+		}
+		return body, fingerprint, base
+	}
+	for _, tc := range []struct {
+		name   string
+		body   string
+		edited bool
+	}{
+		{"unedited 216 body is rewritten", priorLeadChannelDispatcherRoleBody, false},
+		{"owner edited body stays and is flagged changed", priorLeadChannelDispatcherRoleBody + " owner edit", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := databaseAtVersion(t, filepath.Join(t.TempDir(), "dispatcher-lead-channel.sqlite"), version-1)
+			defer db.Close()
+			if _, err := db.Exec(`UPDATE role SET body=?,rev=1,default_body_fingerprint=?,default_body_base=? WHERE id='role_dispatcher_default' AND project_id IS NULL`,
+				tc.body, oldFingerprint, priorLeadChannelDispatcherRoleBody); err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateUpTo(ctx, db, version); err != nil {
+				t.Fatal(err)
+			}
+			body, fingerprint, base := readRole(t, db)
+			if tc.edited {
+				if body != tc.body || fingerprint != oldFingerprint || base != priorLeadChannelDispatcherRoleBody {
+					t.Fatalf("edited dispatcher body changed: body=%q fingerprint=%q base=%q", body, fingerprint, base)
+				}
+				return
+			}
+			if body != dispatcherTrackRoleBody {
+				t.Fatalf("unedited dispatcher body after migration = %q, want %q", body, dispatcherTrackRoleBody)
+			}
+			if _, err := db.Exec(roleDispatcherLeadChannelMigration()); err != nil {
+				t.Fatal(err)
+			}
+			if body, _, _ := readRole(t, db); body != dispatcherTrackRoleBody {
+				t.Fatalf("replay changed dispatcher body=%q", body)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -541,5 +542,96 @@ func TestReassignTaskRoomLeavesAForeignWorkersAskWithItsManager(t *testing.T) {
 	}
 	if movedLead != f.dispB {
 		t.Fatalf("moved worker's ask after move names %q; want the new owner %s", movedLead, f.dispB)
+	}
+}
+
+func TestReassignTaskRoomHandoffListsRecentMessagesOpenItemsAndOldTrackNote(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	if err := s.AddMember(ctx, f.roomA, "agent", f.dispA); err != nil {
+		t.Fatal(err)
+	}
+	const recentLimit = 20
+	var addressed []string
+	for i := 0; i < recentLimit+2; i++ {
+		msg, err := s.InsertMessage(ctx, Message{RoomID: f.roomA, AuthorKind: "agent", AuthorID: f.workerA, Body: fmt.Sprintf("addressed %d", i), OnlyTargets: []string{f.dispA}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		addressed = append(addressed, msg.ID)
+	}
+	other, err := s.InsertMessage(ctx, Message{RoomID: f.roomA, AuthorKind: "agent", AuthorID: f.workerA, Body: "for the lead", OnlyTargets: []string{f.lead}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.CreateRoom(ctx, Room{ProjectID: f.projectID, Kind: "task", Title: "track a child", CreatedBy: f.dispA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET parent_id=?, depth=(SELECT depth+1 FROM room WHERE id=?) WHERE id=?`, f.roomA, f.roomA, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, child.ID, "agent", f.dispA); err != nil {
+		t.Fatal(err)
+	}
+	childMsg, err := s.InsertMessage(ctx, Message{RoomID: child.ID, AuthorKind: "agent", AuthorID: f.workerA, Body: "child blocker", OnlyTargets: []string{f.dispA}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+		VALUES ('inb_handoff_top',?,?,?,'agent',?,'recovery','{}','open',?,?),
+		       ('inb_handoff_child',?,?,?,'agent',?,'recovery','{}','open',?,?),
+		       ('inb_handoff_done',?,?,?,'agent',?,'recovery','{}','resolved',?,?)`,
+		f.projectID, f.roomA, f.workerA, f.dispA, f.dispA, timestamp(),
+		f.projectID, child.ID, f.workerA, f.dispA, f.dispA, timestamp(),
+		f.projectID, f.roomA, f.workerA, f.dispA, f.dispA, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead); err != nil {
+		t.Fatal(err)
+	}
+	noteBody := func(agentID, roomID string) string {
+		t.Helper()
+		var body string
+		if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.room_id=? AND n.wake_reason='track_reassigned' ORDER BY n.id DESC LIMIT 1`, agentID, roomID).Scan(&body); err != nil {
+			t.Fatalf("note for %s in %s: %v", agentID, roomID, err)
+		}
+		return body
+	}
+	targetBody := noteBody(f.dispB, f.roomA)
+	for _, id := range append(append([]string{}, addressed[3:]...), childMsg.ID) {
+		if !strings.Contains(targetBody, id) {
+			t.Errorf("target handoff body missing recent message %s:\n%s", id, targetBody)
+		}
+	}
+	for _, id := range []string{addressed[0], addressed[1], other.ID, "inb_handoff_done"} {
+		if strings.Contains(targetBody, id) {
+			t.Errorf("target handoff body includes excluded %s:\n%s", id, targetBody)
+		}
+	}
+	for _, id := range []string{"inb_handoff_top", "inb_handoff_child"} {
+		if !strings.Contains(targetBody, id) {
+			t.Errorf("target handoff body missing open item %s:\n%s", id, targetBody)
+		}
+	}
+	var oldBody, oldRoom string
+	if err := s.db.QueryRow(`SELECT n.room_id,m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='track_reassigned' ORDER BY n.id DESC LIMIT 1`, f.dispA).Scan(&oldRoom, &oldBody); err != nil {
+		t.Fatalf("old dispatcher left-track note: %v", err)
+	}
+	if oldRoom == f.roomA || !strings.Contains(oldBody, f.roomA) || !strings.Contains(oldBody, "left") || !strings.Contains(oldBody, "track") {
+		t.Errorf("old dispatcher note room=%q body=%q; want a note outside the moved room saying it left the track", oldRoom, oldBody)
+	}
+	if _, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		agent, room string
+	}{{f.dispB, f.roomA}, {f.dispA, oldRoom}} {
+		var count int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND room_id=? AND wake_reason='track_reassigned'`, tc.agent, tc.room).Scan(&count); err != nil || count != 1 {
+			t.Errorf("track_reassigned notes for %s in %s after repeat = %d, %v; want 1", tc.agent, tc.room, count, err)
+		}
 	}
 }

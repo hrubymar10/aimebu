@@ -106,8 +106,8 @@ func TestDispatcherCanDispatch(t *testing.T) {
 		t.Fatalf("apply flow: %d", statusOf(resp))
 	}
 	resp.Body.Close()
-	var routing store.Room
-	var homeID, generalID string
+	var routing, general store.Room
+	var homeID string
 	rooms, err := f.db.RoomsForProject(ctx, f.project.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -120,13 +120,15 @@ func TestDispatcherCanDispatch(t *testing.T) {
 			homeID = room.ID
 		}
 		if room.TeamFlowRoomKey == "general" {
-			generalID = room.ID
+			general = room
 		}
 	}
-	if routing.ID == "" {
-		t.Fatal("no routing room")
+	if routing.ID == "" || general.ID == "" {
+		t.Fatal("no routing or general room")
 	}
+	generalID := general.ID
 	dispatcher, dispatcherKey := f.flowAgent(t, "role_dispatcher_default", "disp", lead.ID, routing)
+	peerDispatcher, _ := f.flowAgent(t, "role_dispatcher_default", "disp2", lead.ID, general)
 
 	// (1) create_room joins the dispatcher and says so in member_count.
 	var task store.Room
@@ -191,6 +193,12 @@ func TestDispatcherCanDispatch(t *testing.T) {
 	_, peer := f.otherProjectAgent(t)
 	if status := statusOf(f.toolPost(t, "/api/agent/dms", dispatcherKey, "dm-3", map[string]string{"target_agent_id": peer.ID, "body": "hi"})); status != 403 {
 		t.Fatalf("dispatcher dm_agent to another project: %d", status)
+	}
+	resp = f.toolPost(t, "/api/agent/dms", dispatcherKey, "dm-peer-dispatcher", map[string]string{"target_agent_id": peerDispatcher.ID, "body": "hi"})
+	refusal, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 403 || !strings.Contains(string(refusal), `"dispatcher_dm_lead_only"`) || !strings.Contains(string(refusal), "dispatchers coordinate through the lead, each in its own routing room") {
+		t.Fatalf("dispatcher dm_agent to another dispatcher: %d %s", resp.StatusCode, refusal)
 	}
 	if status := statusOf(f.toolPost(t, "/api/agent/dms", workerKey, "dm-4", map[string]any{"target_agent_id": dispatcher.ID, "body": "hi", "force": true})); status != 200 {
 		t.Fatalf("worker dm_agent to its own dispatcher: %d", status)
