@@ -173,13 +173,16 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const reuse = roleStatus === 'new' && !setupMode ? entryOf(roleKey)?.agents?.[0] : null;
   // A free name from the server (the same pool as Spawn), asked for when a new agent's step first opens and again by the dice. Nothing is
   // reserved, so a name taken meanwhile is refused when the team is created. A late answer for a replaced request or another project is dropped.
+  const shownNames = () => [...new Set([namesRef.current.leader, namesRef.current.dispatcher, namesRef.current.advisor, ...Object.values(extraNames.current)].filter(Boolean))];
+  const queryOf = names => names.map(name => `exclude=${encodeURIComponent(name)}`).join('&');
   const suggestName = (role, exclude) => {
+    const query = queryOf(exclude);
     const promise = (async () => {
       const id = flow.projectID, roomID = flow.roomID, turn = generation.current, ticket = nameRequests.current[role] = (nameRequests.current[role] || 0) + 1;
       if (!roomID) return;
       setNameBusy(old => ({ ...old, [role]: true }));
       try {
-        const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`);
+        const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${query ? `?${query}` : ''}`);
         if (turn === generation.current && flow.projectID === id && ticket === nameRequests.current[role] && answer.name) { setNames(old => ({ ...old, [role]: answer.name })); setNameErrors(old => ({ ...old, [role]: '' })); }
       } catch (failure) { if (turn === generation.current && ticket === nameRequests.current[role]) setNameErrors(old => ({ ...old, [role]: `Could not get a name: ${failure.message}` })); }
       finally { if (turn === generation.current && ticket === nameRequests.current[role]) setNameBusy(old => ({ ...old, [role]: false })); }
@@ -195,9 +198,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   // suggestion to settle first and reads the freshest names instead.
   const diceName = async role => {
     const projectID = flow.projectID, turn = generation.current;
-    await Promise.resolve(nameInFlight.current[role]);
-    if (turn !== generation.current || flow.projectID !== projectID) return;
-    await Promise.resolve(nameInFlight.current.leader);
+    await Promise.all([...Object.values(nameInFlight.current), extraNameChain.current]);
     if (turn !== generation.current || flow.projectID !== projectID) return;
     // The waits above can resume in the gap between the role's own suggestion starting and its
     // name being applied (the click can land before the step registered its chain, and the
@@ -207,7 +208,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
       await Promise.resolve(nameInFlight.current[role]);
       if (turn !== generation.current || flow.projectID !== projectID) return;
     }
-    void suggestName(role, namesRef.current[role] || namesRef.current.leader || '');
+    void suggestName(role, shownNames());
   };
   // A role that is new asks for a free name when its step first opens and again by the dice. A
   // non-leader role waits for the leader's own suggestion to settle first: the steps' effects can
@@ -215,13 +216,13 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   // exclude, so two roles could be suggested the same name.
   useEffect(() => {
     if (needsTarget && !reuse && choices && names[roleKey] == null) {
-      if (roleKey === 'leader') { void suggestName('leader', ''); return undefined; }
+      if (roleKey === 'leader') { void suggestName('leader', []); return undefined; }
       const role = roleKey;
       let live = true;
       // The whole chain is registered now, before the leader's suggestion has settled, so the dice
       // and the extra dispatcher's filter can await it and never miss the in-flight request.
       nameInFlight.current[role] = Promise.resolve(nameInFlight.current.leader).then(() => {
-        if (live && namesRef.current[role] == null) return suggestName(role, namesRef.current.leader || '');
+        if (live && namesRef.current[role] == null) return suggestName(role, namesRef.current.leader ? [namesRef.current.leader] : []);
       });
       return () => { live = false; };
     }
@@ -272,8 +273,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         if (turn !== generation.current || flow.projectID !== projectID) return;
         await Promise.resolve(nameInFlight.current.dispatcher);
         if (turn !== generation.current || flow.projectID !== projectID) return;
-        const excludes = [...new Set([namesRef.current.leader, namesRef.current.dispatcher, ...Object.values(extraNames.current)].filter(Boolean))];
-        const query = excludes.map(name => `exclude=${encodeURIComponent(name)}`).join('&');
+        const query = queryOf(shownNames());
         const answer = await request(`/api/rooms/${encodeURIComponent(roomID)}/agent-name${query ? `?${query}` : ''}`);
         if (turn === generation.current && flow.projectID === projectID && answer.name) {
           extraNames.current[id] = answer.name;

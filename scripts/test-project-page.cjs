@@ -1697,6 +1697,39 @@ async function main() {
       assert.equal(await page.$eval('#team-setup-dispatcher-x1-name', input => input.value), 'dee', 'the extra dispatcher is suggested a name that collides with neither the leader nor the first dispatcher');
       await page.close();
     }
+    // Rerolling a core role's name excludes every displayed name, not only its own: the dispatcher
+    // used to be offered the leader's (or an extra's) name on reroll, and setup then refused the
+    // duplicate. The dice now sends every settled name as repeated `exclude` values.
+    {
+      const auto = base();
+      auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/projects/p1/settings'] = { reviewer_agents: 'off', reviewer_agents_global_enabled: true, reviewer_agents_enabled: false };
+      auto['GET /api/machines?project_id=p1'] = { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
+      auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'ada' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy&exclude=dee'] = { name: 'eff' };
+      auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
+      auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
+      const page = await mount({ auto });
+      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
+      await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
+      await next('Leader');
+      await next('Dispatcher');
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'cy');
+      await page.$eval('#team-setup-add-dispatcher', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-x1-name')?.value === 'dee');
+      await page.$eval('#team-setup-dispatcher-name-dice', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'eff', { timeout: 8000 });
+      assert.deepEqual(await page.$$eval('#team-setup-dispatcher-name, #team-setup-dispatcher-x1-name', inputs => inputs.map(input => input.value)), ['eff', 'dee'], 'the dispatcher reroll avoids every displayed name');
+      assert.deepEqual(await page.evaluate(() => window.__requests.filter(request => request.path.includes('agent-name')).map(request => request.path)),
+        ['/api/rooms/r1/agent-name', '/api/rooms/r1/agent-name?exclude=ada', '/api/rooms/r1/agent-name?exclude=ada&exclude=cy', '/api/rooms/r1/agent-name?exclude=ada&exclude=cy&exclude=dee'], 'the dice excludes the leader, the dispatcher and the extras');
+      await page.close();
+    }
     // The dice under the same race: clicking the first dispatcher's dice while the leader's name
     // suggestion is still in flight used to send the reroll without an exclude, read from the
     // render closure's still empty name, so the reroll could be suggested the leader's name. The
@@ -1710,6 +1743,7 @@ async function main() {
       auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
       auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'cy' };
       auto['GET /api/rooms/r1/agent-name?exclude=cy'] = { name: 'dee' };
+      auto['GET /api/rooms/r1/agent-name?exclude=ada&exclude=cy'] = { name: 'dee' };
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
       const page = await mount({ auto });
@@ -1729,7 +1763,7 @@ async function main() {
       await page.$eval('#team-setup-dispatcher-name-dice', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-setup-dispatcher-name')?.value === 'dee', { timeout: 8000 });
       assert.deepEqual(await page.evaluate(() => window.__requests.filter(request => request.path.includes('agent-name')).map(request => request.path)),
-        ['/api/rooms/r1/agent-name', '/api/rooms/r1/agent-name?exclude=ada', '/api/rooms/r1/agent-name?exclude=cy'], 'the dice reroll excludes the settled names instead of going out bare');
+        ['/api/rooms/r1/agent-name', '/api/rooms/r1/agent-name?exclude=ada', '/api/rooms/r1/agent-name?exclude=ada&exclude=cy'], 'the dice reroll excludes every settled name instead of going out bare');
       await page.close();
     }
     // Two extra dispatchers added in a row: an extra's name request used to exclude only the first
