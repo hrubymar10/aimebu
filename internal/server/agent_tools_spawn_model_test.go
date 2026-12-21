@@ -215,6 +215,64 @@ func TestToolSpawnKeyedRetryMatchesARowStoredUnderTheOldDigest(t *testing.T) {
 	}
 }
 
+// A keyed retry in a priority pool replays the card the first spawn stored, even when the request named the later pool launcher and its
+// model was filled by the pool: the digest is over the request as sent, not a fresh pool pick.
+func TestToolSpawnKeyedReplayKeepsPriorityPoolPick(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "claude", "codex")
+	codex := f.harness(t, "codex", "native")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE role SET spawn_pick_mode='priority' WHERE role_key='worker'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, key := f.createToolAgent(t, "role_leader_default")
+	body := map[string]string{"room_id": f.room.ID, "role_key": "worker", "launcher_id": codex.ID}
+	response := f.toolPost(t, "/api/agent/agents", key, "priority-keyed-replay", body)
+	first, raw := toolSpawnCard(t, response)
+	if response.StatusCode != http.StatusCreated || first.ID == "" {
+		t.Fatalf("first spawn: %d %s", response.StatusCode, raw)
+	}
+	response = f.toolPost(t, "/api/agent/agents", key, "priority-keyed-replay", body)
+	replay, raw := toolSpawnCard(t, response)
+	if response.StatusCode != http.StatusCreated || replay.ID != first.ID {
+		t.Fatalf("a keyed retry must replay the priority pool's stored card: %d %s", response.StatusCode, raw)
+	}
+}
+
+// A keyed retry of an in-turn pool with two models behind one launcher replays the model its turn picked, even after the launcher is disabled.
+func TestToolSpawnKeyedReplayAfterLauncherDisabledUsesStoredInTurnPick(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex")
+	codex := f.harness(t, "codex", "native")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE role SET spawn_defaults_json=?, spawn_pick_mode='in_turn' WHERE role_key='worker'`,
+			`[{"launcher_id":"`+codex.ID+`","model":"gpt-6-sol"},{"launcher_id":"`+codex.ID+`","model":"gpt-6-luna"}]`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, key := f.createToolAgent(t, "role_leader_default")
+	body := map[string]string{"room_id": f.room.ID, "role_key": "worker", "launcher_id": codex.ID, "reason": "in-turn replay check"}
+	response := f.toolPost(t, "/api/agent/agents", key, "in-turn-first", body)
+	first, raw := toolSpawnCard(t, response)
+	if response.StatusCode != http.StatusCreated || first.ID == "" || first.Model != "gpt-6-sol" {
+		t.Fatalf("first in-turn spawn: %d %s", response.StatusCode, raw)
+	}
+	response = f.toolPost(t, "/api/agent/agents", key, "in-turn-second", body)
+	second, raw := toolSpawnCard(t, response)
+	if response.StatusCode != http.StatusCreated || second.ID == "" || second.Model != "gpt-6-luna" {
+		t.Fatalf("second in-turn spawn: %d %s", response.StatusCode, raw)
+	}
+	if _, err := f.exec(`UPDATE machine_launcher SET enabled=0 WHERE id=?`, codex.ID); err != nil {
+		t.Fatal(err)
+	}
+	response = f.toolPost(t, "/api/agent/agents", key, "in-turn-second", body)
+	replay, raw := toolSpawnCard(t, response)
+	if response.StatusCode != http.StatusCreated || replay.ID != second.ID || replay.Model != second.Model {
+		t.Fatalf("a keyed retry must replay the stored in-turn pick after the launcher is disabled: %d %s", response.StatusCode, raw)
+	}
+}
+
 // Only an exact replay skips the gates: under a known key a different model or a different approval is not a replay, so it is a conflict and
 // nothing is spawned.
 func TestToolSpawnKnownKeyWithADifferentRequestIsAConflict(t *testing.T) {

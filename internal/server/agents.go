@@ -66,6 +66,9 @@ type spawnRequest struct {
 	// askedModel is the model as the caller wrote it, when a route resolved it to a slug before spawnAgentRequest (the agent tool does). The
 	// idempotency digest is taken over it, so a keyed retry matches whether or not the name still resolves.
 	askedModel string
+	// clientRequest is the agent tool request as the caller sent it, before launcher, pool and approval resolution. The digest is taken
+	// over it so a keyed replay returns the stored result whatever the pool, cursor or launcher state is now.
+	clientRequest *spawnRequest
 	// roleApproved is set by the agent tool's spawn route once a person's approve-role message has opened a role the project disabled.
 	roleApproved bool
 	// newRoutingTrack is set only by open_dispatcher_track: the spawn creates
@@ -1010,27 +1013,35 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		apiError(w, 400, "invalid_request", "Idempotency-Key required (at most 200 characters)")
 		return
 	}
-	digestRequest := req
-	if req.askedModel != "" {
-		digestRequest.Model = req.askedModel
-	}
-	requestBytes, _ := json.Marshal(struct {
-		Room            string       `json:"room"`
-		Request         spawnRequest `json:"request"`
-		NewRoutingTrack *string      `json:"new_routing_track,omitempty"`
-	}{room.ID, digestRequest, digestRequest.newRoutingTrack})
-	digestBytes := sha256.Sum256(requestBytes)
-	digest := hex.EncodeToString(digestBytes[:])
-	// Rows stored before the digest took the model as written hold the resolved slug: either form is the same request.
-	var alternates []string
-	if req.askedModel != "" && req.askedModel != req.Model {
-		oldBytes, _ := json.Marshal(struct {
+	digestFor := func(r spawnRequest) string {
+		bytes, _ := json.Marshal(struct {
 			Room            string       `json:"room"`
 			Request         spawnRequest `json:"request"`
 			NewRoutingTrack *string      `json:"new_routing_track,omitempty"`
-		}{room.ID, req, req.newRoutingTrack})
-		oldDigest := sha256.Sum256(oldBytes)
-		alternates = append(alternates, hex.EncodeToString(oldDigest[:]))
+		}{room.ID, r, r.newRoutingTrack})
+		sum := sha256.Sum256(bytes)
+		return hex.EncodeToString(sum[:])
+	}
+	digestRequest := req
+	if req.clientRequest != nil {
+		digestRequest = *req.clientRequest
+		digestRequest.newRoutingTrack = req.newRoutingTrack
+	} else if req.askedModel != "" {
+		digestRequest.Model = req.askedModel
+	}
+	digest := digestFor(digestRequest)
+	// Rows stored before the digest took the request as sent hold the resolved choice (and those before askedModel hold the resolved
+	// model slug): any form is the same request.
+	var alternates []string
+	if req.clientRequest != nil {
+		resolved := req
+		if req.askedModel != "" {
+			resolved.Model = req.askedModel
+		}
+		alternates = append(alternates, digestFor(resolved))
+	}
+	if req.askedModel != "" && req.askedModel != req.Model {
+		alternates = append(alternates, digestFor(req))
 	}
 	// The actor's right to spawn here is checked before the replay lookup: a replay of the actor's own earlier request
 	// must not re-deliver a spawn the actor may no longer make, so an actor demoted to viewer gets the refusal, not

@@ -70,7 +70,7 @@ func (s *Server) agentToolOpenDispatcherTrack(w http.ResponseWriter, r *http.Req
 	s.spawnAgentRequest(w, r, home, spawnRequest{RoleKey: "dispatcher", Tool: resolved.Tool, Variant: resolved.Variant,
 		LauncherID: resolved.LauncherID, Model: resolved.Model, Provider: resolved.Provider, MachineID: resolved.MachineID,
 		Reason: resolved.Reason, ApprovedBy: prepared.approvedBy, Effort: resolved.Effort,
-		askedModel: prepared.askedModel, roleApproved: prepared.roleApproved, newRoutingTrack: &normalized}, "agent", caller.ID)
+		askedModel: prepared.askedModel, clientRequest: prepared.sent, roleApproved: prepared.roleApproved, newRoutingTrack: &normalized}, "agent", caller.ID)
 }
 
 // closeDispatcherTrackRequest is the body of

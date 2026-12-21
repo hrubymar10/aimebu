@@ -442,6 +442,7 @@ type preparedAgentSpawn struct {
 	approvedBy   string
 	roleApproved bool
 	askedModel   string
+	sent         *spawnRequest
 }
 
 // prepareSpawnForAgent resolves a spawn_agent call's harness choice and runs
@@ -452,9 +453,11 @@ type preparedAgentSpawn struct {
 // spawn that already happened accepted.
 func (s *Server) prepareSpawnForAgent(w http.ResponseWriter, r *http.Request, room store.Room, caller store.AgentToolIdentity, req *agentSpawnRequest) (preparedAgentSpawn, bool) {
 	// A keyed retry is a replay: spawnAgentRequest returns the stored result of the spawn that already happened, so none of the checks below may
-	// refuse it (the launcher was disabled, the model left the harness's list, the role's pool changed, the approval expired). For a known key
-	// the model is only resolved when it still can be, so the digest there can also be taken the way older rows stored it (the resolved slug);
-	// the digest is otherwise taken over the model as written (askedModel).
+	// refuse it (the launcher was disabled, the model left the harness's list, the role's pool changed, the approval expired). The digest is
+	// taken over the request as the caller sent it; the resolved choice is only kept for matching rows stored under the older digest.
+	sent := spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model,
+		Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: strings.TrimSpace(req.Reason),
+		ApprovedBy: req.ApprovedBy, Effort: req.Effort}
 	askedModel := req.Model
 	keyKnown := false
 	if key := r.Header.Get("Idempotency-Key"); key != "" && len(key) <= 200 {
@@ -483,12 +486,6 @@ func (s *Server) prepareSpawnForAgent(w http.ResponseWriter, r *http.Request, ro
 			// Reconstruct the canonical choice the stored digest holds, even when
 			// the launcher is now disabled.
 			req.Tool, req.Variant = launcher.Tool, launcherAlias(launcher.Name)
-		}
-	}
-	if keyKnown && req.RoleKey != "" && req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
-		if err := s.fillKeyedReplayDefault(r.Context(), room.ProjectID, req.RoleKey, req); err != nil {
-			fail(w, err)
-			return preparedAgentSpawn{}, false
 		}
 	}
 	// The role-approval gate: a role the project has disabled (reviewer agents off) needs a person's approve-role message as approved_by. It
@@ -562,37 +559,7 @@ func (s *Server) prepareSpawnForAgent(w http.ResponseWriter, r *http.Request, ro
 			approvedBy = id
 		}
 	}
-	return preparedAgentSpawn{req: *req, approvedBy: approvedBy, roleApproved: roleApproved, askedModel: askedModel}, true
-}
-
-// fillKeyedReplayDefault reconstructs the role default choice that a keyed
-// replay's stored digest holds when the pool can no longer be selected (its
-// launcher was disabled or left the pool): the spawn that stored the key had
-// resolved this same choice.
-func (s *Server) fillKeyedReplayDefault(ctx context.Context, projectID, roleKey string, req *agentSpawnRequest) error {
-	defaults, err := s.Store.RoleSpawnDefaults(ctx, projectID, roleKey)
-	if err != nil {
-		return err
-	}
-	for _, choice := range defaults.DefaultAgents {
-		launcher, err := s.Store.SpawnDefaultLauncher(ctx, choice.LauncherID)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		variant := launcherAlias(launcher.Name)
-		if req.LauncherID != "" && req.LauncherID != choice.LauncherID {
-			continue
-		}
-		if req.LauncherID == "" && req.Variant != "" && req.Variant != launcher.Name && req.Variant != variant {
-			continue
-		}
-		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = launcher.MachineID, launcher.Tool, variant, choice.LauncherID, choice.Model
-		return nil
-	}
-	return nil
+	return preparedAgentSpawn{req: *req, approvedBy: approvedBy, roleApproved: roleApproved, askedModel: askedModel, sent: &sent}, true
 }
 
 func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
@@ -620,7 +587,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	req = prepared.req
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: prepared.approvedBy, Effort: req.Effort, askedModel: prepared.askedModel, roleApproved: prepared.roleApproved}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: prepared.approvedBy, Effort: req.Effort, askedModel: prepared.askedModel, clientRequest: prepared.sent, roleApproved: prepared.roleApproved}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {
