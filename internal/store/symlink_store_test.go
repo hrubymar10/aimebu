@@ -251,6 +251,34 @@ func TestOwnedWorktreePathsKeepsARemoteSpellingUnresolved(t *testing.T) {
 	}
 }
 
+// A host machine's record spelled through a link owns the folder the link resolves to, the form orphan
+// discovery walks: the alias spelling itself must not stay in the owned set. (Mutation evidence: without the
+// host resolve the record stays under the alias and an orphan at the resolved folder is listed.)
+func TestOwnedWorktreePathsResolvesAHostRecordThroughItsAlias(t *testing.T) {
+	t.Parallel()
+	s, project, room, _, _ := wakeFixture(t)
+	f := newSymlinkFixture(t)
+	ctx := t.Context()
+	if _, err := s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+		VALUES (?,'main','aimebu/task','.aimebu/worktrees/task','ready',?,?)`, room.ID, timestamp(), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+		VALUES (?,'mch_wake',?,'ready',?)`, room.ID, f.aliasCheckout, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	ownedPaths, err := s.OwnedWorktreePaths(ctx, "mch_wake", project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ownedPaths[f.realCheckout] {
+		t.Fatalf("a host record stored under an alias was not resolved: owned paths=%v", ownedPaths)
+	}
+	if ownedPaths[f.aliasCheckout] {
+		t.Fatalf("the alias spelling stayed in the owned paths: owned paths=%v", ownedPaths)
+	}
+}
+
 // T10: a worktree owned under one spelling and targeted through the other is
 // still owned, and a live agent at either spelling holds it.
 func TestWorktreeGuardComparesResolvedSpellings(t *testing.T) {

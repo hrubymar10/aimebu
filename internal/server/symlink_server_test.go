@@ -168,6 +168,52 @@ func TestOrphanDiscoveryOnARemoteMachineComparesTheReportedSpellings(t *testing.
 	}
 }
 
+// End-to-end guard: a worktree owned through an aliased root is never listed as an orphan. The host's owned
+// records are normalized by OwnedWorktreePaths (a record stored under the alias comes back as the folder the
+// link resolves to), and orphan discovery walks that same resolved form, so the owned folder is dropped and
+// only the stray one is listed.
+func TestOrphanDiscoveryOnTheHostDropsAWorktreeOwnedThroughAnAlias(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := t.TempDir()
+	project := filepath.Join(root, "real")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, project, "init", "-q")
+	worktrees := filepath.Join(project, ".aimebu", "worktrees")
+	if err := os.MkdirAll(filepath.Join(worktrees, "task"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(worktrees, "stray"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(f.t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+			VALUES (?,'main','aimebu/task','.aimebu/worktrees/task','ready',?,?)`, f.room.ID, store.TimestampString(time.Now()), store.TimestampString(time.Now())); err != nil {
+			return err
+		}
+		// The room's instance on the host machine, stored under the alias the checkout was spelled through.
+		_, err := tx.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+			VALUES (?,?,?,'ready',?)`, f.room.ID, f.machineID, filepath.Join(alias, ".aimebu", "worktrees", "task"), store.TimestampString(time.Now()))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	machine := store.Machine{ID: f.machineID, IsHost: true}
+	orphans, err := f.srv.machineOrphans(context.Background(), machine, alias, f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphans) != 1 || orphans[0].Name != "stray" {
+		t.Fatalf("the worktree owned through the alias was listed as an orphan: %+v", orphans)
+	}
+}
+
 // A remote machine's orphan path that happens to exist on the server through a
 // link is not rewritten to the link's target: the path names a folder on the
 // remote machine, and resolving it against the server's disk would hide a real
