@@ -160,7 +160,10 @@ assert.doesNotMatch(modelWindow.title, /model window/, 'the fallback never impli
 assert.doesNotMatch(m.contextOf({ context_used: 150000, context_window: 200000, compaction_threshold: 400000 }).title, /\(/, 'a threshold without a named source divides quietly (an older card)');
 assert.deepEqual(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000 }).width, '95%', 'the threshold is the denominator even when the source is missing (an older card)');
 assert.deepEqual(plain(m.liveOf({ observed: 'in_turn', activity: 'tool inspect', activity_at: at })), { at, label: 'tool' });
+for (const activity of ['tool_use', 'tool_execution_start']) assert.deepEqual(plain(m.liveOf({ observed: 'in_turn', activity, activity_at: at })), { at, label: 'tool' }, `an explicit tool start reads as a tool: ${activity}`);
+for (const activity of ['tool_execution_end', 'working', 'step_start']) assert.deepEqual(plain(m.liveOf({ observed: 'in_turn', activity, activity_at: at })), { at, label: 'working' }, `a completion or generic activity is not a running tool: ${activity}`);
 assert.deepEqual(plain(m.liveOf({ observed: 'idle', activity_at: at })), { at: '', label: 'working' });
+assert.deepEqual(plain(m.liveOf({ observed: 'idle', activity: 'tool_use', activity_at: at })), { at: '', label: 'tool' }, 'an idle agent has no live time even when its last activity named a tool');
 
 // Every action says what it does, or why it cannot.
 const reasons = (agent, options) => Object.fromEntries(plain(m.actionsOf(agent, options)).map(action => [action.name, action.disabled ? action.hint : '']));

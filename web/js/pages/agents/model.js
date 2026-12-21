@@ -205,7 +205,8 @@ export function contextOf(usage) {
 }
 
 export function liveOf(agent) {
-  return { at: agent.observed === 'in_turn' ? (agent.activity_at || agent.last_activity_at || '') : '', label: /^tool\b/i.test(agent.activity || '') ? 'tool' : 'working' };
+  const tool = /^tool(?:_use|_execution_start)?\b/i.test(agent.activity || '');
+  return { at: agent.observed === 'in_turn' ? (agent.activity_at || agent.last_activity_at || '') : '', label: tool ? 'tool' : 'working' };
 }
 
 // Which of the card's quick (hover) buttons make sense for the agent's state, besides the private message: an active or paused one has Pause and Stop; one that is
