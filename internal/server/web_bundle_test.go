@@ -510,8 +510,9 @@ func TestAcceptsGzip(t *testing.T) {
 // measures 649,833, so it goes to 650,240 = 635 x 1024. The rc.8 E2 web-notification fixes (the message-id pairing and the
 // burst's note replacement in web/js/inbox-notifications.js, watchingRoom in web/js/room-notify.js) measure 650,767, so the
 // entry ceiling goes to the next 1024 above (651,264 = 636 x 1024). The rc.8 E1 web chat fixes on top take it to the next
-// 1024 above the E1 measure (653,312 = 638 x 1024).
-const entryCeiling = 653_312
+// 1024 above the E1 measure (653,312 = 638 x 1024). The rc.8 landing of E1 on top of the compaction-loop
+// change to web/js/system-events.js measures 653,330, so it goes to 654,336 = 639 x 1024.
+const entryCeiling = 654_336
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -550,8 +551,9 @@ const entryCeiling = 653_312
 // 1,346 x 1024. With the rc.7 review fixes it measures 1,379,844, so it goes
 // to 1,380,352 = 1,348 x 1024. The rc.8 E2 web-notification fixes on top measure 1,380,770 across scripts, so the
 // all-scripts ceiling goes to the next 1024 above (1,381,376 = 1,349 x 1024). The rc.8 E1 web chat fixes on top take it
-// to the next 1024 above the E1 measure (1,383,424 = 1,351 x 1024). This is a ceiling-only commit.
-const allScriptsCeiling = 1_383_424
+// to the next 1024 above the E1 measure (1,383,424 = 1,351 x 1024). This is a ceiling-only commit. The same landing
+// measures 1,383,333 across scripts, 91 bytes under, so it goes to 1,384,448 = 1,352 x 1024 to keep one KiB of room.
+const allScriptsCeiling = 1_384_448
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
