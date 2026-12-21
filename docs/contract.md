@@ -2218,6 +2218,12 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   with a person that is not the turn's own, a private chat between agents the
   agent is not a member of) are authorisation/lifecycle failures, not
   formatting errors: never re-asked (the model must not reroute content).
+  The one exception is the answer of the turn that closed the room itself:
+  when the newest `room_closing` event of the target room records that turn's
+  ID and the closing agent as its actor, that agent's message to the room
+  commits into the closing room (the close already skipped its wakes, so
+  nobody is woken by it); a later turn by the same agent, another agent's
+  answer, and every person-initiated close keep the hold.
   They hold **only the message that names them**. When at least one other
   message of the reply is valid, that message is delivered, the refused rows
   are `held(room_closed|not_member)` and the receipt is `committed` with
@@ -2447,8 +2453,11 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
 - Close: persist lifecycle=closing (no new dispatch) → children closed
   first or cascade (confirmed) → room agents desired=not_accepting, running
   turns get ≤ 30 s to settle, then interrupt, then desired=stopped (close
-  releases agents) → pending outbox for the room `held(room_closed)` →
-  lifecycle=closed. `closing` is distinct from a manual pause.
+  releases agents) → pending outbox for the room `held(room_closed)`, except
+  the closing agent's own same-turn answer, which commits (see §3.3) →
+  lifecycle=closed. `closing` is distinct from a manual pause. The
+  `room_closing` event records the closing agent's turn ID when an agent
+  closed the room.
 - Reopen: lifecycle=open, gate follows the room's bulk control state; no
   automatic respawn.
 - Delete: a task room's project owner, a private chat's human member, or the
@@ -3904,7 +3913,8 @@ CC/Codex, prompt-only on pi):
   in its own routing room; migration 216 moves only the exact unedited stored
   dispatcher body onto the own-track wording, migration 217 moves only the
   exact unedited stored dispatcher body onto the lead-coordination sentence,
-  and both leave owner-edited text unchanged.
+  migration 220 adds the post-the-closing-note-before-`close_room` sentence,
+  and all three leave owner-edited text unchanged.
 - `handoff:true` = task-result handoff: it wakes the room's durable owner
   (reason `handoff`); a room with no owner is owned by the lead. A task room
   whose owner is a dispatcher wakes that dispatcher, not another dispatcher or

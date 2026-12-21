@@ -1218,7 +1218,7 @@ func TestDispatcherStallMigrationMatchesFreshSchemaAndPreservesEditedBody(t *tes
 	for _, tc := range []struct {
 		name, before, want string
 	}{
-		{"unedited prior shipped body", silentTurnDispatcherRoleBody, dispatcherTrackRoleBody},
+		{"unedited prior shipped body", silentTurnDispatcherRoleBody, dispatcherCloseNoteRoleBody},
 		{"owner edited body", "my customized dispatcher instructions", "my customized dispatcher instructions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

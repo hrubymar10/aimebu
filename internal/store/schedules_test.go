@@ -158,7 +158,7 @@ func TestScheduleCloseNoticesCreatorAndTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, e := tx.beginRoomClose(room.ID, creator.ID, 0, false)
+		_, e := tx.beginRoomClose(room.ID, creator.ID, 0, false, "")
 		return e
 	}); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestScheduleCloseNoticeFromRestrictedRoomLeavesTextOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, e := tx.beginRoomClose(room.ID, creator.ID, 0, false)
+		_, e := tx.beginRoomClose(room.ID, creator.ID, 0, false, "")
 		return e
 	}); err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ func TestScheduleCloseNoticeSkipsAgentInNoOpenRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, e := tx.beginRoomClose(room.ID, creator.ID, 0, false)
+		_, e := tx.beginRoomClose(room.ID, creator.ID, 0, false, "")
 		return e
 	}); err != nil {
 		t.Fatal(err)

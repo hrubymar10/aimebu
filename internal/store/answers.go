@@ -450,8 +450,20 @@ func (tx *Tx) validateAnswer(meta *answerMeta, turn answerTurn, input AnswerInpu
 		}
 		// The lifecycle check comes before the gate, so a member of a closed foreign chat reads that the room is closed, not a dm_agent refusal.
 		if lifecycle != "open" {
-			*dropped = append(*dropped, droppedMessage{index: i, reason: "room_closed", detail: "This room is closing or closed."})
-			continue
+			// The one exception is the answer of the turn that closed the
+			// room itself: the newest room_closing event records that turn's
+			// ID and the closing agent as its actor, so the closing note
+			// commits instead of holding (a close skips its wakes, so nobody
+			// is woken by it). A later turn by the same agent, another
+			// agent's answer, and every person-initiated close keep the hold.
+			var closingTurn, closingActor string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.turn_id'),''),COALESCE(json_extract(payload_json,'$.actor_id'),'') FROM event WHERE room_id=? AND kind='room_closing' ORDER BY seq DESC LIMIT 1`, item.Room).Scan(&closingTurn, &closingActor); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", "", err
+			}
+			if closingTurn != turn.id || closingActor != turn.agentID {
+				*dropped = append(*dropped, droppedMessage{index: i, reason: "room_closed", detail: "This room is closing or closed."})
+				continue
+			}
 		}
 		if targetAgentChat && item.Room != turn.roomID {
 			// Membership first: a non-member gets the membership sentence, and only an active member's write goes through dm_agent's gate.

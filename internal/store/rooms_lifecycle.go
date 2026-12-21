@@ -46,7 +46,7 @@ func (s *Store) BeginRoomClose(ctx context.Context, id, actor string, rev int64,
 	controls := []AgentCard{}
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var closeErr error
-		controls, closeErr = tx.beginRoomClose(id, actor, rev, cascade)
+		controls, closeErr = tx.beginRoomClose(id, actor, rev, cascade, "")
 		return closeErr
 	})
 	if err != nil {
@@ -62,7 +62,7 @@ func (s *Store) BeginDMCloseForDeletion(ctx context.Context, id, actor string, r
 	controls := []AgentCard{}
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var closeErr error
-		controls, closeErr = tx.beginRoomCloseWithPermission(id, actor, rev, false, true)
+		controls, closeErr = tx.beginRoomCloseWithPermission(id, actor, rev, false, true, "")
 		return closeErr
 	})
 	if err != nil {
@@ -73,11 +73,11 @@ func (s *Store) BeginDMCloseForDeletion(ctx context.Context, id, actor string, r
 }
 
 // beginRoomClose is shared with the idempotent lead toolbox route.
-func (tx *Tx) beginRoomClose(id, actor string, rev int64, cascade bool) (controls []AgentCard, err error) {
-	return tx.beginRoomCloseWithPermission(id, actor, rev, cascade, false)
+func (tx *Tx) beginRoomClose(id, actor string, rev int64, cascade bool, closingTurnID string) (controls []AgentCard, err error) {
+	return tx.beginRoomCloseWithPermission(id, actor, rev, cascade, false, closingTurnID)
 }
 
-func (tx *Tx) beginRoomCloseWithPermission(id, actor string, rev int64, cascade, forDeletion bool) (controls []AgentCard, err error) {
+func (tx *Tx) beginRoomCloseWithPermission(id, actor string, rev int64, cascade, forDeletion bool, closingTurnID string) (controls []AgentCard, err error) {
 	controls = []AgentCard{}
 	err = func() error {
 		var projectID, kind, lifecycle string
@@ -188,7 +188,15 @@ func (tx *Tx) beginRoomCloseWithPermission(id, actor string, rev int64, cascade,
 			if agentActor {
 				actorKind = "agent"
 			}
-			if _, err := tx.AppendEvent(Event{Kind: "room_closing", ProjectID: projectID, RoomID: x.id, PayloadJSON: payloadJSON(map[string]string{"room_id": x.id, "actor_kind": actorKind, "actor_id": actor})}); err != nil {
+			closingPayload := map[string]string{"room_id": x.id, "actor_kind": actorKind, "actor_id": actor}
+			// The closing agent's running turn rides in the payload, so the
+			// answer of that same turn may still commit into the closing room
+			// (validateAnswer); a person close and a turnless agent close
+			// record no turn.
+			if agentActor && closingTurnID != "" {
+				closingPayload["turn_id"] = closingTurnID
+			}
+			if _, err := tx.AppendEvent(Event{Kind: "room_closing", ProjectID: projectID, RoomID: x.id, PayloadJSON: payloadJSON(closingPayload)}); err != nil {
 				return err
 			}
 			cards, err := tx.roomHomeAgents(x.id)
@@ -335,7 +343,7 @@ func (tx *Tx) noticeScheduleStopped(projectID string, item stoppedSchedule) erro
 	return nil
 }
 
-func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool) (Room, []AgentCard, error) {
+func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool, closingTurnID string) (Room, []AgentCard, error) {
 	var wasOpen bool
 	var kind, flowKey, projectID, title, purpose string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open',kind,team_flow_room_key,project_id,title,COALESCE(purpose,'') FROM room WHERE id=?`, id).Scan(&wasOpen, &kind, &flowKey, &projectID, &title, &purpose); err != nil {
@@ -429,7 +437,7 @@ func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool) (Ro
 		}
 		return Room{}, nil, &LeadHomeRoomError{Slugs: slugs}
 	}
-	controls, err := tx.beginRoomClose(id, actor, rev, cascade)
+	controls, err := tx.beginRoomClose(id, actor, rev, cascade, closingTurnID)
 	if err != nil {
 		return Room{}, nil, err
 	}

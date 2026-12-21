@@ -179,14 +179,14 @@ func TestAgentMemberMayArchiveAnAgentChat(t *testing.T) {
 	f := newDMFixture(t)
 	chat := f.open(t, f.lead1, f.lead2)
 	if err := f.s.Tx(context.Background(), func(tx *Tx) error {
-		_, _, err := tx.CloseTaskRoomAsTool(chat.ID, f.worker1.ID, chat.LifecycleRev, false)
+		_, _, err := tx.CloseTaskRoomAsTool(chat.ID, f.worker1.ID, chat.LifecycleRev, false, "")
 		return err
 	}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("an agent outside the chat: %v", err)
 	}
 	var closed Room
 	if err := f.s.Tx(context.Background(), func(tx *Tx) (err error) {
-		closed, _, err = tx.CloseTaskRoomAsTool(chat.ID, f.lead1.ID, chat.LifecycleRev, false)
+		closed, _, err = tx.CloseTaskRoomAsTool(chat.ID, f.lead1.ID, chat.LifecycleRev, false, "")
 		return err
 	}); err != nil {
 		t.Fatalf("a member agent: %v", err)

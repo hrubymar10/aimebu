@@ -170,13 +170,24 @@ func (s *Server) agentToolCloseRoom(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "forbidden", "room belongs to another project")
 		return
 	}
+	// The caller's running turn rides into the room_closing event, so the
+	// final answer of the very turn that closed the room may still commit
+	// into it; a close from outside a turn records no turn.
+	closingTurnID, err := s.Store.RunningTurnID(r.Context(), caller.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		toolRoomError(w, err)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		closingTurnID = ""
+	}
 	result, reused, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "room_close", Key: key, Digest: toolDigest(struct {
 			RoomID       string `json:"room_id"`
 			LifecycleRev int64  `json:"lifecycle_rev"`
 			Cascade      bool   `json:"cascade"`
 		}{roomID, req.LifecycleRev, req.Cascade})}, func(tx *store.Tx) (string, error) {
-		room, controls, err := tx.CloseTaskRoomAsTool(roomID, caller.ID, req.LifecycleRev, req.Cascade)
+		room, controls, err := tx.CloseTaskRoomAsTool(roomID, caller.ID, req.LifecycleRev, req.Cascade, closingTurnID)
 		if err != nil {
 			return "", err
 		}

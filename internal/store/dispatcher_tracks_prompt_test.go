@@ -27,7 +27,7 @@ func deliveryRoleBody(t *testing.T, s *Store, agentID string) string {
 
 func TestDispatcherTrackFlowPromptsCoverBothDispatcherFlows(t *testing.T) {
 	t.Parallel()
-	if got := builtinRoles()["role_dispatcher_default"].Body; got != dispatcherTrackRoleBody {
+	if got := builtinRoles()["role_dispatcher_default"].Body; got != dispatcherCloseNoteRoleBody {
 		t.Fatal("the shipped dispatcher body did not move to the own-track wording")
 	}
 	for _, want := range []string{
@@ -305,7 +305,7 @@ func TestDispatcherTrackRoleMigrationRewritesOnlyUneditedBody(t *testing.T) {
 					if role.ID != "role_dispatcher_default" {
 						continue
 					}
-					if !role.DefaultBodyChanged || role.DefaultBody != dispatcherTrackRoleBody || role.DefaultBodyBase != priorTrackDispatcherRoleBody {
+					if !role.DefaultBodyChanged || role.DefaultBody != dispatcherCloseNoteRoleBody || role.DefaultBodyBase != priorTrackDispatcherRoleBody {
 						t.Fatalf("edited dispatcher role is not flagged changed for the banner: changed=%t default=%q base=%q", role.DefaultBodyChanged, role.DefaultBody, role.DefaultBodyBase)
 					}
 				}

@@ -21,12 +21,12 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"unedited",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			markerLeadRoleBody, dispatcherTrackRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, dispatcherCloseNoteRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited leader",
 			priorSelfCompactLeadRoleBody + " owner edit", priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			priorSelfCompactLeadRoleBody + " owner edit", dispatcherTrackRoleBody, etiquetteWorkerRoleBody,
+			priorSelfCompactLeadRoleBody + " owner edit", dispatcherCloseNoteRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited dispatcher",
@@ -36,12 +36,12 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"edited worker",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, councilWorkerRoleBody + " owner edit",
-			markerLeadRoleBody, dispatcherTrackRoleBody, councilWorkerRoleBody + " owner edit",
+			markerLeadRoleBody, dispatcherCloseNoteRoleBody, councilWorkerRoleBody + " owner edit",
 		},
 		{
 			"already new",
 			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
-			markerLeadRoleBody, dispatcherTrackRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, dispatcherCloseNoteRoleBody, etiquetteWorkerRoleBody,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("after a replay")
-			for _, body := range []string{markerLeadRoleBody, dispatcherTrackRoleBody, selfCompactWorkerRoleBody} {
+			for _, body := range []string{markerLeadRoleBody, dispatcherCloseNoteRoleBody, selfCompactWorkerRoleBody} {
 				if !strings.Contains(body, "Compact your own session with compact_agent") && !strings.Contains(body, "Compact yourself between parts of a long task") {
 					t.Error("the shipped bodies lost the self-compaction guidance")
 				}

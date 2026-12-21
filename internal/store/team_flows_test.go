@@ -753,7 +753,7 @@ func TestSharedTaskRoomAccess(t *testing.T) {
 	empty := newRoom("empty")
 	before, _ := members(empty.ID, leader.ID)
 	if err := f.s.Tx(ctx, func(tx *Tx) error {
-		_, _, err := tx.CloseTaskRoomAsTool(empty.ID, leader.ID, empty.LifecycleRev, true)
+		_, _, err := tx.CloseTaskRoomAsTool(empty.ID, leader.ID, empty.LifecycleRev, true, "")
 		return err
 	}); err != nil {
 		t.Fatalf("lead close of a task room under home: %v", err)

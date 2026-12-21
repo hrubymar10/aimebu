@@ -361,7 +361,7 @@ func TestCloseRoomToolRefusesAnActiveLeadHomeRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := f.s.Tx(ctx, func(tx *Tx) error {
-		_, _, err := tx.CloseTaskRoomAsTool(f.task.ID, f.lead.ID, 0, false)
+		_, _, err := tx.CloseTaskRoomAsTool(f.task.ID, f.lead.ID, 0, false, "")
 		return err
 	})
 	var leadHome *LeadHomeRoomError
@@ -389,7 +389,7 @@ func TestCloseRoomToolRefusesAnActiveDispatcherHomeRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = f.s.Tx(ctx, func(tx *Tx) error {
-		_, _, err := tx.CloseTaskRoomAsTool(f.task.ID, f.lead.ID, 0, false)
+		_, _, err := tx.CloseTaskRoomAsTool(f.task.ID, f.lead.ID, 0, false, "")
 		return err
 	})
 	var leadHome *LeadHomeRoomError
@@ -410,7 +410,7 @@ func TestCloseRoomToolAllowsAWorkerHomeRoom(t *testing.T) {
 	var closing Room
 	if err := f.s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		closing, _, err = tx.CloseTaskRoomAsTool(f.task.ID, f.lead.ID, 0, false)
+		closing, _, err = tx.CloseTaskRoomAsTool(f.task.ID, f.lead.ID, 0, false, "")
 		return err
 	}); err != nil {
 		t.Fatalf("close of a worker's home room: %v", err)
@@ -462,7 +462,7 @@ func TestCloseRoomToolRefusesAPausedLeadHomeRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = f.s.Tx(ctx, func(tx *Tx) error {
-		_, _, err := tx.CloseTaskRoomAsTool(f.task.ID, lead2.ID, 0, false)
+		_, _, err := tx.CloseTaskRoomAsTool(f.task.ID, lead2.ID, 0, false, "")
 		return err
 	})
 	var leadHome *LeadHomeRoomError

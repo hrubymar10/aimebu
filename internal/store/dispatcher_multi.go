@@ -754,7 +754,7 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 			return out, err
 		}
 		if lifecycle == "open" {
-			controls, err := tx.beginRoomCloseWithPermission(roomID, actor, roomRev, false, false)
+			controls, err := tx.beginRoomCloseWithPermission(roomID, actor, roomRev, false, false, "")
 			if err != nil {
 				return out, err
 			}
@@ -1307,7 +1307,7 @@ func (tx *Tx) closeDispatcherPairForRoomLocked(roomID, actor string, rev int64) 
 		// An unowned routing room has no pair to fail over; it still closes
 		// with its history kept.
 		if lifecycle == "open" {
-			settled, err := tx.beginRoomCloseWithPermission(roomID, actor, currentRev, false, false)
+			settled, err := tx.beginRoomCloseWithPermission(roomID, actor, currentRev, false, false, "")
 			if err != nil {
 				return DispatcherPairClose{}, err
 			}

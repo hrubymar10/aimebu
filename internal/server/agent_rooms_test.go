@@ -1,11 +1,17 @@
 package server
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -446,5 +452,128 @@ func TestCloseRoomAnswerCarriesPurposeAndCounts(t *testing.T) {
 	}
 	if closing.Room.MemberCount < 1 {
 		t.Fatalf("close answer member_count=%d, want the room's members", closing.Room.MemberCount)
+	}
+}
+
+// The answer of the turn that closed the room itself commits into the closing
+// room: the room_closing event records the closing turn and actor, so the
+// closing note is not held as room_closed and no person gets a
+// delivery-failed item. A later turn by the same agent and a person-initiated
+// close keep the hold.
+func TestCloseRoomToolLetsTheClosingTurnAnswerCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	ctx := t.Context()
+	resp := f.toolPost(t, "/api/agent/rooms", key, "create-closing", map[string]string{"title": "Closing"})
+	var room store.Room
+	if err := json.NewDecoder(resp.Body).Decode(&room); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("created status=%d", resp.StatusCode)
+	}
+	answerTo := func(turn store.Turn, body string) store.AnswerReceipt {
+		t.Helper()
+		raw := `{"messages":[{"room":"` + room.ID + `","body":"` + body + `"}]}`
+		parsed, err := answer.Parse([]byte(raw), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256([]byte(raw))
+		receipt, err := f.db.ApplyAnswer(ctx, store.AnswerInput{TurnID: turn.ID, AgentID: turn.AgentID, Generation: turn.Generation,
+			Digest: hex.EncodeToString(digest[:]), Candidate: []byte(raw), Parsed: &parsed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+	// Only one active turn per agent (the turn_one_active_per_agent index),
+	// so each later turn leaves the previous one first.
+	recordTurn := func(generation int) store.Turn {
+		t.Helper()
+		session := fmt.Sprintf("ses_closing-%d", generation)
+		var turn store.Turn
+		if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+			if _, err := tx.Exec(`UPDATE turn SET exec='exited' WHERE agent_id=? AND exec IN ('pending','running')`, lead.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,?,'fresh_with_history',?)`, session, lead.ID, generation, "2026-10-13T00:00:00.000000000Z"); err != nil {
+				return err
+			}
+			var err error
+			turn, err = tx.RecordTurn(store.Turn{AgentID: lead.ID, SessionID: session, Generation: generation, RoomID: room.ID, Attempt: 1, Mode: "normal", Exec: "running"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return turn
+	}
+	turn := recordTurn(0)
+	resp = f.toolPost(t, "/api/agent/rooms/"+room.ID+"/close", key, "close-closing", map[string]any{"lifecycle_rev": 0})
+	resp.Body.Close()
+	if resp.StatusCode != 202 {
+		t.Fatalf("close status=%d", resp.StatusCode)
+	}
+	reader, err := sql.Open("sqlite", "file:"+f.db.DBPath()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var closingTurn, closingActor string
+	if err := reader.QueryRow(`SELECT COALESCE(json_extract(payload_json,'$.turn_id'),''),COALESCE(json_extract(payload_json,'$.actor_id'),'') FROM event WHERE room_id=? AND kind='room_closing' ORDER BY seq DESC LIMIT 1`, room.ID).Scan(&closingTurn, &closingActor); err != nil {
+		t.Fatal(err)
+	}
+	if closingTurn != turn.ID || closingActor != lead.ID {
+		t.Fatalf("room_closing must record the closing turn and actor: turn=%q actor=%q", closingTurn, closingActor)
+	}
+	receipt := answerTo(turn, "closing note")
+	if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+		t.Fatalf("the closing turn's answer must commit into the closing room: receipt=%+v", receipt)
+	}
+	var failed int
+	if err := reader.QueryRow(`SELECT COUNT(*) FROM inbox_item WHERE kind='delivery_failed' AND state='open'`).Scan(&failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed != 0 {
+		t.Fatalf("a person got a delivery-failed item for the closing note")
+	}
+	messages, err := f.db.ListMessagesAfter(ctx, room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posted bool
+	for _, message := range messages {
+		if message.AuthorKind == "agent" && message.AuthorID == lead.ID && strings.Contains(message.Body, "closing note") {
+			posted = true
+		}
+	}
+	if !posted {
+		t.Fatalf("the closing note is not in the room: %+v", messages)
+	}
+	later := recordTurn(1)
+	if receipt := answerTo(later, "too late"); receipt.Result != "held" || receipt.HeldReason != "room_closed" {
+		t.Fatalf("a later turn must stay held: receipt=%+v", receipt)
+	}
+	// A person-initiated close records no turn, so the agent's answer stays held.
+	resp2 := f.request(http.MethodPost, "/api/projects/"+f.project.ID+"/rooms", map[string]string{"title": "Person closed"}, true)
+	var person store.Room
+	if err := json.NewDecoder(resp2.Body).Decode(&person); err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != 201 {
+		t.Fatalf("person room status=%d", resp2.StatusCode)
+	}
+	resp2 = f.request(http.MethodPost, "/api/rooms/"+person.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp2.Body.Close()
+	if resp2.StatusCode != 202 {
+		t.Fatalf("person close status=%d", resp2.StatusCode)
+	}
+	personTurn := recordTurn(2)
+	if receipt := answerTo(personTurn, "anyone there"); receipt.Result != "held" || receipt.HeldReason != "room_closed" {
+		t.Fatalf("a person-closed room must keep the hold: receipt=%+v", receipt)
 	}
 }

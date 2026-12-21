@@ -57,7 +57,7 @@ func TestRoutineRoomNoticesDoNotCountAsUnread(t *testing.T) {
 	check(task.ID, 0, 0, 0) // membership notice
 	checkRoutine(task.ID, 1)
 	if err := f.s.Tx(ctx, func(tx *Tx) error {
-		_, _, err := tx.CloseTaskRoomAsTool(task.ID, lead.ID, task.LifecycleRev, false)
+		_, _, err := tx.CloseTaskRoomAsTool(task.ID, lead.ID, task.LifecycleRev, false, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

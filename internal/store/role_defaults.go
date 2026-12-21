@@ -227,7 +227,7 @@ type builtinRole struct {
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherTrackRoleBody, Cardinality: "multi", CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherCloseNoteRoleBody, Cardinality: "multi", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: etiquetteWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
@@ -393,8 +393,9 @@ const dispatcherSilentTurnRule = `A dispatcher assigning work that expects repli
 
 // priorSilentTurnDispatcherRoleBody is the dispatcher body the earlier migrations left, which migration 204 rewrites;
 // silentTurnDispatcherRoleBody is the frozen body migration 204 wrote, dispatcherStallRoleBody is the frozen body
-// migration 206 wrote with the expects_replies and stall-after-replies rule, and dispatcherTrackRoleBody is the shipped
-// default with the own-track and own-routing-room wording.
+// migration 206 wrote with the expects_replies and stall-after-replies rule, dispatcherTrackRoleBody is the body with
+// the own-track and own-routing-room wording, and dispatcherCloseNoteRoleBody is the shipped default with the
+// post-the-closing-note-before-close_room line.
 var priorSilentTurnDispatcherRoleBody = markerDispatcherRoleBody
 var silentTurnDispatcherRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + priorDispatcherSilentTurnRule
 var dispatcherStallRoleBody = priorSilentTurnDispatcherRoleBody + "\n\n" + dispatcherSilentTurnRule
@@ -444,6 +445,24 @@ func roleDispatcherLeadChannelMigration() string {
 	return fmt.Sprintf("INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
 		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
 		quote(priorLeadChannelDispatcherRoleBody), quote(dispatcherTrackRoleBody), quote(priorLeadChannelDispatcherRoleBody))
+}
+
+// dispatcherCloseNoteRule tells the dispatcher to post its closing note before
+// archiving the room: the close may refuse the turn's final answer, and the
+// note the room needed must not depend on that answer.
+const dispatcherCloseNoteRule = `Post the closing note in the room before close_room: after the close the room may refuse your final answer.`
+
+var dispatcherCloseNoteRoleBody = dispatcherTrackRoleBody + "\n\n" + dispatcherCloseNoteRule
+
+// roleDispatcherCloseNoteMigration moves a stored built-in dispatcher body that still carries exactly the body migration 217
+// wrote onto the shipped default with the post-the-closing-note-before-close_room line; an owner's edit, however small,
+// stays untouched. The replaced body is archived only when builtin_role_body_archive has no row for the role yet (INSERT
+// OR IGNORE). Numbered 220 after roleDispatcherLeadChannelMigration (217).
+func roleDispatcherCloseNoteMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(dispatcherTrackRoleBody), quote(dispatcherCloseNoteRoleBody), quote(dispatcherTrackRoleBody))
 }
 
 func roleSelfCompactGuidanceMigration() string {
