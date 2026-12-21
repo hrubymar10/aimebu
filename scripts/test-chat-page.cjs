@@ -4354,6 +4354,24 @@ async function main() {
     await page.close();
   }
 
+  // Macro expansion: a literal U+0002 byte is not the escape sentinel.
+  {
+    const page = await mount({ rooms: { rm_a: 3 } });
+    const expansion = await page.evaluate(async () => {
+      const { expandMacros, MAX_MACRO_EXPANSION } = await import('/js/macros.js');
+      return {
+        literal: expandMacros('a\x02b', {}),
+        direct: expandMacros('<x>', { x: 'a\x02b' }),
+        nested: expandMacros('<outer>', { outer: 'a\x02b <inner>', inner: 'ok' }),
+        overflow: expandMacros('\x02'.repeat(100) + '<a>', { a: '\x02'.repeat(MAX_MACRO_EXPANSION) }),
+        escaped: expandMacros('\\<NAME> <name>', { name: 'x' }),
+        adjacent: expandMacros('\\<\\<NAME>', { name: 'x' }),
+      };
+    });
+    assert.deepEqual(expansion, { literal: 'a\x02b', direct: 'a\x02b', nested: 'a\x02b ok', overflow: '\x02'.repeat(100) + '<a>', escaped: '<NAME> x', adjacent: '<<NAME>' }, 'literal U+0002 bytes are not mistaken for an escaped opener');
+    await page.close();
+  }
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

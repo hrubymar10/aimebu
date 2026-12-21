@@ -5,27 +5,34 @@ import { request } from './api.js';
 // resulting editable draft, never a request to expand message text.
 export const MAX_MACRO_EXPANSION = 16 * 1024;
 
+// An escaped opener (`\<`) is held as a sentinel while macro references are expanded, then restored as a literal `<`.
+// Sentinel characters already in the text are doubled first, and an escaped opener is marked with its own sentinel pair,
+// so literal U+0002 bytes and adjacent escaped openers never turn into `<`.
+const MACRO_ESCAPE = '\x02';
+const MACRO_OPEN = MACRO_ESCAPE + '\x03';
+const encodeMacroText = text => text.replaceAll(MACRO_ESCAPE, MACRO_ESCAPE + MACRO_ESCAPE).replace(/\\</g, MACRO_OPEN);
+const decodeMacroText = text => text.replace(/\x02([\x02\x03])?/g, (_, kind) => (kind === '\x03' ? '<' : MACRO_ESCAPE));
+
 export function expandMacros(body, macros) {
-  const escape = '\x02';
-  let value = body.replace(/\\</g, escape);
-  if (value.length > MAX_MACRO_EXPANSION) return body.replaceAll(/\\</g, '<');
+  let value = encodeMacroText(body);
+  if (value.length > MAX_MACRO_EXPANSION) return decodeMacroText(value);
   for (let depth = 0; depth < 8; depth++) {
     let next = '', cursor = 0;
     const references = /<([a-z][a-z0-9_-]*)>/gi;
     for (let match; (match = references.exec(value)) !== null;) {
       const key = match[1].toLowerCase();
-      const replacement = Object.hasOwn(macros, key) ? macros[key].replace(/\\</g, escape) : match[0];
+      const replacement = Object.hasOwn(macros, key) ? encodeMacroText(macros[key]) : match[0];
       const literal = value.slice(cursor, match.index);
-      if (next.length + literal.length + replacement.length > MAX_MACRO_EXPANSION) return value.replaceAll(escape, '<');
+      if (next.length + literal.length + replacement.length > MAX_MACRO_EXPANSION) return decodeMacroText(value);
       next += literal + replacement;
       cursor = references.lastIndex;
     }
-    if (next.length + value.length - cursor > MAX_MACRO_EXPANSION) return value.replaceAll(escape, '<');
+    if (next.length + value.length - cursor > MAX_MACRO_EXPANSION) return decodeMacroText(value);
     next += value.slice(cursor);
     if (next === value) break;
     value = next;
   }
-  return value.replaceAll(escape, '<');
+  return decodeMacroText(value);
 }
 
 export class MacroAutocomplete {
