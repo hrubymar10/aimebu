@@ -198,12 +198,18 @@ func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID st
 		if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND id IN (`+agentPlaceholders+`)`, agentArgs(targetDispatcherID, projectID)...); err != nil {
 			return 0, err
 		}
+		// Every open item of a moved worker follows the track: the worker's
+		// manager changes, so its ask changes with it, whatever manager it
+		// names today (a healing repeat re-owns drifted rows too). An item
+		// routed to the people stays there.
 		if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE project_id=? AND state='open' AND recovery_lead_id IS NOT NULL AND recovery_lead_id<>'' AND recovery_lead_id<>? AND agent_id IN (`+agentPlaceholders+`)`, agentArgs(targetDispatcherID, projectID, targetDispatcherID)...); err != nil {
 			return 0, err
 		}
 	}
-	// Open items in the moved rooms follow the track too, even when the worker is not homed there; bump rev only on change.
-	if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE project_id=? AND state='open' AND recovery_lead_id IS NOT NULL AND recovery_lead_id<>'' AND recovery_lead_id<>? AND room_id IN (`+roomPlaceholders+`)`, roomArgs(targetDispatcherID, projectID, targetDispatcherID)...); err != nil {
+	// Open items in the moved rooms follow the track only when they name the previous owner (the track's old
+	// dispatcher, or the lead while the lead owns the track after a failover): a visiting worker's open ask in the
+	// room — its manager route is not the previous owner — keeps its answerer. Bump rev only on change.
+	if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE project_id=? AND state='open' AND recovery_lead_id IS NOT NULL AND recovery_lead_id<>'' AND recovery_lead_id=? AND recovery_lead_id<>? AND room_id IN (`+roomPlaceholders+`)`, roomArgs(targetDispatcherID, projectID, oldAssigner, targetDispatcherID)...); err != nil {
 		return 0, err
 	}
 	// Every other dispatcher still seated in the moved tree leaves it; a repeat heals a stray old membership too,

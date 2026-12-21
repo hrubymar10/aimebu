@@ -461,3 +461,44 @@ func TestReassignTaskRoomMovedPredicateAndRepeatHealing(t *testing.T) {
 		t.Fatalf("track_reassigned notes after healing repeat = %d, %v; want 1", notes, err)
 	}
 }
+
+func TestReassignTaskRoomLeavesAForeignWorkersAskWithItsManager(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	// A lead-seated worker (the lead spawned it and owns it; its home is the lead's own track) joins roomA to ask a
+	// question there. The reassignment moves the room's track to dispatcher B but not this worker, and its open ask
+	// keeps the manager it was handed to: only open items naming the previous owner follow the track.
+	if err := s.AddMember(ctx, f.roomA, "agent", f.leadWorker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+		VALUES ('inb_foreign_ask',?,?,?,'agent',?,'question','{}','open',?,?),
+		       ('inb_moved_ask',?,?,?,'agent',?,'question','{}','open',?,?)`,
+		f.projectID, f.roomA, f.leadWorker, f.leadWorker, f.lead, timestamp(),
+		f.projectID, f.roomA, f.workerA, f.workerA, f.dispA, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReassignTaskRoom(ctx, f.roomA, f.dispB, f.lead); err != nil {
+		t.Fatal(err)
+	}
+	var owner string
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&owner); err != nil || owner != f.dispB {
+		t.Fatalf("roomA owner after move = %q, %v; want %s", owner, err, f.dispB)
+	}
+	var foreignLead string
+	if err := s.db.QueryRow(`SELECT COALESCE(recovery_lead_id,'') FROM inbox_item WHERE id='inb_foreign_ask'`).Scan(&foreignLead); err != nil {
+		t.Fatal(err)
+	}
+	if foreignLead != f.lead {
+		t.Fatalf("foreign worker's ask after move names %q; want its manager %s (untouched)", foreignLead, f.lead)
+	}
+	var movedLead string
+	if err := s.db.QueryRow(`SELECT COALESCE(recovery_lead_id,'') FROM inbox_item WHERE id='inb_moved_ask'`).Scan(&movedLead); err != nil {
+		t.Fatal(err)
+	}
+	if movedLead != f.dispB {
+		t.Fatalf("moved worker's ask after move names %q; want the new owner %s", movedLead, f.dispB)
+	}
+}
