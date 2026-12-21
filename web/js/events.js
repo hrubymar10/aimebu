@@ -51,7 +51,10 @@ export class EventStream {
         // The few events of a connection opened right after a snapshot (see liveReplay) are applied as live ones instead: a second full snapshot
         // would read everything again and reopen the room the first one had just opened. They are acknowledged one by one, as live events are.
         const replayed = this.buffer; this.buffer = [];
-        if (this.replayDirty) this.seq = Math.max(this.seq, await this.onSnapshot());
+        // A drop missed whatever happened while the server had no socket for it. When the higher cursor itself is the only
+        // news (a quiet reconnect), the snapshot is still due before that cursor may be acknowledged; a fresh connection
+        // already took its snapshot, and an equal cursor missed nothing.
+        if (this.replayDirty || (!liveReplay && frame.seq > this.seq)) this.seq = Math.max(this.seq, await this.onSnapshot());
         else for (const event of replayed) { await this.onEvent(event); this.seq = event.seq; }
         this.replayDirty = false;
         this.seq = Math.max(this.seq, frame.seq); this.delay = 250; this.onState('Live');

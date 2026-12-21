@@ -132,6 +132,39 @@ async function main() {
             sockets[1].emit({ type: 'event', event: { seq: 101 } }); sockets[1].emit({ type: 'event', event: { seq: 102 } });
             sockets[1].emit({ type: 'ready', seq: 102 }); await stream.pending;
           });
+          // a quiet reconnect whose ready names a higher cursor still takes its snapshot before acknowledging it
+          out.quietReconnect = await run('quiet', async ({ stream }) => {
+            stream.start();
+            sockets[0].emit({ type: 'ready', seq: 0 }); await stream.pending;
+            sockets[0].close(); await sleep(400);
+            sockets[1].emit({ type: 'ready', seq: 7 }); await stream.pending;
+          });
+          // an equal cursor missed nothing: no snapshot on the reconnect
+          out.equalReconnect = await run('equal', async ({ stream }) => {
+            stream.start();
+            sockets[0].emit({ type: 'ready', seq: 4 }); await stream.pending;
+            stream.seq = 4;
+            sockets[0].close(); await sleep(400);
+            sockets[1].emit({ type: 'ready', seq: 4 }); await stream.pending;
+          });
+        }
+        // 5d. A quiet reconnect whose snapshot fails does not advance the cursor; the next connection tries the snapshot again.
+        {
+          sockets.length = 0;
+          let snapshots = 0, fail = true;
+          const stream = new EventStream(() => {}, async () => { snapshots++; if (fail) throw new Error('offline'); return 42; }, () => {}, 0);
+          stream.start();
+          sockets[0].emit({ type: 'ready', seq: 0 }); await stream.pending;
+          sockets[0].close(); await sleep(400);
+          sockets[1].emit({ type: 'ready', seq: 9 }); await sleep(50);
+          await stream.pending.catch(() => {}); await stream.pending.catch(() => {});
+          const failed = { snapshots, seq: stream.seq };
+          fail = false;
+          await sleep(700);
+          sockets[sockets.length - 1].emit({ type: 'ready', seq: 9 }); await stream.pending;
+          const retried = { snapshots, seq: stream.seq };
+          stream.stop();
+          out.quietReconnectFailure = { failed, retried };
         }
         // A burst of usage snapshots re-reads Inbox only when the alert
         // revision changes; the usages view still hears every snapshot.
@@ -193,6 +226,9 @@ async function main() {
     assert.deepEqual(result.liveReplayGap, { applied: [], snapshots: 1, seq: 101 }, 'a catch-up of more than 100 events is a gap and takes a snapshot');
     assert.deepEqual(result.reconnectReplay, { applied: [], snapshots: 1, seq: 100 }, 'a reconnect after a drop takes a snapshot, not a replay');
     assert.deepEqual(result.afterSnapshotRequired, { applied: [101, 102], snapshots: 1, seq: 102 }, 'the connection after a snapshot replays live again');
+    assert.deepEqual(result.quietReconnect, { applied: [], snapshots: 1, seq: 100 }, 'a quiet reconnect with a higher ready cursor takes its snapshot before acknowledging it');
+    assert.deepEqual(result.equalReconnect, { applied: [], snapshots: 0, seq: 4 }, 'a reconnect with the same cursor takes no snapshot');
+    assert.deepEqual(result.quietReconnectFailure, { failed: { snapshots: 1, seq: 0 }, retried: { snapshots: 2, seq: 42 } }, 'a failed snapshot on a quiet reconnect leaves the cursor to retry');
     assert.deepEqual(result.usageInboxReads, { first: 1, changed: 2, legacy: 3, beforeReconnect: 4, onReady: 5, afterReconnect: 6, usageUpdates: 34, reconnects: 1 }, 'a quiet reconnect reads Inbox on ready, before another usage hint, while bursts still coalesce');
     assert.equal(result.sameBuild, 0, 'the same build after a reconnect is not news');
     assert.deepEqual(result.newBuild, [['v2', 'v1']], 'a different build is reported once, against the one the page started with');
