@@ -15,10 +15,10 @@ import (
 
 func main() {
 	if len(os.Args) != 5 && len(os.Args) != 6 && len(os.Args) != 7 {
-		fmt.Fprintln(os.Stderr, "usage: seed-inbox DB PROJECT ROOM MESSAGE [recovery|budget AGENT|agentchat AGENT]")
+		fmt.Fprintln(os.Stderr, "usage: seed-inbox DB PROJECT ROOM MESSAGE [recovery|legacy|mention|budget AGENT|agentchat AGENT]")
 		os.Exit(2)
 	}
-	if (len(os.Args) == 6 && os.Args[5] != "recovery" && os.Args[5] != "legacy") || (len(os.Args) == 7 && os.Args[5] != "budget" && os.Args[5] != "agentchat") {
+	if (len(os.Args) == 6 && os.Args[5] != "recovery" && os.Args[5] != "legacy" && os.Args[5] != "mention") || (len(os.Args) == 7 && os.Args[5] != "budget" && os.Args[5] != "agentchat") {
 		fmt.Fprintln(os.Stderr, "unknown seed mode")
 		os.Exit(2)
 	}
@@ -89,6 +89,12 @@ func main() {
 					}
 				}
 				_, err := tx.InsertMessage(store.Message{RoomID: os.Args[3], AuthorKind: "agent", AuthorID: "veteran@old", Body: "I remember how this worked."})
+				return err
+			}
+			if len(os.Args) == 6 && os.Args[5] == "mention" {
+				// An agent's message that addresses a person by login: the browser smoke's chime checks need a mention written by
+				// somebody other than the signed-in account, which the notifier never sounds for its own author.
+				_, err := tx.InsertMessage(store.Message{RoomID: os.Args[3], AuthorKind: "agent", AuthorID: "agt_smoke", Body: os.Args[4]})
 				return err
 			}
 			if len(os.Args) == 6 {

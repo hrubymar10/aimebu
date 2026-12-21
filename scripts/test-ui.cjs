@@ -2930,7 +2930,8 @@ async function main() {
     assert.equal(await first.title(), '(2) aimebu');
     assert.ok(await first.evaluate(() => window.__soundPlays > 0), 'new inbox items did not play the chime');
     // A mention in the room open in the chat still sounds while the Inbox covers the chat: the Inbox hides the chat but leaves the room
-    // open, and a room that is not on screen is not being watched.
+    // open, and a room that is not on screen is not being watched. The mention is written by an agent, not by another tab of the same
+    // account: the notifier never sounds for a message the signed-in account wrote itself, whatever the watching state says.
     {
       assert.equal(await first.evaluate(room => location.hash === `#${room}`, roomID), true, 'the fixture room is still the open one');
       await first.evaluate(() => { if (document.querySelector('#inbox-view').hidden) document.querySelector('#inbox-toggle').click(); });
@@ -2938,11 +2939,8 @@ async function main() {
       await first.evaluate(() => { window.__soundPlays = 0; });
       const guard = await first.evaluate(() => ({ focus: document.hasFocus(), visible: document.visibilityState }));
       assert.deepEqual([guard.focus, guard.visible], [true, 'visible'], 'the headless page is focused and visible, so only the open Inbox decides');
-      const csrf = await second.evaluate(async () => (await (await fetch('/api/me')).json()).csrf_token);
-      await second.evaluate(async ({ roomID, csrf }) => {
-        const r = await fetch(`/api/rooms/${roomID}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ body: 'Inbox-covered mention for @owner' }) });
-        if (!r.ok) throw new Error(await r.text());
-      }, { roomID, csrf });
+      const mentionSeed = spawnSync(seedBinary, [path.join(tmp, 'server', 'aimebu.sqlite'), actualProjectID, roomID, 'Inbox-covered mention for @owner', 'mention']);
+      if (mentionSeed.status !== 0) throw new Error(`mention seed failed: ${mentionSeed.stderr}`);
       await first.waitForFunction(() => window.__soundPlays > 0, { timeout: 10000 });
       await first.evaluate(() => { if (!document.querySelector('#inbox-view').hidden) document.querySelector('#inbox-toggle').click(); });
       await first.waitForFunction(() => document.querySelector('#inbox-view').hidden);
