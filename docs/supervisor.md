@@ -2072,12 +2072,13 @@ and the turn limits do not apply to it.
   its label, that the output has not changed for N min, the last lines of the
   log, and the two actions the owner has, `cancel_command` or waiting; a second
   note comes only after the output has grown and stalled again. Growth is read
-  from the log: its size while it is under its 10 MiB cap, and — for a log the
-  supervisor itself writes (a native job without its own log writer, and every
-  container job) — the end of its redacted tail besides, so a capped log that
-  still prints is never called stalled; a job whose log its own writer fills is
-  dropped from the watch once that log reaches the cap, because its size can no
-  longer prove silence. A report the connection could not carry is retried on
+  from the log: for a log the supervisor itself writes (a native job without
+  its own log writer, and every container job), the bytes it received — which
+  keep counting past the cap — the end of its redacted tail and its pending
+  partial line, so a capped log that still prints the same line is never called
+  stalled; for any other log, the file's size while it is under its 10 MiB cap,
+  and a job whose own log writer filled that log to the cap is dropped from the
+  watch, because its size can no longer prove silence. A report the connection could not carry is retried on
   the next poll, still within the same episode. The note reaches the owner's
   next turn; an owner that is stopped or has left the room hands it to its
   manager (the agent that spawned it, else an active project lead) in a seat

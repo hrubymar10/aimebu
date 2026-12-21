@@ -24,6 +24,7 @@ type commandLog struct {
 	mu        sync.Mutex
 	file      *os.File
 	written   int64
+	received  int64
 	truncated bool
 	discarded bool
 	line      []byte
@@ -154,6 +155,7 @@ func (l *commandLog) Write(p []byte) (int, error) {
 	total := len(p)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.received += int64(total)
 	if l.discarded {
 		return total, nil
 	}
@@ -235,11 +237,12 @@ func needsRedaction(text string) bool {
 	return false
 }
 
-// watchSignature is the growth signature the stall watchdog compares between polls: how much was written, the end of the tail, and the
-// size and end of the partial line still waiting for its newline. A log that reached its cap stops growing in size, but its tail still
-// moves while the job prints, so these together tell silence from work. It never flushes the partial line: redaction judges a whole line,
-// and writing half of one (a name now, its value at the next poll) would put the value in the log unredacted.
-func (l *commandLog) watchSignature() (written int64, tailEnd string) {
+// watchSignature is the growth signature the stall watchdog compares between polls: how many bytes the log has received, the end of the
+// tail, and the size and end of the partial line still waiting for its newline. A log that reached its cap stops growing in size, and
+// repeated output leaves its tail and partial line unchanged, but received keeps moving while the job prints, so these together tell
+// silence from work. It never flushes the partial line: redaction judges a whole line, and writing half of one (a name now, its value at
+// the next poll) would put the value in the log unredacted.
+func (l *commandLog) watchSignature() (received int64, tailEnd string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	end := l.tail
@@ -250,7 +253,7 @@ func (l *commandLog) watchSignature() (written int64, tailEnd string) {
 	if len(pending) > 16 {
 		pending = pending[len(pending)-16:]
 	}
-	return l.written, fmt.Sprintf("%s\x00%d\x00%s", end, len(l.line), pending)
+	return l.received, fmt.Sprintf("%s\x00%d\x00%s", end, len(l.line), pending)
 }
 
 // watchTail is the tail the stall note carries, without closing the log the way CloseTail does: the job keeps running. A partial line

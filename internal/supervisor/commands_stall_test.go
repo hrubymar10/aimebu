@@ -236,3 +236,33 @@ func TestStallWatchTailShowsAPartialLineRedacted(t *testing.T) {
 		t.Fatalf("the poll wrote the partial line: %d bytes", log.written)
 	}
 }
+
+// A capped in-process log that keeps printing the same line still grows: the signature must count received bytes, not only what the cap
+// let through or the tail's last bytes, or a periodic job is falsely called stalled.
+func TestCappedLogSignatureMovesWithRepeatedIdenticalOutput(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".aimebu", "commands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log, err := openCommandLog(filepath.Join(dir, ".aimebu", "commands", "job.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := []byte("tick\n")
+	fill := []byte(strings.Repeat("tick\n", commandLogMaxBytes/len(line)))
+	if _, err := log.Write(fill); err != nil {
+		t.Fatal(err)
+	}
+	if log.written < commandLogMaxBytes {
+		t.Fatalf("the log did not reach its cap: %d", log.written)
+	}
+	beforeWritten, beforeTail := log.watchSignature()
+	if _, err := log.Write(line); err != nil {
+		t.Fatal(err)
+	}
+	afterWritten, afterTail := log.watchSignature()
+	if afterWritten == beforeWritten && afterTail == beforeTail {
+		t.Fatalf("the signature did not move on repeated output past the cap: %d %q", afterWritten, afterTail)
+	}
+	_, _, _ = log.CloseTail()
+}
