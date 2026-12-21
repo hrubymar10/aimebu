@@ -4487,6 +4487,28 @@ async function main() {
     await page.close();
   }
 
+  // Sending from a history window reopens the latest view without losing the open thread's draft or its queued attachment.
+  {
+    const page = await mount();
+    await addReplies(page, 1, 'rm_a_m10');
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => window.__chat.jumpToMessage('rm_a_m10')); await settle(page);
+    await chip(page, 'rm_a_m10');
+    await page.waitForFunction(() => document.querySelectorAll('#thread-messages article.thread-entry').length === 2); await settle(page);
+    await page.evaluate(() => { window.__chat.threadDraft.value = 'still writing'; window.__addingThread = window.__chat.store.addThreadFiles([new File(['x'], 'note.txt', { type: 'text/plain' })]); });
+    await page.evaluate(() => window.__addingThread); await settle(page);
+    assert.equal(await page.evaluate(() => window.__chat.store.threadPending.length), 1, 'the thread has a queued attachment before sending');
+    const deletesBefore = await count(page, 'DELETE', '/attachments/');
+    await typeDraft(page, 'from the past'); await submit(page); await page.evaluate(() => window.__sending);
+    await page.waitForFunction(() => window.__chat.contextMode === false && !!document.querySelector('#messages [data-message-id=rm_a_m132]'), { timeout: 5000 }); await settle(page);
+    const after = await page.evaluate(() => ({ draft: window.__chat.threadDraft.value, pending: window.__chat.store.threadPending.map(item => item.name), entries: [...document.querySelectorAll('#thread-messages article.thread-entry')].map(node => node.dataset.messageId), hidden: document.querySelector('#thread-panel').hidden }));
+    assert.equal(after.draft, 'still writing', 'the thread draft survives reopening at the latest');
+    assert.deepEqual(after.pending, ['file1.txt'], 'the queued thread attachment survives reopening at the latest');
+    assert.deepEqual([after.hidden, after.entries.includes('rm_a_m10')], [false, true], 'the thread panel is open again on its root');
+    assert.equal(await count(page, 'DELETE', '/attachments/'), deletesBefore, 'reopening does not delete the queued attachment');
+    await page.close();
+  }
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

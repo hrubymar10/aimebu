@@ -609,10 +609,10 @@ export class ChatStore {
     if (root) await this.openThread(root, message);
   }
 
-  async openThread(root, focus = null) {
+  async openThread(root, focus = null, { keepAttachments = false } = {}) {
     if (!this.alive) return;
     const roomID = this.host.room?.id, thread = ++this.threadGeneration;
-    if (this.host.threadRoot?.id !== root.id) { this.releaseThread(); this.discardThreadAttachments(); }
+    if (this.host.threadRoot?.id !== root.id) { this.releaseThread(); if (!keepAttachments) this.discardThreadAttachments(); }
     this.threadEntries = [root]; this.threadEntryIDs = new Set([root.id]); this.threadNewReplyIDs = new Set();
     this.threadOldestSeq = 0; this.threadHasMoreOlder = false; this.loadingOlderThread = false;
     if (Number.isInteger(root.thread_count)) this.serverThreadCounts.set(root.id, Math.max(this.serverThreadCounts.get(root.id) || 0, root.thread_count));
@@ -709,15 +709,28 @@ export class ChatStore {
     finally { this.host.sendFinished(sentID); }
   }
 
-  // Reopening the room at the latest closes the thread panel; an open thread and its unsent reply survive it.
+  // Reopening the room at the latest closes the thread panel; an open thread, its unsent reply and its queued attachments survive it.
   async reopenLatest() {
     if (!this.alive) return;
     const root = this.host.threadRoot, draft = this.host.threadDraft.value, room = this.host.room, session = this.sessionGeneration;
-    await this.open(room);
-    if (!root || !this.current(session, room.id) || this.host.threadRoot) return;
-    const thread = this.openThread(root);
-    this.host.restoreThreadDraft(draft);
-    await thread;
+    const pending = this.threadPending;
+    this.threadPending = []; // closeThread must not delete what the reopened thread will take back
+    let restored = false;
+    try {
+      await this.open(room);
+      if (!root || !this.current(session, room.id) || this.host.threadRoot) return;
+      this.threadPending = pending;
+      const thread = this.openThread(root, null, { keepAttachments: true });
+      this.host.renderThreadPending?.();
+      this.host.restoreThreadDraft(draft);
+      restored = true;
+      await thread;
+    } finally {
+      if (!restored && pending.length) {
+        this.threadPending = pending;
+        this.discardThreadAttachments();
+      }
+    }
   }
 
   async addFiles(files) {
