@@ -1071,6 +1071,70 @@ func TestSpawnInheritsMatchingRoleDefaultMachine(t *testing.T) {
 	}
 }
 
+// 568.1: the role-default login gate reads the provider the usage snapshot reports. Pi's models live under ollama-cloud there
+// (boundedAdapters pairs them), so a pi entry whose ollama-cloud login is already known rejected is skipped, not picked.
+func TestNextRoleSpawnDefaultSkipsARejectedOllamaCloudLogin(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	ctx := context.Background()
+	pi := f.harness(t, "pi", "native")
+	codex := f.harness(t, "codex", "native")
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id IN (?,?)`, pi.ID, codex.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`UPDATE role SET spawn_defaults_json=?,spawn_pick_mode='in_turn' WHERE role_key='worker'`,
+		`[{"launcher_id":"`+pi.ID+`","model":"ollama-cloud/gemma4:31b"},{"launcher_id":"`+codex.ID+`","model":"gpt-6-sol"}]`); err != nil {
+		t.Fatal(err)
+	}
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "pi", Environment: adapter.Environment{Variant: "native"}},
+			{Tool: "codex", Environment: adapter.Environment{Variant: "native"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	// The snapshot must read ollama-cloud auth_missing the way a real reader reports it: the
+	// provider's own refresh answers that for an unparseable cookie, and usages.New's
+	// cache load keeps only the first two providers, so a cache-written profile cannot reach
+	// the walk. Build that reader: an isolated one whose refresh has run once — its config
+	// gives ollama-cloud a cookie normalizeOllamaCookieHeader cannot parse, so the refresh
+	// answers auth_missing before any network call — and disables the codex and claude-code
+	// providers so their real refreshes (an isolated home has no credentials) cannot turn the
+	// codex pool entry into another skip. Hand the reader to the server.
+	reader, err := newIsolatedUsages(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ExtraStore().UpdateConfig(func(cfg *providers.Config) error {
+		cfg.Providers[providers.ProviderCodex] = providers.ProviderConfig{Enabled: false}
+		cfg.Providers[providers.ProviderClaudeCode] = providers.ProviderConfig{Enabled: false}
+		cfg.Providers[providers.ProviderOllamaCloud] = providers.ProviderConfig{Enabled: true, Cookie: "not-a-cookie"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reader.Refresh(ctx)
+	f.useUsages(reader)
+	for _, item := range reader.Snapshot().Providers {
+		if item.ProviderName == "ollama-cloud" {
+			if len(item.Profiles) == 0 || item.Profiles[0].Status != "auth_missing" {
+				t.Fatalf("the fixture reader must read ollama-cloud auth_missing: %+v", item.Profiles)
+			}
+		}
+	}
+	selection, ok, err := f.srv.nextRoleSpawnDefault(ctx, f.project.ID, "worker", "")
+	if err != nil || !ok {
+		t.Fatalf("walk: %t %v", ok, err)
+	}
+	if selection.Choice.LauncherID != codex.ID || len(selection.Skipped) != 1 ||
+		selection.Skipped[0].Tool != "pi" || selection.Skipped[0].Provider != "ollama-cloud" ||
+		selection.Skipped[0].Reason != "login_rejected" {
+		t.Fatalf("a rejected ollama-cloud login must skip the pi entry: picked %+v skipped %+v", selection.Choice, selection.Skipped)
+	}
+}
+
 func TestNextRoleSpawnDefaultSkipsUnavailableAndAdvances(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
