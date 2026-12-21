@@ -422,3 +422,82 @@ func TestCloseDispatcherTrackRefusalsAndQuota(t *testing.T) {
 		}
 	})
 }
+
+func TestCloseDispatcherTrackReportsWorkerItemsItMoved(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+		VALUES ('inb_homed_lead',?,?,?,'agent',?,'question','{}','open',?,?)`,
+		f.projectID, f.roomA, f.workerA, f.workerA, f.lead, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.CloseDispatcherTrack(ctx, f.routeA, f.routeB, f.lead, false)
+	if err != nil {
+		t.Fatalf("close track: %v", err)
+	}
+	if len(out.MovedItemIDs) != 1 || out.MovedItemIDs[0] != "inb_homed_lead" {
+		t.Fatalf("moved_item_ids = %v; want [inb_homed_lead]", out.MovedItemIDs)
+	}
+	var lead string
+	if err := s.db.QueryRow(`SELECT COALESCE(recovery_lead_id,'') FROM inbox_item WHERE id='inb_homed_lead'`).Scan(&lead); err != nil {
+		t.Fatal(err)
+	}
+	if lead != f.dispB {
+		t.Fatalf("inb_homed_lead recovery lead = %q; want %s", lead, f.dispB)
+	}
+}
+
+func TestCloseDispatcherTrackMovesEveryWorkersItemsAlike(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	roleWorker := mustRoleID(t, s, "worker")
+	card, err := s.CreateAgent(ctx, Agent{Slug: "closeoutside", ProjectID: f.projectID, RoleID: roleWorker, Tool: "pi", Variant: "native",
+		Model: "test", Provider: "test", MachineID: "mch_d", CheckoutID: f.checkoutID, KeyHash: "hash_closeoutside", CreatedBy: f.dispA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET desired='active',observed='idle',home_room_id=?,assigner_agent_id=? WHERE id=?`, f.homeID, f.dispA, card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,state,recovery_lead_id,created_at)
+		VALUES ('inb_homed_lead',?,?,?,'agent',?,'question','{}','open',?,?),
+		       ('inb_outside_lead',?,?,?,'agent',?,'question','{}','open',?,?),
+		       ('inb_homed_people',?,?,?,'agent',?,'question','{}','open',NULL,?)`,
+		f.projectID, f.roomA, f.workerA, f.workerA, f.lead, timestamp(),
+		f.projectID, f.roomA, card.ID, card.ID, f.lead, timestamp(),
+		f.projectID, f.roomA, f.workerA, f.workerA, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.CloseDispatcherTrack(ctx, f.routeA, f.routeB, f.lead, false)
+	if err != nil {
+		t.Fatalf("close track: %v", err)
+	}
+	leadOf := func(id string) string {
+		t.Helper()
+		var lead string
+		if err := s.db.QueryRow(`SELECT COALESCE(recovery_lead_id,'') FROM inbox_item WHERE id=?`, id).Scan(&lead); err != nil {
+			t.Fatal(err)
+		}
+		return lead
+	}
+	if got := leadOf("inb_homed_lead"); got != f.dispB {
+		t.Errorf("homed worker item lead = %q; want %s", got, f.dispB)
+	}
+	if got := leadOf("inb_outside_lead"); got != f.dispB {
+		t.Errorf("owned outside worker item lead = %q; want %s", got, f.dispB)
+	}
+	if got := leadOf("inb_homed_people"); got != "" {
+		t.Errorf("people item lead = %q; want empty", got)
+	}
+	moved := map[string]bool{}
+	for _, id := range out.MovedItemIDs {
+		moved[id] = true
+	}
+	if len(out.MovedItemIDs) != 2 || !moved["inb_homed_lead"] || !moved["inb_outside_lead"] {
+		t.Fatalf("moved_item_ids = %v; want homed and outside worker items", out.MovedItemIDs)
+	}
+}

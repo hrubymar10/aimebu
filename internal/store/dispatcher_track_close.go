@@ -274,20 +274,35 @@ func (tx *Tx) CloseDispatcherTrack(trackRef, targetRef, actorLeadID string, canc
 		return out, err
 	}
 
-	// Collect the open items held by the dispatcher before any reassign bumps
-	// their revision, so moved_item_ids reports every item handed to the target.
+	// Collect the open items handed to the target before any reassign bumps
+	// their revision, so moved_item_ids reports every one: the dispatcher's
+	// own non-routing items, and every open item of a moved worker that names
+	// a manager (items routed to the people keep it).
 	routingList := make([]string, 0, len(routingSet))
 	for id := range routingSet {
 		routingList = append(routingList, id)
 	}
 	sort.Strings(routingList)
 	routeMarks := strings.TrimSuffix(strings.Repeat("?,", len(routingList)), ",")
-	itemArgs := make([]any, 0, 3+len(routingList))
-	itemArgs = append(itemArgs, projectID, dispatcherID, dispatcherID)
+	movedWorkerList := sortedKeys(movedAgentSet)
+	itemSQL := `SELECT id FROM inbox_item WHERE project_id=? AND state='open' AND recovery_lead_id IS NOT NULL AND recovery_lead_id<>'' AND recovery_lead_id<>?
+		AND room_id NOT IN (` + routeMarks + `)
+		AND ((recovery_lead_id=? AND COALESCE(agent_id,'')<>?)`
+	itemArgs := make([]any, 0, 5+len(routingList)+len(movedWorkerList))
+	itemArgs = append(itemArgs, projectID, targetOwner)
 	for _, id := range routingList {
 		itemArgs = append(itemArgs, id)
 	}
-	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT id FROM inbox_item WHERE project_id=? AND state='open' AND recovery_lead_id=? AND COALESCE(agent_id,'')<>? AND room_id NOT IN (`+routeMarks+`) ORDER BY id`, itemArgs...)
+	itemArgs = append(itemArgs, dispatcherID, dispatcherID)
+	if len(movedWorkerList) > 0 {
+		workerMarks := strings.TrimSuffix(strings.Repeat("?,", len(movedWorkerList)), ",")
+		itemSQL += ` OR agent_id IN (` + workerMarks + `)`
+		for _, id := range movedWorkerList {
+			itemArgs = append(itemArgs, id)
+		}
+	}
+	itemSQL += `) ORDER BY id`
+	rows, err = tx.tx.QueryContext(tx.ctx, itemSQL, itemArgs...)
 	if err != nil {
 		return out, err
 	}
@@ -306,6 +321,15 @@ func (tx *Tx) CloseDispatcherTrack(trackRef, targetRef, actorLeadID string, canc
 		return out, err
 	}
 	out.MovedItemIDs = append(out.MovedItemIDs, movedItems...)
+	if len(movedItems) > 0 {
+		args := []any{targetOwner, projectID, targetOwner}
+		for _, id := range movedItems {
+			args = append(args, id)
+		}
+		if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE project_id=? AND state='open' AND recovery_lead_id IS NOT NULL AND recovery_lead_id<>'' AND recovery_lead_id<>? AND id IN (`+marks(len(movedItems))+`)`, args...); err != nil {
+			return out, err
+		}
+	}
 
 	// Collect open rounds before reassign moves the ones in a moved room, so
 	// moved_round_ids reports every round handed to the target.
@@ -351,18 +375,6 @@ func (tx *Tx) CloseDispatcherTrack(trackRef, targetRef, actorLeadID string, canc
 	}
 	if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND assigner_agent_id=? AND id<>?`, targetOwner, projectID, dispatcherID, dispatcherID); err != nil {
 		return out, err
-	}
-
-	// Items that reassignTaskRoom already moved are skipped by the lead filter;
-	// everything else still held by the dispatcher is handed over here.
-	if len(movedItems) > 0 {
-		args := []any{targetOwner, dispatcherID}
-		for _, id := range movedItems {
-			args = append(args, id)
-		}
-		if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE state='open' AND recovery_lead_id=? AND id IN (`+marks(len(movedItems))+`)`, args...); err != nil {
-			return out, err
-		}
 	}
 
 	// Open stall rounds: those in a routing room are superseded; the rest move
