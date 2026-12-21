@@ -136,6 +136,47 @@ func TestOpenDispatcherTrackToolLifecycleAndReplay(t *testing.T) {
 	}
 }
 
+// TestOpenDispatcherTrackReplayAfterLauncherDisabled: a keyed retry of
+// open_dispatcher_track returns the stored dispatcher card even after the
+// launcher it used was disabled; only a fresh request is refused.
+func TestOpenDispatcherTrackReplayAfterLauncherDisabled(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "replayopenlead")
+	resp := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/team-flow", map[string]any{"key": "leader-dispatcher", "rev": 0}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("apply flow: %d %s", resp.StatusCode, mustBody(t, resp))
+	}
+	resp.Body.Close()
+	seedFakePool(t, f, "dispatcher")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: leadKey})
+	args := map[string]any{"request_key": "open-disabled-replay", "track": "replay-beta", "launcher_id": "lnch_fake", "reason": "a dispatcher track"}
+	text, failed := mcpToolCall(t, f, leadKey, "open_dispatcher_track", args)
+	if failed {
+		t.Fatalf("open_dispatcher_track failed: %s", text)
+	}
+	var card store.AgentCard
+	if err := json.Unmarshal([]byte(text), &card); err != nil || card.ID == "" || card.RoutingRoomID == "" {
+		t.Fatalf("open answer %s: %v", text, err)
+	}
+	if _, err := f.exec(`UPDATE machine_launcher SET enabled=0 WHERE id='lnch_fake'`); err != nil {
+		t.Fatal(err)
+	}
+	replayText, failed := mcpToolCall(t, f, leadKey, "open_dispatcher_track", args)
+	if failed {
+		t.Fatalf("replay after launcher disabled failed: %s", replayText)
+	}
+	var replay store.AgentCard
+	if err := json.Unmarshal([]byte(replayText), &replay); err != nil || replay.ID != card.ID || replay.RoutingRoomID != card.RoutingRoomID || replay.Track != card.Track {
+		t.Fatalf("replay after launcher disabled = %s; want card %+v", replayText, card)
+	}
+	fresh := map[string]any{"request_key": "open-disabled-fresh", "track": "replay-fresh", "launcher_id": "lnch_fake", "reason": "another dispatcher track"}
+	if body, failed := mcpToolCall(t, f, leadKey, "open_dispatcher_track", fresh); !failed || !strings.Contains(body, "launcher_unavailable") {
+		t.Fatalf("fresh open after launcher disabled = failed=%v %s; want launcher_unavailable", failed, body)
+	}
+}
+
 func TestOpenDispatcherTrackRefusesProjectWithoutDispatcherFlow(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

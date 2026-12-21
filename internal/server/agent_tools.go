@@ -451,30 +451,42 @@ type preparedAgentSpawn struct {
 // A keyed replay (keyKnown) skips every check that could refuse a request the
 // spawn that already happened accepted.
 func (s *Server) prepareSpawnForAgent(w http.ResponseWriter, r *http.Request, room store.Room, caller store.AgentToolIdentity, req *agentSpawnRequest) (preparedAgentSpawn, bool) {
-	if req.LauncherID != "" {
-		launcher, err := s.Store.SpawnDefaultLauncher(r.Context(), req.LauncherID)
-		if err != nil || !launcher.Enabled {
-			apiError(w, http.StatusConflict, "launcher_unavailable", "launcher_id is not an enabled launcher")
-			return preparedAgentSpawn{}, false
-		}
-		alias := launcherAlias(launcher.Name)
-		if req.Tool != "" && req.Tool != launcher.Tool || req.Variant != "" && req.Variant != launcher.Name && req.Variant != alias {
-			apiError(w, http.StatusConflict, "launcher_unavailable", "tool or variant does not match launcher_id")
-			return preparedAgentSpawn{}, false
-		}
-		// The approval must name the launcher's actual tool and variant even when
-		// the caller supplied only launcher_id.
-		req.Tool, req.Variant = launcher.Tool, alias
-	}
 	// A keyed retry is a replay: spawnAgentRequest returns the stored result of the spawn that already happened, so none of the checks below may
-	// refuse it (the model left the harness's list, the role's pool changed, the approval expired). For a known key the model is only resolved
-	// when it still can be, so the digest there can also be taken the way older rows stored it (the resolved slug); the digest is otherwise taken
-	// over the model as written (askedModel).
+	// refuse it (the launcher was disabled, the model left the harness's list, the role's pool changed, the approval expired). For a known key
+	// the model is only resolved when it still can be, so the digest there can also be taken the way older rows stored it (the resolved slug);
+	// the digest is otherwise taken over the model as written (askedModel).
 	askedModel := req.Model
 	keyKnown := false
 	if key := r.Header.Get("Idempotency-Key"); key != "" && len(key) <= 200 {
 		var err error
 		if keyKnown, err = s.Store.SpawnRequestKeyKnown(r.Context(), "agent", caller.ID, key); err != nil {
+			fail(w, err)
+			return preparedAgentSpawn{}, false
+		}
+	}
+	if req.LauncherID != "" {
+		launcher, err := s.Store.SpawnDefaultLauncher(r.Context(), req.LauncherID)
+		if !keyKnown {
+			if err != nil || !launcher.Enabled {
+				apiError(w, http.StatusConflict, "launcher_unavailable", "launcher_id is not an enabled launcher")
+				return preparedAgentSpawn{}, false
+			}
+			alias := launcherAlias(launcher.Name)
+			if req.Tool != "" && req.Tool != launcher.Tool || req.Variant != "" && req.Variant != launcher.Name && req.Variant != alias {
+				apiError(w, http.StatusConflict, "launcher_unavailable", "tool or variant does not match launcher_id")
+				return preparedAgentSpawn{}, false
+			}
+			// The approval must name the launcher's actual tool and variant even when
+			// the caller supplied only launcher_id.
+			req.Tool, req.Variant = launcher.Tool, alias
+		} else if err == nil {
+			// Reconstruct the canonical choice the stored digest holds, even when
+			// the launcher is now disabled.
+			req.Tool, req.Variant = launcher.Tool, launcherAlias(launcher.Name)
+		}
+	}
+	if keyKnown && req.RoleKey != "" && req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
+		if err := s.fillKeyedReplayDefault(r.Context(), room.ProjectID, req.RoleKey, req); err != nil {
 			fail(w, err)
 			return preparedAgentSpawn{}, false
 		}
@@ -551,6 +563,36 @@ func (s *Server) prepareSpawnForAgent(w http.ResponseWriter, r *http.Request, ro
 		}
 	}
 	return preparedAgentSpawn{req: *req, approvedBy: approvedBy, roleApproved: roleApproved, askedModel: askedModel}, true
+}
+
+// fillKeyedReplayDefault reconstructs the role default choice that a keyed
+// replay's stored digest holds when the pool can no longer be selected (its
+// launcher was disabled or left the pool): the spawn that stored the key had
+// resolved this same choice.
+func (s *Server) fillKeyedReplayDefault(ctx context.Context, projectID, roleKey string, req *agentSpawnRequest) error {
+	defaults, err := s.Store.RoleSpawnDefaults(ctx, projectID, roleKey)
+	if err != nil {
+		return err
+	}
+	for _, choice := range defaults.DefaultAgents {
+		launcher, err := s.Store.SpawnDefaultLauncher(ctx, choice.LauncherID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		variant := launcherAlias(launcher.Name)
+		if req.LauncherID != "" && req.LauncherID != choice.LauncherID {
+			continue
+		}
+		if req.LauncherID == "" && req.Variant != "" && req.Variant != launcher.Name && req.Variant != variant {
+			continue
+		}
+		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = launcher.MachineID, launcher.Tool, variant, choice.LauncherID, choice.Model
+		return nil
+	}
+	return nil
 }
 
 func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
