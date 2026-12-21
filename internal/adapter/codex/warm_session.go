@@ -214,6 +214,12 @@ func (w *codexWarmSession) read(stdout, stderr io.Reader) {
 	w.mu.Unlock()
 	close(w.exited)
 	if current != nil {
+		current.reportUsage(true)
+		w.mu.Lock()
+		if current.hasUsage {
+			w.lastTotal = current.total
+		}
+		w.mu.Unlock()
 		current.finish(adapter.ExitInfo{ExitCode: w.exitCode, StderrTail: w.tail.String(), ErrorEvent: current.errorText, CancelIntent: current.cancel.Load()}, scanner.Err())
 	}
 }

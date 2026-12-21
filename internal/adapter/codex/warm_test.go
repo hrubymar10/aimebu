@@ -213,6 +213,23 @@ func TestCodexWarmHelper(t *testing.T) {
 				_ = writer.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": fmt.Sprintf("turn-%d", turn), "status": "failed", "error": map[string]string{"message": "usage limit, try again at 20:00"}}}})
 			case "missing-answer":
 				_ = writer.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]string{"id": fmt.Sprintf("turn-%d", turn), "status": "completed"}}})
+			case "usage-failed", "usage-interrupted", "usage-missing-answer":
+				sendTokenUsage(map[string]any{"inputTokens": 300, "outputTokens": 40, "cachedInputTokens": 50}, map[string]any{"inputTokens": 300, "outputTokens": 40, "cachedInputTokens": 50}, nil)
+				status := "failed"
+				if mode == "usage-interrupted" {
+					status = "interrupted"
+				}
+				if mode == "usage-missing-answer" {
+					status = "completed"
+				}
+				completed := map[string]any{"id": fmt.Sprintf("turn-%d", turn), "status": status}
+				if status == "failed" {
+					completed["error"] = map[string]string{"message": "usage limit, try again at 20:00"}
+				}
+				_ = writer.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": completed}})
+			case "usage-exit":
+				sendTokenUsage(map[string]any{"inputTokens": 300, "outputTokens": 40, "cachedInputTokens": 50}, map[string]any{"inputTokens": 300, "outputTokens": 40, "cachedInputTokens": 50}, nil)
+				return
 			case "approval":
 				_ = writer.Encode(map[string]any{"id": 900, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "echo hello"}})
 			case "context":
@@ -414,6 +431,61 @@ func TestWarmAppServerFailureEndsProcessAndApprovalIsDeclined(t *testing.T) {
 			}
 			if mode == "failed" && !strings.Contains(exit.ErrorEvent, "usage limit") {
 				t.Fatalf("lost error wording: %+v", exit)
+			}
+		})
+	}
+}
+
+func TestWarmFailedTurnReportsObservedUsageAsPartial(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		reported bool
+	}{
+		{"usage-failed", true},
+		{"usage-interrupted", true},
+		{"usage-missing-answer", true},
+		{"usage-exit", true},
+		{"failed", false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			a, spec := warmSpec(t, warmHelperScript(t, tc.mode))
+			w, err := a.StartWarm(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close(2 * time.Second)
+			turn, err := w.Run(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reports []*adapter.Usage
+			for event := range turn.Events() {
+				if event.Kind == adapter.EventUsage && event.Usage != nil {
+					reports = append(reports, event.Usage)
+				}
+			}
+			exit, err := turn.Wait()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exit.TerminalEvent {
+				t.Fatalf("failed turn reported a successful terminal result: %+v", exit)
+			}
+			if !tc.reported {
+				if len(reports) != 0 {
+					t.Fatalf("turn with no observed usage emitted %d usage reports: %+v", len(reports), reports[0])
+				}
+				return
+			}
+			if len(reports) != 1 {
+				t.Fatalf("failed turn emitted %d usage reports, want 1", len(reports))
+			}
+			usage := reports[0]
+			if !usage.Partial {
+				t.Fatalf("failed turn usage was not marked partial: %+v", usage)
+			}
+			if usage.TokensIn == nil || *usage.TokensIn != 250 || usage.TokensOut == nil || *usage.TokensOut != 40 || usage.TokensCacheRead == nil || *usage.TokensCacheRead != 50 {
+				t.Fatalf("failed turn lost observed usage: %+v", usage)
 			}
 		})
 	}

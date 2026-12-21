@@ -51,6 +51,7 @@ type codexWarmTurn struct {
 	candidate, fallback []byte
 	usage               codexTokenUsage
 	hasUsage            bool
+	usageReported       bool
 	firstResumed        bool
 	total               codexTokenUsage
 	resumedBaseline     codexTokenUsage
@@ -334,7 +335,7 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 				candidate = t.fallback
 			}
 			if len(candidate) > 0 {
-				t.reportUsage()
+				t.reportUsage(false)
 				t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
 				w := t.warm
 				w.mu.Lock()
@@ -356,6 +357,13 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 		if t.errorText == "" || t.errorText == "null" {
 			t.errorText = "Codex app-server turn ended without a final answer"
 		}
+		t.reportUsage(true)
+		w := t.warm
+		w.mu.Lock()
+		if w.cur == t && t.hasUsage {
+			w.lastTotal = t.total
+		}
+		w.mu.Unlock()
 		if value.Turn.Status == "interrupted" {
 			t.cancel.Store(true)
 		}
@@ -364,17 +372,18 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 	}
 }
 
-func (t *codexWarmTurn) reportUsage() {
-	if !t.hasUsage {
+func (t *codexWarmTurn) reportUsage(partial bool) {
+	if t.usageReported || !t.hasUsage {
 		return
 	}
+	t.usageReported = true
 	input, output, cached, written := t.usage.Input, t.usage.Output, t.usage.Cached, t.usage.Written
 	writeCount := int64(0)
 	if written != nil {
 		writeCount = *written
 	}
 	fresh := max(0, input-cached-writeCount)
-	usage := &adapter.Usage{TokensIn: &fresh, TokensOut: &output, TokensCacheRead: &cached, TokensCacheWrite: written}
+	usage := &adapter.Usage{TokensIn: &fresh, TokensOut: &output, TokensCacheRead: &cached, TokensCacheWrite: written, Partial: partial}
 	if t.contextUsed != nil {
 		used := *t.contextUsed
 		usage.ContextUsed = &used

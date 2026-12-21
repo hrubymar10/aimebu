@@ -770,7 +770,10 @@ app-server tests cover the protocol; live Codex compatibility still needs the
 gated canary.
 For the first turn of a resumed thread, token usage is the change in thread
 totals from the first update's pre-turn baseline, so multiple model requests
-in that turn are counted without charging prior history.
+in that turn are counted without charging prior history. A warm turn that ends
+failed, interrupted, or without an answer still reports the usage observed so
+far as partial (when any update arrived), and the session's totals advance by
+that amount so a later resumed or cold turn subtracts the right baseline.
 Codex's `thread/tokenUsage/updated` also carries the last request's raw
 `inputTokens` (cached and cache-write shares included) and a nullable
 `modelContextWindow`. The adapter reports the positive `inputTokens` as
