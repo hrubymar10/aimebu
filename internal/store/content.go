@@ -295,8 +295,17 @@ func (tx *Tx) CreateRoom(room Room) (Room, error) {
 	if room.Kind == "task" {
 		key := strings.ToLower(strings.TrimSpace(room.TeamFlowRoomKey))
 		if key == "" {
-			if k, ok := routingRoomKeyFromTitle(room.Title); ok {
-				key = k
+			// Only a flow with a dispatcher marks routing rooms restricted
+			// (the rule migration 214 applies to legacy titles): elsewhere a
+			// routing-<name> title is an ordinary task room name.
+			var flowKey string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, room.ProjectID).Scan(&flowKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return Room{}, err
+			}
+			if flowHasCoreRole(flowKey, "dispatcher") {
+				if k, ok := routingRoomKeyFromTitle(room.Title); ok {
+					key = k
+				}
 			}
 		}
 		routingKey := false
