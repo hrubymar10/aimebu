@@ -33,7 +33,7 @@ func TestFlowSpawnRuleDetailNamesAllowedRolesAndRooms(t *testing.T) {
 func TestFlowAgentToolRefusalsNameTheAction(t *testing.T) {
 	flow, _ := teamFlowTemplate("leader-dispatcher")
 	for _, action := range []string{
-		"stop", "resume", "pause", "set the role of", "message", "read output from",
+		"stop", "resume", "pause", "compact", "set the role of", "message", "read output from",
 	} {
 		t.Run(action, func(t *testing.T) {
 			detail := flowActionRuleDetail(flow, "leader", "worker", action)
