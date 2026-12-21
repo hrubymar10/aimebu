@@ -530,7 +530,7 @@ func TestToolUseAndResultMarkToolEvents(t *testing.T) {
 	path := filepath.Join(root, "claude")
 	script := `#!/bin/sh
 cat >/dev/null
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"toolu_a"},{"type":"tool_use","id":"toolu_b"}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a"}]}}' '{"type":"user","message":{"content":"plain text"}}' '{"type":"result","result":"{\"messages\":[]}"}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"toolu_a"},{"type":"tool_use","id":"toolu_b"}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a"}]}}' '{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search"},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1"}]}}' '{"type":"user","message":{"content":"plain text"}}' '{"type":"result","result":"{\"messages\":[]}"}'
 `
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -552,7 +552,7 @@ printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"
 	if lo, ok := turn.(interface{ LastOutput() time.Time }); !ok || time.Since(lo.LastOutput()) > time.Minute {
 		t.Fatalf("turn must report raw output liveness, got %v", turn)
 	}
-	want := [][]adapter.ToolEvent{{{ID: "toolu_a"}, {ID: "toolu_b"}}, {{ID: "toolu_a", Done: true}}, nil}
+	want := [][]adapter.ToolEvent{{{ID: "toolu_a"}, {ID: "toolu_b"}}, {{ID: "toolu_a", Done: true}}, {{ID: "srvtoolu_1"}, {ID: "srvtoolu_1", Done: true}}, nil}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tool events = %+v, want %+v", got, want)
 	}
@@ -652,15 +652,17 @@ func TestClaudeErrorResultIsADefiniteFailureOnlyWhenTheTurnDidNothing(t *testing
 		return `{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"` + sentence + `","usage":{"input_tokens":3,"output_tokens":` + extra + `}}`
 	}
 	tool := `{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Bash"}]}}`
+	serverTool := `{"type":"assistant","message":{"id":"m2","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}]}}`
 	for name, c := range map[string]struct {
 		events   []string
 		definite bool
 	}{
-		"nothing happened":    {[]string{line("0")}, true},
-		"after a tool ran":    {[]string{tool, line("0")}, false},
-		"after output":        {[]string{line("17")}, false},
-		"no sentence at all":  {[]string{`{"type":"result","is_error":true}`}, false},
-		"an ordinary success": {[]string{`{"type":"result","is_error":false,"result":"{\"messages\":[]}"}`}, false},
+		"nothing happened":        {[]string{line("0")}, true},
+		"after a tool ran":        {[]string{tool, line("0")}, false},
+		"after a server tool ran": {[]string{serverTool, line("0")}, false},
+		"after output":            {[]string{line("17")}, false},
+		"no sentence at all":      {[]string{`{"type":"result","is_error":true}`}, false},
+		"an ordinary success":     {[]string{`{"type":"result","is_error":false,"result":"{\"messages\":[]}"}`}, false},
 	} {
 		root := t.TempDir()
 		path := filepath.Join(root, "claude")

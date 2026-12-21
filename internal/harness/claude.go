@@ -52,7 +52,10 @@ func ParseClaudeCompaction(event ClaudeEvent) (ClaudeCompaction, bool) {
 }
 
 // ClaudeToolUses lists the tool_use IDs an assistant message starts and the
-// tool_result IDs a user message finishes.
+// tool_result IDs a user message finishes. Server tools start with a
+// server_tool_use block and finish with a server tool result block whose type
+// ends in _tool_result (web_search_tool_result, web_fetch_tool_result, and
+// their kind); both carry the same IDs as local tool blocks.
 func ClaudeToolUses(event ClaudeEvent) (started, finished []string) {
 	if event.Type != "assistant" && event.Type != "user" {
 		return nil, nil
@@ -75,9 +78,11 @@ func ClaudeToolUses(event ClaudeEvent) (started, finished []string) {
 	}
 	for _, block := range blocks {
 		switch {
-		case event.Type == "assistant" && block.Type == "tool_use":
+		case event.Type == "assistant" && (block.Type == "tool_use" || block.Type == "server_tool_use"):
 			started = append(started, block.ID)
 		case event.Type == "user" && block.Type == "tool_result":
+			finished = append(finished, block.ToolUseID)
+		case strings.HasSuffix(block.Type, "_tool_result"):
 			finished = append(finished, block.ToolUseID)
 		}
 	}

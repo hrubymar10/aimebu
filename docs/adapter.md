@@ -479,7 +479,10 @@ confined file, and uploads it using the agent's key.
 Its parser retains the result event's `result` string byte-for-byte as the
 final candidate (the last result that answers the turn; see "Which result is the
 turn's" under warm mode for the results the CLI's own queries produce). Assistant, tool-progress, system, user, and rate-limit
-records become activity; usage and context/cost fields are forwarded when
+records become activity; server tool blocks (`server_tool_use` starts and
+`*_tool_result` results) count as tool activity like local `tool_use` and
+`tool_result` pairs, so an error result after only server tool work is not a
+definite failure; usage and context/cost fields are forwarded when
 reported. Claude context use adds input, cache-read, and cache-creation tokens
 from a reported result; its model costs are summed and flagged `cost_cumulative` (a resumed session's
 result reports the whole session's spend, so the store subtracts the session's

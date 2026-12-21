@@ -22,3 +22,18 @@ func TestParseClaudeCompaction(t *testing.T) {
 		t.Fatalf("ParseClaudeCompaction = %#v, %v", got, ok)
 	}
 }
+
+// A server tool call and its result block are tool activity too: the call
+// carries its id on server_tool_use, and the result block's _tool_result type
+// repeats that id as tool_use_id.
+func TestClaudeToolUsesIncludesServerTools(t *testing.T) {
+	event, _ := ParseClaude([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"searching"},{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]},{"type":"server_tool_use","id":"srvtoolu_2","name":"web_fetch","input":{"url":"https://example.test"}}]}}`))
+	started, finished := ClaudeToolUses(event)
+	if len(started) != 2 || started[0] != "srvtoolu_1" || started[1] != "srvtoolu_2" || len(finished) != 1 || finished[0] != "srvtoolu_1" {
+		t.Fatalf("started=%v finished=%v", started, finished)
+	}
+	user, _ := ParseClaude([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}`))
+	if started, finished := ClaudeToolUses(user); len(started) != 0 || len(finished) != 1 || finished[0] != "toolu_1" {
+		t.Fatalf("local result: started=%v finished=%v", started, finished)
+	}
+}
