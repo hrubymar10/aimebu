@@ -687,7 +687,14 @@ func (t *turn) run(stdout, stderr io.Reader) {
 				if event.Type == "turn_end" {
 					sawTurnEnd = true
 				}
-				if text := assistantText(event.Message.Content); text != "" {
+				// A provider-error assistant message is not an answer, even when
+				// partial streamed text reached it: adopting that text would
+				// deliver a truncated reply as the final answer and swallow the
+				// provider failure. An errored message drops the candidate; the
+				// exit then keeps the provider error as its evidence.
+				if event.Message.StopReason == "error" {
+					candidate = nil
+				} else if text := assistantText(event.Message.Content); text != "" {
 					candidate = []byte(text)
 				}
 				if event.Type == "turn_end" {
