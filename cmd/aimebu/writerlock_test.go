@@ -384,6 +384,125 @@ func TestWriterLockAbandonedClaimIsTakenDown(t *testing.T) {
 	}
 }
 
+// writeTestWriterLockClaimRenamed puts a claim at claimPath the way a
+// successor appears in the race this file tests: a new file published over
+// the path by rename, so the claim's identity changes under whoever read the
+// old one (a write into the old file would keep the inode and prove nothing).
+func writeTestWriterLockClaimRenamed(t *testing.T, claimPath, host string, pid int, beat time.Time) {
+	t.Helper()
+	record := map[string]string{
+		"host":  host,
+		"pid":   strconv.Itoa(pid),
+		"since": beat.Format(time.RFC3339),
+		"beat":  beat.Format(time.RFC3339),
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp, err := os.CreateTemp(filepath.Dir(claimPath), filepath.Base(claimPath)+".successor-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempPath := temp.Name()
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		_ = os.Remove(tempPath)
+		t.Fatal(err)
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		t.Fatal(err)
+	}
+	if err := os.Rename(tempPath, claimPath); err != nil {
+		_ = os.Remove(tempPath)
+		t.Fatal(err)
+	}
+}
+
+// readTestClaim reads the owner record that sits at the claim path. It fails
+// the test when the claim is gone or holds no record, so a test that expects
+// a claim to survive a takedown never passes over a vanished file.
+func readTestClaim(t *testing.T, claimPath string) (host string, pid int) {
+	t.Helper()
+	data, err := os.ReadFile(claimPath)
+	if err != nil {
+		t.Fatalf("the claim at %s is gone: %v", claimPath, err)
+	}
+	record, ok := decodeWriterLockRecord(data)
+	if !ok {
+		t.Fatalf("the claim at %s holds no record: %q", claimPath, string(data))
+	}
+	return record.Host, record.PID
+}
+
+// A claim that replaced ours between our release's judgement and its takedown
+// — same host, even a reused pid, so the record alone cannot tell it apart —
+// must survive the release: the identity the read pinned, not the path,
+// decides what is taken down.
+func TestWriterLockClaimReleaseNeverRemovesASuccessorsClaim(t *testing.T) {
+	dir := t.TempDir()
+	claimPath := testClaimPath(dir)
+	writeTestWriterLockClaim(t, claimPath, testHostname(), os.Getpid(), time.Now())
+	swapped := false
+	writerLockClaimTakedownHook = func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		// A successor's claim replaces ours at the path while our release
+		// sits between its judgement and its takedown.
+		writeTestWriterLockClaimRenamed(t, claimPath, writerLockTestOtherHost, 4321, time.Now())
+	}
+	t.Cleanup(func() { writerLockClaimTakedownHook = nil })
+	releaseWriterLockClaim(claimPath, writerLockOwnerRecord{Host: testHostname(), PID: os.Getpid()})
+	if !swapped {
+		t.Fatal("the takedown hook never ran: the release never reached its takedown")
+	}
+	if host, pid := readTestClaim(t, claimPath); host != writerLockTestOtherHost || pid != 4321 {
+		t.Fatalf("the successor's claim did not survive the release: the claim path holds host %q pid %d", host, pid)
+	}
+}
+
+// A takeover that judged a stale claim must never remove a live claimant's
+// fresh claim that replaced it between the judgement and the takedown: the
+// takeover waits for the fresh claim instead, and the claim survives.
+func TestWriterLockStaleTakeoverNeverRemovesAFreshClaim(t *testing.T) {
+	dir := t.TempDir()
+	claimPath := testClaimPath(dir)
+	// A claim whose holder died mid-decision: its beat is long stale, so the
+	// takeover judges it abandoned.
+	writeTestWriterLockClaim(t, claimPath, "writerlock-test-stale-host", 4321, time.Now().Add(-writerLockClaimStale-time.Minute))
+	swapped := false
+	writerLockClaimTakedownHook = func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		// While the takeover sits between its judgement and its takedown, a
+		// live claimant publishes its own fresh claim at the path.
+		writeTestWriterLockClaimRenamed(t, claimPath, writerLockTestOtherHost, 4321, time.Now())
+	}
+	t.Cleanup(func() { writerLockClaimTakedownHook = nil })
+	previousWait := writerLockClaimWait
+	writerLockClaimWait = 300 * time.Millisecond
+	t.Cleanup(func() { writerLockClaimWait = previousWait })
+	file, err := openServerLock(dir, true)
+	if err == nil {
+		unlockServerDirectory(file)
+		t.Fatal("the lock was taken although a live claim sat at the claim path")
+	}
+	if !swapped {
+		t.Fatal("the takedown hook never ran: the takeover never judged the stale claim")
+	}
+	if !strings.Contains(err.Error(), writerLockTestOtherHost) {
+		t.Fatalf("the refusal does not name the live claimant's host: %v", err)
+	}
+	if host, pid := readTestClaim(t, claimPath); host != writerLockTestOtherHost || pid != 4321 {
+		t.Fatalf("the live claimant's claim did not survive the takeover: the claim path holds host %q pid %d", host, pid)
+	}
+}
+
 // The heartbeat keeps the time the lock was taken and stops writing once
 // another host's record has replaced its own: it never overwrites a record that
 // is no longer its own.

@@ -199,30 +199,132 @@ func writerLockRefusal(record writerLockOwnerRecord, freshLimit time.Duration) e
 	return nil
 }
 
-// readWriterLockClaim reads the claim file's record. ok is false when there is
-// no claim, or it is not a regular file, or it holds no record this build
-// understands.
-func readWriterLockClaim(claimPath string) (writerLockOwnerRecord, bool) {
-	info, err := os.Lstat(claimPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return writerLockOwnerRecord{}, false
-	}
-	data, err := os.ReadFile(claimPath)
+// readWriterLockClaimFile reads the claim file's record with its identity
+// pinned: the claim is opened once and the record is read from the open file,
+// and the open file itself is returned, so the caller's takedown can prove
+// that the file it removes is the very one it read and judged. Content and
+// identity come from one open descriptor — a file put in the claim's place
+// after the read cannot confuse them, and a filesystem that hands a removed
+// file's inode to the next file created at the same path (ext4 does) cannot
+// make the takedown's comparison pass for a successor, because the descriptor
+// keeps the read inode referenced until the caller closes it (see
+// takeDownWriterLockClaim). The open refuses to follow a symlink, so a
+// symlink in the claim's place is no claim. ok is false when the file holds
+// no record this build understands (too big, not a regular file, undecodable);
+// the open file is still returned then, so a takeover can take a corrupt
+// claim down the way it takes a stale one down. file is nil only when the
+// claim could not be opened at all; the caller closes every non-nil file.
+func readWriterLockClaimFile(claimPath string) (writerLockOwnerRecord, *os.File, bool) {
+	fd, err := syscall.Open(claimPath, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return writerLockOwnerRecord{}, false
+		return writerLockOwnerRecord{}, nil, false
 	}
-	return decodeWriterLockRecord(data)
+	file := os.NewFile(uintptr(fd), claimPath)
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return writerLockOwnerRecord{}, file, false
+	}
+	data := make([]byte, info.Size())
+	if _, err := file.ReadAt(data, 0); err != nil && !errors.Is(err, io.EOF) {
+		return writerLockOwnerRecord{}, file, false
+	}
+	record, ok := decodeWriterLockRecord(data)
+	return record, file, ok
 }
+
+// writerLockClaimTakedownHook is a test hook: it runs in
+// takeDownWriterLockClaim after the caller has judged the claim and before
+// the claim is renamed aside — the window the takedown closes — so a test can
+// put a successor's claim at the path deterministically. It is nil outside
+// tests.
+var writerLockClaimTakedownHook func()
 
 // releaseWriterLockClaim takes this process's claim down and leaves a claim
 // another process has put in its place alone: a claim judged abandoned may be
-// another's by now.
+// another's by now. The takedown goes through takeDownWriterLockClaim, so a
+// claim that replaced ours between our read and our takedown — same host, even
+// a reused pid — is linked back, never removed: the identity the read pinned,
+// not the path, decides what is taken down.
 func releaseWriterLockClaim(claimPath string, claim writerLockOwnerRecord) {
-	holder, ok := readWriterLockClaim(claimPath)
+	holder, file, ok := readWriterLockClaimFile(claimPath)
+	if file == nil {
+		return
+	}
+	defer file.Close()
 	if !ok || holder.Host != claim.Host || holder.PID != claim.PID {
 		return
 	}
-	_ = os.Remove(claimPath)
+	_ = takeDownWriterLockClaim(claimPath, file)
+}
+
+// takeDownWriterLockClaim removes the claim the caller judged — its own on a
+// release, a stale one on a takeover — without ever removing a successor's
+// claim. The claim is renamed aside under a private name (the rename is the
+// one atomic step on the path) and the moved file is compared against the
+// still-open descriptor of the read that judged it: while that descriptor is
+// open the kernel keeps the judged inode referenced, so a filesystem that
+// hands a removed file's inode to the next file created at the same path
+// (ext4 does) cannot make a successor's claim pass the comparison. The
+// identity recorded at the read alone would not survive that reuse — the open
+// descriptor is the proof, the same pattern as the storage lock's open
+// directory descriptor (internal/credtarget).
+//
+// When the moved file is not the judged one, a contender put its own claim at
+// the path between the judgement and the rename; the moved claim is linked
+// back to the path and the aside name is removed on every path — also when
+// the link-back fails with EEXIST, where a newer claimant already holds the
+// path with a complete claim and the moved claim's record is redundant. The
+// window between the rename and the link-back leaves the path briefly empty,
+// and a third claimant can link its own claim there first; the two claimants'
+// overlap is the same window the claim's short staleness already bounds. A
+// rename that finds nothing at the path reports success: the claim is already
+// gone, and nothing of ours was removed.
+func takeDownWriterLockClaim(claimPath string, judged *os.File) error {
+	if writerLockClaimTakedownHook != nil {
+		writerLockClaimTakedownHook()
+	}
+	// The aside name is reserved by creating it, so two contenders never
+	// rename onto the same private name, and the name cannot be mistaken for
+	// a publication's temporary (its pattern differs from the
+	// <claim>-tmp-* one os.CreateTemp makes for the publication).
+	reservation, err := os.CreateTemp(filepath.Dir(claimPath), filepath.Base(claimPath)+".aside-*")
+	if err != nil {
+		return err
+	}
+	aside := reservation.Name()
+	reservation.Close()
+	renameErr := os.Rename(claimPath, aside)
+	if renameErr != nil {
+		_ = os.Remove(aside) // the empty reservation
+		if errors.Is(renameErr, fs.ErrNotExist) {
+			return nil
+		}
+		return renameErr
+	}
+	moved, movedErr := os.Lstat(aside)
+	judgedInfo, judgedErr := judged.Stat()
+	if movedErr == nil && judgedErr == nil && os.SameFile(judgedInfo, moved) {
+		// The judged claim is the one the rename moved: take it down.
+		if rmErr := os.Remove(aside); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			return rmErr
+		}
+		return nil
+	}
+	// Whatever the rename moved aside is not the claim that was judged: a
+	// contender replaced it between the judgement and the rename. Link the
+	// moved claim back to the path, and remove the aside name either way —
+	// with the link refused by a newer claimant's claim at the path, the
+	// moved claim's record is redundant and its last name goes with the
+	// aside.
+	linkErr := os.Link(aside, claimPath)
+	_ = os.Remove(aside)
+	if linkErr != nil && !errors.Is(linkErr, fs.ErrExist) {
+		return linkErr
+	}
+	if movedErr != nil {
+		return movedErr
+	}
+	return judgedErr
 }
 
 // takeWriterLockClaim makes one read, judgement and write of the lock file's
@@ -266,18 +368,41 @@ func takeWriterLockClaim(lockPath string) (release func(), err error) {
 		if !errors.Is(linkErr, fs.ErrExist) {
 			return func() {}, nil
 		}
-		holder, ok := readWriterLockClaim(claimPath)
-		if !ok || writerLockBeatAge(holder) >= writerLockClaimStale {
-			// A claim nobody is holding any more: its holder died in
-			// the middle of a decision. Take it down and try again;
-			// a live claim is always younger than this one.
-			_ = os.Remove(claimPath)
+		holder, file, ok := readWriterLockClaimFile(claimPath)
+		if file == nil {
+			// The claim cannot be opened (gone, or unreadable): the path may
+			// be free now, but nothing here says the link will take — bound
+			// the wait and try again.
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("the writer lock %s is being claimed by a process on %s (pid %d) for more than %s; retry once it has finished, or remove %s if that host is gone", lockPath, holder.Host, holder.PID, writerLockClaimWait, claimPath)
+			}
+			time.Sleep(writerLockClaimPoll)
 			continue
 		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the writer lock %s is being claimed by a process on %s (pid %d) for more than %s; retry once it has finished, or remove %s if that host is gone", lockPath, holder.Host, holder.PID, writerLockClaimWait, claimPath)
+		if ok && writerLockBeatAge(holder) < writerLockClaimStale {
+			// A live claim: wait for it, as before.
+			file.Close()
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("the writer lock %s is being claimed by a process on %s (pid %d) for more than %s; retry once it has finished, or remove %s if that host is gone", lockPath, holder.Host, holder.PID, writerLockClaimWait, claimPath)
+			}
+			time.Sleep(writerLockClaimPoll)
+			continue
 		}
-		time.Sleep(writerLockClaimPoll)
+		// A stale claim, or a file at the claim path that holds no readable
+		// record: take it down through the identity the read pinned, and
+		// retry the link. A live claim that replaced the stale one between
+		// the read and the takedown is linked back by the takedown and
+		// waited for on the next pass; a claim already gone frees the path
+		// at once.
+		takedownErr := takeDownWriterLockClaim(claimPath, file)
+		file.Close()
+		if takedownErr != nil {
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("the stale claim of the writer lock %s could not be taken down for more than %s: %w; remove %s if that host is gone", lockPath, writerLockClaimWait, takedownErr, claimPath)
+			}
+			time.Sleep(writerLockClaimPoll)
+		}
+		continue
 	}
 }
 
