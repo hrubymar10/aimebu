@@ -504,19 +504,6 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	return out, nil
 }
 
-// FailoverDispatcherOnTransition is called inside state transitions that make
-// a dispatcher unavailable (stop and observed lost).
-func (tx *Tx) FailoverDispatcherOnTransition(dispatcherID, trigger string) (DispatcherFailover, error) {
-	out, err := tx.failoverDispatcherLocked(dispatcherID, trigger, "")
-	if err != nil {
-		return out, err
-	}
-	if out.FailedOver && out.Marker != "" {
-		// failoverDispatcherLocked already wrote the event; refresh Marker in out.
-	}
-	return out, err
-}
-
 // SweepDispatcherFailovers is the idempotent periodic safety net: a stopped,
 // lost or revoked dispatcher that still owns a room, agent, open item or open
 // stall round is failed over once.
