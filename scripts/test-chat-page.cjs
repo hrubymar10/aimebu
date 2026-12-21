@@ -88,6 +88,7 @@ function installServer() {
     if (method === 'POST' && parts[1] === 'rooms' && parts[3] === 'leave') return { status: 204, body: null };
     if (method === 'DELETE' && parts[1] === 'rooms' && parts.length === 3) return { status: 204, body: null };
     if (method === 'GET' && parts[1] === 'rooms' && parts[3] === 'export') return ok({ messages: [] });
+    if (method === 'GET' && parts[1] === 'macros') return ok(window.__macros || {});
     if (method === 'GET' && parts[1] === 'rooms' && ['read-receipts', 'agents', 'mention-users'].includes(parts[3])) return ok([]);
     if (method === 'GET' && parts[1] === 'rooms' && parts[3] === 'members') return ok({ humans: [], agents: [], singletons: [] });
     if (method === 'GET' && parts[1] === 'rooms' && parts[3] === 'reply-in') return ok({ rooms: window.__replyInRooms ?? [{ id: 'room_shared', title: 'Shared room' }, { id: 'room_other', title: 'Other room' }] });
@@ -4321,6 +4322,35 @@ async function main() {
     assert.equal(live.removed.name, 'opal (removed)');
     assert.deepEqual([live.historical.name, live.historical.kind], ['veteran', 'historical']);
     assert.deepEqual([live.human.name, live.human.kind], ['ann', 'live']);
+    await page.close();
+  }
+
+  // Macro autocomplete: a dismissed list or a failed read asks the server again, and a stale answer is dropped.
+  {
+    const page = await mount({ rooms: { rm_a: 3 } });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    const options = page => page.evaluate(() => [...window.__macroPicker.popup.querySelectorAll('[role=option]')].map(button => button.textContent));
+    await page.evaluate(async () => {
+      const { MacroAutocomplete } = await import('/js/macros.js');
+      window.__macros = { greet: 'Hello' };
+      const draft = document.createElement('textarea'); document.body.append(draft);
+      window.__macroPicker = new MacroAutocomplete(draft);
+      draft.value = '<gr'; draft.setSelectionRange(3, 3);
+      await window.__macroPicker.refresh();
+    });
+    assert.deepEqual(await options(page), ['<GREET>Hello'], 'a macro prefix offers its macro');
+    await page.evaluate(async () => { const draft = document.querySelector('body > textarea'); draft.dispatchEvent(new Event('blur')); await new Promise(resolve => setTimeout(resolve, 180)); });
+    await page.evaluate(async () => { window.__macros = { greet: 'Hello again' }; await window.__macroPicker.refresh(); });
+    assert.deepEqual(await options(page), ['<GREET>Hello again'], 'a dismissed list reads the macros again');
+    await page.evaluate(async () => { const draft = document.querySelector('body > textarea'); draft.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); window.__macros = { greet: 'Hello third' }; await window.__macroPicker.refresh(); });
+    assert.deepEqual(await options(page), ['<GREET>Hello third'], 'Escape dismisses the list and the next offer reads again');
+    await hold(page, 'GET', '^/api/macros$');
+    await page.evaluate(() => { window.__macroPicker.reset(); const draft = document.querySelector('body > textarea'); draft.value = '<gr'; draft.setSelectionRange(3, 3); window.__macroRefreshing = window.__macroPicker.refresh(); });
+    const failed = await waitRequest(page, 'GET', '/api/macros');
+    await answer(page, failed, 500, { message: 'down' });
+    await page.evaluate(() => window.__macroRefreshing); await release(page, '^/api/macros$');
+    await page.evaluate(async () => { window.__macros = { greet: 'Recovered' }; await window.__macroPicker.refresh(); });
+    assert.deepEqual(await options(page), ['<GREET>Recovered'], 'a failed macro read is tried again');
     await page.close();
   }
 

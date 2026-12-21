@@ -35,6 +35,7 @@ export class MacroAutocomplete {
     this.items = [];
     this.seq = 0;
     this.sessionGeneration = 0;
+    this.loadGeneration = 0;
     this.list = new Picker(draft, 'macro-commands', index => this.pick(index));
     this.popup = this.list.popup;
     draft.addEventListener('input', () => this.refresh());
@@ -42,10 +43,10 @@ export class MacroAutocomplete {
     draft.addEventListener('keyup', event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) this.refresh(); });
     draft.addEventListener('focus', () => this.refresh());
     draft.addEventListener('keydown', event => this.keydown(event));
-    draft.addEventListener('blur', () => setTimeout(() => { if (!draft.hasFocus?.()) this.close(); }, 120));
+    draft.addEventListener('blur', () => setTimeout(() => { if (!draft.hasFocus?.()) this.dismiss(); }, 120));
   }
 
-  reset() { this.seq++; this.sessionGeneration++; this.wasActive = false; this.loading = null; this.macros = {}; this.items = []; this.close(); }
+  reset() { this.seq++; this.sessionGeneration++; this.wasActive = false; this.loading = null; this.macros = {}; this.items = []; this.dismiss(); }
 
   match() {
     const before = this.draft.value.slice(0, this.draft.selectionStart);
@@ -61,8 +62,9 @@ export class MacroAutocomplete {
     if (!match) { this.wasActive = false; this.close(); return; }
     if (!this.wasActive) {
       this.wasActive = true;
-      const generation = this.sessionGeneration;
-      this.loading = request('/api/macros').then(macros => { if (generation === this.sessionGeneration) this.macros = macros || {}; }).catch(() => { if (generation === this.sessionGeneration) this.macros = {}; });
+      const generation = this.sessionGeneration, load = ++this.loadGeneration;
+      const stale = () => generation !== this.sessionGeneration || load !== this.loadGeneration;
+      this.loading = request('/api/macros').then(macros => { if (!stale()) this.macros = macros || {}; }).catch(() => { if (!stale()) { this.macros = {}; this.wasActive = false; } });
     }
     await this.loading;
     if (seq !== this.seq) return;
@@ -74,7 +76,11 @@ export class MacroAutocomplete {
     this.list.show(this.items.map(key => ({ key: `<${key.toUpperCase()}>`, preview: this.macros[key].length > 40 ? `${this.macros[key].slice(0, 40)}...` : this.macros[key] })));
   }
 
-  keydown(event) { this.list.keydown(event); }
+  keydown(event) {
+    const handled = this.list.keydown(event);
+    if (handled && event.key === 'Escape') this.dismiss();
+    return handled;
+  }
 
   pick(index) {
     const match = this.match(), key = this.items[index];
@@ -89,6 +95,9 @@ export class MacroAutocomplete {
     this.draft.dispatchEvent(new Event('input', { bubbles: true }));
     this.draft.focus();
   }
+
+  // Dismissal drops the active fetch too: the next time the same prefix is offered, the macro map is read again rather than reused stale.
+  dismiss() { this.wasActive = false; this.loading = null; this.loadGeneration++; this.close(); }
 
   close() { this.seq++; this.list.close(); this.items = []; }
 }
