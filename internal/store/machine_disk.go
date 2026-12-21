@@ -524,7 +524,8 @@ func machineDiskFolderForTurn(ctx context.Context, q interface {
 }
 
 // MachineDiskWatchRoots lists the deduplicated non-system project folders mapped on a machine: the projects' own folders for the
-// host, the machine's mapped folders for another machine. Archived projects and projects without a folder on the machine are left out.
+// host, the machine's mapped folders for another machine. Host paths are resolved through the server's filesystem; remote paths are
+// only cleaned, never resolved through the server's symlinks. Archived projects and projects without a folder on the machine are left out.
 func (s *Store) MachineDiskWatchRoots(ctx context.Context, machineID string) ([]string, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
@@ -560,7 +561,7 @@ func (s *Store) MachineDiskWatchRoots(ctx context.Context, machineID string) ([]
 		if !seen[folder] {
 			seen[folder] = true
 			out = append(out, folder)
-			canonicalRoots = append(canonicalRoots, freespace.CanonicalPath(folder))
+			canonicalRoots = append(canonicalRoots, diskPathForMatch(folder, isHost))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -582,16 +583,16 @@ func (s *Store) MachineDiskWatchRoots(ctx context.Context, machineID string) ([]
 		if err := worktrees.Scan(&path); err != nil {
 			return nil, err
 		}
-		canonical := freespace.CanonicalPath(strings.TrimSpace(path))
-		if canonical == "" || seen[canonical] {
+		root := diskPathForMatch(strings.TrimSpace(path), isHost)
+		if root == "" || seen[root] {
 			continue
 		}
 		inside := false
-		for _, root := range canonicalRoots {
-			if root == "" {
+		for _, ancestor := range canonicalRoots {
+			if ancestor == "" {
 				continue
 			}
-			if root == string(filepath.Separator) || canonical == root || strings.HasPrefix(canonical, root+string(filepath.Separator)) {
+			if ancestor == string(filepath.Separator) || root == ancestor || strings.HasPrefix(root, ancestor+string(filepath.Separator)) {
 				inside = true
 				break
 			}
@@ -599,8 +600,8 @@ func (s *Store) MachineDiskWatchRoots(ctx context.Context, machineID string) ([]
 		if inside {
 			continue
 		}
-		seen[canonical] = true
-		out = append(out, canonical)
+		seen[root] = true
+		out = append(out, root)
 	}
 	return out, worktrees.Err()
 }

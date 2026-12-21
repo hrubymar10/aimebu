@@ -870,3 +870,53 @@ func TestDiskWatchRootsIncludeExternalWorktreeInstances(t *testing.T) {
 		t.Fatalf("external worktree instance missing from roots: %v", roots)
 	}
 }
+
+// A remote machine's folder and worktree paths are only cleaned, never resolved through symlinks on the server: a symlink on the server
+// that happens to point at the remote folder must not make a sibling remote path look like it is inside the folder.
+func TestDiskWatchRootsKeepRemotePathsLiteral(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, _, _ := fixture(t, s)
+	parent := t.TempDir()
+	realFolder := filepath.Join(parent, "remote-real")
+	linkFolder := filepath.Join(parent, "remote-link")
+	worktree := filepath.Join(realFolder, "wt")
+	for _, dir := range []string{realFolder, worktree} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realFolder, linkFolder); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_remote_link','remote-link','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_remote_link',?)`, project.ID, linkFolder); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "Task", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at) VALUES (?,'main','b','p','ready','t','t')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at) VALUES (?,'mch_remote_link',?,'ready','t')`, task.ID, worktree); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := s.MachineDiskWatchRoots(ctx, "mch_remote_link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{filepath.Clean(linkFolder): true, filepath.Clean(worktree): true}
+	if len(roots) != len(want) {
+		t.Fatalf("remote roots = %v, want the literal folder %q and worktree %q", roots, linkFolder, worktree)
+	}
+	for _, root := range roots {
+		if !want[root] {
+			t.Fatalf("remote roots = %v, unexpected %q", roots, root)
+		}
+	}
+}
