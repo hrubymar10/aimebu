@@ -1417,6 +1417,18 @@ func dispatcherStallBody(round dispatcherRound, replies []dispatcherReplyRef, di
 		strings.Join(expected, ", "), strings.Join(replyRefs, ", "))
 }
 
+// validMentionSuffix appends the room's current mention candidates to an
+// expects_replies recipient refusal, reusing the missed-mention marker, so a
+// dispatcher can repair a typo'd id in the same turn; a candidate-list
+// failure leaves the refusal without the suffix.
+func (tx *Tx) validMentionSuffix(roomID string) string {
+	candidates, err := tx.mentionCandidates(roomID)
+	if err != nil {
+		return ""
+	}
+	return unresolvedMentionMarker + candidates
+}
+
 // validateExpectsReplies enforces the dispatcher-only assignment declaration: distinct, current, non-self agent
 // recipients actually addressed by this message in its room. Invalid declarations hold/reject the answer instead of
 // creating a round; an ordinary message carries no expects_replies and never creates one.
@@ -1467,13 +1479,13 @@ func (tx *Tx) validateExpectsReplies(turn answerTurn, item answer.Message, index
 			(SELECT COUNT(*) FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
 			FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, item.Room, id).Scan(&recipientProject, &revokedAt, &desired, &isLead, &member)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current agent of this room", index, answer.SafeToken(id)), nil
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current agent of this room%s", index, answer.SafeToken(id), tx.validMentionSuffix(item.Room)), nil
 		}
 		if err != nil {
 			return "", err
 		}
 		if recipientProject != projectID || revokedAt != "" || desired != "active" || member != 1 {
-			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current active member of this room", index, answer.SafeToken(id)), nil
+			return fmt.Sprintf("message %d: expects_replies recipient %s is not a current active member of this room%s", index, answer.SafeToken(id), tx.validMentionSuffix(item.Room)), nil
 		}
 		if isLead == 1 {
 			return fmt.Sprintf("message %d: expects_replies cannot name the project lead %s; report to the lead instead", index, answer.SafeToken(id)), nil

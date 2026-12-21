@@ -3886,7 +3886,9 @@ CC/Codex, prompt-only on pi):
 - `expects_replies` is dispatcher-only: on an assignment message it lists the distinct,
   current, non-self agent IDs expected to reply, and each must actually be addressed by that message
   in its room (a live mention, role/group target, reply or handoff; an unaddressed broadcast or an
-  absent/revoked/stopped/self recipient rejects the answer as invalid). Each expected responder must
+  absent/revoked/stopped/self recipient rejects the answer as invalid). When this validation refuses
+  an agent ID, the refusal appends `; valid mentions: ` followed by the room's current mention
+  candidates (agent IDs with slugs and addressable user logins). Each expected responder must
   belong to the declaring dispatcher's track. A project lead cannot be a recipient:
   validation refuses `expects_replies` naming a lead, so a READY or report to the lead opens no round. A dispatcher turn's schema
   (Claude's native schema, the `submit_answer` MCP tool, and prompted schemas) requires the key on

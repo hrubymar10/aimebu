@@ -1654,6 +1654,45 @@ func TestDispatcherExpectsRepliesRefusesLeadRecipient(t *testing.T) {
 	}
 }
 
+// A typo'd expects_replies id must not leave the dispatcher guessing: both
+// not-a-member refusals append the room's current mention candidates (the
+// missed-mention valid-mentions marker) so the assignment can be repaired in
+// the same turn.
+func TestDispatcherExpectsRepliesRefusalListsValidMentions(t *testing.T) {
+	f := newStallFixture(t)
+	stranger, err := f.s.CreateAgent(context.Background(), Agent{Slug: "stall-stranger", ProjectID: f.project.ID,
+		RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test",
+		MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-stall-stranger", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE agent SET desired='active',observed='idle',recovery_block=0,revoked_at=NULL WHERE id=?`, stranger.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := func(expects string) string {
+		data, _ := json.Marshal(map[string]any{"messages": []map[string]any{{"room": f.room.ID, "body": "@stall-w1 review this", "expects_replies": []string{expects}}}})
+		return string(data)
+	}
+	for _, tc := range []struct{ name, expects string }{
+		{"absent id", "agt_01NOSUCHAGENT00000000000000"},
+		{"agent of the project outside the room", stranger.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt, _ := f.commitAnswer(t, f.dispatcher, raw(tc.expects))
+			if receipt.Result == "committed" {
+				t.Fatalf("expects_replies naming %s committed: %+v", tc.expects, receipt)
+			}
+			if !strings.Contains(receipt.Error, unresolvedMentionMarker) {
+				t.Fatalf("refusal should carry the valid-mentions marker: %+v", receipt)
+			}
+			want := fmt.Sprintf("@%s (%s)", f.workers[0].ID, f.workers[0].Slug)
+			if !strings.Contains(receipt.Error, want) {
+				t.Fatalf("valid mentions should name a live worker as id (slug) %q: %+v", want, receipt)
+			}
+		})
+	}
+}
+
 // If a legacy round is open with its lead as an expected responder, the lead's plain reply closes it even without
 // a handoff or outcome, so the sweep does not raise a false stall notice.
 func TestDispatcherStallLeadPlainReplyClosesOpenRound(t *testing.T) {
