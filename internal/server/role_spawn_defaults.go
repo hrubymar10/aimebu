@@ -253,14 +253,80 @@ func (s *Server) rolePoolChoicesText(ctx context.Context, projectID, roleKey str
 	return defaults.RoleKey + " accepts without approved_by: " + strings.Join(parts, ", ")
 }
 
+// spawnPin is the part of the harness choice a spawn request pins: every field
+// it names must hold in the pool entry the walk picks, while the pool decides
+// the rest. An empty field matches anything, like spawnChoiceInPool judges.
+type spawnPin struct {
+	Tool, Variant, LauncherID, Model string
+}
+
+// pinMatchesChoice says whether a pool entry answers a pin: the launcher id,
+// the launcher's tool and variant, and the entry's model, each compared only
+// when the pin names it. The same matching spawnChoiceInPool uses judges a
+// finished choice, so a filled pin and the gate agree on what is in the pool.
+func pinMatchesChoice(pin spawnPin, choice store.SpawnDefaultChoice, launcher store.SpawnDefaultLauncher) bool {
+	if pin.LauncherID != "" && pin.LauncherID != choice.LauncherID {
+		return false
+	}
+	if pin.Tool != "" && pin.Tool != launcher.Tool {
+		return false
+	}
+	if pin.Variant != "" && pin.Variant != launcherAlias(launcher.Name) && pin.Variant != launcher.Name {
+		return false
+	}
+	if pin.Model != "" && pin.Model != choice.Model {
+		return false
+	}
+	return true
+}
+
+// spawnPinOf extracts the pin of a harness choice the role's default pool may
+// complete: a pinned harness without a model (a tool and variant named, no
+// launcher — a named launcher pins the model to the request, which the pool
+// must never fill with another entry's model), or a model without a harness
+// (the pool's entry for that exact model). A request that names nothing needs
+// the whole pool, and a tool or variant alone, a launcher with or without a
+// model, or a tool and model without a variant, is an incomplete request no
+// pool entry completes.
+func spawnPinOf(tool, variant, launcherID, model string) (spawnPin, bool) {
+	switch {
+	case model == "" && tool != "" && variant != "" && launcherID == "":
+		return spawnPin{Tool: tool, Variant: variant}, true
+	case model != "" && tool == "" && variant == "" && launcherID == "":
+		return spawnPin{Model: model}, true
+	}
+	return spawnPin{}, false
+}
+
+// roleSpawnWalk is one pass over a role's default pool. selection and
+// available are the unpinned answer the cursor and the refusal paths work
+// with, exactly as nextRoleSpawnDefault always returned them. When the caller
+// pins a partial choice, pinMatched and pinned carry the first startable
+// entry that matches the pin, with the cursor steps a spawn of it may advance:
+// the pinned pick only moves the cursor when it is the entry the unpinned walk
+// would have picked (the pool is consumed in rotation order either way), so a
+// pin that reaches past the cursor's entry leaves the cursor alone.
+type roleSpawnWalk struct {
+	selection  roleSpawnSelection
+	available  bool
+	pinMatched bool
+	pinned     roleSpawnSelection
+}
+
 func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, requestedMachineID string) (roleSpawnSelection, bool, error) {
+	walk, err := s.walkRoleSpawnDefaults(ctx, projectID, roleKey, requestedMachineID, nil)
+	return walk.selection, walk.available, err
+}
+
+func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, requestedMachineID string, pin *spawnPin) (roleSpawnWalk, error) {
 	defaults, err := s.Store.RoleSpawnDefaults(ctx, projectID, roleKey)
 	if err != nil {
-		return roleSpawnSelection{}, false, err
+		return roleSpawnWalk{}, err
 	}
+	walk := roleSpawnWalk{selection: roleSpawnSelection{Defaults: defaults}}
 	n := len(defaults.DefaultAgents)
 	if n == 0 {
-		return roleSpawnSelection{Defaults: defaults}, false, nil
+		return walk, nil
 	}
 	start := int(defaults.NextPosition % int64(n))
 	// A priority pool always starts at its first entry: no cursor moves it, so the first entry that is not skipped wins.
@@ -268,8 +334,11 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		start = 0
 	}
 	available := []roleSpawnSelection{}
+	pinAvailable := []roleSpawnSelection{}
 	var skipped []store.SpawnSkip
 	var fallback *roleSpawnSelection
+	pinnedOffset := -1
+	unpinnedOffset := -1
 	for offset := 0; offset < n; offset++ {
 		choice := defaults.DefaultAgents[(start+offset)%n]
 		launcher, err := s.Store.SpawnDefaultLauncher(ctx, choice.LauncherID)
@@ -277,7 +346,7 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 			continue
 		}
 		if err != nil {
-			return roleSpawnSelection{}, false, err
+			return roleSpawnWalk{}, err
 		}
 		if !launcher.Enabled {
 			continue
@@ -289,7 +358,7 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 			if errors.Is(err, store.ErrMachineScope) {
 				continue
 			}
-			return roleSpawnSelection{}, false, err
+			return roleSpawnWalk{}, err
 		}
 		variant := launcherAlias(launcher.Name)
 		if _, _, err := s.selectedMachineForProject(ctx, projectID, launcher.MachineID, launcher.Tool, variant, choice.LauncherID); err != nil {
@@ -297,17 +366,17 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 				errors.Is(err, errDockerBindUnavailable) || errors.Is(err, errRemoteMachinesDisabled) || errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
-			return roleSpawnSelection{}, false, err
+			return roleSpawnWalk{}, err
 		}
 		folder, err := s.Store.ProjectMachineFolder(ctx, projectID, launcher.MachineID)
 		if errors.Is(err, sql.ErrNoRows) || folder == "" && err == nil {
 			continue
 		}
 		if err != nil {
-			return roleSpawnSelection{}, false, err
+			return roleSpawnWalk{}, err
 		}
 		if _, listed, err := s.checkSpawnModel(ctx, launcher.MachineID, launcher.Tool, variant, choice.LauncherID, choice.Model); err != nil {
-			return roleSpawnSelection{}, false, err
+			return roleSpawnWalk{}, err
 		} else if !listed {
 			continue
 		}
@@ -317,60 +386,97 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		provider := snapshotProvider(launcher.Tool)
 		// A provider login the usage snapshot already knows is rejected would kill the agent at once: pick the next healthy entry in
 		// rotation order instead, and remember the first skipped one in case every entry turns out unhealthy.
+		skipReason := ""
+		skipDetail := ""
 		if s.providerLoginRejected(provider) {
+			skipReason = "login_rejected"
+		} else if s.providerUsageLimited(ctx, launcher.MachineID, launcher.Tool) {
+			// A provider at its usage cap would stop the agent's first turn as well: the snapshot reads an exhausted window for the active
+			// profile, or the store still holds the provider limit the tool's last turn on this machine met. Skip it too and say why, naming
+			// the provider the snapshot reports (pi serves ollama-cloud). A transient 429 without an exhausted window is not a cap and stays
+			// eligible.
+			skipReason = "usage_limited"
+		} else if prelimited, detail := s.providerUsagePrelimit(ctx, projectID, launcher.Tool); prelimited {
+			// A provider near its limit would likely stop the agent's first turn too: the project's prelimit threshold (default 90)
+			// passes an entry over when its latest fresh reading puts any session or weekly window at or above the threshold. Only a
+			// fresh `ok` reading counts (no reading, no skip); the detail names the windows and when they reset.
+			skipReason, skipDetail = "usage_prelimit", detail
+		}
+		if skipReason != "" {
 			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
-				Variant: variant, Model: choice.Model, Provider: provider, Reason: "login_rejected"})
+				Variant: variant, Model: choice.Model, Provider: snapshotProvider(launcher.Tool), Reason: skipReason, Detail: skipDetail})
 			if fallback == nil {
 				fallback = &item
+				unpinnedOffset = offset
 			}
 			continue
 		}
-		// A provider at its usage cap would stop the agent's first turn as well: the snapshot reads an exhausted window for the active
-		// profile, or the store still holds the provider limit the tool's last turn on this machine met. Skip it too and say why, naming
-		// the provider the snapshot reports (pi serves ollama-cloud). A transient 429 without an exhausted window is not a cap and stays
-		// eligible.
-		if s.providerUsageLimited(ctx, launcher.MachineID, launcher.Tool) {
-			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
-				Variant: variant, Model: choice.Model, Provider: snapshotProvider(launcher.Tool), Reason: "usage_limited"})
-			if fallback == nil {
-				fallback = &item
+		// A healthy entry. The unpinned track takes the first one in rotation order (or collects them all for a random pick); the
+		// pinned track does the same over the entries that match the pin.
+		if unpinnedOffset < 0 {
+			unpinnedOffset = offset
+		}
+		matches := pin == nil || pinMatchesChoice(*pin, choice, launcher)
+		if defaults.PickMode == "randomly" {
+			available = append(available, item)
+			if matches {
+				pinAvailable = append(pinAvailable, item)
 			}
-			continue
-		}
-		// A provider near its limit would likely stop the agent's first turn too: the project's prelimit threshold (default 90)
-		// passes an entry over when its latest fresh reading puts any session or weekly window at or above the threshold. Only a
-		// fresh `ok` reading counts (no reading, no skip); the detail names the windows and when they reset.
-		if prelimited, detail := s.providerUsagePrelimit(ctx, projectID, launcher.Tool); prelimited {
-			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
-				Variant: variant, Model: choice.Model, Provider: snapshotProvider(launcher.Tool), Reason: "usage_prelimit", Detail: detail})
-			if fallback == nil {
-				fallback = &item
+		} else {
+			if walk.selection.Request.Model == "" {
+				walk.selection = item
+				walk.available = true
+				unpinnedOffset = offset
 			}
-			continue
+			if matches && !walk.pinMatched {
+				walk.pinMatched = true
+				walk.pinned = item
+				pinnedOffset = offset
+			}
 		}
-		if defaults.PickMode != "randomly" {
-			item.Skipped = skipped
-			return item, true, nil
-		}
-		available = append(available, item)
 	}
-	if len(available) > 0 {
-		pick, err := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
-		if err != nil {
-			return roleSpawnSelection{}, false, err
+	if defaults.PickMode == "randomly" {
+		if len(available) > 0 {
+			pick, err := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
+			if err != nil {
+				return roleSpawnWalk{}, err
+			}
+			picked := available[int(pick.Int64())]
+			picked.Skipped = skipped
+			walk.selection, walk.available, unpinnedOffset = picked, true, -1
 		}
-		picked := available[int(pick.Int64())]
-		picked.Skipped = skipped
-		return picked, true, nil
+		if pin != nil && len(pinAvailable) > 0 {
+			pick, err := rand.Int(rand.Reader, big.NewInt(int64(len(pinAvailable))))
+			if err != nil {
+				return roleSpawnWalk{}, err
+			}
+			picked := pinAvailable[int(pick.Int64())]
+			picked.Skipped = skipped
+			picked.Steps = 0 // a random pick never moves the cursor; only an in_turn pool does
+			walk.pinMatched, walk.pinned = true, picked
+		}
 	}
-	if fallback != nil {
+	if walk.available {
+		walk.selection.Skipped = skipped
+	}
+	if fallback != nil && !walk.available {
 		// Every entry the pool could start was login-rejected: fall back to today's pick (the first skipped entry in rotation order) and
 		// say that everything was unhealthy, instead of looping or refusing a spawn the old code would have made.
 		fallback.Skipped = skipped
 		fallback.AllUnhealthy = true
-		return *fallback, true, nil
+		walk.selection, walk.available = *fallback, true
 	}
-	return roleSpawnSelection{Defaults: defaults}, false, nil
+	if walk.pinMatched {
+		// The pinned pick advances the cursor only when it is the entry the unpinned walk picked; otherwise the pool's rotation is left
+		// for the next unpinned spawn (Steps 0, and the spawn guards the advance).
+		if pinnedOffset >= 0 && pinnedOffset == unpinnedOffset {
+			walk.pinned.Steps = int64(pinnedOffset + 1)
+		} else {
+			walk.pinned.Steps = 0
+		}
+		walk.pinned.Skipped = skipped
+	}
+	return walk, nil
 }
 
 func (s *Server) projectRoleSpawnDefaultNext(w http.ResponseWriter, r *http.Request) {
