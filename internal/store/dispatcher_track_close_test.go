@@ -501,3 +501,20 @@ func TestCloseDispatcherTrackMovesEveryWorkersItemsAlike(t *testing.T) {
 		t.Fatalf("moved_item_ids = %v; want homed and outside worker items", out.MovedItemIDs)
 	}
 }
+
+func TestCloseDispatcherTrackAcceptsBareTrackNames(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	if _, err := s.CloseDispatcherTrack(ctx, "missing", "b", f.lead, false); !errors.Is(err, ErrTrackNotFound) {
+		t.Fatalf("bare missing track close error = %v; want ErrTrackNotFound", err)
+	}
+	out, err := s.CloseDispatcherTrack(ctx, "a", "b", f.lead, false)
+	if err != nil {
+		t.Fatalf("close bare track names: %v", err)
+	}
+	if out.DispatcherID != f.dispA || out.RoutingRoomID != f.routeA || out.TargetDispatcherID != f.dispB || out.TargetRoutingRoomID != f.routeB {
+		t.Fatalf("close answer ids = %+v; want %s -> %s / %s -> %s", out, f.dispA, f.dispB, f.routeA, f.routeB)
+	}
+}

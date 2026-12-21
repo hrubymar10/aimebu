@@ -445,10 +445,14 @@ func (tx *Tx) trackRoomForClose(projectID, ref string) (id, key, owner string, e
 	if ref == "" {
 		return "", "", "", ErrTrackNotFound
 	}
+	trackRef := ref
+	if normalized, normErr := normalizeRuntimeTrack(ref); normErr == nil && normalized != "" {
+		trackRef = normalized
+	}
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id,COALESCE(team_flow_room_key,''),COALESCE(assigner_agent_id,'')
 		FROM room WHERE project_id=? AND kind='task' AND lifecycle='open' AND `+routingRoomKeySQL("team_flow_room_key")+`
 		AND (id=? OR lower(team_flow_room_key)=lower(?))
-		ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, projectID, ref, ref, ref).Scan(&id, &key, &owner)
+		ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, projectID, ref, trackRef, ref).Scan(&id, &key, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", ErrTrackNotFound
 	}
