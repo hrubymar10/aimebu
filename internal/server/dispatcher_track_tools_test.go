@@ -404,3 +404,49 @@ func TestCloseRoomRoutingPathSendsStopControlOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenDispatcherTrackPinSkipsTheCursorEntry: a pinned open_dispatcher_track
+// is the pool entry the pin names even when the in-turn cursor sits on another
+// entry, and it owes no reason: resolveSpawnChoice fills the pinned choice and
+// carries it onto the spawn (pinFilled), so spawnAgentRequest does not re-walk
+// the pool unpinned and treat the pinned spawn as an explicit deviation
+// (400 reason_required).
+func TestOpenDispatcherTrackPinSkipsTheCursorEntry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "pinopenlead")
+	resp := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/team-flow", map[string]any{"key": "leader-dispatcher", "rev": 0}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("apply flow: %d %s", resp.StatusCode, mustBody(t, resp))
+	}
+	resp.Body.Close()
+	seedFakePool(t, f, "dispatcher")
+	if _, err := f.exec(`UPDATE project_role_spawn_default SET items_json=?,pick_mode='in_turn'
+		WHERE project_id=? AND role_id=(SELECT id FROM role WHERE role_key='dispatcher')`,
+		`[{"launcher_id":"lnch_fake","model":"test"},{"launcher_id":"lnch_fake","model":"model-b"}]`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO role_spawn_cursor(project_id,role_id,next_position) VALUES(?,(SELECT id FROM role WHERE role_key='dispatcher'),1)
+		ON CONFLICT(project_id,role_id) DO UPDATE SET next_position=1`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: leadKey})
+	text, failed := mcpToolCall(t, f, leadKey, "open_dispatcher_track",
+		map[string]any{"request_key": "pin-skip-cursor", "track": "pin-skip", "model": "test"})
+	if failed {
+		t.Fatalf("a pinned open_dispatcher_track must not need a reason: %s", text)
+	}
+	var card store.AgentCard
+	if err := json.Unmarshal([]byte(text), &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.ID == "" || card.RoutingRoomID == "" || !card.DefaultUsed || card.Tool != "fake" || card.Model != "test" ||
+		card.DefaultSelection == nil || card.DefaultSelection.Model != "test" {
+		t.Fatalf("pinned open must be the pool entry the pin names: %+v %s", card, text)
+	}
+	defaults, err := f.db.RoleSpawnDefaults(t.Context(), f.project.ID, "dispatcher")
+	if err != nil || defaults.NextPosition != 1 {
+		t.Fatalf("cursor must stay on the unpinned entry: %+v %v", defaults, err)
+	}
+}
