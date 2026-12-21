@@ -301,7 +301,20 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 			}
 			marker = fmt.Sprintf("stop:%d", rev)
 		} else {
-			marker = fmt.Sprintf("state:%s:%s:%d", desired, observed, generation)
+			// A loss is not a one-off: a dispatcher its lead sent back to work
+			// can lose a turn again in the same desired/observed/generation
+			// state, and an identical marker would dedup that second failover
+			// away. The marker names the lost turn this loss is about, so a
+			// sweep racing the reconcile hello over the same loss derives the
+			// same marker and dedups against it, while every new loss marks a
+			// new turn and derives a fresh marker. A lost turn never runs
+			// again (only exited or killed) and a retry records a new turn,
+			// so the id separates the losses.
+			var lostTurnID string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM turn WHERE agent_id=? AND exec='lost' ORDER BY id DESC LIMIT 1`, dispatcherID).Scan(&lostTurnID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return out, err
+			}
+			marker = fmt.Sprintf("state:%s:%s:%d:%s", desired, observed, generation, lostTurnID)
 		}
 		out.Marker = marker
 	}
