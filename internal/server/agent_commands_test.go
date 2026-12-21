@@ -1304,3 +1304,58 @@ func TestCancelDoesNotPostANoticeForAJobThatEndedOnItsOwn(t *testing.T) {
 		})
 	}
 }
+
+// The cancel route stores its Idempotency-Key in request_key: a retry returns the recorded result without a second notice or machine
+// cancel, and the same key on another job is a conflict.
+func TestCommandCancelIdempotencyKeyIsStoredAndReplayed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "cancelkeyowner")
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "cancelkeylead")
+	conn := f.dialCommandMachine(t, nil, nil)
+	_, runA := f.startCommandCall(t, conn, ownerKey, "cancel-idem-a")
+	_, runB := f.startCommandCall(t, conn, ownerKey, "cancel-idem-b")
+	cancel := func(jobID, requestKey string) (int, string) {
+		resp := f.toolPost(t, "/api/agent/commands/"+jobID+"/cancel", leadKey, requestKey, map[string]any{})
+		body := readAllBody(t, resp)
+		return resp.StatusCode, string(body)
+	}
+	notices := func() int {
+		rows, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, m := range rows {
+			if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by cancelkeylead") {
+				count++
+			}
+		}
+		return count
+	}
+	status, body := cancel(runA.JobID, "cancel-key-1")
+	if status != 200 || !strings.Contains(body, `"state":"cancelled"`) {
+		t.Fatalf("first cancel %d %s", status, body)
+	}
+	if got := notices(); got != 1 {
+		t.Fatalf("first cancel posted %d notices", got)
+	}
+	status, body = cancel(runA.JobID, "cancel-key-1")
+	if status != 200 || !strings.Contains(body, runA.JobID) || !strings.Contains(body, `"state":"cancelled"`) {
+		t.Fatalf("replayed cancel %d %s", status, body)
+	}
+	if got := notices(); got != 1 {
+		t.Fatalf("a replayed cancel posted another notice: %d", got)
+	}
+	status, body = cancel(runB.JobID, "cancel-key-1")
+	if status != 409 || !strings.Contains(body, "conflict") {
+		t.Fatalf("same key on another job %d %s", status, body)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), runB.JobID); job.State != "queued" {
+		t.Fatalf("the conflicting cancel touched its job: %+v", job)
+	}
+	if got := notices(); got != 1 {
+		t.Fatalf("the conflicting cancel posted a notice: %d", got)
+	}
+}

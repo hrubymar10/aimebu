@@ -432,23 +432,31 @@ func (s *Store) CancelCommand(ctx context.Context, id string) (CommandJob, error
 	var job CommandJob
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		job, err = scanCommand(tx.tx.QueryRowContext(tx.ctx, `SELECT `+commandColumns+` FROM command_job WHERE id=?`, id))
-		if err != nil {
-			return err
-		}
-		if job.State != "queued" {
-			return nil // only a job that never started is cancelled here; a running one ends on its machine's report
-		}
-		if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=? WHERE id=?`,
-			CommandCancelledBeforeStart, timestamp(), id); err != nil {
-			return err
-		}
-		job.State, job.Error, job.EndedAt = "cancelled", CommandCancelledBeforeStart, timestamp()
-		_, err = tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
-			AgentID: job.AgentID, PayloadJSON: payloadJSON(map[string]string{"job_id": job.ID, "label": job.Label,
-				"state": "cancelled", "not_woken": "cancelled_before_start"})})
+		job, err = tx.CancelCommand(id)
 		return err
 	})
+	return job, err
+}
+
+// CancelCommand cancels, inside the caller's transaction, a job whose machine never confirmed its start. A running job is returned
+// unchanged: only its machine's report ends it.
+func (tx *Tx) CancelCommand(id string) (CommandJob, error) {
+	job, err := scanCommand(tx.tx.QueryRowContext(tx.ctx, `SELECT `+commandColumns+` FROM command_job WHERE id=?`, id))
+	if err != nil {
+		return CommandJob{}, err
+	}
+	if job.State != "queued" {
+		return job, nil
+	}
+	endedAt := timestamp()
+	if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=? WHERE id=?`,
+		CommandCancelledBeforeStart, endedAt, id); err != nil {
+		return CommandJob{}, err
+	}
+	job.State, job.Error, job.EndedAt = "cancelled", CommandCancelledBeforeStart, endedAt
+	_, err = tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
+		AgentID: job.AgentID, PayloadJSON: payloadJSON(map[string]string{"job_id": job.ID, "label": job.Label,
+			"state": "cancelled", "not_woken": "cancelled_before_start"})})
 	return job, err
 }
 
@@ -665,6 +673,12 @@ func (s *Store) CommandJobByAnyAgent(ctx context.Context, id string) (CommandJob
 	return scanCommand(s.db.QueryRowContext(ctx, `SELECT `+commandColumns+` FROM command_job WHERE id=?`, id))
 }
 
+// CommandJobByAnyAgent reads one job inside the caller's transaction, whatever the caller: the machine's reports and a keyed cancel's
+// outcome are read and stored atomically.
+func (tx *Tx) CommandJobByAnyAgent(id string) (CommandJob, error) {
+	return scanCommand(tx.tx.QueryRowContext(tx.ctx, `SELECT `+commandColumns+` FROM command_job WHERE id=?`, id))
+}
+
 // CommandResult is what the supervisor reports when a job ends.
 type CommandResult struct {
 	State         string // done | cancelled | cancelled_unconfirmed | timed_out | lost | failed
@@ -685,10 +699,15 @@ func (s *Store) FinishCommand(ctx context.Context, id string, result CommandResu
 	var job CommandJob
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		job, err = finishCommand(tx, id, result)
+		job, err = tx.FinishCommand(id, result)
 		return err
 	})
 	return job, err
+}
+
+// FinishCommand records a job's end inside the caller's transaction, so a keyed cancel can store its outcome with the end.
+func (tx *Tx) FinishCommand(id string, result CommandResult) (CommandJob, error) {
+	return finishCommand(tx, id, result)
 }
 
 func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) {
@@ -1179,14 +1198,19 @@ func (s *Store) RunningCommandsByRoom(ctx context.Context, roomIDs []string) (ma
 // room's history. A room that is not open gets none.
 func (s *Store) PostSystemNotice(ctx context.Context, roomID, body string) error {
 	return s.Tx(ctx, func(tx *Tx) error {
-		var lifecycle string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, roomID).Scan(&lifecycle); err != nil {
-			return err
-		}
-		if lifecycle != "open" {
-			return nil
-		}
-		_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body})
-		return err
+		return tx.PostSystemNotice(roomID, body)
 	})
+}
+
+// PostSystemNotice adds a system message to an open room inside the caller's transaction.
+func (tx *Tx) PostSystemNotice(roomID, body string) error {
+	var lifecycle string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, roomID).Scan(&lifecycle); err != nil {
+		return err
+	}
+	if lifecycle != "open" {
+		return nil
+	}
+	_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body})
+	return err
 }

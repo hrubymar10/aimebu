@@ -355,10 +355,13 @@ func (s *Server) agentToolCommandLog(w http.ResponseWriter, r *http.Request) {
 
 // agentToolCommandCancel ends one of the caller's jobs, or any job of the project when the caller is an active lead or dispatcher.
 // Its end still arrives as a CommandEnded frame, which wakes the job's agent with a note; a cancel by another agent also posts a
-// notice in the job's room naming who cancelled it.
+// notice in the job's room naming who cancelled it. The Idempotency-Key is stored under the control kind with a command_cancel:
+// prefix, so a retry returns the recorded job without sending another cancel or posting another notice; the same key on a
+// different job is a conflict.
 func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
-	if key := r.Header.Get("Idempotency-Key"); key == "" || len(key) > 200 {
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" || len(key) > 200 {
 		apiError(w, 400, "invalid_request", "Idempotency-Key required")
 		return
 	}
@@ -370,19 +373,51 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 200, job)
 		return
 	}
+	request := store.RequestKey{ActorKind: "agent", ActorID: caller.ID, Kind: "control", Key: "command_cancel:" + key,
+		Digest: toolDigest(struct {
+			JobID string `json:"job_id"`
+		}{job.ID})}
+	if stored, found, err := s.Store.RequestResult(r.Context(), request); err != nil {
+		cancelRequestError(w, err)
+		return
+	} else if found {
+		var prior store.CommandJob
+		if err := json.Unmarshal([]byte(stored), &prior); err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, prior)
+		return
+	}
 	if job.State == "queued" {
-		cancelled, err := s.Store.CancelCommand(r.Context(), job.ID)
+		stored, reused, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
+			cancelled, err := tx.CancelCommand(job.ID)
+			if err != nil {
+				return "", err
+			}
+			if cancelled.State == "cancelled" {
+				if err := postCommandCancelNoticeInTx(tx, caller, job); err != nil {
+					return "", err
+				}
+			}
+			data, err := json.Marshal(cancelled)
+			return string(data), err
+		})
 		if err != nil {
+			cancelRequestError(w, err)
+			return
+		}
+		var cancelled store.CommandJob
+		if err := json.Unmarshal([]byte(stored), &cancelled); err != nil {
 			fail(w, err)
 			return
 		}
 		// Its start is unconfirmed, not refused: the machine may run it already, or be about to (a cancel sent now follows its run
 		// request on the same connection). Best effort: a late start kills it too, and so does the machine's next hello.
-		if conn, err := s.machineForOwner(job.MachineID, job.JournalID); err == nil && conn.supportsCommands {
-			_ = conn.send(protocol.Frame{V: protocol.Version, Type: protocol.CommandCancel, ReqID: newRequestNonce(), JobID: job.ID, AgentID: job.AgentID})
-		}
-		if cancelled.State == "cancelled" {
-			s.noticeCommandCancelledByOther(r.Context(), caller, job)
+		if !reused && cancelled.State == "cancelled" {
+			if conn, err := s.machineForOwner(job.MachineID, job.JournalID); err == nil && conn.supportsCommands {
+				_ = conn.send(protocol.Frame{V: protocol.Version, Type: protocol.CommandCancel, ReqID: newRequestNonce(), JobID: job.ID, AgentID: job.AgentID})
+			}
 		}
 		writeJSON(w, 200, cancelled)
 		return
@@ -395,13 +430,27 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 	}
 	if result.Result == protocol.CommandCancelNotRunning {
 		// The machine runs no such command, so its end will never be reported: the job is lost, and its agent is woken and freed of it.
-		lost, err := s.Store.FinishCommand(r.Context(), job.ID, store.CommandResult{State: "lost", Error: commandUnknownToSupervisor})
+		stored, _, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
+			lost, err := tx.FinishCommand(job.ID, store.CommandResult{State: "lost", Error: commandUnknownToSupervisor})
+			if err != nil {
+				return "", err
+			}
+			if lost.State == "lost" {
+				if err := postCommandCancelNoticeInTx(tx, caller, job); err != nil {
+					return "", err
+				}
+			}
+			data, err := json.Marshal(lost)
+			return string(data), err
+		})
 		if err != nil {
-			fail(w, err)
+			cancelRequestError(w, err)
 			return
 		}
-		if lost.State == "lost" {
-			s.noticeCommandCancelledByOther(r.Context(), caller, job)
+		var lost store.CommandJob
+		if err := json.Unmarshal([]byte(stored), &lost); err != nil {
+			fail(w, err)
+			return
 		}
 		writeJSON(w, 200, lost)
 		return
@@ -410,17 +459,41 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		apiError(w, 409, "command_cancel_failed", result.Message)
 		return
 	}
-	current, err := s.Store.CommandJobByAnyAgent(r.Context(), job.ID)
+	stored, _, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
+		current, err := tx.CommandJobByAnyAgent(job.ID)
+		if err != nil {
+			return "", err
+		}
+		// The end may have reached the server while the cancel was talking to the machine: only a still-cancelled (or not yet updated)
+		// job got ended by this cancel. A job that ended on its own gets its own completion note, never a false cancel notice.
+		if current.State != "done" && current.State != "timed_out" && current.State != "failed" && current.State != "lost" {
+			if err := postCommandCancelNoticeInTx(tx, caller, job); err != nil {
+				return "", err
+			}
+		}
+		data, err := json.Marshal(current)
+		return string(data), err
+	})
 	if err != nil {
+		cancelRequestError(w, err)
+		return
+	}
+	var current store.CommandJob
+	if err := json.Unmarshal([]byte(stored), &current); err != nil {
 		fail(w, err)
 		return
 	}
-	// The end may have reached the server while the cancel was talking to the machine: only a still-cancelled (or not yet updated)
-	// job got ended by this cancel. A job that ended on its own gets its own completion note, never a false cancel notice.
-	if current.State != "done" && current.State != "timed_out" && current.State != "failed" && current.State != "lost" {
-		s.noticeCommandCancelledByOther(r.Context(), caller, job)
-	}
 	writeJSON(w, 200, current)
+}
+
+// cancelRequestError maps a keyed cancel's own errors: a key already used for another job is a conflict, the rest goes through the
+// usual command error mapping.
+func cancelRequestError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrConflict) {
+		apiError(w, 409, "idempotency_conflict", "that request key was used for another command cancel; use a new request key")
+		return
+	}
+	fail(w, err)
 }
 
 // cancellableCommand finds the job a cancel may end: the caller's own, or, for an active lead or dispatcher, any job of its project.
@@ -448,17 +521,24 @@ func (s *Server) cancellableCommand(w http.ResponseWriter, r *http.Request, call
 	return job, true
 }
 
-// noticeCommandCancelledByOther tells the job's room who ended another agent's command, best effort: the job is already cancelled.
-func (s *Server) noticeCommandCancelledByOther(ctx context.Context, caller store.AgentToolIdentity, job store.CommandJob) {
+// postCommandCancelNoticeInTx posts the same notice inside the cancel's keyed transaction, so a replay never posts it twice.
+func postCommandCancelNoticeInTx(tx *store.Tx, caller store.AgentToolIdentity, job store.CommandJob) error {
+	body, ok := commandCancelNotice(caller, job)
+	if !ok {
+		return nil
+	}
+	return tx.PostSystemNotice(job.RoomID, body)
+}
+
+func commandCancelNotice(caller store.AgentToolIdentity, job store.CommandJob) (string, bool) {
 	if caller.ID == job.AgentID {
-		return
+		return "", false
 	}
 	label := job.Label
 	if label == "" {
 		label = job.Cmd
 	}
-	body := fmt.Sprintf("Command %s (job %s) of agent %s was cancelled by %s (%s).", label, job.ID, job.AgentID, caller.Slug, caller.ID)
-	_ = s.Store.PostSystemNotice(ctx, job.RoomID, body)
+	return fmt.Sprintf("Command %s (job %s) of agent %s was cancelled by %s (%s).", label, job.ID, job.AgentID, caller.Slug, caller.ID), true
 }
 
 func (s *Server) ownedCommand(w http.ResponseWriter, r *http.Request, caller store.AgentToolIdentity) (store.CommandJob, bool) {
