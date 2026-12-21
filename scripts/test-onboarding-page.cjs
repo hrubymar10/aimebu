@@ -238,7 +238,9 @@ async function main() {
         return {
           open: !root.hidden, steps: Object.fromEntries([...root.querySelectorAll('[data-step]')].map(node => [node.dataset.step, !node.hidden])),
           error: at('#onboarding-error')?.textContent ?? '', status: at('#onboarding-harness-status')?.textContent ?? '', continueDisabled: at('#onboarding-harnesses-continue')?.disabled ?? null,
-          spawnHidden: at('#onboarding-spawn')?.hidden ?? null, focus: document.activeElement?.id || document.activeElement?.name || '',
+          spawnHidden: at('#onboarding-spawn')?.hidden ?? null, setupHidden: at('#onboarding-setup-harness')?.hidden ?? null,
+          noteHidden: at('#onboarding-harness-note')?.hidden ?? null, note: at('#onboarding-harness-note')?.textContent ?? '',
+          focus: document.activeElement?.id || document.activeElement?.name || '',
           calls: { ...calls, ready: calls.ready.length },
         };
       });
@@ -396,7 +398,7 @@ async function main() {
       // what was added is shown on a result step first (the harnesses with their models and the role defaults), and Continue there goes on
       assert.deepEqual(await run(`return [late.step.store.step.value, late.root.querySelector('#onboarding-harnesses').dataset.phase, !!late.root.querySelector('#onboarding-result-continue'), !late.root.querySelector('#onboarding-harnesses-continue'), late.step.harnesses.shown ?? null]`), ['result', 'result', true, true, true], 'the newer addition lands on the result step when it answers');
       assert.equal((await view()).steps.how ?? false, false, 'the last step waits for Continue on the result');
-      await run(`late.root.querySelector('#onboarding-result-continue').click()`); await settle();
+      await run(`late.root.querySelector('#onboarding-result-continue').click()`); await settle(); await answer('ready', 3, 'resolve', true); await settle();
       assert.equal((await view()).steps.how, true, 'Continue on the result step goes on');
       // A harness that was set up by hand (nothing ticked, one already ready) lands on the result step too, and Continue there goes on.
       await make({});
@@ -404,7 +406,7 @@ async function main() {
       await run(`late.root.querySelector('#onboarding-harnesses-continue').click()`); await settle();
       assert.deepEqual(await run(`return [late.step.store.step.value, late.root.querySelector('#onboarding-harnesses').dataset.phase, late.step.harnesses.shown ?? null, late.step.store.watch]`), ['result', 'result', true, null], 'with a harness already ready and nothing ticked Continue lands on the result step and stops the poll');
       assert.deepEqual([(await view()).calls.adds, (await view()).steps.how ?? false], [0, false], 'nothing is added, and the last step waits for Continue on the result');
-      await run(`late.root.querySelector('#onboarding-result-continue').click()`); await settle();
+      await run(`late.root.querySelector('#onboarding-result-continue').click()`); await settle(); await answer('ready', 1, 'resolve', true); await settle();
       assert.equal((await view()).steps.how, true, 'Continue on the result step goes on after a harness set up by hand');
 
       // a skip confirmed after the page moved on records nothing
@@ -424,6 +426,56 @@ async function main() {
       await run('late.step.destroy()'); await answer('ready', 1, 'resolve', false); await settle();
       assert.equal((await view()).calls.skip.length, 0, 'a skip is not recorded for a page that is gone');
 
+      // an unknown readiness on Skip records no skip and offers no unverified Spawn
+      await make({});
+      await run(`late.step.showHarnesses('first')`); await answer('open', 0, 'resolve'); await settle(); await answer('ready', 0, 'reject', 'down'); await settle();
+      assert.match((await view()).status, /^Could not check whether a harness with a model is ready\./, 'an unknown readiness is not reported as confirmed missing');
+      await run(`late.root.querySelector('#onboarding-harnesses-skip').click()`); await settle(); await answer('confirm', 0, 'resolve', true); await settle();
+      await answer('ready', 1, 'reject', 'down'); await settle();
+      const unknownSkip = await view();
+      assert.deepEqual([unknownSkip.calls.skip.length, unknownSkip.steps.how, unknownSkip.spawnHidden, unknownSkip.setupHidden, unknownSkip.noteHidden, unknownSkip.focus], [0, true, true, false, false, 'onboarding-setup-harness'],
+        'a Skip whose readiness check failed records no skip, offers no Spawn, and leaves the setup path');
+      assert.match(unknownSkip.note, /^Could not check whether a harness with a model is set up\./, 'the note does not claim the harness is absent');
+      await run('late.step.close()'); await settle();
+
+      // a saved How step whose readiness check fails offers no unverified Spawn
+      await make({});
+      await run(`late.step.store.remember('how'); late.step.show()`); await settle();
+      assert.equal((await view()).calls.ready, 1);
+      await answer('ready', 0, 'reject', 'down'); await settle();
+      const unknownHow = await view();
+      assert.deepEqual([unknownHow.steps.how, unknownHow.spawnHidden, unknownHow.setupHidden, unknownHow.noteHidden, unknownHow.focus], [true, true, false, false, 'onboarding-setup-harness'],
+        'a How step whose readiness check failed offers no Spawn and keeps the setup path');
+      await run('late.step.close()'); await settle();
+
+      // project creation whose readiness check fails does not offer an unverified Spawn
+      await make({ canSetUp: false }); await fill(); await settle(); await answer('create', 0, 'resolve'); await settle();
+      await answer('ready', 0, 'reject', 'down'); await settle();
+      const unknownCreate = await view();
+      assert.deepEqual([unknownCreate.steps.how, unknownCreate.spawnHidden, unknownCreate.setupHidden, unknownCreate.noteHidden], [true, true, true, false], 'a failed readiness after creation offers no Spawn');
+      await run('late.step.close()'); await settle();
+
+      // Continue on the result step checks again: removing the only launcher shows the setup path, with no skip recorded
+      await make({});
+      await run(`late.step.showHarnesses('first')`); await answer('open', 0, 'resolve'); await settle(); await answer('ready', 0, 'resolve', true); await settle();
+      await run(`late.root.querySelector('#onboarding-harnesses-continue').click()`); await settle();
+      assert.equal(await run(`return late.step.store.step.value`), 'result');
+      await run(`late.root.querySelector('#onboarding-result-continue').click()`); await settle();
+      assert.equal((await view()).calls.ready, 2, 'result Continue asks readiness again');
+      await answer('ready', 1, 'resolve', false); await settle();
+      const removed = await view();
+      assert.deepEqual([removed.steps.how, removed.spawnHidden, removed.setupHidden, removed.noteHidden, removed.calls.skip.length], [true, true, false, false, 0],
+        'result Continue with the launcher removed shows the setup path and records no skip');
+      await run('late.step.close()'); await settle();
+
+      // a confirmed ready response on result Continue still offers Spawn
+      await make({});
+      await run(`late.step.showHarnesses('first')`); await answer('open', 0, 'resolve'); await settle(); await answer('ready', 0, 'resolve', true); await settle();
+      await run(`late.root.querySelector('#onboarding-harnesses-continue').click()`); await settle();
+      await run(`late.root.querySelector('#onboarding-result-continue').click()`); await settle();
+      await answer('ready', 1, 'resolve', true); await settle();
+      const stillReady = await view();
+      assert.deepEqual([stillReady.steps.how, stillReady.spawnHidden, stillReady.setupHidden, stillReady.noteHidden, stillReady.calls.skip.length], [true, false, true, true, 0], 'a confirmed ready response still offers Spawn');
       await page.close();
     }
 

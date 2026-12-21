@@ -16,7 +16,7 @@ export class OnboardingStore {
     this.creating = signal(false);
     this.harnessStatus = signal('');
     this.continueDisabled = signal(true);
-    this.how = signal({ spawnHidden: false, setupHidden: true, noteHidden: true, noteText: '' });
+    this.how = signal({ spawnHidden: true, setupHidden: true, noteHidden: true, noteText: '' });
     this.focus = signal({ n: 0, target: '' });
     this.resetTick = signal(0);
     // 'first': the step after creating the first project (Spawn follows). 'harness-only': opened on its own, for an import that left no
@@ -50,20 +50,26 @@ export class OnboardingStore {
     return savedPreference('onboarding_step', user);
   }
 
+  // true or false; null when the check itself failed, which is neither a reason to offer Spawn nor to record a skip.
+  async check() {
+    try { return !!(await this.harnessReady()); } catch { return null; }
+  }
+
+  status(ready, ticked = this.harnesses.tickedCount()) {
+    return harnessStatusText({ ready, unknown: ready === null, ticked, note: this.harnessNote });
+  }
+
   show() {
     this.stopWatching(); this.mode = 'first';
-    const saved = this.savedStep();
-    if (saved === 'harnesses') {
-      this.set(() => { this.error.value = ''; this.resetTick.value++; this.open.value = true; });
-      void this.showHarnesses('first');
-      return;
-    }
-    if (saved === 'how') {
-      this.set(() => { this.error.value = ''; this.resetTick.value++; this.step.value = 'how'; this.open.value = true; this.focusOn('done'); });
-      void this.offerSpawn(false, this.ticket);
-      return;
-    }
-    this.set(() => { this.error.value = ''; this.resetTick.value++; this.step.value = 'project'; this.open.value = true; this.focusOn('name'); });
+    const saved = this.savedStep(), how = saved === 'how';
+    this.set(() => {
+      this.error.value = ''; this.resetTick.value++; this.open.value = true;
+      if (saved === 'harnesses') return;
+      this.step.value = how ? 'how' : 'project';
+      this.focusOn(how ? 'done' : 'name');
+    });
+    if (saved === 'harnesses') { void this.showHarnesses('first'); return; }
+    if (how) { void this.offerSpawn(undefined, this.ticket); return; }
     this.remember('project');
   }
 
@@ -91,12 +97,19 @@ export class OnboardingStore {
   async checkHarness(quick = false) {
     if (this.adding === this.ticket) return;
     const ticket = this.ticket;
-    let ready = quick ? this.lastReady : false;
-    if (!quick) { try { ready = await this.harnessReady(); } catch { ready = false; } if (!this.current(ticket)) return; this.lastReady = ready; }
+    let ready = this.lastReady;
+    if (!quick) {
+      ready = await this.check();
+      if (!this.current(ticket)) return;
+      if (ready !== null) this.lastReady = ready;
+    }
     if (this.step.value !== 'harnesses' || this.adding === this.ticket) return;
     const ticked = this.harnesses.tickedCount();
-    this.set(() => { this.continueDisabled.value = !ready && !ticked; this.harnessStatus.value = harnessStatusText({ ready, ticked, note: this.harnessNote }); });
-    if (ready && !quick) this.onReady();
+    this.set(() => {
+      this.continueDisabled.value = ready !== true && !ticked;
+      this.harnessStatus.value = this.status(ready, ticked);
+    });
+    if (ready === true && !quick) this.onReady();
   }
 
   // Continue adds the ticked harnesses (with their models) first, then goes on once one can start an agent. It is one run at a time.
@@ -111,10 +124,11 @@ export class OnboardingStore {
         const added = await this.harnesses.addTicked();
         if (!this.current(ticket)) return;
         if (!added) { this.harnessNote = ''; return; }
-        let ready = false; try { ready = await this.harnessReady(); } catch { ready = false; }
+        let ready = await this.check();
         if (!this.current(ticket)) return;
-        this.lastReady = ready;
-        if (!ready) { this.harnessNote = NO_MODEL_NOTE; return; }
+        if (ready !== null) this.lastReady = ready;
+        if (ready === false) { this.harnessNote = NO_MODEL_NOTE; return; }
+        if (ready === null) { this.set(() => { this.harnessStatus.value = this.status(null); }); return; }
       }
       // Whether Continue added harnesses or one was already ready (set up by hand, or reported by the poll), what there is is shown, with its models and
       // the role defaults, before the step is left: going on at once, or closing, looks like a failure.
@@ -130,37 +144,41 @@ export class OnboardingStore {
     }
   }
 
-  // Continue on the result step: on to what follows the Harnesses step (the last step, or closing when it was opened on its own).
+  // Continue on the result step: check again before going on, since the harness may have been removed while the result was open.
   async finishResult() {
     if (this.step.value !== 'result') return;
-    await this.leaveHarnesses(true);
+    await this.leaveHarnesses(null);
   }
 
   async skipHarnesses() {
     const ticket = this.ticket;
     if (!await this.confirm('Skip harness setup? Agents need a harness with a model to run on. You can set one up later in Settings → Harnesses & models.', { title: 'Skip harness setup', confirm: 'Skip for now' })) return;
-    if (this.current(ticket)) await this.leaveHarnesses(false);
+    if (this.current(ticket)) await this.leaveHarnesses(false, true);
   }
 
-  async leaveHarnesses(ready) {
+  async leaveHarnesses(ready, intentionalSkip = false) {
     const ticket = this.stopWatching();
     this.harnesses.clear(); this.harnesses.showResult?.(false); this.harnessNote = '';
-    // A harness may have become ready while this step was open (it saves on its own): look again before calling this a skip, so a person
-    // who set one up is neither recorded as having skipped nor told to set one up first.
-    if (!ready) { try { ready = await this.harnessReady(); } catch { ready = false; } if (!this.current(ticket)) return; }
-    // Skipping the step is remembered by the app (on the person's account), so it is not offered again until a harness exists.
-    if (!ready) { try { await this.onSkip(this.mode); } catch (error) { captureError(error, 'onboarding.skip'); /* the offer may come back on the next sign-in */ } if (!this.current(ticket)) return; }
+    // A harness may have become ready (or gone) while this step was open (it saves on its own): look again before calling this a skip, so a
+    // person who set one up is neither recorded as having skipped nor told to set one up first. A failed check is unknown, not unavailable.
+    if (ready !== true) { ready = await this.check(); if (!this.current(ticket)) return; }
+    // Skipping the step is remembered by the app (on the person's account), so it is not offered again until a harness exists. Only an
+    // intentional skip with confirmed unavailability is recorded: a failed check or Continue on the result is not a decision to skip.
+    if (intentionalSkip && ready === false) {
+      try { await this.onSkip(this.mode); } catch (error) { captureError(error, 'onboarding.skip'); /* the offer may come back on the next sign-in */ }
+      if (!this.current(ticket)) return;
+    }
     if (this.mode === 'harness-only') { this.close(); return; }
     this.set(() => { this.step.value = 'how'; this.focusOn('done'); }); // until offerSpawn knows which button leads, focus stays on one that is there
     this.remember('how');
     await this.offerSpawn(ready, ticket);
   }
 
-  // The last step offers to spawn only when something can be spawned. Asked again unless a caller just established it: a stale `false` must
-  // not say "set a harness up first" to someone who did.
-  async offerSpawn(known, ticket = this.ticket) {
-    let ready = known; if (!ready) { try { ready = await this.harnessReady(); } catch { ready = known ?? true; } }
-    if (!this.current(ticket)) return;
+  // The last step offers to spawn only when something can be spawned. `known` is true/false from a check just made, null when that check
+  // failed, or undefined to ask now: a failed check offers neither a Spawn nor claims there is no harness, and leaves the setup path.
+  async offerSpawn(known, ticket) {
+    const ready = known === undefined ? await this.check() : known;
+    if (known === undefined && !this.current(ticket)) return;
     const view = howView(ready, this.canSetUp());
     this.set(() => { this.how.value = view; this.focusOn(view.focus); });
   }
@@ -175,10 +193,10 @@ export class OnboardingStore {
     try {
       await this.create({ name: checked.name, folder: checked.folder });
       if (!this.current(ticket)) return;
-      let ready = true; try { ready = await this.harnessReady(); } catch { ready = true; }
+      const ready = await this.check();
       if (!this.current(ticket)) return;
-      if (!ready && this.canSetUp()) await this.showHarnesses('first');
-      else { this.set(() => { this.step.value = 'how'; this.focusOn('done'); }); this.remember('how'); await this.offerSpawn(ready, ticket); }
+      if (ready !== true && this.canSetUp()) await this.showHarnesses('first');
+      else { this.set(() => { this.step.value = 'how'; this.focusOn('done'); }); this.remember('how'); await this.offerSpawn(ready === false ? undefined : ready, ticket); }
     } catch (error) { if (this.current(ticket)) this.set(() => { this.error.value = error.message; }); }
     finally { if (this.current(ticket)) this.set(() => { this.creating.value = false; }); }
   }
