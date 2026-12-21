@@ -300,7 +300,10 @@ func assertCleanCopyDir(label, copyPath string) error {
 }
 
 // runMissingSQLiteCase checks the PATH-without-sqlite3 branch of the script where the machine does have sqlite3; on a machine without the
-// binary the two cases above already ran that branch and asserted the warning.
+// binary the two cases above already ran that branch and asserted the warning. Like runCase it keeps a second-process writer attached so
+// the fixture holds two rows at copy time: without it the copy replays only the fixture connection's own row and checkCopy's two-row
+// expectation fails on every machine that has a sqlite3 binary, which the sqlite3-less gate never noticed because the case skips itself
+// there (macOS ships /usr/bin/sqlite3, so it was the first place the case really ran).
 func runMissingSQLiteCase(script string) error {
 	if !hasSQLite3() {
 		return nil
@@ -323,9 +326,18 @@ func runMissingSQLiteCase(script string) error {
 		return err
 	}
 	defer server.Close()
+	writer, err := startWriter(db)
+	if err != nil {
+		return err
+	}
+	defer writer.stop()
+	if err := writer.ready(30 * time.Second); err != nil {
+		return bail("no-sqlite3: %v", err)
+	}
 	cmd := exec.Command("sh", script, root)
 	cmd.Env = childEnv([]string{"PATH=" + minbin})
 	out, errText, err := runCapture(cmd)
+	writer.stop()
 	if err != nil {
 		return bail("no-sqlite3: the script failed (%v): %s", err, strings.TrimSpace(errText))
 	}
