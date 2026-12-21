@@ -4462,6 +4462,31 @@ async function main() {
   }
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /sidebar\.holdRead = id => chat\.room\?\.id === id && \(chat\.initialLoading \|\| chat\.contextMode \|\| chat\.catchingUp\)/, 'app.js holds read marks while the active room is loading its first page');
 
+  // Syncing after a reconnect refreshes a panel-only reply without making it a room row outside the history window.
+  {
+    const page = await mount({ openPage: 10 });
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      messages.push({ id: 'rm_a_tx', seq: 15, no: 15, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'panel only', created_at: '2026-01-10T09:14:00Z', reply_to: 'rm_a_m1', thread_root: 'rm_a_m1', reactions: [{ emoji: '👍', member_kind: 'user', member_id: 'usr_ann', member_name: 'ann' }] });
+      messages.sort((a, b) => a.seq - b.seq);
+      messages.find(message => message.id === 'rm_a_m1').thread_count = 1;
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => window.__chat.jumpToMessage('rm_a_m120')); await settle(page);
+    const before = await ids(page);
+    assert.equal(before.includes('rm_a_tx'), false, 'the reply is outside the room window');
+    await chip(page, 'rm_a_m1');
+    await page.waitForFunction(() => !!document.querySelector('#thread-messages [data-message-id=rm_a_tx]')); await settle(page);
+    await page.evaluate(() => {
+      const panel = window.__data.rooms.rm_a.messages.find(message => message.id === 'rm_a_tx');
+      panel.reactions = [{ emoji: '🎉', member_kind: 'user', member_id: 'usr_ann', member_name: 'ann' }];
+      return window.__chat.syncInPlace();
+    }); await settle(page);
+    assert.deepEqual(await ids(page), before, 'syncing does not add the panel-only reply as a room row');
+    assert.equal(await page.evaluate(() => document.querySelector('#thread-messages [data-message-id=rm_a_tx] .reaction-pill')?.textContent.trim()), '🎉 1', 'the panel entry takes the refreshed reaction');
+    await page.close();
+  }
+
   // app.js runs without the harness here, so its event wiring is asserted statically: an in-place rewrite (message_updated) of the open room syncs
   // the room in place and nothing else — the sidebar preview shows the last non-system message, which an in-place notice rewrite never changes.
   assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /event\.kind === 'message_updated' && chat\.room\?\.id === event\.room_id\) await chat\.syncInPlace\(\);/, 'app.js syncs the open room in place on a message_updated and nothing else');

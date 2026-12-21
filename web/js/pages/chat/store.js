@@ -118,14 +118,17 @@ export class ChatStore {
     await this.refresh({ quiet: true });
     if (generation !== this.openGeneration) return;
     let after = Infinity;
-    for (const message of this.messages.values()) after = Math.min(after, message.seq);
+    for (const message of this.rows) after = Math.min(after, message.seq);
+    for (const message of this.threadEntries) after = Math.min(after, message.seq);
     after = Number.isFinite(after) ? after - 1 : 0;
     for (let page = 0; page < 12; page++) {
       const messages = await request(`/api/rooms/${id}/messages?after=${after}&limit=${this.pageSize}`);
       if (generation !== this.openGeneration) return;
       for (const message of messages) {
         if (!this.messages.has(message.id)) continue; // new ones came with the refresh; a gap in what is on screen stays a gap
-        this.add(message); // a known message takes only its thread count here
+        const row = this.rowIDs.has(message.id), panel = this.threadEntryIDs.has(message.id);
+        if (!row && !panel) continue; // only what is on screen is refreshed
+        this.add(message, false, false, !row); // a known row stays a row; a panel-only reply updates the panel without becoming a room row
         if (Array.isArray(message.reactions) && JSON.stringify(message.reactions) !== JSON.stringify(this.reactions.get(message.id))) this.showReactions(message.id, message.reactions);
       }
       if (messages.length < this.pageSize) break;
@@ -363,7 +366,7 @@ export class ChatStore {
     }
     // A reply the panel loads on its own can be outside the room rows; its reactions still belong to the panel entry.
     if (Array.isArray(message.reactions) && !this.reactions.has(message.id)) this.reactions.set(message.id, message.reactions);
-    if ((message.thread_root && panelOnly) || this.rowIDs.has(message.id)) return;
+    if (panelOnly || this.rowIDs.has(message.id)) return;
     this.rowIDs.add(message.id);
     const quiet = prepend || paged || this.rowBatching;
     const place = quiet ? null : this.host.listPlace();
