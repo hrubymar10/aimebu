@@ -505,8 +505,10 @@ func TestAcceptsGzip(t *testing.T) {
 // bytes, so the entry ceiling goes to the next 1024 above (641,024 =
 // 626 x 1024). The full rc.7 stack (several dispatchers, the wizard cards,
 // the scratch-file panel and the notice previews) measures 649,169 entry
-// bytes, so the entry ceiling goes to 649,216 = 634 x 1024.
-const entryCeiling = 649_216
+// bytes, so the entry ceiling goes to 649,216 = 634 x 1024. With the rc.7
+// review fixes (literal room references in code, wizard name races) it
+// measures 649,833, so it goes to 650,240 = 635 x 1024.
+const entryCeiling = 650_240
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -542,8 +544,9 @@ const entryCeiling = 649_216
 // (1,352,704 = 1,321 x 1024). The rc.7 assembly on b796c7a7 measures
 // 1,353,713 across scripts, so it goes to 1,353,728 = 1,322 x 1024. The full
 // rc.7 stack measures 1,378,049 across scripts, so it goes to 1,378,304 =
-// 1,346 x 1024.
-const allScriptsCeiling = 1_378_304
+// 1,346 x 1024. With the rc.7 review fixes it measures 1,379,844, so it goes
+// to 1,380,352 = 1,348 x 1024.
+const allScriptsCeiling = 1_380_352
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
