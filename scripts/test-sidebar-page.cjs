@@ -1359,6 +1359,21 @@ async function main() {
     assert.deepEqual((await page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId))).slice(0, 4), ['rm_bh', 'rm_dm', 'rm_ah', 'rm_chat'], 'saved chats return to their mixed positions');
     await page.close();
   }
+  // Moving in split mode skips archived projects in the saved manual order and keeps their hidden slot.
+  {
+    const page = await mount({ auto: answerAll({ 'PUT /api/me/preferences': { preferences: {} } }) });
+    const manual = () => page.evaluate(() => window.__sidebar.store.manual.peek());
+    const visible = () => page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId));
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['prj_a', 'prj_c', 'prj_b']; store.setSplitDMs(true); });
+    await projectAct(page, 'rm_ah', 'down'); await settle(page);
+    assert.deepEqual(await manual(), ['prj_b', 'prj_c', 'prj_a'], 'Move down skips the archived project and keeps its slot');
+    assert.deepEqual((await visible()).slice(0, 2), ['rm_bh', 'rm_ah'], 'Move down leaves visible Beta then Alpha');
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['prj_a', 'prj_c', 'prj_b']; store.touch(); }); await settle(page);
+    await projectAct(page, 'rm_bh', 'up'); await settle(page);
+    assert.deepEqual(await manual(), ['prj_b', 'prj_c', 'prj_a'], 'Move up skips the archived project and keeps its slot');
+    assert.deepEqual((await visible()).slice(0, 2), ['rm_bh', 'rm_ah'], 'Move up leaves visible Beta then Alpha');
+    await page.close();
+  }
 
   // Filtered chats have no move controls: a move cannot silently swap with a row the filter hides.
   {
@@ -1411,9 +1426,9 @@ async function main() {
     assert.equal(await page.evaluate(() => !!document.querySelector('.project-menu-list')), false, 'a click elsewhere closes the menu');
     await projectAct(page, 'rm_ah', 'down');
     assert.deepEqual(await order(), ['rm_bh', 'rm_ah']);
-    assert.equal(await page.evaluate(() => localStorage.getItem('aimebu2.ui.sidebar_project_order.usr_me')), '["prj_b","prj_a","prj_c"]');
+    assert.equal(await page.evaluate(() => localStorage.getItem('aimebu2.ui.sidebar_project_order.usr_me')), '["prj_b","prj_a"]');
     const saved = await waitRequest(page, 'PUT', '/api/me/preferences');
-    assert.deepEqual(await page.evaluate(index => window.__requests[index].body, saved), { preferences: { sidebar_project_order: '["prj_b","prj_a","prj_c"]' } });
+    assert.deepEqual(await page.evaluate(index => window.__requests[index].body, saved), { preferences: { sidebar_project_order: '["prj_b","prj_a"]' } });
     await projectAct(page, 'rm_ah', 'up');
     assert.deepEqual(await order(), ['rm_ah', 'rm_bh']);
     const drag = (type, target, y) => page.evaluate((type, target, y) => { const row = document.querySelector(`[data-room-id=${target}] > .room-item`); const box = row.getBoundingClientRect(); window.__transfer ||= new DataTransfer();
@@ -1467,7 +1482,7 @@ async function main() {
       const second = await waitRequest(page, 'PUT', '/api/me/preferences');
       const bodies = await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT' && request.path === '/api/me/preferences').map(request => request.body));
       assert.equal(bodies.length, 2, `${what}: it goes out after the first fails`);
-      assert.deepEqual(bodies[1], what === 'manual' ? { preferences: { sidebar_project_order: '["prj_a","prj_b","prj_c"]' } } : { preferences: { sidebar_sort: 'activity' } }, `${what}: it carries the latest value`);
+      assert.deepEqual(bodies[1], what === 'manual' ? { preferences: { sidebar_project_order: '["prj_a","prj_b"]' } } : { preferences: { sidebar_sort: 'activity' } }, `${what}: it carries the latest value`);
       await answer(page, second, 200, { preferences: {} });
       await page.close();
     }
@@ -1687,7 +1702,7 @@ async function main() {
     await move(page, 'rm_bh', 'down');
     await page.evaluate(() => window.__sidebar.reset());
     await answer(page, first, 200, { preferences: {} }); await settle(page);
-    assert.deepEqual(await saves(page), [{ sidebar_project_order: '["prj_b","prj_a","prj_c"]' }], 'a queued order save is not sent after a reset');
+    assert.deepEqual(await saves(page), [{ sidebar_project_order: '["prj_b","prj_a"]' }], 'a queued order save is not sent after a reset');
     await page.close();
     page = await mount();
     await hold(page, 'PUT /api/me/preferences');
@@ -1705,7 +1720,7 @@ async function main() {
     await move(page, 'rm_bh', 'down'); await move(page, 'rm_ah', 'down');
     await answer(page, out, 200, { preferences: {} });
     await waitRequest(page, 'PUT', '/api/me/preferences'); await settle(page);
-    assert.deepEqual(await saves(page), [{ sidebar_project_order: '["prj_b","prj_a","prj_c"]' }, { sidebar_project_order: '["prj_b","prj_a","prj_c"]' }], 'of two queued saves of one name only the newest goes out');
+    assert.deepEqual(await saves(page), [{ sidebar_project_order: '["prj_b","prj_a"]' }, { sidebar_project_order: '["prj_b","prj_a"]' }], 'of two queued saves of one name only the newest goes out');
     await page.close();
   }
 

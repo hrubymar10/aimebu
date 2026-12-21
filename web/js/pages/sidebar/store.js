@@ -401,11 +401,12 @@ export class SidebarStore {
   knownTopLevel() {
     return new Set([...this.projects.keys(), ...[...this.rooms.values()].filter(room => room.kind === 'dm' && room.lifecycle !== 'closed').map(room => room.id)]);
   }
-  topLevel() {
-    const projects = [...this.projects.values()], rooms = [...this.rooms.values()];
-    return (this.splitDMs.peek() ? orderProjects(projects, rooms, 'manual', this.manual.peek())
-      : orderTopLevel(projects.filter(project => !project.archived_at), rooms.filter(room => room.kind === 'dm' && !room.hidden && room.lifecycle !== 'closed' && !this.projects.get(room.project_id)?.archived_at), rooms, 'manual', this.manual.peek())).map(item => item.id);
+  liveTopLevel(sort) {
+    const projects = [...this.projects.values()].filter(project => !project.archived_at), rooms = [...this.rooms.values()];
+    return this.splitDMs.peek() ? orderProjects(projects, rooms, sort, this.manual.peek())
+      : orderTopLevel(projects, rooms.filter(room => room.kind === 'dm' && !room.hidden && room.lifecycle !== 'closed' && !this.projects.get(room.project_id)?.archived_at), rooms, sort, this.manual.peek());
   }
+  topLevel() { return this.liveTopLevel('manual').map(item => item.id); }
   moveProject(id, delta) {
     const sequence = this.topLevel(), target = sequence[sequence.indexOf(id) + delta];
     if (target) this.setManual(placeTopLevel(sequence, id, target, delta > 0));
