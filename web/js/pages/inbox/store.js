@@ -76,10 +76,12 @@ export class InboxStore {
       if (previous || arrived.length) this.notifications?.arrived?.(arrived, this.projects, this.rooms);
     }
     // A `notice` row (a usage window reset) is good news, not a task: never in the Inbox, it is shown once as a toast when it first appears.
-    // The first read only learns what is already there, so a reload does not repeat an old notice.
+    // The first read only learns what is already there, so a reload does not repeat an old notice. A silent read after the first (a
+    // reconnect resync, a snapshot_required one) leaves what was learned alone, so a notice it had not shown is not consumed unseen: the
+    // next notifying read still shows it. Only the silent snapshot refresh is silent about Inbox items, not about notices.
     const notices = entries.filter(item => item.state === 'notice');
     if (notify && this.noticed) for (const item of notices) if (!this.noticed.has(item.id)) this.notifications?.notice?.(item);
-    this.noticed = new Set([...(this.noticed || []), ...notices.map(item => item.id)]);
+    if (notify || !this.noticed) this.noticed = new Set([...(this.noticed || []), ...notices.map(item => item.id)]);
   }
 
   // The seen usage-alert IDs for one user and server: every ID seen in this page session stays in `all`, while `ids` is the

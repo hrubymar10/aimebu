@@ -467,6 +467,18 @@ async function main() {
       assert.equal(count, String(items().length), 'the count leaves the notice out');
       await page.close();
     }
+    // A silent read (a reconnect resync or a snapshot_required refresh) must not consume a notice it had not shown: a notice first seen
+    // there is still toasted by the next notifying read.
+    {
+      const notice = id => ({ id, project_id: '', room_id: '', kind: 'usage_notice', question: 'Codex · work · session: the window reset; a fresh allowance is available.', rev: 0, state: 'notice' });
+      const page = await mount({ list: [...items(), notice('un_old')] });
+      await waitList(page);
+      await page.evaluate(() => window.__first);
+      await page.evaluate(item => { window.__items.push(item); return window.__inbox.refresh({ notify: false }); }, notice('un_new'));
+      await page.evaluate(() => window.__inbox.refresh());
+      assert.deepEqual(await page.evaluate(() => window.__notices), ['un_new'], 'a notice first seen in a silent refresh is still shown by the next notifying read');
+      await page.close();
+    }
     // A usage alert is announced once by its server-stable ID, not by whether it was in the previous Inbox snapshot: a guard hiding it
     // and releasing it, a silent refresh or a reload while it is hidden stays quiet. A different ID (an escalation, another account or
     // a reset cycle) still announces once, and two alerts with identical wording are two alerts, never deduplicated by display text.
