@@ -178,6 +178,11 @@ type Client struct {
 	// refusedSettled holds the exits a terminal refusal (stale_generation, already_terminal) already settled, so the one log line per turn stays one across repeated
 	// refusals of the same turn's frames.
 	refusedSettled map[string]bool
+	// deliveryRefusals counts, per turn ID, the distinct consecutive connections whose deliver frames of that turn were
+	// refused (see handleDeliver). A turn refused on enough connections in a row is settled as failed instead of driving
+	// the socket into a reconnect loop. Entries are small, one per refused turn, and go away when the turn is admitted or
+	// settled; a turn that stops being refused leaves its entry behind until one of those happens.
+	deliveryRefusals map[string]deliveryRefusal
 	// unrecordedExits holds the exits whose journal write kept failing after the bounded retries (see holdUnrecordedExit): a background
 	// retry writes them when the journal takes writes again, and a retiring instance counts them as work it still owes.
 	unrecordedExits map[string]unrecordedExit
@@ -1547,9 +1552,36 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	}
 	busy := c.active[delivery.AgentID] != ""
 	if !ok || desired.Generation != delivery.Generation || desired.Desired != "active" || desired.DesiredRev != delivery.DesiredRev || busy {
+		// The refusal counter is keyed on the connection the refused frames arrived on: a duplicate frame or a replay on
+		// this very socket consumes nothing (the count stays what earlier connections gathered), a refusal on a fresh
+		// connection counts one more distinct connection in a row.
+		settle := false
+		if entry, seen := c.deliveryRefusals[delivery.TurnID]; seen {
+			if entry.conn != conn {
+				c.deliveryRefusals[delivery.TurnID] = deliveryRefusal{conn: conn, count: entry.count + 1}
+				settle = entry.count+1 >= deliveryRefusalLimit
+			}
+		} else {
+			if c.deliveryRefusals == nil {
+				c.deliveryRefusals = make(map[string]deliveryRefusal)
+			}
+			c.deliveryRefusals[delivery.TurnID] = deliveryRefusal{conn: conn, count: 1}
+		}
+		if settle {
+			delete(c.deliveryRefusals, delivery.TurnID)
+		}
 		c.mu.Unlock()
+		if settle {
+			// The same turn was refused on enough distinct connections in a row: answering it failed here keeps the socket
+			// up and stops the reconnect loop the returning error feeds. The journaled start (refuseDelivery) settles the
+			// turn with a failed Process exit that preserves the slot any other turn of the agent may hold, so the server's
+			// recovery sees the failure instead of a vanished supervisor. The consumed entry is dropped, so a later
+			// re-dispatch of the turn starts from zero.
+			return c.refuseDelivery(ctx, conn, delivery, spec, fmt.Errorf("the turn was refused on %d connections in a row", deliveryRefusalLimit))
+		}
 		return fmt.Errorf("delivery admission rejected for agent %s", delivery.AgentID)
 	}
+	delete(c.deliveryRefusals, delivery.TurnID) // admitted: the counter's reason is gone
 	c.active[delivery.AgentID] = delivery.TurnID
 	c.noteReviewer(delivery, spec) // an admitted delivery only: a refused one must not change what an active turn's jobs are guarded as
 	c.noteActiveTurn(delivery.AgentID, activeTurn{turnID: delivery.TurnID, generation: delivery.Generation, mode: delivery.Mode, containerized: containerized, confirmsEnd: launcherConfirmsEnd, checkout: delivery.CheckoutPath, launcherID: delivery.Agent.LauncherID, answerTool: answerTool, answerAccepted: make(chan struct{})})
@@ -1886,6 +1918,20 @@ func dockerDaemonDownWithin(limit time.Duration) (down bool, err error) {
 // answered, and a send failure of the exit frame is a connection error like any other, with the journaled exit replayed after the reconnect. A
 // delivery replayed after its turn is already journaled is answered with nothing here: the journaled result was sent once, or waits for the
 // reconnect's exit replay, and neither case may record a second exit or close the socket.
+// deliveryRefusal is one turn's running count of the distinct connections that refused it in a row, remembering the
+// connection the latest refusal arrived on. A refusal on that connection consumes nothing (a duplicate frame or a
+// replay on one socket), a refusal on a different connection counts one more; the count is the number of consecutive
+// connections the turn was refused on, and only that reaches the limit.
+type deliveryRefusal struct {
+	conn  *websocket.Conn
+	count int
+}
+
+// deliveryRefusalLimit is how many distinct connections in a row may refuse one turn's deliver before the supervisor
+// answers it failed itself instead of dropping the socket once more. Above it the same pending turn would keep closing
+// every socket it reaches: each refusal returns an error, the server requeues the turn, the reconnect replays it.
+const deliveryRefusalLimit = 3
+
 func (c *Client) refuseDelivery(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, spec adapter.TurnSpec, refusal error) error {
 	noteIDs := make([]string, 0, len(delivery.Notes))
 	for _, note := range delivery.Notes {
