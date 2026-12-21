@@ -49,13 +49,20 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	if spec.LauncherPath != "" {
 		command = spec.LauncherPath
 	}
-	cmd := exec.CommandContext(ctx, command, "--mode", "rpc", "--model", spec.Agent.Model,
+	// The compact process runs through the same launcher argv and environment
+	// references the turn's does (Start in pi.go): an owner's launcher wrapper
+	// must wrap it too, and an env value configured by reference is only found
+	// there. A Docker turn's own variables stay protected (dockerLauncherRefs).
+	args := []string{"--mode", "rpc", "--model", spec.Agent.Model,
 		"--session-id", spec.NativeSessionHandle, "--session-dir", harnessSessionDir,
-		"--no-tools", "--no-mcp", "--no-context-files", "--no-skills", "--no-approve")
+		"--no-tools", "--no-mcp", "--no-context-files", "--no-skills", "--no-approve"}
+	cmd := exec.CommandContext(ctx, command, adapter.LauncherArgs(spec, args)...)
 	cmd.Dir = spec.CheckoutPath
-	cmd.Env = childEnv("")
 	if a.variant() == "docker" {
-		cmd.Env = append(cmd.Env, "PI_LAUNCH_FLAGS=")
+		env := append(childEnv(""), "PI_LAUNCH_FLAGS=")
+		cmd.Env = adapter.LauncherEnv(env, dockerLauncherRefs(spec.LauncherEnvRefs))
+	} else {
+		cmd.Env = adapter.LauncherEnv(childEnv(""), spec.LauncherEnvRefs)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()

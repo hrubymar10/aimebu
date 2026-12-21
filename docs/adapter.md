@@ -949,7 +949,9 @@ candidate can be final. The parser takes the terminal assistant text from
 `turn_end`, retains malformed JSON for the server's correction path, and
 forwards usage and `compaction_end` token counts. The adapter's explicit
 `Compact` operation uses Pi RPC `{"type":"compact"}`; sending `/compact` as a
-print prompt does not compact a session.
+print prompt does not compact a session. The compact's process runs through
+the same launcher argv and environment references as the turn itself, so an
+owner's launcher wrapper and referenced env values reach the compact too.
 The managed `compact_agent` request uses this operation at the next turn
 boundary. Its supervisor ends an idle warm process first and records the
 result as a compaction event before starting that turn. A failed compaction
