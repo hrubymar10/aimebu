@@ -113,6 +113,7 @@ type commandJob struct {
 	// signature of the last poll, when the output last grew, and whether this episode's note has gone out.
 	stallSeconds  int
 	stallSig      string
+	stallSampled  bool
 	stallSince    time.Time
 	stallNotified bool
 }
@@ -893,7 +894,8 @@ func (c *Client) reconcileCommands(ctx context.Context) {
 		job.timer = time.AfterFunc(max(time.Until(job.started.Add(timeout)), 0), func() { c.commandKill(jobID, true) })
 		job.mu.Unlock()
 		if item.StallSeconds > 0 {
-			job.armStall(item.StallSeconds, job.started)
+			// The job's own clock is unknown before its adoption (the log may have grown right up to the swap): measure silence from adoption.
+			job.armStall(item.StallSeconds, time.Now())
 			go func() {
 				defer telemetry.Recover(ctx)
 				c.watchCommandStall(ctx, job)

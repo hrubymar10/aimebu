@@ -2063,7 +2063,11 @@ and the turn limits do not apply to it.
   the log path. A stopped agent or a closed room gets no note (the event says
   so), and the result stays in `list_commands`.
 - **The stall note.** While a job runs, the aimebu-supervisor watches when its
-  output last grew, polling the job's log every 30 seconds. When the output has
+  output last grew, polling the job's log every 30 seconds. The first poll
+  records the current output signature as its baseline without restarting the
+  clock, so silence is measured from the job's start (or, for an adopted job,
+  from its adoption) rather than from the first poll; a later poll that sees
+  the signature move starts a new clock. When the output has
   not grown for the job's `stall_seconds` — the `run_command` call's
   `stall_seconds`, default 900 (15 minutes), 0 to disable the watchdog, and
   anything else at least 60, which the server bounds with a 400

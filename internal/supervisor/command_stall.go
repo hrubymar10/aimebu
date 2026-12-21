@@ -18,21 +18,29 @@ const commandStallWatchInterval = 30 * time.Second
 func (j *commandJob) armStall(seconds int, since time.Time) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.stallSeconds, j.stallSince, j.stallSig, j.stallNotified = seconds, since, "", false
+	j.stallSeconds, j.stallSince, j.stallSig, j.stallSampled, j.stallNotified = seconds, since, "", false, false
 }
 
 // stallView is the job's stall state for one watchdog poll.
-func (j *commandJob) stallView() (seconds int, sig string, since time.Time, notified bool) {
+func (j *commandJob) stallView() (seconds int, sig string, since time.Time, notified, sampled bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.stallSeconds, j.stallSig, j.stallSince, j.stallNotified
+	return j.stallSeconds, j.stallSig, j.stallSince, j.stallNotified, j.stallSampled
+}
+
+// setStallBaseline records the first poll's signature without touching the clock: the silence has been running since the job's start (or
+// adoption), not since this poll.
+func (j *commandJob) setStallBaseline(sig string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.stallSig, j.stallSampled = sig, true
 }
 
 // setStallGrowth records that the output grew: the episode is over, and the next one may only start after the new silence.
 func (j *commandJob) setStallGrowth(sig string, at time.Time) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.stallSig, j.stallSince, j.stallNotified = sig, at, false
+	j.stallSig, j.stallSampled, j.stallSince, j.stallNotified = sig, true, at, false
 }
 
 // markStallNotified records that this episode's note went out.
@@ -76,7 +84,7 @@ func (c *Client) watchCommandStallOnce(job *commandJob) bool {
 	if current := c.runner().get(job.spec.JobID); current != job {
 		return false // the job ended, or another holder took it over
 	}
-	seconds, sig, since, notified := job.stallView()
+	seconds, sig, since, notified, sampled := job.stallView()
 	if seconds <= 0 {
 		return false
 	}
@@ -92,7 +100,9 @@ func (c *Client) watchCommandStallOnce(job *commandJob) bool {
 		return false
 	}
 	now := time.Now()
-	if signature != sig {
+	if !sampled {
+		job.setStallBaseline(signature)
+	} else if signature != sig {
 		job.setStallGrowth(signature, now)
 		return true
 	}

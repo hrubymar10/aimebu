@@ -266,3 +266,30 @@ func TestCappedLogSignatureMovesWithRepeatedIdenticalOutput(t *testing.T) {
 	}
 	_, _, _ = log.CloseTail()
 }
+
+// The first watchdog poll compares against the job's starting clock, not against the poll time: a job armed with a threshold already
+// elapsed reports on that first poll.
+func TestFirstStallPollDoesNotResetTheSilenceClock(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandStall, 1)
+	c.stallSink = func(stall protocol.CommandStall) { sink <- stall }
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_clock", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: t.TempDir(), Cmd: "sleep 60", TimeoutSeconds: 300, StallSeconds: 0})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	job := c.runner().get("cmd_clock")
+	job.armStall(60, time.Now().Add(-61*time.Second))
+	if cont := c.watchCommandStallOnce(job); !cont {
+		t.Fatal("the first poll stopped the watch")
+	}
+	select {
+	case stall := <-sink:
+		if stall.JobID != "cmd_clock" || stall.StalledSeconds < 60 {
+			t.Fatalf("stall %+v", stall)
+		}
+	default:
+		t.Fatal("the first stall poll reset the silence clock instead of reporting the elapsed silence")
+	}
+	endStallJob(t, c, "cmd_clock")
+}
