@@ -14,7 +14,7 @@ const source = read('room-refs-text.js').replace(/^export /gm, '') + '\n' +
   '\nglobalThis.api = { InboxNotifications, notificationSnippet, roomRefsText };';
 
 function setup({ muted = false, permission = 'granted', hidden = true, native = false } = {}) {
-  const log = { plays: 0, notes: [], posts: [] };
+  const log = { plays: 0, notes: [], noteObjects: [], posts: [] };
   let clock = Date.parse('2026-10-21T12:00:00Z');
   class FakeDate extends Date { static now() { return clock; } }
   class FakeAudio {
@@ -25,7 +25,7 @@ function setup({ muted = false, permission = 'granted', hidden = true, native = 
     pause() {} play() { log.plays++; return Promise.resolve(); }
   }
   class FakeNotification {
-    constructor(title, options) { log.notes.push({ title, ...options }); }
+    constructor(title, options) { log.notes.push({ title, ...options }); log.noteObjects.push(this); }
     close() {}
     static permission = permission;
     static async requestPermission() { log.asked = (log.asked || 0) + 1; return 'granted'; }
@@ -99,6 +99,22 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   t.notifier.message(plain, room({ notify: 'all' }), t.projects, 'me', false);
   assert.equal(t.log.plays, 3);
 }
+{ // A burst keeps one sound, but the note still follows the newest message: an addressed message replaces the standing note, an unaddressed
+  // one replaces only an unaddressed note, and the tap opens the room at that message.
+  const t = setup();
+  t.notifier.message(plain, room({ notify: 'all' }), t.projects, 'me', false);
+  t.advance(1000);
+  t.notifier.message(mention, room({ notify: 'all' }), t.projects, 'me', false);
+  assert.deepEqual([t.log.plays, t.log.notes.length], [1, 2], 'one sound for the burst, the note follows the newest message');
+  assert.deepEqual([t.log.notes[1].body, t.log.notes[1].tag], ['Project · A message for you', 'aimebu-room-r1']);
+  t.log.noteObjects[1].onclick();
+  assert.deepEqual(t.opened.at(-1), ['room', 'r1', 'm1'], 'the tap opens the room at the newest message');
+  const back = setup();
+  back.notifier.message(mention, room({ notify: 'all' }), back.projects, 'me', false);
+  back.advance(1000);
+  back.notifier.message(plain, room({ notify: 'all' }), back.projects, 'me', false);
+  assert.deepEqual([back.log.plays, back.log.notes.map(note => note.body)], [1, ['Project · A message for you']], 'chatter does not overwrite a note that was for you');
+}
 { // An inbox item and the message it came from speak once, in either order; a room set to Nothing keeps its items quiet.
   const rooms = new Map([['r1', room()]]);
   const first = setup();
@@ -134,7 +150,7 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   burst.notifier.message(mention, room(), burst.projects, 'me', false);
   burst.advance(1000);
   burst.notifier.message({ ...mention, message_id: 'm3' }, room(), burst.projects, 'me', false);
-  assert.deepEqual([burst.log.plays, burst.log.notes.length], [1, 1], 'a burst of messages in one room is still one sound');
+  assert.deepEqual([burst.log.plays, burst.log.notes.length], [1, 2], 'a burst of messages in one room is still one sound; the note follows the newest message');
 }
 
 { // The room that is open in a focused tab needs no alert, and the Inbox item its message opens does not chime for what is on screen.
@@ -257,6 +273,18 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   assert.ok(text.length <= 140 && text.endsWith('…') && !/\s{2}/.test(text), text);
   assert.equal(await reader.notifier.snippetOf('r1', 'm1', async () => { throw new Error('403'); }), '', 'no access: nothing');
   assert.equal(await reader.notifier.snippetOf('r1', 'm1', async () => [{ id: 'zzz', body: 'x' }]), '', 'not in the answer: nothing');
+})().catch(error => { console.error(error); process.exit(1); });
+
+(async () => { // Two burst messages with the text setting on: the older read arriving late does not overwrite the newer note.
+  const t = setup(); t.notifier.showText = true;
+  const reads = [];
+  t.notifier.snippetOf = () => new Promise(resolve => { reads.push(resolve); });
+  t.notifier.message(plain, room({ notify: 'all' }), t.projects, 'me', false);
+  t.advance(1000);
+  t.notifier.message(mention, room({ notify: 'all' }), t.projects, 'me', false);
+  reads[1]('newest text'); await new Promise(resolve => setImmediate(resolve));
+  reads[0]('oldest text'); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(t.log.notes.at(-1).body, 'Project · newest text', 'the older read resolving later does not overwrite the newer note');
 })().catch(error => { console.error(error); process.exit(1); });
 
 { // A notice (a usage window reset) is good news, not a task: a toast, and a desktop note only while the tab is hidden; never a sound, never
