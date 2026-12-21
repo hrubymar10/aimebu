@@ -50,6 +50,7 @@ function bootMocks(auto, setup = {}) {
     send() {} close() {}
   };
   try { localStorage.clear(); if (setup.lastRoom) localStorage.setItem('aimebu2.lastRoom', setup.lastRoom); } catch {}
+  if (setup.exposeChat) window.__exposeChat = true;
 }
 
 async function main() {
@@ -94,13 +95,13 @@ async function main() {
     ...Object.fromEntries(Object.entries(rooms()).map(([id, list]) => [`GET /api/projects/${id}/rooms`, list])),
     ...extra,
   });
-  const mount = async ({ hash = '', lastRoom = '', viewport = null, extra = {} } = {}) => {
+  const mount = async ({ hash = '', lastRoom = '', viewport = null, extra = {}, exposeChat = false } = {}) => {
     const context = await browser.createBrowserContext();
     const page = await context.newPage();
     if (viewport) await page.setViewport(viewport);
     page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(`console: ${message.text()}`); });
-    await page.evaluateOnNewDocument(bootMocks, startupRules(extra), { lastRoom });
+    await page.evaluateOnNewDocument(bootMocks, startupRules(extra), { lastRoom, exposeChat });
     await gotoPage(page, `${origin}/fixture.html${hash}`);
     // The page is up when the startup status is gone (ready) and the app view is shown.
     await page.waitForFunction(() => !document.querySelector('#app-view').hidden && document.querySelector('#startup-status').hidden, { timeout: 20000 });
@@ -119,6 +120,36 @@ async function main() {
     composerDisabled: document.querySelector('#composer textarea').disabled,
     activeRow: document.querySelector('.room-item.active .room-item-name')?.textContent || '',
   }));
+
+  // The page-side read probe: records and answers the open room's read marks and serves live messages on the next refresh.
+  const installRoomProbe = page => page.evaluate(() => {
+    window.__reads = []; window.__liveMessages = []; window.__visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__visibility });
+    document.hasFocus = () => true;
+    const original = window.fetch;
+    window.fetch = (input, options = {}) => {
+      const path = String(input), method = options.method || 'GET';
+      if (method === 'POST' && path === '/api/rooms/rm_gen/read') {
+        const body = options.body ? JSON.parse(options.body) : {};
+        window.__reads.push(body.seq || 0);
+        return Promise.resolve(new Response(JSON.stringify({ read_cursor: body.seq || 1, unread_count: 0, unread_addressed: 0, attention_count: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (method === 'GET' && /^\/api\/rooms\/rm_gen\/messages\?after=/.test(path) && window.__liveMessages.length) {
+        const message = window.__liveMessages.shift();
+        return Promise.resolve(new Response(JSON.stringify([message]), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return original(input, options);
+    };
+  });
+  const liveMessage = (seq, id, body, targets = []) => ({ id, seq, no: seq, room_id: 'rm_gen', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body, created_at: at, reply_to: '', thread_root: '', reactions: [], targets });
+  const fireLive = (page, message) => page.evaluate(message => {
+    const socket = window.__sockets[0];
+    if (!socket) throw new Error('no event socket yet');
+    socket.onmessage({ data: JSON.stringify({ type: 'event', event: { seq: message.seq, kind: 'message_created', project_id: 'prj_a', room_id: 'rm_gen', payload_json: JSON.stringify({ message_id: message.id, author_kind: 'user', author_id: 'usr_ann', targets: message.targets || [] }) } }) });
+  }, message);
+  const reads = page => page.evaluate(() => window.__reads.slice());
+  const roomList = (patch = {}) => rooms().prj_a.map(item => item.id === 'rm_gen' ? { ...item, ...patch } : item);
+  const waitConnected = page => page.waitForFunction(() => document.querySelector('#connection')?.getAttribute('aria-label') === 'Connected');
 
   // 1. A clean start (no remembered room, no address) opens NO room: the empty main panel with the pick-a-room hint.
   {
@@ -154,6 +185,44 @@ async function main() {
     assert.equal(seen.lastRoom, 'rm_gen', 'remembered room: still remembered');
     assert.equal(seen.address, 'rm_gen', 'remembered room: the address follows the room');
     assert.equal(await page.$eval('#chat-empty', node => getComputedStyle(node).display), 'none', 'remembered room: no empty state');
+    await page.close();
+  }
+  // 2b. A room's live message does not mark it read while the chat is off screen (Inbox open, window unfocused, tab hidden);
+  // the held mark flushes once the chat is back on screen.
+  {
+    const first = { id: 'rm_gen_m1', seq: 100, no: 100, room_id: 'rm_gen', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'one', created_at: at, reply_to: '', thread_root: '', reactions: [] };
+    const page = await mount({ lastRoom: 'rm_gen', exposeChat: true, extra: {
+      'GET /api/projects/prj_a/rooms': roomList({ read_cursor: 100 }),
+      'GET /api/rooms/rm_gen/messages?limit=25': [first],
+      'GET /api/rooms/rm_gen/messages?after=100&limit=100': [],
+    } });
+    await installRoomProbe(page); await waitConnected(page);
+    const row = id => page.waitForFunction(id => !!document.querySelector(`#messages > article[data-message-id="${id}"]`), {}, id);
+    // Inbox open while seq 101 arrives: held, then flushed when the Inbox closes.
+    await page.$eval('#inbox-toggle', node => node.click());
+    await page.evaluate(message => window.__liveMessages.push(message), liveMessage(101, 'rm_gen_m2', 'two'));
+    await fireLive(page, liveMessage(101, 'rm_gen_m2', 'two')); await row('rm_gen_m2');
+    assert.deepEqual(await reads(page), [], 'no read mark is sent while the Inbox covers the chat');
+    await page.$eval('#inbox-toggle', node => node.click());
+    await page.waitForFunction(() => window.__reads.length === 1);
+    assert.deepEqual(await reads(page), [101], 'closing the Inbox flushes the held read mark once');
+    // Unfocused window while seq 102 arrives: held, then flushed on focus.
+    await page.evaluate(() => { document.hasFocus = () => false; });
+    await page.evaluate(message => window.__liveMessages.push(message), liveMessage(102, 'rm_gen_m3', 'three'));
+    await fireLive(page, liveMessage(102, 'rm_gen_m3', 'three')); await row('rm_gen_m3');
+    assert.deepEqual(await reads(page), [101], 'no read mark is sent while the window has no focus');
+    await page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event('focus')); });
+    await page.waitForFunction(() => window.__reads.length === 2);
+    assert.deepEqual(await reads(page), [101, 102], 'focusing the window flushes the held read mark once');
+    // Hidden tab while seq 103 arrives: held, then flushed when the tab is visible again.
+    await page.evaluate(() => { window.__visibility = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); });
+    await page.evaluate(message => window.__liveMessages.push(message), liveMessage(103, 'rm_gen_m4', 'four'));
+    await fireLive(page, liveMessage(103, 'rm_gen_m4', 'four')); await row('rm_gen_m4');
+    assert.deepEqual(await reads(page), [101, 102], 'no read mark is sent while the tab is hidden');
+    await page.evaluate(() => { window.__visibility = 'visible'; document.dispatchEvent(new Event('visibilitychange')); });
+    await page.waitForFunction(() => window.__reads.length === 3);
+    assert.deepEqual(await reads(page), [101, 102, 103], 'making the tab visible again flushes the held read mark once');
+    assert.equal(errors.length, 0, `hold-read visibility: nothing went wrong on the page: ${JSON.stringify(errors)}`);
     await page.close();
   }
   // 3. A stale remembered room (gone from the list): no room, no error.

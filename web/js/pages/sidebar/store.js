@@ -144,7 +144,7 @@ export class SidebarStore {
     this.agentChatProject = data.project_id;
     const listed = new Set((data.rooms || []).map(room => room.id));
     for (const [id, room] of [...this.rooms]) if (room.project_id === data.project_id && !listed.has(id)) this.rooms.delete(id);
-    for (const room of data.rooms || []) { const kept = this.keep(room); if (mark && room.id === this.active.peek() && !this.holdRead?.(room.id)) this.markSeen(kept); }
+    for (const room of data.rooms || []) { const kept = this.keep(room); if (mark && room.id === this.active.peek()) this.markSeen(kept); }
     // Only open chats can be joined: an archived chat (its agent stopped) is history, never offered, whatever the server sent.
     this.joinable = (data.joinable || []).filter(offer => (offer.lifecycle || 'open') === 'open');
   }
@@ -261,7 +261,7 @@ export class SidebarStore {
     try { list = await this.roomRequest(`/api/projects/${id}/rooms`); } catch (error) { if (!this.owns(generation)) return; throw error; }
     if (!this.listCurrent(id, ticket)) return;
     this.dropUnlisted(id, list);
-    for (const room of list) { const kept = this.keep(room); if (mark && room.id === this.active.peek() && !this.holdRead?.(room.id)) this.markSeen(kept); }
+    for (const room of list) { const kept = this.keep(room); if (mark && room.id === this.active.peek()) this.markSeen(kept); }
     if (statusNow) { clearTimeout(this.statusTimers.get(id)); this.statusTimers.delete(id); this.statusNow(id); }
     else this.scheduleStatus(id);
     this.touch();
@@ -303,7 +303,7 @@ export class SidebarStore {
   // Read position lives on the server so every device shares it. Only the open room is marked read, and only up to the newest message its chat has
   // rendered (shownSeq), so no path can move the cursor past what the reader saw. The unread count left after the mark comes back from the server.
   markSeen(room) {
-    if (!room || !this.alive || this.held.peek() === room.id) return;
+    if (!room || !this.alive || this.held.peek() === room.id || this.holdRead?.(room.id)) return;
     const seq = this.shownSeq ? this.shownSeq(room.id) : 0;
     // A room set to mentions only has nothing to count for most of what it shows, and a routine notice (which never counts as unread) can be the last
     // message, yet both are read all the same: whenever the newest shown message is past the cursor, the position moves on.

@@ -8,8 +8,8 @@ import { updateAppBadge } from '../../app-badge.js';
 // The adapter is the one writer of everything outside the view: the toolbar's count and toggle label, the tab title, and the view's own
 // hidden with the chat and the room list it replaces. It keeps the unsubscribe the source hands back and calls it on destroy.
 export class Inbox {
-  constructor(source, projects, rooms, onJump, notifications, onItems) {
-    this.source = source;
+  constructor(source, projects, rooms, onJump, notifications, onItems, onVisibility) {
+    this.source = source; this.onVisibility = onVisibility;
     this.view = document.querySelector('#inbox-view');
     this.badge = document.querySelector('#inbox-count');
     this.store = new InboxStore({ source, projects, rooms, notifications, onItems });
@@ -47,9 +47,10 @@ export class Inbox {
     // on a phone the list is a drawer and stays closed.
     this.view.hidden = false; document.querySelector('.chat').hidden = true; document.querySelector('.sidebar').hidden = matchMedia('(max-width: 700px)').matches; document.querySelector('#app-view').classList.add('inbox-open');
     document.querySelector('#inbox-toggle')?.setAttribute('aria-pressed', 'true');
+    this.onVisibility?.();
   }
 
-  hide() { this.view.hidden = true; document.querySelector('.chat').hidden = false; document.querySelector('.sidebar').hidden = false; document.querySelector('#app-view').classList.remove('inbox-open'); document.querySelector('#inbox-toggle')?.setAttribute('aria-pressed', 'false'); }
+  hide() { this.view.hidden = true; document.querySelector('.chat').hidden = false; document.querySelector('.sidebar').hidden = false; document.querySelector('#app-view').classList.remove('inbox-open'); document.querySelector('#inbox-toggle')?.setAttribute('aria-pressed', 'false'); this.onVisibility?.(); }
   setRoom(room) { this.activeRoom = room?.id; }
   setError(message) { this.store.setError(message); }
 

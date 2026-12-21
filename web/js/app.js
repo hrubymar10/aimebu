@@ -124,11 +124,20 @@ chat.openCrumb = (id, messageID) => { const target = sidebar.rooms.get(id); if (
 chat.projectRole = projectID => sidebar.projects.get(projectID)?.role;
 chat.projectArchived = projectID => !!sidebar.projects.get(projectID)?.archived_at;
 setProjectNames(projectID => sidebar.projects.get(projectID)?.name || '');
+// The chat is on screen only while the Inbox is closed, the tab is visible and the window has focus.
+const chatNotOnScreen = () => !inbox.view.hidden || document.visibilityState !== 'visible' || !document.hasFocus();
 // A history window hides the room's newest messages, so refreshes while it is shown do not mark the open room read; returning to
 // the latest view does. (Entering a room through a jump still marks it read on selection, before the jump.)
-sidebar.holdRead = id => chat.room?.id === id && (chat.initialLoading || chat.contextMode || chat.catchingUp);
+sidebar.holdRead = id => chat.room?.id === id && (chat.initialLoading || chat.contextMode || chat.catchingUp || chatNotOnScreen());
 sidebar.shownSeq = id => chat.room?.id === id ? chat.newestShownSeq() : 0;
 chat.onLatest = room => { if (sidebar.active === room.id) sidebar.markSeen(sidebar.rooms.get(room.id)); };
+// The read mark deferred while the chat was off screen is sent once it is back on screen; markSeen itself checks holdRead.
+function markOpenRoomRead() {
+  const room = chat.room;
+  if (room && sidebar.active === room.id) sidebar.markSeen(sidebar.rooms.get(room.id));
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markOpenRoomRead(); });
+window.addEventListener('focus', markOpenRoomRead);
 // Mark unread from here, from a message's menu: the person's own read position moves to just before the message (the room list holds the open room unread).
 chat.markUnreadFrom = (room, seq) => sidebar.markUnread(sidebar.rooms.get(room.id) || room, seq);
 // The room row menu's settings, archive and leave are the room settings' own: the room is opened first when it is not the open one.
@@ -246,7 +255,7 @@ const inbox = new Inbox(createInboxSource(), sidebar.projects, sidebar.rooms, as
   const generation = sessionGeneration;
   inbox.hide(); if (!await selectRoom(room) || generation !== sessionGeneration) return;
   if (item.message_id) await chat.jumpToMessage(item.message_id); // loads an older message or a thread reply too, then highlights it
-}, notifications, items => chat.updateAnswerControls(items));
+}, notifications, items => chat.updateAnswerControls(items), () => queueMicrotask(markOpenRoomRead));
 chat.setInbox(inbox);
 const agents = new AgentsPanel(createAgentSource(), async agent => {
   const generation = sessionGeneration;
@@ -624,6 +633,7 @@ async function openRoom(room, messageID, { listed = false, keepShown = false } =
   if (!current() || chat.room?.id !== room.id) return false;
   knowledge.setRoom(room);
   setChatOpen(true);
+  queueMicrotask(markOpenRoomRead);
   if (messageID) await chat.jumpToMessage(messageID);
   if (!current()) return false;
   return true;

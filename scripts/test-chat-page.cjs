@@ -4448,7 +4448,7 @@ async function main() {
       sidebar.rooms.set('rm_a', { ...room });
       sidebar.active.value = 'rm_a';
       sidebar.shownSeq = id => window.__chat.room?.id === id ? window.__chat.newestShownSeq() : 0;
-      sidebar.holdRead = id => window.__chat.room?.id === id && (window.__chat.contextMode || window.__chat.catchingUp);
+      sidebar.holdRead = id => window.__chat.room?.id === id && (window.__chat.initialLoading || window.__chat.contextMode || window.__chat.catchingUp || document.visibilityState !== 'visible' || !document.hasFocus());
       window.__refresh = sidebar.refreshProject('prj_a');
     }, room);
     const listRequest = await waitRequest(page, 'GET', '^/api/projects/prj_a/rooms$');
@@ -4460,7 +4460,8 @@ async function main() {
     await page.evaluate(() => window.__opening); await settle(page);
     await page.close();
   }
-  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /sidebar\.holdRead = id => chat\.room\?\.id === id && \(chat\.initialLoading \|\| chat\.contextMode \|\| chat\.catchingUp\)/, 'app.js holds read marks while the active room is loading its first page');
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /const chatNotOnScreen = \(\) => !inbox\.view\.hidden \|\| document\.visibilityState !== 'visible' \|\| !document\.hasFocus\(\)/, 'app.js has one predicate for a chat that is not on screen');
+  assert.match(fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8'), /sidebar\.holdRead = id => chat\.room\?\.id === id && \(chat\.initialLoading \|\| chat\.contextMode \|\| chat\.catchingUp \|\| chatNotOnScreen\(\)\)/, 'app.js holds read marks while the active room is loading its first page or its chat is off screen');
 
   // Syncing after a reconnect refreshes a panel-only reply without making it a room row outside the history window.
   {
