@@ -794,3 +794,66 @@ func TestCrashAfterStopStillRaisesRecovery(t *testing.T) {
 		t.Fatalf("crash recovery reached the human inbox=%+v", items)
 	}
 }
+
+// A lost recovery handoff names the dropped connection and unknown outcome without printing empty exit-code or evidence clauses.
+func TestLostRecoveryHandoffHasNoEmptyFields(t *testing.T) {
+	s, f, _, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "replacement-journal", []byte(`[]`), nil); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='worker_recovery' ORDER BY m.seq DESC LIMIT 1`, lead.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "supervisor connection dropped") || !strings.Contains(body, "process outcome is unknown") {
+		t.Fatalf("lost handoff does not explain the lost connection: %q", body)
+	}
+	for _, bad := range []string{"exit code .", "Evidence: .", "(exit code )"} {
+		if strings.Contains(body, bad) {
+			t.Fatalf("lost handoff has an empty clause %q: %q", bad, body)
+		}
+	}
+}
+
+// An automatic continuation settles the open recovery item it supersedes, records why, tells the room once and wakes the manager.
+func TestAutoContinuationResolvesOpenRecoveryItem(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "replacement-journal", []byte(`[]`), nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(before) != 1 || before[0].ID == "" {
+		t.Fatalf("manager recoveries before continuation=%+v %v", before, err)
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 0 {
+		t.Fatalf("routed recovery listed for people=%+v %v", items, err)
+	}
+	itemID := before[0].ID
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, interruptedExit); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 0 {
+		t.Fatalf("resolved recovery still listed=%+v %v", items, err)
+	}
+	if after, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID); err != nil || len(after) != 0 {
+		t.Fatalf("manager recoveries after continuation=%+v %v", after, err)
+	}
+	var state, resolvedBy string
+	if err := s.db.QueryRow(`SELECT state,resolved_by FROM inbox_item WHERE id=?`, itemID).Scan(&state, &resolvedBy); err != nil || state != "resolved" || resolvedBy != "system (automatic continuation)" {
+		t.Fatalf("item=%q by=%q err=%v", state, resolvedBy, err)
+	}
+	var source, reason string
+	if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.source'),json_extract(payload_json,'$.reason') FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=?`, itemID).Scan(&source, &reason); err != nil || source != "auto_continuation" || reason == "" {
+		t.Fatalf("resolution event source=%q reason=%q err=%v", source, reason, err)
+	}
+	var notices int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE '%settled automatically%'`, f.room.ID).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("room settlement notices=%d err=%v", notices, err)
+	}
+	var leadNotes int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='worker_recovery'`, lead.ID).Scan(&leadNotes); err != nil || leadNotes != 2 {
+		t.Fatalf("manager recovery notes=%d err=%v", leadNotes, err)
+	}
+}

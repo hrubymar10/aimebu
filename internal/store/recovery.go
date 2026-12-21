@@ -362,6 +362,9 @@ func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error
 	if err != nil {
 		return false, err
 	}
+	if err := tx.resolveOpenRecoveryItemsAutomatically(originID, "turn continued after context overflow", "auto_continuation"); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -464,6 +467,9 @@ func (tx *Tx) createUncachedLimitContinuation(originID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := tx.resolveOpenRecoveryItemsAutomatically(originID, "turn continued after provider refusal", "auto_continuation"); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -481,6 +487,90 @@ func (tx *Tx) uncachedRefusalRecentlyContinued(agentID string) (bool, error) {
 	}
 	cutoff := tx.store.uncachedLimitClock().Add(-uncachedLimitWindow).Format(timestampLayout)
 	return latest.String >= cutoff, nil
+}
+
+// announceAutoResolvedRecovery posts one system room line for a recovery item that settled automatically and, while the item still belonged to a
+// healthy manager in an open room, queues that manager one note pointing at the line.
+func (tx *Tx) announceAutoResolvedRecovery(itemID, projectID, roomID, agentID, leadID string, leadDue bool, reason string) error {
+	if agentID == "" {
+		return nil
+	}
+	body := fmt.Sprintf("Recovery for agent @%s in room #%s settled automatically: %s. Item ID: %s.", agentID, roomID, reason, itemID)
+	roomMessage, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
+	if err != nil {
+		return err
+	}
+	if leadID == "" || !leadDue {
+		return nil
+	}
+	healthy, err := tx.recoveryLeadHealthy(leadID)
+	if err != nil || !healthy {
+		return err
+	}
+	leadRoom, err := tx.openLeadRoomFor(projectID, roomID, leadID)
+	if err != nil || leadRoom == "" {
+		return err
+	}
+	messageID := roomMessage.ID
+	if leadRoom != roomID {
+		managerMessage, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
+		if err != nil {
+			return err
+		}
+		messageID = managerMessage.ID
+	}
+	_, err = tx.InsertNote(Note{AgentID: leadID, MessageID: messageID, RoomID: leadRoom, WakeReason: "worker_recovery"})
+	return err
+}
+
+// resolveOpenRecoveryItemsAutomatically resolves the open recovery items of origin that a system action made unnecessary, records one
+// inbox_item_resolved event per item and announces each item once.
+func (tx *Tx) resolveOpenRecoveryItemsAutomatically(originID, reason, source string) error {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,project_id,room_id,COALESCE(agent_id,''),COALESCE(recovery_lead_id,''),lead_due_at IS NOT NULL
+		FROM inbox_item WHERE turn_id=? AND kind='recovery' AND state='open' ORDER BY id`, originID)
+	if err != nil {
+		return err
+	}
+	type item struct {
+		id, projectID, roomID, agentID, leadID string
+		leadDue                                bool
+	}
+	items := []item{}
+	for rows.Next() {
+		var x item
+		if err := rows.Scan(&x.id, &x.projectID, &x.roomID, &x.agentID, &x.leadID, &x.leadDue); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, x)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	actor := "system (automatic continuation)"
+	for _, x := range items {
+		updated, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, actor, timestamp(), x.id)
+		if err != nil {
+			return err
+		}
+		n, err := updated.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			continue
+		}
+		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: x.projectID, RoomID: x.roomID, AgentID: x.agentID, TurnID: originID,
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": x.id, "choice": "continue", "actor": actor, "reason": reason, "source": source})}); err != nil {
+			return err
+		}
+		if err := tx.announceAutoResolvedRecovery(x.id, x.projectID, x.roomID, x.agentID, x.leadID, x.leadDue, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody string, payload map[string]string, requested bool) (bool, error) {
@@ -549,6 +639,9 @@ func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody s
 	_, err = tx.AppendEvent(Event{Kind: eventKind, ProjectID: projectID, RoomID: roomID,
 		AgentID: agentID, TurnID: turn.ID, PayloadJSON: payloadJSON(payload)})
 	if err != nil {
+		return false, err
+	}
+	if err := tx.resolveOpenRecoveryItemsAutomatically(originID, "turn continued automatically", "auto_continuation"); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -737,10 +830,23 @@ func (tx *Tx) handRecoveryToLead(id, projectID, roomID, agentID, originID, reaso
 	// `@agt_<id>` and `#room_<id>` tokens, so the entities table covers them
 	// and only the human view translates. The worker-output link keeps the raw
 	// ids: it is a URL, not prose.
-	body := fmt.Sprintf("Recovery handed to the lead for agent @%s in room #%s: %s (exit code %s). Evidence: %s. [Worker output](/api/rooms/%s/agents/%s/output). Item ID: %s.", agentID, roomID, reason, exitCode.String, evidence.String, roomID, agentID, id)
 	settledBy := "a correction note did not settle it"
 	if resendNote {
 		settledBy = "a held-reply resend note did not settle it"
+	}
+	var body string
+	if reason == "lost" {
+		body = fmt.Sprintf("Recovery handed to the lead for agent @%s in room #%s: the supervisor connection dropped and the process outcome is unknown, so Resume or Retry may repeat an action. [Worker output](/api/rooms/%s/agents/%s/output). Item ID: %s.", agentID, roomID, roomID, agentID, id)
+	} else {
+		body = fmt.Sprintf("Recovery handed to the lead for agent @%s in room #%s: %s", agentID, roomID, reason)
+		if exitCode.Valid && exitCode.String != "" {
+			body += fmt.Sprintf(" (exit code %s)", exitCode.String)
+		}
+		body += "."
+		if evidence.Valid && strings.TrimSpace(evidence.String) != "" {
+			body += fmt.Sprintf(" Evidence: %s", evidence.String)
+		}
+		body += fmt.Sprintf(" [Worker output](/api/rooms/%s/agents/%s/output). Item ID: %s.", roomID, agentID, id)
 	}
 	switch reason {
 	case answerHeldReason:
@@ -1128,31 +1234,46 @@ func (tx *Tx) resolveQuiescenceWaitingItems(originID, actor, choice, source stri
 		Scan(&projectID, &roomID, &agentID); err != nil {
 		return err
 	}
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM inbox_item WHERE turn_id=? AND kind='recovery' AND state='open'
-		AND json_extract(options_json,'$.phase')='quiescence_wait'`, originID)
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,COALESCE(recovery_lead_id,''),lead_due_at IS NOT NULL FROM inbox_item WHERE turn_id=? AND kind='recovery' AND state='open'
+		AND json_extract(options_json,'$.phase')='quiescence_wait' ORDER BY id`, originID)
 	if err != nil {
 		return err
 	}
-	ids := []string{}
+	type waiting struct {
+		id, leadID string
+		leadDue    bool
+	}
+	var items []waiting
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var x waiting
+		if err := rows.Scan(&x.id, &x.leadID, &x.leadDue); err != nil {
 			rows.Close()
 			return err
 		}
-		ids = append(ids, id)
+		items = append(items, x)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if _, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=?`, actor, timestamp(), id); err != nil {
+	for _, x := range items {
+		updated, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, actor, timestamp(), x.id)
+		if err != nil {
 			return err
 		}
+		n, err := updated.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			continue
+		}
 		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: originID,
-			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": id, "choice": choice, "source": source, "actor": actor})}); err != nil {
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": x.id, "choice": choice, "reason": source, "source": source, "actor": actor})}); err != nil {
+			return err
+		}
+		if err := tx.announceAutoResolvedRecovery(x.id, projectID, roomID, agentID, x.leadID, x.leadDue, source); err != nil {
 			return err
 		}
 	}

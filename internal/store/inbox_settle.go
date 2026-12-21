@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/goccy/go-json"
 )
@@ -250,13 +251,29 @@ func (tx *Tx) settleOrphanedItem(itemID, reason string) error {
 	return tx.resolveSettled(itemID, projectID, roomID, agentID, turnID.String, choice, actor, reason)
 }
 
-// resolveSettled closes one auto-settled item and records why.
+// resolveSettled closes one auto-settled item, records why, and announces the settlement once per item so a routed manager hears about it.
 func (tx *Tx) resolveSettled(itemID, projectID, roomID, agentID, turnID, choice, actor, reason string) error {
-	if _, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, actor, timestamp(), itemID); err != nil {
+	var leadID string
+	var leadDue bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(recovery_lead_id,''),lead_due_at IS NOT NULL FROM inbox_item WHERE id=?`, itemID).Scan(&leadID, &leadDue); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	updated, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, actor, timestamp(), itemID)
+	if err != nil {
+		return err
+	}
+	n, err := updated.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
 		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "choice": choice, "actor": actor, "reason": reason, "source": "auto_settle"})}); err != nil {
+		return err
+	}
+	if err := tx.announceAutoResolvedRecovery(itemID, projectID, roomID, agentID, leadID, leadDue, "the item was settled automatically ("+reason+")"); err != nil {
 		return err
 	}
 	if agentID != "" {

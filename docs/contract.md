@@ -2863,6 +2863,7 @@ compare-and-set on (state, rev) — an answer to an open item matches
   decision is rejected (`stale_rev`) if newer
   evidence or a newer turn exists.
   Abandoning a recovery withdraws every note that was queued for the agent when the decision is made, not only the notes of the failed turn; the agent stays active and is woken again only by notes created after it. A stop is different: a note addressed to an already stopped agent stays queued for its restart, except that abandoning a recovery withdraws them as well. The Inbox item carries `withdraw_notes` and `withdraw_rooms`: the number of notes the Abandon would withdraw and in how many rooms, counted by the server when the item is read (the agent's queued notes in every room, or, for a loop-budget or compaction-loop pause, only the item's room's notes created at or before the item; none for a held answer or a broken session that was not a context overflow). The numbers are a snapshot; the Abandon withdraws what is queued when it commits. The web confirmation for Abandon and for Abandon and stop states both numbers, and for Abandon and stop that the agent will be stopped.
+  When a system action resolves open recovery items automatically (a continuation after a context overflow or provider refusal, a resumed turn, or quiescence), it records one `inbox_item_resolved` event and posts one system room line per item, and notes the manager when the item was still routed.
 
 ## 3b. Supervisor journal (per machine, durable local SQLite)
 
