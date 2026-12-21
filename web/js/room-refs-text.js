@@ -6,16 +6,17 @@
 // body that carries no entities at all) `#unknown-room`. Only live prose
 // counts: a `#` glued to a preceding word character or URL fragment
 // (`foo#room_x`, `page#room_x`) is part of that word, and a token inside
-// inline code (`#room_x`) or a fenced code block stays literal — the same
-// guard and code skipping the chat's renderer applies.
+// inline code (`#room_x`), a fenced code block or an indented code block at a
+// block boundary stays literal — the same guard and code skipping the chat's
+// renderer applies.
 const TOKEN = /#(room_[a-z0-9]+)/gi;
 
 // The characters that glue a `#` to what precedes it: a word character, or
 // the punctuation of a URL fragment, an entity escape or another reference.
 const GLUE = /[\w&=/#]/;
 
-// blanksCode returns source with every inline code span and fenced code
-// block replaced by spaces of the same length, so a token match found in the
+// blanksCode returns source with every inline code span, fenced code block and
+// indented code block replaced by spaces of the same length, so a token match found in the
 // blanked text maps back onto the span of source it hides. An unclosed fence
 // is shown as typed, so its opening line stays prose, as the chat renders it.
 function blanksCode(source) {
@@ -36,6 +37,13 @@ function blanksCode(source) {
         i = close + 1;
         continue;
       }
+    }
+    if (/^(\t| {4})/.test(lines[i]) && lines[i].trim() !== '' && (i === 0 || !lines[i - 1].trim())) {
+      while (i < lines.length && /^(\t| {4})/.test(lines[i]) && lines[i].trim() !== '') {
+        masked.push(' '.repeat(lines[i].length));
+        i++;
+      }
+      continue;
     }
     masked.push(blanksInlineCode(lines[i]));
     i++;

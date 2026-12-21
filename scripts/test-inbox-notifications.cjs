@@ -188,6 +188,9 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   assert.equal(roomRefsText('text with `ticks` and #room_seen', entities), 'text with `ticks` and #Second room', 'a closed inline span leaves the rest live');
   assert.equal(roomRefsText('~~~\n#room_seen\n~~~', entities), '~~~\n#room_seen\n~~~', 'a tilde fence stays literal too');
   assert.equal(roomRefsText('```js\n#room_seen\n```\n#room_gone', entities), '```js\n#room_seen\n```\n#unknown-room', 'an info fence hides only its own block');
+  assert.equal(roomRefsText('    #room_seen', entities), '    #room_seen', 'an indented code block line stays literal');
+  assert.equal(roomRefsText('text\n\n    #room_seen\n\t#room_seen\n#room_seen shows', entities), 'text\n\n    #room_seen\n\t#room_seen\n#Second room shows', 'an indented code block after a blank line stays literal');
+  assert.equal(roomRefsText('text\n    #room_seen', entities), 'text\n    #Second room', 'an indented line inside a paragraph is prose');
 }
 { // The text of a message in the desktop note is the person's choice, off by default; a failed read falls back to the plain note.
   const off = setup(); assert.equal(off.notifier.showText, false);
