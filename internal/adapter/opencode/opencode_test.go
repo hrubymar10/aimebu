@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -63,6 +65,56 @@ func drain(t *testing.T, turn adapter.Turn) ([]adapter.Event, adapter.ExitInfo, 
 	}
 	exit, err := turn.Wait()
 	return events, exit, err
+}
+
+// Once OpenCode exits, a descendant that inherited stderr must not keep the turn from reporting ProcessExit and finishing: the exit
+// evidence is the harness's own, not the descendant's lifetime.
+func TestTurnEndsWhenDescendantHoldsStderr(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "descendant.pid")
+	path, _ := script(t, root, "cat "+fixture(t, "ok.jsonl")+"\nsleep 30 >/dev/null &\nprintf '%s' \"$!\" > "+pidFile+"\nexit 0\n")
+	turn, err := (&Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(), spec(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	done := make(chan struct{})
+	var gotExit bool
+	var gotAnswer bool
+	var exit adapter.ExitInfo
+	var waitErr error
+	go func() {
+		defer close(done)
+		for event := range turn.Events() {
+			switch event.Kind {
+			case adapter.EventFinalAnswer:
+				gotAnswer = true
+			case adapter.EventProcessExit:
+				gotExit = true
+			}
+		}
+		exit, waitErr = turn.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		_ = turn.Cancel()
+		t.Fatal("the turn did not finish when a descendant held stderr open")
+	}
+	if waitErr != nil || !exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("exit=%+v err=%v", exit, waitErr)
+	}
+	if !gotExit || !gotAnswer {
+		t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+	}
 }
 
 func TestTurnPromptSeparatesInboxAskFromAttention(t *testing.T) {

@@ -240,13 +240,19 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	// stderr is a pipe we own: cmd.Wait must reap the harness without closing the read end the drain goroutine still uses for its tail.
+	stderr, stderrWriter, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
+	cmd.Stderr = stderrWriter
 	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = stderrWriter.Close()
 		return nil, err
 	}
+	_ = stderrWriter.Close()
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted,
 		docker: docker, activity: activity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	go func() {
@@ -779,7 +785,9 @@ func (u *usageTotals) add(e ocEvent) {
 	}
 }
 
-func (t *turn) run(stdout, stderr io.Reader) {
+const stderrDrainGrace = 250 * time.Millisecond
+
+func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 	defer close(t.events)
 	defer close(t.done)
 	defer t.activity.Stop()
@@ -906,9 +914,16 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	if terminal {
 		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
 	}
-	<-stderrDone
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
+	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. Let the drain
+	// finish what the harness wrote, then release the read end instead of waiting on the descendant.
+	select {
+	case <-stderrDone:
+	case <-time.After(stderrDrainGrace):
+		_ = stderr.Close()
+		<-stderrDone
+	}
 	exit := adapter.ExitInfo{TerminalEvent: terminal}
 	if waitErr != nil && !accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
 		if status, ok := waitErr.(*exec.ExitError); ok {

@@ -222,7 +222,9 @@ events, recovery inbox, or agent-card tooltip (and a command's stored tail and l
 whole of the harness's stderr into `TurnSpec.StderrSink` when the supervisor
 sets one (the per-agent output log, see
 [the supervisor](supervisor.md#agent-output)); a sink that fails never stops
-the stderr pipe from being read.
+the stderr pipe from being read. Once the harness process has exited and been
+reaped, stderr draining is bounded: a descendant that inherited the pipe and
+still holds it open cannot hold the turn's `ProcessExit`.
 Every adapter also writes the turn's conversation to `TurnSpec.ConversationSink`
 when the supervisor sets one (the per-agent conversation log, see
 [the supervisor](supervisor.md#conversation-log)): the model's text and
