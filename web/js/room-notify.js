@@ -30,9 +30,9 @@ export function mutedNow(room, now = Date.now()) { return !!room?.muted_until &&
 export function roomSilenced(room, now = Date.now()) { return !!room && (room.notify === 'none' || mutedNow(room, now)); }
 
 // Whether the person is looking at that room right now, so a message there needs no alert: the room is the one open in the chat, the
-// Inbox — which hides the chat while leaving the room open — is closed, and the tab is visible and focused.
-export function watchingRoom({ openRoomID, roomID, inboxOpen, visible, focused }) {
-  return openRoomID === roomID && !inboxOpen && !!visible && !!focused;
+// Inbox — which hides the chat while leaving the room open — is closed, no phone drawer covers the chat, and the tab is visible and focused.
+export function watchingRoom({ openRoomID, roomID, inboxOpen, visible, focused, covered = false }) {
+  return openRoomID === roomID && !inboxOpen && !covered && !!visible && !!focused;
 }
 
 // Whether a chat message is worth a sound or a notification, by the level the person set for its room: "all" for every message from

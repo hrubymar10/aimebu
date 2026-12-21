@@ -51,6 +51,7 @@ function bootMocks(auto, setup = {}) {
   };
   try { localStorage.clear(); if (setup.lastRoom) localStorage.setItem('aimebu2.lastRoom', setup.lastRoom); } catch {}
   if (setup.exposeChat) window.__exposeChat = true;
+  if (setup.playStub) { window.__soundPlays = 0; HTMLMediaElement.prototype.play = function () { window.__soundPlays++; return Promise.resolve(); }; }
 }
 
 async function main() {
@@ -95,13 +96,13 @@ async function main() {
     ...Object.fromEntries(Object.entries(rooms()).map(([id, list]) => [`GET /api/projects/${id}/rooms`, list])),
     ...extra,
   });
-  const mount = async ({ hash = '', lastRoom = '', viewport = null, extra = {}, exposeChat = false } = {}) => {
+  const mount = async ({ hash = '', lastRoom = '', viewport = null, extra = {}, exposeChat = false, playStub = false } = {}) => {
     const context = await browser.createBrowserContext();
     const page = await context.newPage();
     if (viewport) await page.setViewport(viewport);
     page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(`console: ${message.text()}`); });
-    await page.evaluateOnNewDocument(bootMocks, startupRules(extra), { lastRoom, exposeChat });
+    await page.evaluateOnNewDocument(bootMocks, startupRules(extra), { lastRoom, exposeChat, playStub });
     await gotoPage(page, `${origin}/fixture.html${hash}`);
     // The page is up when the startup status is gone (ready) and the app view is shown.
     await page.waitForFunction(() => !document.querySelector('#app-view').hidden && document.querySelector('#startup-status').hidden, { timeout: 20000 });
@@ -223,6 +224,44 @@ async function main() {
     await page.waitForFunction(() => window.__reads.length === 3);
     assert.deepEqual(await reads(page), [101, 102, 103], 'making the tab visible again flushes the held read mark once');
     assert.equal(errors.length, 0, `hold-read visibility: nothing went wrong on the page: ${JSON.stringify(errors)}`);
+    await page.close();
+  }
+  // 2c. On a phone the rooms drawer and the members panel cover the chat: a live message there alerts (sound plays) and holds
+  // the read mark; closing the drawer flushes the held mark once.
+  {
+    const first = { id: 'rm_gen_m1', seq: 100, no: 100, room_id: 'rm_gen', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'one', created_at: at, reply_to: '', thread_root: '', reactions: [] };
+    const page = await mount({ lastRoom: 'rm_gen', viewport: { width: 390, height: 844 }, playStub: true, extra: {
+      'GET /api/projects/prj_a/rooms': roomList({ read_cursor: 100 }),
+      'GET /api/rooms/rm_gen/messages?limit=25': [first],
+      'GET /api/rooms/rm_gen/messages?after=100&limit=100': [],
+    } });
+    await installRoomProbe(page); await waitConnected(page);
+    const row = id => page.waitForFunction(id => !!document.querySelector(`#messages > article[data-message-id="${id}"]`), {}, id);
+    const soundPlays = () => page.evaluate(() => window.__soundPlays);
+    // Rooms drawer open: covered, so the message alerts and its read mark is held.
+    await page.$eval('#rooms-toggle', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#app-view').classList.contains('rooms-open'));
+    await page.evaluate(message => window.__liveMessages.push(message), liveMessage(101, 'rm_gen_m2', 'two', ['usr_me']));
+    await fireLive(page, liveMessage(101, 'rm_gen_m2', 'two', ['usr_me'])); await row('rm_gen_m2');
+    await page.waitForFunction(() => window.__soundPlays === 1);
+    assert.equal(await soundPlays(), 1, 'a message in a room covered by the rooms drawer still sounds');
+    assert.deepEqual(await reads(page), [], 'no read mark is sent while the rooms drawer covers the chat');
+    await page.$eval('#back', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('#app-view').classList.contains('rooms-open'));
+    await page.waitForFunction(() => window.__reads.length === 1);
+    assert.deepEqual(await reads(page), [101], 'closing the rooms drawer flushes the held read mark once');
+    assert.equal(await soundPlays(), 1, 'closing the drawer does not sound the message again');
+    // Members panel open: covered too, holds the read mark until it closes.
+    await page.$eval('#agents-toggle', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#agents-panel').classList.contains('mobile-open'));
+    await page.evaluate(message => window.__liveMessages.push(message), liveMessage(102, 'rm_gen_m3', 'three', ['usr_me']));
+    await fireLive(page, liveMessage(102, 'rm_gen_m3', 'three', ['usr_me'])); await row('rm_gen_m3');
+    assert.deepEqual(await reads(page), [101], 'no read mark is sent while the members panel covers the chat');
+    await page.$eval('#agents-close', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('#agents-panel').classList.contains('mobile-open'));
+    await page.waitForFunction(() => window.__reads.length === 2);
+    assert.deepEqual(await reads(page), [101, 102], 'closing the members panel flushes the held read mark once');
+    assert.equal(errors.length, 0, `phone drawers: nothing went wrong on the page: ${JSON.stringify(errors)}`);
     await page.close();
   }
   // 3. A stale remembered room (gone from the list): no room, no error.

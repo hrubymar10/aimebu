@@ -61,6 +61,8 @@ assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: true, vis
 assert.equal(watchingRoom({ openRoomID: 'r2', roomID: 'r1', inboxOpen: false, visible: true, focused: true }), false);
 assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: false, focused: true }), false);
 assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: true, focused: false }), false);
+assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: true, focused: true, covered: true }), false, 'a phone drawer over the chat covers it');
+assert.equal(watchingRoom({ openRoomID: 'r1', roomID: 'r1', inboxOpen: false, visible: true, focused: true, covered: false }), true, 'no drawer covering the chat');
 assert.equal(watchingRoom({ openRoomID: undefined, roomID: 'r1', inboxOpen: false, visible: true, focused: true }), false, 'no room open');
 
 console.log('room notify checks passed');

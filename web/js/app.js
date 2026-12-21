@@ -124,8 +124,11 @@ chat.openCrumb = (id, messageID) => { const target = sidebar.rooms.get(id); if (
 chat.projectRole = projectID => sidebar.projects.get(projectID)?.role;
 chat.projectArchived = projectID => !!sidebar.projects.get(projectID)?.archived_at;
 setProjectNames(projectID => sidebar.projects.get(projectID)?.name || '');
-// The chat is on screen only while the Inbox is closed, the tab is visible and the window has focus.
-const chatNotOnScreen = () => !inbox.view.hidden || document.visibilityState !== 'visible' || !document.hasFocus();
+// On a phone the rooms list and the members panel are drawers that cover the chat while open.
+const phoneLayout = matchMedia('(max-width: 700px)');
+const drawerCoversChat = () => phoneLayout.matches && (!appView.classList.contains('chat-open') || appView.classList.contains('rooms-open') || agents.panel.classList.contains('mobile-open'));
+// The chat is on screen only while the Inbox is closed, no phone drawer covers it, the tab is visible and the window has focus.
+const chatNotOnScreen = () => !inbox.view.hidden || drawerCoversChat() || document.visibilityState !== 'visible' || !document.hasFocus();
 // A history window hides the room's newest messages, so refreshes while it is shown do not mark the open room read; returning to
 // the latest view does. (Entering a room through a jump still marks it read on selection, before the jump.)
 sidebar.holdRead = id => chat.room?.id === id && (chat.initialLoading || chat.contextMode || chat.catchingUp || chatNotOnScreen());
@@ -138,6 +141,7 @@ function markOpenRoomRead() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markOpenRoomRead(); });
 window.addEventListener('focus', markOpenRoomRead);
+phoneLayout.addEventListener?.('change', () => queueMicrotask(markOpenRoomRead));
 // Mark unread from here, from a message's menu: the person's own read position moves to just before the message (the room list holds the open room unread).
 chat.markUnreadFrom = (room, seq) => sidebar.markUnread(sidebar.rooms.get(room.id) || room, seq);
 // The room row menu's settings, archive and leave are the room settings' own: the room is opened first when it is not the open one.
@@ -296,7 +300,7 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
     if (generation !== sessionGeneration) return;
     await selectRoom(sidebar.rooms.get(room.id) || room);
   } catch (error) { if (generation === sessionGeneration) agents.setError(error.message || 'Could not open private chat'); }
-});
+}, () => queueMicrotask(markOpenRoomRead));
 if (new URLSearchParams(location.search).has('mock_agents')) window.__mockAgentsPanel = agents;
 const health = new LazyHealth(async () => { const [{ Health }, { DiskUsage }] = await Promise.all([import('./pages/health/page.js'), import('./pages/health/disk.js')]); return new Health(sidebar, agents, async (room, agentID) => {
   // Without an Inbox item behind it, a health entry opens the agent: its room, then its profile.
@@ -522,6 +526,7 @@ function setRoomsOpen(open) {
   document.querySelector('#rooms-toggle').setAttribute('aria-expanded', String(open));
   document.querySelector('#back').setAttribute('aria-expanded', String(open));
   if (open) agents.setMobileOpen(false);
+  else queueMicrotask(markOpenRoomRead);
   refreshEmptyState(); // the empty card's button follows the list it would open
 }
 // The room the address names, or '' when it names none (or is not a valid escape sequence).
@@ -773,7 +778,7 @@ async function signedIn(session) {
       }
       else if (event.kind === 'message_created' || event.kind === 'room_member_joined' || event.kind === 'room_member_left') {
         // The room's own level decides before the list refreshes; the room being read, in a focused tab, needs no alert.
-        if (event.kind === 'message_created') notifications.message(payload, sidebar.rooms.get(event.room_id), sidebar.projects, currentUser, watchingRoom({ openRoomID: chat.room?.id, roomID: event.room_id, inboxOpen: !inbox.view.hidden, visible: document.visibilityState === 'visible', focused: document.hasFocus() }));
+        if (event.kind === 'message_created') notifications.message(payload, sidebar.rooms.get(event.room_id), sidebar.projects, currentUser, watchingRoom({ openRoomID: chat.room?.id, roomID: event.room_id, inboxOpen: !inbox.view.hidden, visible: document.visibilityState === 'visible', focused: document.hasFocus(), covered: drawerCoversChat() }));
         await sidebar.refreshProject(event.project_id);
         if (!active()) return;
         if (event.kind !== 'message_created' && chat.room?.id === event.room_id) agents.refreshPresence(); // the member list on show follows who is in the room

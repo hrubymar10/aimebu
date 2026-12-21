@@ -26,8 +26,8 @@ const TABLET = matchMedia('(min-width: 701px) and (max-width: 900px) and (pointe
 // below, and everything outside them (the panel's title, its close button, the Spawn button) is written from here. The Spawn dialog
 // and the Switch dialog are pages of their own over a SpawnStore and a SwitchStore.
 export class AgentsPanel {
-  constructor(source, onRecovery, onChange, onPrivate, onPrivateHuman) {
-    this.source = source; this.onRecovery = onRecovery; this.onChange = onChange; this.onPrivate = onPrivate; this.onPrivateHuman = onPrivateHuman;
+  constructor(source, onRecovery, onChange, onPrivate, onPrivateHuman, onVisibility) {
+    this.source = source; this.onRecovery = onRecovery; this.onChange = onChange; this.onPrivate = onPrivate; this.onPrivateHuman = onPrivateHuman; this.onVisibility = onVisibility;
     this.panel = document.querySelector('#agents-panel'); this.list = document.querySelector('#agents-list'); this.humans = document.querySelector('#agents-humans'); this.error = document.querySelector('#agents-error');
     this.cardListeners = new Set();
     this.store = new AgentsStore({ source, onError: message => { this.error.textContent = message; }, onChange: agents => this.onChange?.(agents), onCards: () => this.notifyCards(), onSync: () => this.syncSpawnControl() });
@@ -94,6 +94,7 @@ export class AgentsPanel {
     document.querySelector('.chat').classList.toggle('agents-open', open);
     document.querySelector('#agents-toggle').setAttribute('aria-expanded', String(open));
     this.store.mobileOpen.value = open; // the title effect reads it: the tab is "Agents", not "Members"
+    this.onVisibility?.();
   }
   setDesktopOpen(open, remember = !TABLET.matches) {
     document.querySelector('.chat').classList.toggle('agents-collapsed', !open);
