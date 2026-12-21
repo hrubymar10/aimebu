@@ -34,17 +34,23 @@ type agentMeta struct {
 // per distinct room and agent, on the transaction's own connection. A nil
 // *answerMeta caches nothing: every read runs its query, which is what the
 // single-message paths and every caller outside the answer commit do.
+// missingRooms holds the rooms whose row does not exist: a missing room is
+// cached as a missing sentinel, never as an empty success, so a later read
+// keeps reporting the room missing instead of inventing a room.
 type answerMeta struct {
-	rooms  map[string]*roomMeta
-	agents map[string]*agentMeta
+	rooms        map[string]*roomMeta
+	agents       map[string]*agentMeta
+	missingRooms map[string]bool
 }
 
 func newAnswerMeta() *answerMeta {
-	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}}
+	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}, missingRooms: map[string]bool{}}
 }
 
 // room returns the room's cached metadata, loading it on the transaction's
 // connection the first time the room is named. A nil cache loads every time.
+// A room already known missing answers with the same not-found error the
+// direct read produced, without touching the database again.
 func (m *answerMeta) room(tx *Tx, roomID string) (*roomMeta, error) {
 	if m == nil {
 		return loadRoomMeta(tx, roomID)
@@ -52,12 +58,54 @@ func (m *answerMeta) room(tx *Tx, roomID string) (*roomMeta, error) {
 	if cached, ok := m.rooms[roomID]; ok {
 		return cached, nil
 	}
+	if m.missingRooms[roomID] {
+		return nil, sql.ErrNoRows
+	}
 	meta, err := loadRoomMeta(tx, roomID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			m.missingRooms[roomID] = true
+		}
 		return nil, err
 	}
 	m.rooms[roomID] = meta
 	return meta, nil
+}
+
+// roomExists says whether the room's row exists: from the cache when the
+// room's metadata or its absence is already known, else one existence read on
+// the transaction's connection. A missing answer is cached as the missing
+// sentinel, so the insertOutbox room check never turns a malformed target
+// into a room that exists, and the later authorization reads still decide
+// what the message may do.
+func (m *answerMeta) roomExists(tx *Tx, roomID string) (bool, error) {
+	if m == nil {
+		return roomRowExists(tx, roomID)
+	}
+	if _, ok := m.rooms[roomID]; ok {
+		return true, nil
+	}
+	if m.missingRooms[roomID] {
+		return false, nil
+	}
+	found, err := roomRowExists(tx, roomID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		m.missingRooms[roomID] = true
+	}
+	return found, nil
+}
+
+func roomRowExists(tx *Tx, roomID string) (bool, error) {
+	var found int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT 1 FROM room WHERE id=?`, roomID).Scan(&found); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // loadRoomMeta reads one room's members, row and project name on the

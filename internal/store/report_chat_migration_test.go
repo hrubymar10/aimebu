@@ -274,7 +274,7 @@ func TestMigration167RemovesReportTurnOwnedCrossRoomRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.insertOutbox(answerTurn{id: reportTurn.ID, agentID: "agt_167", roomID: "rm_report"}, AnswerInput{Digest: "report-turn-reply"}, 0,
+		_, err := tx.insertOutbox(nil, answerTurn{id: reportTurn.ID, agentID: "agt_167", roomID: "rm_report"}, AnswerInput{Digest: "report-turn-reply"}, 0,
 			answer.Message{Room: "rm_regular", Body: "ordinary target"}, "proposed", "")
 		return err
 	}); err != nil {

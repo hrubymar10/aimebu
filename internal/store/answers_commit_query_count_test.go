@@ -190,6 +190,7 @@ var answerMetadataStatements = []string{
 	"SELECT project_id FROM room WHERE id=?",
 	"SELECT project_id FROM agent WHERE id=?",
 	"EXISTS(SELECT 1 FROM room_member m WHERE m.room_id=r.id AND m.member_kind='user'",
+	"SELECT 1 FROM room WHERE id=?",
 }
 
 // answerPerMessageStatements are reads that stay per message by design: they
@@ -559,5 +560,89 @@ func TestAttachmentGuardFailsClosed(t *testing.T) {
 	var bound int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM attachment WHERE id='att_guard' AND message_id=?`, other.ID).Scan(&bound); err != nil || bound != 1 {
 		t.Fatalf("the earlier binding moved: bound=%d error=%v", bound, err)
+	}
+}
+
+// A message whose target room does not exist holds the answer whole, and its
+// recorded outbox row keeps the turn's own room: the outbox room_id foreign
+// key cannot point at a room that is not there, and the malformed target is
+// retained privately in the receipt, not in a row that names a phantom room.
+// A message to a room that exists keeps that room on its outbox row.
+func TestHeldUnknownRoomOutboxKeepsTurnRoom(t *testing.T) {
+	t.Parallel()
+	s, f := answerFixture(t, false)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, `{"messages":[{"room":"room_unknown","body":"gone"}]}`)
+	if err != nil || receipt.Result != "held" {
+		t.Fatalf("receipt=%+v error=%v", receipt, err)
+	}
+	var roomID string
+	if err := s.db.QueryRow(`SELECT room_id FROM outbox WHERE turn_id=? AND answer_rev=0 AND idx=0`, f.turn.ID).Scan(&roomID); err != nil {
+		t.Fatal(err)
+	}
+	if roomID != f.room.ID {
+		t.Fatalf("outbox room_id=%q, want the turn's room %q", roomID, f.room.ID)
+	}
+	// The held answer settles its turn, so the re-check of an existing target
+	// runs through a fresh turn of the same shape.
+	second, err := s.RecordTurn(context.Background(), Turn{AgentID: f.agent.ID, SessionID: "ses_test",
+		Generation: 0, RoomID: f.room.ID, Attempt: 2, Mode: "normal", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := applyCandidate(t, s, second, f.agent.ID, 0, fmt.Sprintf(`{"messages":[{"room":%q,"body":"present"}]}`, f.room.ID))
+	if err != nil || committed.Result != "committed" || len(committed.MessageIDs) != 1 {
+		t.Fatalf("committed receipt=%+v error=%v", committed, err)
+	}
+	if err := s.db.QueryRow(`SELECT room_id FROM outbox WHERE turn_id=? AND answer_rev=0 AND idx=0`, second.ID).Scan(&roomID); err != nil {
+		t.Fatal(err)
+	}
+	if roomID != f.room.ID {
+		t.Fatalf("committed outbox room_id=%q, want %q", roomID, f.room.ID)
+	}
+}
+
+// A missing room is cached as a missing sentinel, never as a success: the
+// first existence read runs one query, every later read of the same missing
+// room (through roomExists or room) answers from the sentinel without
+// touching the database, and room keeps returning the not-found error the
+// direct read produced.
+func TestAnswerMetaMissingRoomIsCachedAsMissing(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{DriverName: registerCommitCountingDriver()})
+	f := answerFixtureLike(t, s)
+	log := &commitQueryLog{}
+	ctx := context.WithValue(context.Background(), commitQueryLogKey{}, log)
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		meta := newAnswerMeta()
+		if exists, err := meta.roomExists(tx, "room_unknown"); err != nil || exists {
+			t.Fatalf("missing room exists=%v error=%v", exists, err)
+		}
+		if _, err := meta.room(tx, "room_unknown"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("missing room error=%v, want sql.ErrNoRows", err)
+		}
+		if exists, err := meta.roomExists(tx, "room_unknown"); err != nil || exists {
+			t.Fatalf("cached missing room exists=%v error=%v", exists, err)
+		}
+		if _, err := meta.room(tx, "room_unknown"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("cached missing room error=%v, want sql.ErrNoRows", err)
+		}
+		if got := log.count("SELECT 1 FROM room WHERE id=?"); got != 1 {
+			t.Fatalf("existence reads=%d, want 1 (the sentinel answers the repeats)", got)
+		}
+		if got := log.count("SELECT project_id,kind,lifecycle FROM room WHERE id=?"); got != 0 {
+			t.Fatalf("room-row reads for the missing room=%d, want 0", got)
+		}
+		if exists, err := meta.roomExists(tx, f.room.ID); err != nil || !exists {
+			t.Fatalf("existing room exists=%v error=%v", exists, err)
+		}
+		if _, err := meta.room(tx, f.room.ID); err != nil {
+			t.Fatalf("existing room error=%v", err)
+		}
+		if got := log.count("SELECT 1 FROM room WHERE id=?"); got != 2 {
+			t.Fatalf("existence reads=%d, want 2 (one per distinct room)", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

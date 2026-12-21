@@ -10,17 +10,25 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 )
 
-func (tx *Tx) insertOutbox(turn answerTurn, input AnswerInput, index int, item answer.Message, state, heldReason string) (string, error) {
+// insertOutbox writes one answer message's outbox row. The room check reads
+// the answer's cached room existence (a missing room is kept as the missing
+// sentinel, never as a success) and keeps the turn's own room for a malformed
+// target, which the outbox room_id foreign key requires; the cache decides
+// only which room the row names, never whether the message may go there —
+// the validation and membership reads still authorize that. The paths outside
+// the answer commit pass a nil cache and read fresh.
+func (tx *Tx) insertOutbox(meta *answerMeta, turn answerTurn, input AnswerInput, index int, item answer.Message, state, heldReason string) (string, error) {
 	id, err := newID("out")
 	if err != nil {
 		return "", err
 	}
 	roomID := item.Room
-	var found int
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT 1 FROM room WHERE id=?`, roomID).Scan(&found); errors.Is(err, sql.ErrNoRows) {
-		roomID = turn.roomID // Retain malformed targets privately in the receipt.
-	} else if err != nil {
+	exists, err := meta.roomExists(tx, roomID)
+	if err != nil {
 		return "", err
+	}
+	if !exists {
+		roomID = turn.roomID // Retain malformed targets privately in the receipt.
 	}
 	var ask, attachments any
 	if item.Ask != nil {
@@ -100,7 +108,7 @@ func (tx *Tx) commitAnswerMessages(meta *answerMeta, turn answerTurn, input Answ
 			// Held alone: the row keeps what the agent wrote (its target may not exist or be readable), and the rest of the reply goes on.
 			held := item
 			held.ReplyTo = ""
-			outID, err := tx.insertOutbox(turn, input, index, held, "proposed", "")
+			outID, err := tx.insertOutbox(meta, turn, input, index, held, "proposed", "")
 			if err != nil {
 				return err
 			}
@@ -120,7 +128,7 @@ func (tx *Tx) commitAnswerMessages(meta *answerMeta, turn answerTurn, input Answ
 		if defaulted {
 			item.ReplyTo = defaultTo
 		}
-		outID, err := tx.insertOutbox(turn, input, index, item, "proposed", "")
+		outID, err := tx.insertOutbox(meta, turn, input, index, item, "proposed", "")
 		if err != nil {
 			return err
 		}
@@ -648,7 +656,7 @@ func (tx *Tx) recordNonCommittedOutbox(turn answerTurn, input AnswerInput, recei
 		// Invalid references remain in the raw candidate on the receipt;
 		// nullable outbox foreign keys cannot point at missing messages.
 		item.ReplyTo = ""
-		if _, err := tx.insertOutbox(turn, input, index, item, "proposed", ""); err != nil {
+		if _, err := tx.insertOutbox(nil, turn, input, index, item, "proposed", ""); err != nil {
 			return err
 		}
 		if state == "superseded" {
