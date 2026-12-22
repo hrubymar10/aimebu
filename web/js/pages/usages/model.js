@@ -78,7 +78,7 @@ export function staleReason(profile, time) {
   const at = profile.retry_at ? new Date(profile.retry_at) : null;
   const retry = at && !Number.isNaN(at.getTime()) ? `, retrying at ${time(at)}` : '';
   const status = httpStatus(profile);
-  const why = kind === 'rate_limited' ? 'Rate limited by the provider' : `Last fetch failed${status ? ` (HTTP ${status})` : ''}`;
+  const why = kind === 'rate_limited' ? `Rate limited by the provider${status ? ` (HTTP ${status})` : ''}` : `Last fetch failed${status ? ` (HTTP ${status})` : ''}`;
   return `${why}${retry}`;
 }
 
