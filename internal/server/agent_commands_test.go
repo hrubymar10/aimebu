@@ -1305,6 +1305,108 @@ func TestCancelDoesNotPostANoticeForAJobThatEndedOnItsOwn(t *testing.T) {
 	}
 }
 
+// A queued job whose CommandStarted lands between the cancel handler's read and its keyed transaction still gets the machine cancel
+// frame: the row stays running, but this call is not a replay, so the frame must go out and the running job is stored as its result.
+func TestQueuedCancelSendsTheCancelFrameWhenTheJobStartsBeforeTheTransaction(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "cancelraceowner")
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "cancelracelead")
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, ownerKey, "cancel-race-run")
+	if job, err := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); err != nil || job.State != "queued" {
+		t.Fatalf("the job must be queued before the cancel read: %+v err=%v", job, err)
+	}
+	hookErr := make(chan error, 1)
+	f.srv.commandCancelAfterRead = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		raw, _ := json.Marshal(commandStartedFrame(run))
+		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+			hookErr <- err
+			return
+		}
+		for {
+			job, err := f.db.CommandJobByAnyAgent(ctx, run.JobID)
+			if err != nil {
+				hookErr <- err
+				return
+			}
+			if job.State == "running" {
+				hookErr <- nil
+				return
+			}
+			select {
+			case <-ctx.Done():
+				hookErr <- ctx.Err()
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	cancelFrame := make(chan protocol.Frame, 1)
+	readErr := make(chan error, 1)
+	go func() {
+		for {
+			_, raw, err := conn.Read(context.Background())
+			if err != nil {
+				readErr <- err
+				return
+			}
+			var frame protocol.Frame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				readErr <- err
+				return
+			}
+			if frame.Type == protocol.CommandCancel {
+				cancelFrame <- frame
+				return
+			}
+		}
+	}()
+	resp := f.toolPost(t, "/api/agent/commands/"+run.JobID+"/cancel", leadKey, "cancel-race-key", map[string]any{})
+	body := readAllBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"state":"running"`) {
+		t.Fatalf("cancel %d %s", resp.StatusCode, body)
+	}
+	if err := <-hookErr; err != nil {
+		t.Fatalf("starting the job before the cancel transaction: %v", err)
+	}
+	select {
+	case frame := <-cancelFrame:
+		if frame.JobID != run.JobID {
+			t.Fatalf("cancel frame %+v", frame)
+		}
+	case err := <-readErr:
+		t.Fatalf("reading the cancel frame: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no CommandCancel frame was sent when the job started before the cancel transaction")
+	}
+	stored, found, err := f.db.RequestResult(t.Context(), store.RequestKey{ActorKind: "agent", ActorID: lead.ID, Kind: "control",
+		Key: "command_cancel:cancel-race-key", Digest: toolDigest(struct {
+			JobID string `json:"job_id"`
+		}{run.JobID})})
+	if err != nil || !found || !strings.Contains(stored, run.JobID) || !strings.Contains(stored, `"state":"running"`) {
+		t.Fatalf("the cancel result must be stored: found=%v stored=%q err=%v", found, stored, err)
+	}
+	if job, err := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); err != nil || job.State != "running" {
+		t.Fatalf("the job must stay running until its end arrives: %+v err=%v", job, err)
+	}
+	msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by cancelracelead") {
+			t.Fatalf("a cancel that changed no row posted a notice: %q", m.Body)
+		}
+	}
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+}
+
 // The cancel route stores its Idempotency-Key in request_key: a retry returns the recorded result without a second notice or machine
 // cancel, and the same key on another job is a conflict.
 func TestCommandCancelIdempotencyKeyIsStoredAndReplayed(t *testing.T) {

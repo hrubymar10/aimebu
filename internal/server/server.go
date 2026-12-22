@@ -214,6 +214,7 @@ type Server struct {
 	backupStream           func(io.Writer, io.Reader) (int64, error) // tests can interrupt a response stream
 	machineMu              sync.Mutex
 	machineHelloAckQueued  func()                         // tests hold the handshake after its HelloAck is queued
+	commandCancelAfterRead func()                         // tests start a queued job between the cancel's read and its keyed transaction
 	machineOutages         map[string]machineOutage       // last closed socket, for reconnect diagnostics
 	machineInboundLimits   machineInboundLimits           // zero values use the production queue limits
 	kaScopeMu              sync.Mutex                     // guards kaScope

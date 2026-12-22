@@ -389,6 +389,9 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 200, prior)
 		return
 	}
+	if s.commandCancelAfterRead != nil {
+		s.commandCancelAfterRead()
+	}
 	if job.State == "queued" {
 		stored, reused, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
 			cancelled, err := tx.CancelCommand(job.ID)
@@ -413,8 +416,10 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		// Its start is unconfirmed, not refused: the machine may run it already, or be about to (a cancel sent now follows its run
-		// request on the same connection). Best effort: a late start kills it too, and so does the machine's next hello.
-		if !reused && cancelled.State == "cancelled" {
+		// request on the same connection). Even when the job started between our read and the transaction, the cancel still goes to
+		// the machine (the row stays running then); only a replay skips the frame. Best effort: a late start kills it too, and so
+		// does the machine's next hello.
+		if !reused {
 			if conn, err := s.machineForOwner(job.MachineID, job.JournalID); err == nil && conn.supportsCommands {
 				_ = conn.send(protocol.Frame{V: protocol.Version, Type: protocol.CommandCancel, ReqID: newRequestNonce(), JobID: job.ID, AgentID: job.AgentID})
 			}
