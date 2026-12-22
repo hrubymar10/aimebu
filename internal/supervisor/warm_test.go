@@ -2607,8 +2607,8 @@ func drainMachineConn(t *testing.T) *websocket.Conn {
 
 // claimAckingConn returns a live machine websocket whose server answers a warm claim after delay — later than the scope wait, inside the
 // claim's own longer one: it stands in for a server whose serial inbound loop was busy storing a slow answer frame when the claim arrived.
-// The test's own reader delivers the ack the way the connection's read loop does (keepAliveScopeAcked); cleanup is registered before the
-// harness is made, so the harness shuts down before the connection closes.
+// The test's own reader delivers the ack the way the connection's read loop does (keepAliveScopeAcked). The test calls this helper after
+// newWarmHarness, so with LIFO cleanup the connection closes before the harness shuts down.
 func claimAckingConn(t *testing.T, c *Client, delay time.Duration) *websocket.Conn {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2686,8 +2686,8 @@ func TestWarmClaimKeptWhenItsAnswerArrivesLate(t *testing.T) {
 }
 
 // claimSeenConn returns a live machine websocket whose server only reads frames but signals, on seen, when it has received a warm claim:
-// the test cuts the wait only once the claim is really on the wire. It never answers. Cleanup is registered before the harness is made, so
-// the harness shuts down before the connection closes.
+// the test cuts the wait only once the claim is really on the wire. It never answers. The test calls this helper after newWarmHarness,
+// so with LIFO cleanup the connection closes before the harness shuts down.
 func claimSeenConn(t *testing.T, c *Client, seen chan<- struct{}) *websocket.Conn {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
