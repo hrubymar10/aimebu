@@ -162,12 +162,17 @@ per machine and canonical volume with its label, pruning snapshots for
 volumes a machine no longer reports and stale `machine_disk_notice` rows when
 a volume leaves a report; a reported `device` is never persisted or used for
 path matching. On the rising edge over the notice level it posts one notice to
-the home room of every open project with a root on that volume and one
-`disk_space_low` owner event naming the machine, volume label and real path
-(only when the label differs from the path), free and total bytes, the
-reported `device`, `label` and the largest worktrees; the persisted hysteresis
-bit suppresses repeats — including after a supervisor or server restart —
-until a reading drops below the notice level and rises again. `GET /api/disk`
+the home room of every open project with a root on that volume, raises one
+read-only owner-addressed `system_alert` Inbox item per affected project and
+volume (subtype `disk_space_low`, visible to project owners and instance
+owners/admins and hidden from operators/viewers), and one `disk_space_low`
+owner event naming the machine, volume label and real path (only when the label
+differs from the path), free and total bytes, the reported `device`, `label` and
+the largest worktrees; the item resolves when the notice clears, the volume
+leaves the report, or the machine is revoked, and project archive withdraws
+it. The persisted hysteresis bit suppresses repeats — including after a
+supervisor or server restart — until a reading drops below the notice level and
+rises again. `GET /api/disk`
 shows the settings, each machine volume with `notice` and `stale` (a snapshot
 older than 15 minutes is stale; an unparseable or missing reading is unknown),
 and a per-volume summary covering every reported machine volume plus the host

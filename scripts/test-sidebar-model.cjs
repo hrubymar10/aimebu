@@ -216,6 +216,9 @@ assert.equal(unreadOf({ kind: 'dm' }), 9, 'a direct message counts every unread 
 assert.equal(unreadOf({ kind: 'home' }), 9, 'a home room counts its own unread messages');
 assert.equal(unreadOf({ kind: 'home', lifecycle: 'closed' }), 0);
 assert.equal(unreadOf({ kind: 'home' }, 'r'), 0, 'the open room is read');
+// The badge shows what the server counts: a system notice is not an agent message, so it leaves the count at 0; an agent message raises it.
+assert.equal(roomUnread(room('notice', 'a', { kind: 'home', unread_count: 0 }), ''), 0, 'a system notice leaves the badge at 0');
+assert.equal(roomUnread(room('agent-msg', 'a', { kind: 'home', unread_count: 1 }), ''), 1, 'an agent message raises the badge');
 // An addressed message in a task child adds nothing to the folded home: the child keeps its bell badge (attention_count), which this model does not touch.
 tree = treeOf(state([room('home', 'a', { kind: 'home', unread_count: 2 }), room('t1', 'a', { parent_id: 'home', purpose: 'task', unread_count: 20, unread_addressed: 1 }),
   room('g', 'a', { parent_id: 'home', unread_count: 3 })], { collapsed: new Set(['home']) }));

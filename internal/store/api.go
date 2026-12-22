@@ -286,7 +286,7 @@ func (s *Store) RoomForUserProject(ctx context.Context, projectID, userID, roomI
 
 // roomsForUserProject keeps private rooms out of another member's sidebar, and keeps any system notice out of the room's
 // activity (`author_kind='system'`), so a notice — a routine one a compaction posted in every open room, or an
-// operational alert the server wrote — does not reorder the sidebar. Unread counts keep their own `counts_unread` rule.
+// operational alert the server wrote — does not reorder the sidebar. Unread counts keep their own `counts_unread` rule and count only agent-authored messages.
 func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, roomID string) ([]Room, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
@@ -299,7 +299,7 @@ func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, room
 		COALESCE((SELECT substr(m.body,1,160) FROM message m WHERE m.room_id=r.id AND m.author_kind!='system' ORDER BY m.seq DESC LIMIT 1),''),
 		COALESCE((SELECT m.created_at FROM message m WHERE m.room_id=r.id AND m.author_kind!='system' ORDER BY m.seq DESC LIMIT 1),r.created_at),
 		COALESCE(v.hidden,0),COALESCE(v.notify,'default'),COALESCE(v.muted_until,''),COALESCE(c.last_read_seq,0),
-		(SELECT COUNT(*) FROM message um WHERE um.room_id=r.id AND um.seq>COALESCE(c.last_read_seq,0) AND um.counts_unread=1
+		(SELECT COUNT(*) FROM message um WHERE um.room_id=r.id AND um.seq>COALESCE(c.last_read_seq,0) AND um.counts_unread=1 AND um.author_kind='agent'
 			AND (COALESCE(v.notify,'default')<>'mentions' OR EXISTS (SELECT 1 FROM json_each(um.targets_json) WHERE value=?))),
 		(SELECT COUNT(*) FROM message am WHERE am.room_id=r.id AND am.seq>COALESCE(c.last_read_seq,0) AND am.counts_unread=1
 			AND EXISTS (SELECT 1 FROM json_each(am.targets_json) WHERE value=?)),

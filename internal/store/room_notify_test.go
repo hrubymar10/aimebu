@@ -85,7 +85,7 @@ func TestMentionsOnlyRoomCountsOnlyAddressedMessagesAsUnread(t *testing.T) {
 	s, room, ctx := notifyFixture(t)
 	say := func(body, reply string) Message {
 		t.Helper()
-		message, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "two", Body: body, ReplyTo: reply})
+		message, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "agt_two", Body: body, ReplyTo: reply})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,6 +108,15 @@ func TestMentionsOnlyRoomCountsOnlyAddressedMessagesAsUnread(t *testing.T) {
 	}
 	if got := notifyView(t, s, ctx, room, "one").UnreadCount; got != 2 {
 		t.Fatalf("mentions level unread = %d, want 2 (the mention and the reply)", got)
+	}
+	if got := notifyView(t, s, ctx, room, "two").UnreadCount; got != 4 {
+		t.Fatalf("another person's unread = %d, want the 4 agent messages", got)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "two", Body: "@one a person's note"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := notifyView(t, s, ctx, room, "one"); got.UnreadCount != 2 || got.UnreadAddressed != 3 {
+		t.Fatalf("a person's mention: unread=%d addressed=%d, want 2 and 3", got.UnreadCount, got.UnreadAddressed)
 	}
 	if got := notifyView(t, s, ctx, room, "two").UnreadCount; got != 0 {
 		t.Fatalf("someone else's unread = %d (their own writing is read)", got)

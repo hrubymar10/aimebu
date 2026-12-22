@@ -8070,11 +8070,11 @@ async function main() {
     await invitedPage.locator('#composer textarea').fill('Private hello from invitee');
     await invitedPage.keyboard.press('Enter');
     await invitedPage.waitForFunction(() => [...document.querySelectorAll('#messages .chat-msg-body')].some(node => node.textContent.includes('Private hello from invitee')));
-    await first.waitForFunction(id => document.querySelector(`[data-room-id="${id}"] .room-item-unread`)?.textContent === '1', {}, peopleDMID);
-    // Opening the room marks it read on the server, so the count is gone for every session of this account.
+    // Another person's message never counts as unread, even in a private chat between two people.
+    await first.waitForFunction(id => { const badge = document.querySelector(`[data-room-id="${id}"] .room-item-unread`); return !badge || badge.hidden; }, {}, peopleDMID);
+    await first.waitForFunction(async id => (await (await fetch(`/api/rooms/${id}`)).json()).unread_count === 0, {}, peopleDMID);
     const roomBeforePeopleDM = await first.evaluate(() => decodeURIComponent(location.hash.slice(1)));
     await domClick(first, `[data-room-id="${peopleDMID}"] .room-item-name`);
-    await first.waitForFunction(id => { const badge = document.querySelector(`[data-room-id="${id}"] .room-item-unread`); return !badge || badge.hidden; }, {}, peopleDMID);
     await first.waitForFunction(async id => (await (await fetch(`/api/rooms/${id}`)).json()).unread_count === 0, {}, peopleDMID);
     if (roomBeforePeopleDM && roomBeforePeopleDM !== peopleDMID) await domClick(first, `[data-room-id="${roomBeforePeopleDM}"] .room-item-name`);
     // Room settings -> Notifications: the level and a timed mute are the person's own, kept on the server; a room that is quiet for them

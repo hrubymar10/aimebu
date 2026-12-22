@@ -160,8 +160,8 @@ func TestRoomPreviewSkipsSystemMessages(t *testing.T) {
 }
 
 // A server-written system notice that is not routine (an operational alert such as the disk-space line, a recovery handoff,
-// a scheduled-note line) still counts as unread for whoever it targets, but it must not move the room's activity either: the
-// room's activity stays at its newest message a person or agent wrote, and a room with only system notices keeps its creation time.
+// a scheduled-note line) never counts as unread, and it must not move the room's activity either: the room's activity stays
+// at its newest message a person or agent wrote, and a room with only system notices keeps its creation time.
 func TestSystemNoticeDoesNotBumpRoomActivity(t *testing.T) {
 	t.Parallel()
 	f := newMembersFixture(t)
@@ -212,17 +212,17 @@ func TestSystemNoticeDoesNotBumpRoomActivity(t *testing.T) {
 		if byID[older.ID].LastActivityAt > byID[newer.ID].LastActivityAt {
 			t.Fatalf("%s: the system notice moved the older room past the newer one (%q > %q)", label, byID[older.ID].LastActivityAt, byID[newer.ID].LastActivityAt)
 		}
-		// The alert still counts as unread: the room reads as holding something new, it just does not jump the list.
-		// Only the person's list carries per-person unread counts; the project's list does not.
+		// A system notice never counts as unread. Only the person's list carries per-person unread counts; the
+		// project's list does not.
 		if withUnread {
-			if byID[older.ID].UnreadCount < 1 {
-				t.Fatalf("%s: the system notice stopped counting as unread (%+v)", label, byID[older.ID])
+			if byID[older.ID].UnreadCount != 0 {
+				t.Fatalf("%s: the system notice counted as unread (%+v)", label, byID[older.ID])
 			}
 			if got := byID[alertsOnly.ID].LastActivityAt; got != "2026-01-01T00:00:00.000Z" {
 				t.Fatalf("%s: a room with only system notices reports activity %q, not its creation", label, got)
 			}
-			if byID[alertsOnly.ID].UnreadCount < 1 {
-				t.Fatalf("%s: the alert-only room stopped counting its alert as unread (%+v)", label, byID[alertsOnly.ID])
+			if byID[alertsOnly.ID].UnreadCount != 0 {
+				t.Fatalf("%s: the alert-only room counted its system alert as unread (%+v)", label, byID[alertsOnly.ID])
 			}
 		}
 	}

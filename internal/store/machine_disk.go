@@ -196,6 +196,9 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 					if _, err := tx.Exec(`UPDATE machine_disk_notice SET notified=0 WHERE machine_id=? AND volume=?`, machineID, volume.Volume); err != nil {
 						return err
 					}
+					if err := tx.resolveSystemAlertsByRequester(diskSpaceLowRequester(machineID, volume.Volume), "below the notice level"); err != nil {
+						return err
+					}
 				}
 				continue
 			}
@@ -229,6 +232,9 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 					continue
 				}
 				if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body}); err != nil {
+					return err
+				}
+				if _, _, err := tx.createSystemAlert(folder.ProjectID, roomID, SystemAlertDiskSpaceLow, diskSpaceLowRequester(machineID, volume.Volume), body); err != nil {
 					return err
 				}
 			}
@@ -275,6 +281,9 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 		}
 		for _, volume := range old {
 			if _, err := tx.Exec(`DELETE FROM machine_disk_volume WHERE machine_id=? AND volume=?`, machineID, volume); err != nil {
+				return err
+			}
+			if err := tx.resolveSystemAlertsByRequester(diskSpaceLowRequester(machineID, volume), "volume no longer reported"); err != nil {
 				return err
 			}
 		}

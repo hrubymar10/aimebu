@@ -73,7 +73,7 @@ func TestRoutineRoomNoticesDoNotCountAsUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(f.home.ID, 2, 0, 0) // operational system alerts still count
+	check(f.home.ID, 1, 0, 0) // the system alert never counts; only the agent's message does
 	state, err := f.s.MarkRoomRead(ctx, f.alice, f.home.ID, 0)
 	if err != nil || state.ReadCursor != alert.Seq || state.ReadCursor <= message.Seq || state.UnreadCount != 0 {
 		t.Fatalf("read state=%+v err=%v", state, err)

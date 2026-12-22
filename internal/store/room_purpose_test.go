@@ -101,7 +101,7 @@ func TestRoomNoticeNounFallsBackToRoom(t *testing.T) {
 	}
 }
 
-// The person's room list says whether an agent is working in the room, and how many unread messages name the person or reply to them.
+// The person's room list says whether an agent is working in the room, and how many unread agent messages name the person or reply to them.
 func TestRoomListReportsWorkingAndAddressedUnread(t *testing.T) {
 	s, room, ctx := notifyFixture(t)
 	view := notifyView(t, s, ctx, room, "one")
@@ -113,12 +113,18 @@ func TestRoomListReportsWorkingAndAddressedUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range []struct{ body, reply string }{{"chatter", ""}, {"more chatter", ""}, {"@one look", ""}, {"an answer", own.ID}} {
-		if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "two", Body: item.body, ReplyTo: item.reply}); err != nil {
+		if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "agt_two", Body: item.body, ReplyTo: item.reply}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if view = notifyView(t, s, ctx, room, "one"); view.UnreadCount != 4 || view.UnreadAddressed != 2 {
 		t.Fatalf("unread=%d addressed=%d, want 4 and 2", view.UnreadCount, view.UnreadAddressed)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "two", Body: "@one a person's mention"}); err != nil {
+		t.Fatal(err)
+	}
+	if view = notifyView(t, s, ctx, room, "one"); view.UnreadCount != 4 || view.UnreadAddressed != 3 {
+		t.Fatalf("after a person's mention: unread=%d addressed=%d, want 4 and 3", view.UnreadCount, view.UnreadAddressed)
 	}
 	if other := notifyView(t, s, ctx, room, "two"); other.UnreadAddressed != 0 {
 		t.Fatalf("someone else's addressed count = %d", other.UnreadAddressed)

@@ -238,7 +238,7 @@ func TestMarkRoomUnreadMovesOnlyTheOwnCursorBack(t *testing.T) {
 	s, room, ctx := notifyFixture(t)
 	var seqs []int64
 	for _, body := range []string{"first", "@one look", "third"} {
-		message, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "two", Body: body})
+		message, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "agt_two", Body: body})
 		if err != nil {
 			t.Fatal(err)
 		}

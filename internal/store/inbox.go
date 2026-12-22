@@ -30,6 +30,7 @@ type InboxEntry struct {
 	DeliveryError    string                `json:"delivery_error,omitempty"`
 	CandidatePreview string                `json:"candidate_preview,omitempty"`
 	Kind             string                `json:"kind"`
+	Subtype          string                `json:"subtype,omitempty"`
 	CanDecide        bool                  `json:"can_decide"`
 	Question         string                `json:"question"`
 	Options          []string              `json:"options"`
@@ -72,6 +73,7 @@ type InboxEntry struct {
 
 type inboxAsk struct {
 	Text            string                `json:"text"`
+	Subtype         string                `json:"subtype,omitempty"`
 	Options         []string              `json:"options"`
 	FreeText        bool                  `json:"free_text"`
 	Phase           string                `json:"phase,omitempty"`
@@ -111,8 +113,8 @@ const inboxHiddenSQL = `(i.kind IN ('question','approval') AND r.kind<>'home' AN
 // A closed room's items never show: nothing in it can be acted on, and closing settles them (the usage kinds belong to the project, not the room).
 // A recovery still open there is one the settle pass left on purpose (a lost turn with no proof its process is gone): only a person can accept that
 // risk, so it stays visible.
-var inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind IN ('question','approval','recovery','delivery_failed','usage_info','usage_limit','pool_change')
-        AND (r.lifecycle<>'closed' OR i.kind IN ('usage_info','usage_limit','recovery','pool_change'))` + inboxVisibleSQL
+var inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind IN ('question','approval','recovery','delivery_failed','usage_info','usage_limit','pool_change','system_alert')
+        AND (r.lifecycle<>'closed' OR i.kind IN ('usage_info','usage_limit','recovery','pool_change','system_alert'))` + inboxVisibleSQL
 var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
 var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'
 		AND r.lifecycle<>'closed'` + inboxVisibleSQL
@@ -122,10 +124,10 @@ const profileNoteOwnerSQL = `EXISTS (SELECT 1 FROM global_memory g WHERE i.reque
 var inboxVisibleSQL = `
 		-- chatItems is always true for the joined room now that bug chats are retired.
 		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
-		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR ` + profileNoteOwnerSQL + ` OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
+		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind IN ('pool_change','system_alert') OR ` + profileNoteOwnerSQL + ` OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
 			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentChatPeopleSQL("?", chatRead) + `))
 		AND (i.kind!='approval' OR member.role='owner' OR ` + profileNoteOwnerSQL + ` OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
-		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
+		AND (i.kind NOT IN ('pool_change','system_alert') OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
 		AND (i.requester_id NOT LIKE 'note:%' OR ` + profileNoteOwnerSQL + ` OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
@@ -196,7 +198,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 			&item.BoundaryPending, &item.BoundaryMachine, &item.BoundaryPath, &item.BoundaryRequester, &item.NoteID, &item.Seen, &item.InboxHidden); err != nil {
 			return nil, err
 		}
-		item.CanDecide = item.NoteID != "" || memberRole == "owner" || item.Kind == "pool_change" || memberRole == "operator" && !item.BoundaryPending || roomKind == "dm" && (item.Kind == "question" || item.Kind == "delivery_failed" || item.Kind == "approval" && !item.BoundaryPending)
+		item.CanDecide = item.Kind != "system_alert" && (item.NoteID != "" || memberRole == "owner" || item.Kind == "pool_change" || memberRole == "operator" && !item.BoundaryPending || roomKind == "dm" && (item.Kind == "question" || item.Kind == "delivery_failed" || item.Kind == "approval" && !item.BoundaryPending))
 		if json.Valid([]byte(report)) {
 			item.DiagnosticReport = json.RawMessage(report)
 		}
@@ -207,6 +209,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 			}
 		}
 		item.Question = ask.Text
+		item.Subtype = ask.Subtype
 		if item.Question == "" {
 			item.Question = fallback
 		}

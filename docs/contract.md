@@ -1445,7 +1445,7 @@ Execution
 Inbox, usage, events, settings
 - **inbox_item**(id, project_id, room_id, message_id?, turn_id?,
   agent_id?, requester_kind, requester_id,
-  kind[question|approval|recovery|delivery_failed|usage_info|usage_limit|pool_change],
+  kind[question|approval|recovery|delivery_failed|usage_info|usage_limit|pool_change|system_alert],
   options_json?, state[open|resolved|withdrawn|superseded], rev, answer_message_id?,
   resolved_by?, resolved_at?, created_at, lead_due_at?, recovery_lead_id?) — `assignee` returns in slice 4.
   A provider usage-limit exit holds the agent's new turns and leaves the failed
@@ -1500,6 +1500,21 @@ Inbox, usage, events, settings
   (`pool_kept_sig`) and is flagged again only when that pool changes. The
   listing carries `pool_agents` (agent, role, room, harness, model, `busy`),
   read live, so a stopped or switched agent leaves it.
+  A `system_alert` item is server-written and read-only: its requester is
+  `system`, it lives in the project's home room, its `options_json.inboxAsk`
+  carries a `subtype` (`disk_space_low`) and the notice text, it is visible to
+  the project's owners and instance owners/admins and hidden from
+  operators/viewers, `can_decide` is false, and answer, dismiss, decide and
+  withdraw refuse it. There is one open item per project and requester
+  `disk_space_low:<machine_id>:<volume>`; `RecordMachineDiskReport` creates it
+  on the rising edge of the disk-space-low notice alongside the existing
+  system-room message, even when that notice was already present, and resolves
+  it automatically with reason `below the notice level` when hysteresis clears,
+  `volume no longer reported` when the volume leaves the report, or `machine
+  revoked` on `RevokeMachine`; `ArchiveProject` withdraws it.
+  `inbox_item_created` carries `{inbox_item_id, kind:"system_alert", subtype}`
+  and `inbox_item_resolved` carries
+  `{inbox_item_id, resolution:"resolved", reason, source:"system", subtype}`.
   `usage_alert` is not a stored kind: the inbox listing appends it as a
   virtual row for each open provider usage alert (built in
   `internal/server/inbox.go`, shown to admins), with no table row behind it.
@@ -1747,13 +1762,17 @@ Inbox, usage, events, settings
   A move emits `room_read_changed` (room-wide) and `read_cursor_moved`, which the
   event stream sends only to the person named in its payload, so their other
   tabs and devices update live.
-  Unread counts include messages after the person's read cursor except messages
-  whose stored `counts_unread` flag is false. The flag is true by default and
-  only routine room notices that wake nobody set it false; those notices remain
-  in the room history, and reading advances the cursor past them normally.
-  A room set to `notify=mentions` counts only addressed messages that also
-  count as unread. `unread_addressed` uses the same flag. Inbox attention and
-  `finished_unseen` remain derived from their own addressed-message rules.
+  Unread counts include only messages after the person's read cursor that are
+  agent-authored (`author_kind='agent'`) and whose stored `counts_unread` flag
+  is true. The flag is true by default and only routine room notices that wake
+  nobody set it false; system events and any person's own messages never count,
+  even when their flag is true, and they remain in the room history while
+  reading advances the cursor past them normally. A room set to `notify=mentions`
+  counts only addressed messages that also count as unread. `unread_addressed`
+  keeps the unchanged addressed-message rule for any author kind, so a
+  person's mention of another person still raises the addressed dot while the
+  unread count stays zero. Inbox attention and `finished_unseen` remain derived
+  from their own addressed-message rules.
   A room's agent list and the person's room list report `finished_unseen`: an agent
   with no running turn has written a message for the asking person after their read
   cursor. It is derived from the cursor and stored nowhere. A message asks for the

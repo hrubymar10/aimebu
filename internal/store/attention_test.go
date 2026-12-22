@@ -25,7 +25,7 @@ func TestAttentionCountsMatchTheInboxEachPersonSees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds := []string{"question", "approval", "recovery", "delivery_failed", "usage_info", "usage_limit"}
+	kinds := []string{"question", "approval", "recovery", "delivery_failed", "usage_info", "usage_limit", "system_alert"}
 	n := 0
 	for _, roomID := range []string{room.ID, dm.ID} {
 		for _, kind := range kinds {

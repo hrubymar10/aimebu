@@ -140,8 +140,17 @@ func TestRoomReadCursorIsServerSideAndMonotonic(t *testing.T) {
 	if r := room(f.cookie); r.ReadCursor != sent.Seq || r.UnreadCount != 0 {
 		t.Fatalf("sender cursor did not follow own message: %+v sent seq=%d", r, sent.Seq)
 	}
+	if r := room(secondCookie); r.UnreadCount != 3 {
+		t.Fatalf("a person's own message must not count as unread: %+v", r)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.InsertMessage(store.Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: "agt_a", Body: "an agent reply"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if r := room(secondCookie); r.UnreadCount != 4 {
-		t.Fatalf("another user's unread should include the new message: %+v", r)
+		t.Fatalf("another user's unread should include the agent's message: %+v", r)
 	}
 	resp = f.request(http.MethodPost, path, map[string]int64{"seq": -1}, true)
 	resp.Body.Close()

@@ -73,8 +73,8 @@ func TestRoomAPIExcludesRoutineNoticeFromUnread(t *testing.T) {
 }
 
 // A server-written system notice that is not routine (an operational alert such as the disk-space line) stays visible in
-// history and counts as unread, but it must not move the room's `last_activity_at`: the list and the detail agree, and a
-// later message a person or agent wrote advances both.
+// history and never counts as unread, and it must not move the room's `last_activity_at`: the list and the detail agree,
+// and a later message a person or agent wrote advances both.
 func TestRoomAPIKeepsSystemNoticeOutOfActivity(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
@@ -117,8 +117,8 @@ func TestRoomAPIKeepsSystemNoticeOutOfActivity(t *testing.T) {
 		if room.LastActivityAt != before {
 			t.Fatalf("%s: the system notice moved last_activity_at from %q to %q", path, before, room.LastActivityAt)
 		}
-		if room.UnreadCount != 1 {
-			t.Fatalf("%s: the alert is not unread (%+v)", path, room)
+		if room.UnreadCount != 0 {
+			t.Fatalf("%s: the system alert counted as unread (%+v)", path, room)
 		}
 	}
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
@@ -132,6 +132,9 @@ func TestRoomAPIKeepsSystemNoticeOutOfActivity(t *testing.T) {
 		room := read(path)
 		if room.LastActivityAt != "2999-01-01T00:00:01.000Z" {
 			t.Fatalf("%s: the agent message did not advance last_activity_at: %q", path, room.LastActivityAt)
+		}
+		if room.UnreadCount != 1 {
+			t.Fatalf("%s: the agent message is not counted as unread (%+v)", path, room)
 		}
 	}
 }

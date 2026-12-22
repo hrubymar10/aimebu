@@ -228,7 +228,7 @@ func (s *Store) ArchiveProject(ctx context.Context, id, actor string) ([]AgentCa
 		if _, err := tx.Exec(`UPDATE schedule SET enabled=0,rev=rev+1,updated_at=? WHERE project_id=? AND enabled=1`, now, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE inbox_item SET state='withdrawn',rev=rev+1,resolved_at=? WHERE project_id=? AND state='open' AND kind IN ('question','approval','usage_info','usage_limit')`, now, id); err != nil {
+		if _, err := tx.Exec(`UPDATE inbox_item SET state='withdrawn',rev=rev+1,resolved_at=? WHERE project_id=? AND state='open' AND kind IN ('question','approval','usage_info','usage_limit','system_alert')`, now, id); err != nil {
 			return err
 		}
 		_, err = tx.AppendEvent(Event{Kind: "project_archived", ProjectID: id, PayloadJSON: payloadJSON(map[string]string{"project_id": id, "actor_id": actor})})

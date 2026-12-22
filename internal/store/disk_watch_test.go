@@ -678,15 +678,27 @@ func TestDiskFullCardAndResumeUseTheAgentMachinesVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := s.InboxForUser(ctx, owner)
-	if err != nil || len(items) != 1 {
-		t.Fatalf("human inbox=%+v err=%v", items, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"Remote (/remote-disk)", machineName, "Health"} {
-		if !strings.Contains(items[0].Question, want) {
-			t.Fatalf("card question %q misses %q", items[0].Question, want)
+	var recovery, alert *InboxEntry
+	for i := range items {
+		switch items[i].Kind {
+		case "recovery":
+			recovery = &items[i]
+		case "system_alert":
+			alert = &items[i]
 		}
 	}
-	if _, _, err := s.DecideRecovery(ctx, items[0].ID, owner, "machine-resume", "resume", int(items[0].Rev)); err == nil {
+	if recovery == nil || alert == nil {
+		t.Fatalf("human inbox=%+v, want the recovery card and the low-disk system alert", items)
+	}
+	for _, want := range []string{"Remote (/remote-disk)", machineName, "Health"} {
+		if !strings.Contains(recovery.Question, want) {
+			t.Fatalf("card question %q misses %q", recovery.Question, want)
+		}
+	}
+	if _, _, err := s.DecideRecovery(ctx, recovery.ID, owner, "machine-resume", "resume", int(recovery.Rev)); err == nil {
 		t.Fatal("resume on the agent machine's full volume was taken")
 	} else {
 		var refused *DiskFullRefusalError
@@ -696,7 +708,7 @@ func TestDiskFullCardAndResumeUseTheAgentMachinesVolume(t *testing.T) {
 	}
 	// A stale machine snapshot is unknown and never blocks the Resume.
 	report(1<<30, time.Now().Add(-DiskSnapshotMaxAge-time.Minute))
-	decision, _, err := s.DecideRecovery(ctx, items[0].ID, owner, "machine-resume", "resume", int(items[0].Rev))
+	decision, _, err := s.DecideRecovery(ctx, recovery.ID, owner, "machine-resume", "resume", int(recovery.Rev))
 	if err != nil || decision.TurnID == "" {
 		t.Fatalf("resume with stale snapshot: %+v %v", decision, err)
 	}

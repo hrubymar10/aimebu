@@ -79,8 +79,8 @@ func TestAgentDMClosedChatIsNeitherOfferedNorJoinable(t *testing.T) {
 }
 
 // A server-written system notice that is not routine (an operational alert, a recovery handoff, a scheduled-note line)
-// still counts as unread, but it must not move a chat in the offers list either: the chat's activity stays at its newest
-// message a person or agent wrote, and a real agent message does move it.
+// never counts as unread, and it must not move a chat in the offers list either: the chat's activity stays at its newest
+// message a person or agent wrote, and a real agent message does move it and counts as unread.
 func TestAgentDMOfferOrderIgnoresSystemNotice(t *testing.T) {
 	t.Parallel()
 	f := newDMFixture(t)
@@ -135,8 +135,8 @@ func TestAgentDMOfferOrderIgnoresSystemNotice(t *testing.T) {
 	if moved[0].LastActivityAt != "2026-01-07T00:00:00.000Z" {
 		t.Fatalf("the agent reply did not advance the chat's activity: %q", moved[0].LastActivityAt)
 	}
-	// A member's own list keeps the chat's activity and still counts the alert as unread. Joining first would drop the
-	// chat from the offers, so this comes last.
+	// A member's own list keeps the chat's activity and counts only the agent reply as unread, not the system alert.
+	// Joining first would drop the chat from the offers, so this comes last.
 	f.join(t, older.ID, f.bob)
 	joined, err := f.s.AgentDMsForUser(ctx, f.bob)
 	if err != nil || len(joined) != 1 || joined[0].ID != older.ID {
@@ -145,7 +145,7 @@ func TestAgentDMOfferOrderIgnoresSystemNotice(t *testing.T) {
 	if joined[0].LastActivityAt != "2026-01-07T00:00:00.000Z" {
 		t.Fatalf("the joined chat's activity is %q", joined[0].LastActivityAt)
 	}
-	if joined[0].UnreadCount < 1 {
-		t.Fatalf("the system notice stopped counting as unread (%+v)", joined[0])
+	if joined[0].UnreadCount != 1 {
+		t.Fatalf("unread should be only the agent reply, not the system notice (%+v)", joined[0])
 	}
 }

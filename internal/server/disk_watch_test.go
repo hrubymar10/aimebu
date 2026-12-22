@@ -855,3 +855,25 @@ func TestDiskDefaultsRefusalStillFiresAtSameVolumeWith2GiBFree(t *testing.T) {
 		t.Fatalf("run_command at 2 GiB free of 400 GiB under defaults: status=%d body=%v", resp.StatusCode, refusal)
 	}
 }
+
+func TestLowDiskSystemAlertIsExposedReadOnlyInInbox(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	recordDiskWatch(t, f, "/Volumes/Test", f.project.Folder, 5<<30, 100<<30, false, time.Now())
+	resp := f.request(http.MethodGet, "/api/inbox", nil, false)
+	defer resp.Body.Close()
+	var items []struct {
+		Kind          string `json:"kind"`
+		Subtype       string `json:"subtype"`
+		CanDecide     bool   `json:"can_decide"`
+		RoomLifecycle string `json:"room_lifecycle"`
+		Question      string `json:"question"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("inbox: %d %v", resp.StatusCode, err)
+	}
+	if len(items) != 1 || items[0].Kind != "system_alert" || items[0].Subtype != "disk_space_low" || items[0].CanDecide ||
+		items[0].RoomLifecycle != "open" || items[0].Question == "" {
+		t.Fatalf("inbox entries=%+v", items)
+	}
+}
