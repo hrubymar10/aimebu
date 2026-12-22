@@ -386,6 +386,44 @@ func TestSilentTurnNoticeForASystemTurnOfAWorkerThatOwesWork(t *testing.T) {
 	})
 }
 
+// A worker's outcome handoff in an agent chat produces no handoff wake note,
+// yet it ends the work all the same: after it, a later system-only empty turn
+// raises no stale silent_turn notice for the earlier address.
+func TestSilentTurnNoticeAfterAnAgentChatOutcomeHandoff(t *testing.T) {
+	sf := newSilentFixture(t)
+	ctx := context.Background()
+	chat, err := sf.s.CreateRoom(ctx, Room{ProjectID: AgentDMProjectID, Kind: "dm", Title: "worker & boss", CreatedBy: "system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []Agent{sf.f.agent, sf.boss} {
+		if err := sf.s.AddMember(ctx, chat.ID, "agent", agent.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sf.turnIn(t, chat.ID, "agent", sf.boss.ID, "agent_dm")
+	if _, err := sf.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	handoffTurn := sf.turnIn(t, chat.ID, "system", "system", "command_finished")
+	sf.answer(t, handoffTurn, fmt.Sprintf(`{"messages":[{"room":%q,"body":"done","handoff":true,"outcome":"done"}]}`, chat.ID))
+	var handoffNotes int
+	if err := sf.s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE wake_reason='handoff'`).Scan(&handoffNotes); err != nil || handoffNotes != 0 {
+		t.Fatalf("an agent chat outcome handoff drew a handoff wake note: notes=%d err=%v", handoffNotes, err)
+	}
+	if _, err := sf.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("a system turn after an agent chat outcome handoff was announced: lines=%d wakes=%d", lines, wakes)
+	}
+	var events int
+	if err := sf.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='silent_turn' AND agent_id=?`, sf.f.agent.ID).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("silent_turn events=%d err=%v; want 0", events, err)
+	}
+}
+
 // A worker that answered its author with an ordinary message — not a handoff — owes nothing when a later turn woken only by system notes ends
 // empty: the answer clears the address, so the author gets no silent-turn line and no wake. The dispatcher incident: its reply to the lead is
 // not a handoff, so a system turn of the dispatcher used to announce it and wake the lead on every empty worker-notice turn.
