@@ -528,7 +528,8 @@ type AgentCommandsOpenError struct {
 	Jobs []CommandJob
 }
 
-func (e *AgentCommandsOpenError) Error() string {
+// jobNames lists the open jobs as "id (label, state)" for every refusal message that names them.
+func (e *AgentCommandsOpenError) jobNames() string {
 	names := make([]string, 0, len(e.Jobs))
 	for _, job := range e.Jobs {
 		name := job.ID + " (" + job.State + ")"
@@ -537,8 +538,12 @@ func (e *AgentCommandsOpenError) Error() string {
 		}
 		names = append(names, name)
 	}
+	return strings.Join(names, ", ")
+}
+
+func (e *AgentCommandsOpenError) Error() string {
 	return fmt.Sprintf("the agent still has %d open run_command job(s): %s; stopping it would end them, so repeat the stop with cancel_commands to end them too",
-		len(e.Jobs), strings.Join(names, ", "))
+		len(e.Jobs), e.jobNames())
 }
 
 // OpenAgentCommands lists the run_command jobs of one agent the server still counts as queued or running, oldest first: the jobs a

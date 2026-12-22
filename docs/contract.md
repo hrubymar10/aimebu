@@ -2353,8 +2353,16 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   `cancel_commands:true` accepts it: the queued jobs are closed `cancelled`
   (`cancelled before the machine confirmed its start`, a `command_finished`
   event with reason `agent_stopped` that wakes nobody) and the running ones
-  are left to the stop's machine kill as usual. The guard lives in those two
-  request paths only, so the other stop callers keep working unchanged:
+  are left to the stop's machine kill as usual. A bulk scope Stop
+  (`POST /api/rooms/{room}/control` or `POST /api/projects/{project}/control`
+  with `action:"stop"`) applies the same guard to each agent inside the
+  scope's own transaction: an agent with a queued or running `run_command`
+  job is left with its desired state and commands untouched, its per-agent
+  result error names the open jobs (id, label, state) and directs the caller
+  to cancel them with `cancel_command` and repeat the Stop, and that refusal
+  is persisted as the scope's failure while the other agents of the scope
+  still stop. The guard lives in those request paths only, so the other
+  stop callers keep working unchanged:
   recovery `abandon_stop` (StopAgentAsTool), room close, team flow and the
   machine's stop-all still end agents with open jobs.
 - **Removed room worktree:** a transition that would make an agent

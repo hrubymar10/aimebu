@@ -426,6 +426,28 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 				prospective = append(prospective, scopeLedger{kind: kind, id: id, hold: hold})
 			}
 			newDesired := scopeEffectiveDesired(base, prospective)
+			// A bulk stop ends an agent the way an individual one does, so it meets the same open-command guard here inside
+			// the scope's own transaction: an agent with a queued or running run_command job is left as it is, desired state
+			// and commands untouched, the refusal returned as its result error and persisted as the scope's failure, and the
+			// other agents of the scope still stop. The caller cancels the jobs (cancel_command) and repeats the stop.
+			if action == "stop" && newDesired != a.desired {
+				jobs, jobErr := tx.OpenAgentCommands(a.id)
+				if jobErr != nil {
+					return ScopeControl{}, jobErr
+				}
+				if len(jobs) > 0 {
+					// The bulk routes take only action and rev, so unlike the individual stop they cannot carry a
+					// cancel switch: name the open jobs and point at the cancel_command command, whose answer ends
+					// the job and lets the repeated stop through.
+					message := fmt.Sprintf("the agent still has %d open run_command job(s): %s; a scope-wide stop cannot end them, so cancel each one with cancel_command and repeat the stop",
+						len(jobs), (&AgentCommandsOpenError{Jobs: jobs}).jobNames())
+					out.Results = append(out.Results, ScopeAgentResult{Error: fmt.Sprintf("%s: %s", a.id, message)})
+					if err := tx.recordScopeFailure(kind, id, a.id, action, message); err != nil {
+						return ScopeControl{}, err
+					}
+					continue
+				}
+			}
 			newRev := a.rev
 			if newDesired != a.desired {
 				updated, controlErr := tx.scopeAgentTransition(a.id, actor, newDesired, a.rev, a.desired == "stopped" && newDesired == "not_accepting")
