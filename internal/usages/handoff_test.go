@@ -224,3 +224,116 @@ func TestTwoSwitchesKeepBothHandedRows(t *testing.T) {
 		t.Fatal("the second handed row did not survive the refresh")
 	}
 }
+
+func TestSwitchClearsOutgoingLiveWaitAndHandsItToStoredProfile(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	g.r.now = func() time.Time { return now }
+	far := time.Now().Add(48 * time.Hour)
+	g.write(g.live, claudeCreds("live-token", far))
+	g.write(g.stored, claudeCreds("stored-token", far))
+	ctx := context.Background()
+	g.r.Refresh(ctx)
+
+	g.mu.Lock()
+	g.fail = http.StatusTooManyRequests
+	g.failLive = true
+	g.mu.Unlock()
+	now = now.Add(5 * time.Second)
+	g.r.refreshLocalOne(ctx, 1)
+	live := g.r.Snapshot().Providers[1].Profiles[0]
+	if live.Status != "backing_off" || live.RetryAt == nil {
+		t.Fatalf("live before the switch = %+v", live)
+	}
+	deadline := *live.RetryAt
+
+	g.mu.Lock()
+	g.active = "work"
+	g.usage["incoming-token"] = 30
+	g.usage["main-stored-token"] = 55
+	g.mu.Unlock()
+	g.write(g.live, claudeCreds("incoming-token", far))
+	g.write(filepath.Join(filepath.Dir(g.stored), "main.json"), claudeCreds("main-stored-token", far))
+	g.r.Invalidate("claude-code", "main")
+
+	handed, ok := g.r.StoredProfile("claude-code", "main")
+	if !ok || handed.Status != "backing_off" || handed.RetryAt == nil || !handed.RetryAt.Equal(deadline) {
+		t.Fatalf("handed outgoing row = %+v ok=%v, want deadline %v", handed, ok, deadline)
+	}
+	state, ok := g.r.backoff["claude-code\x00main"]
+	if !ok || !state.until.Equal(deadline) {
+		t.Fatalf("handed outgoing wait = %+v ok=%v, want deadline %v", state, ok, deadline)
+	}
+	now = deadline.Add(-time.Minute)
+	g.r.refreshStored(ctx, 1)
+	if got := g.requestsFor("main-stored-token"); got != 0 {
+		t.Fatalf("outgoing stored profile was fetched inside its handed wait: %d", got)
+	}
+	g.r.refreshLocalOne(ctx, 1)
+	live = g.r.Snapshot().Providers[1].Profiles[0]
+	if live.Status != "ok" || len(live.Windows) != 1 || live.Windows[0].PercentUsed != 30 {
+		t.Fatalf("incoming live after the switch = %+v", live)
+	}
+	if got := g.requestsFor("incoming-token"); got != 1 {
+		t.Fatalf("incoming live requests = %d, want 1", got)
+	}
+}
+
+func TestSwitchCarriesStoredWaitOntoTheIncomingLiveRow(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	g.r.now = func() time.Time { return now }
+	far := time.Now().Add(48 * time.Hour)
+	g.write(g.live, claudeCreds("live-token", far))
+	g.write(g.stored, claudeCreds("stored-token", far))
+	ctx := context.Background()
+	g.r.Refresh(ctx)
+
+	g.mu.Lock()
+	g.fail = http.StatusInternalServerError
+	g.mu.Unlock()
+	now = now.Add(5 * time.Second)
+	g.r.refreshStored(ctx, 1)
+	work, ok := g.r.StoredProfile("claude-code", "work")
+	if !ok || work.Status != "backing_off" || work.RetryAt == nil {
+		t.Fatalf("stored work before the switch = %+v ok=%v", work, ok)
+	}
+	deadline := *work.RetryAt
+
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.write(g.live, claudeCreds("stored-token", far))
+	g.r.Invalidate("claude-code", "main")
+
+	live := g.r.Snapshot().Providers[1].Profiles[0]
+	if live.Status != "backing_off" || live.RetryAt == nil || !live.RetryAt.Equal(deadline) {
+		t.Fatalf("incoming live row = %+v, want carried deadline %v", live, deadline)
+	}
+	if len(live.Windows) != 1 || live.Windows[0].PercentUsed != 70 || !live.Stale || live.ErrorKind != "fetch_failed" {
+		t.Fatalf("incoming live snapshot = %+v", live)
+	}
+	if _, ok := g.r.StoredProfile("claude-code", "work"); ok {
+		t.Fatal("the incoming profile kept a duplicate stored row")
+	}
+	if _, ok := g.r.backoff["claude-code\x00work"]; ok {
+		t.Fatal("the incoming stored wait was not moved to the live row")
+	}
+	before := g.requestsFor("stored-token")
+	g.r.refreshLocalOne(ctx, 1)
+	if got := g.requestsFor("stored-token"); got != before {
+		t.Fatalf("live fetched inside the carried wait: %d -> %d", before, got)
+	}
+	g.mu.Lock()
+	g.fail = 0
+	g.mu.Unlock()
+	now = deadline
+	g.r.refreshLocalOne(ctx, 1)
+	live = g.r.Snapshot().Providers[1].Profiles[0]
+	if live.Status != "ok" || live.RetryAt != nil || len(live.Windows) != 1 || live.Windows[0].PercentUsed != 70 {
+		t.Fatalf("live after the carried wait = %+v", live)
+	}
+	if got := g.requestsFor("stored-token"); got != before+1 {
+		t.Fatalf("live requests after the carried wait = %d, want %d", got, before+1)
+	}
+}

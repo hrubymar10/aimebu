@@ -32,6 +32,8 @@ type profileRig struct {
 	lockErr    error
 	fail       int  // HTTP status to answer with for the stored token, 0 = healthy
 	failLive   bool // also answer the live token with fail
+	liveStatus int  // optional HTTP status for the live token, overriding fail/failLive
+	retryAfter string
 	usage      map[string]int
 	extraName  string // an optional third profile the lister reports
 	extraToken string
@@ -63,10 +65,23 @@ func newProfileRig(t *testing.T) *profileRig {
 		}
 		rig.mu.Lock()
 		fail := rig.fail
+		failLive := rig.failLive
+		liveStatus := rig.liveStatus
+		retryAfter := rig.retryAfter
 		usage := rig.usage
+		extraToken := rig.extraToken
 		rig.mu.Unlock()
-		if fail != 0 && (token == "stored-token" || token == rig.extraToken || (rig.failLive && token == "live-token")) {
-			w.WriteHeader(fail)
+		status := 0
+		if liveStatus != 0 && token == "live-token" {
+			status = liveStatus
+		} else if fail != 0 && (token == "stored-token" || token == extraToken || (failLive && token == "live-token")) {
+			status = fail
+		}
+		if status != 0 {
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			w.WriteHeader(status)
 			return
 		}
 		used := usage[token]
@@ -127,6 +142,16 @@ func (g *profileRig) tokens() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.requests...)
+}
+
+func (g *profileRig) requestsFor(token string) int {
+	n := 0
+	for _, got := range g.tokens() {
+		if got == token {
+			n++
+		}
+	}
+	return n
 }
 
 func TestInactiveProfileGetsReadOnlyUsage(t *testing.T) {

@@ -251,7 +251,7 @@ func TestTransientFetchFailureKeepsSnapshotAndRedactsSecrets(t *testing.T) {
 		if profile.Credits == nil || profile.Credits.Balance != 9.5 {
 			t.Errorf("provider %d lost its credits on a transient failure: %+v", i, profile.Credits)
 		}
-		if profile.Status != "fetch_error" || !profile.Stale || len(profile.Windows) != 1 || profile.Windows[0].PercentUsed != 42 {
+		if profile.Status != "backing_off" || profile.RetryAt == nil || !profile.Stale || len(profile.Windows) != 1 || profile.Windows[0].PercentUsed != 42 {
 			t.Errorf("provider %d: %+v", i, profile)
 		}
 	}
