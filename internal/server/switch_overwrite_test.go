@@ -116,7 +116,22 @@ func TestACodexSwitchInstallsTheActiveProfileAgainWhenARunningSessionOverwritesI
 	}
 	// +30 s: the new login is installed again.
 	tick(1)
-	f.srv.WaitUsageRefreshes() // the third check is cancelled here; the second has run
+	// The observable effect of the second check is the active profile installed into the live
+	// file again. Wait for it before WaitUsageRefreshes: that call cancels the switch background
+	// context, and the watcher's select over the fired timer and the cancelled context is then
+	// undecided, so a cancelled-first pick would skip the check and leave the old login behind.
+	reinstallDeadline := time.Now().Add(5 * time.Second)
+	for {
+		got := read()
+		if strings.Contains(got, "acct-new") && !strings.Contains(got, "acct-old") {
+			break
+		}
+		if time.Now().After(reinstallDeadline) {
+			t.Fatalf("the second check did not install the active profile again in time: %s", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.srv.WaitUsageRefreshes() // the third (+2 min) check is cancelled here, after the second has installed the profile again
 	if got := read(); !strings.Contains(got, "acct-new") || strings.Contains(got, "acct-old") {
 		t.Fatalf("the active profile was not installed again: %s", got)
 	}
