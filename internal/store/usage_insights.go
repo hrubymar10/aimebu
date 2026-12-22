@@ -788,17 +788,17 @@ func (s *Store) insightsLookupText(ctx context.Context, query string, ids []stri
 	return labels, err
 }
 
-// insightsTurnSeconds reads the turns that started in the window once and times each closed one: its wall-clock duration as seconds, keyed
-// by turn id, for every group the usage pass folds. A turn without an end adds nothing (an open turn is never a duration), and a turn that
-// started before the window is not timed even when its usage falls inside it.
+// insightsTurnSeconds reads the turns that overlap the window once and times each closed one: its wall-clock duration as seconds, keyed
+// by turn id, for every group the usage pass folds. A turn without an end adds nothing (an open turn is never a duration), and a closed
+// turn that started before the window is timed across its whole span when it ended inside it.
 func (s *Store) insightsTurnSeconds(ctx context.Context, projects []string, since, until time.Time) (map[string]float64, error) {
 	seconds := map[string]float64{}
 	if len(projects) == 0 {
 		return seconds, nil
 	}
 	rows, err := s.readDB.QueryContext(ctx, `SELECT t.id,t.started_at,t.ended_at FROM turn t JOIN agent a ON a.id=t.agent_id
-		WHERE a.project_id IN (`+insightsPlaceholders(len(projects))+`) AND t.started_at>=? AND t.started_at<? AND t.ended_at IS NOT NULL`,
-		append(insightsProjectArgs(projects), since.UTC().Format(timestampLayout), until.UTC().Format(timestampLayout))...)
+		WHERE a.project_id IN (`+insightsPlaceholders(len(projects))+`) AND t.started_at IS NOT NULL AND t.started_at<? AND t.ended_at IS NOT NULL AND t.ended_at>?`,
+		append(insightsProjectArgs(projects), until.UTC().Format(timestampLayout), since.UTC().Format(timestampLayout))...)
 	if err != nil {
 		return nil, err
 	}

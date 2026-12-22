@@ -1589,8 +1589,9 @@ Inbox, usage, events, settings
   `tokens_cache_read` and `tokens_cache_write` split on the daily-by-model and
   model-table series, and `turns` on the model table, the breakdown groups and
   the tiles; only the missing names are new. A turn's duration is its wall-clock
-  start to end, counted for a turn that started in the range and has an end; an
-  open turn adds nothing. A turn's seconds ride every group its usage names (the
+  start to end, counted for a closed turn (one with an end) that overlaps the
+  range, including one that started before it; an open turn adds nothing. A
+  turn's seconds ride every group its usage names (the
   day, the hour, the model, the project, the room and the role), the same
   once-per-group semantics the turn counts already use, so groups need not add
   up when a turn spans days or models.
