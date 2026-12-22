@@ -441,3 +441,44 @@ func TestDoctorLiveReportsCapabilitiesAndLaunchers(t *testing.T) {
 		}
 	}
 }
+
+// The ensure-guard capability is named with what degrades without it: an older supervisor reports the flag false with
+// the degradation text, a capable one reports it true, and both hellos carry the same flag set.
+func TestDoctorWorktreeEnsureGuardCapability(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.srv.EnableDoctorKey(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(conn *machineConn) map[string]protocol.DoctorSupport {
+		t.Helper()
+		f.srv.machineMu.Lock()
+		f.srv.machines[f.machineID] = conn
+		f.srv.machineMu.Unlock()
+		_, live := doctorRequest(t, f, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.srv.doctorKey) })
+		supported := map[string]protocol.DoctorSupport{}
+		for _, support := range live.Machines[0].Supports {
+			supported[support.Flag] = support
+		}
+		return supported
+	}
+	older := ask(&machineConn{id: f.machineID, done: make(chan struct{})})
+	flag, ok := older["supports_worktree_ensure_guard"]
+	if !ok || flag.Supported {
+		t.Fatalf("an older supervisor reported %+v", flag)
+	}
+	if flag.Degrades != "a clean room worktree left on another branch cannot be returned to the room branch by a spawn there, so the spawn stays refused with branch_conflict until the supervisor is updated" {
+		t.Fatalf("degradation text: %q", flag.Degrades)
+	}
+	capable := ask(&machineConn{id: f.machineID, done: make(chan struct{}), supportsWorktree: true, supportsWorktreeEnsureGuard: true})
+	if len(capable) != len(older) {
+		t.Fatalf("the two hellos disagreed on the flag count: %d vs %d", len(capable), len(older))
+	}
+	for flagName := range older {
+		if _, ok := capable[flagName]; !ok {
+			t.Fatalf("the capable hello lost %s", flagName)
+		}
+	}
+	if !capable["supports_worktree_ensure_guard"].Supported {
+		t.Fatalf("a capable supervisor reported %+v", capable["supports_worktree_ensure_guard"])
+	}
+}

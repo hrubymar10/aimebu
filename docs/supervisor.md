@@ -728,6 +728,24 @@ the refused path. It leaves the worktree and branch
 in place. An older remote supervisor is refused with `409
 supervisor_update_needed` and appears in doctor's `supports_worktree_scratch`
 check.
+A supervisor that advertises `supports_worktree_ensure_guard` also accepts
+`ensure_guarded`: it creates or restores the room worktree like `ensure`,
+except that when the existing folder is a clean worktree on another local
+branch it asks the worktree guard under the worktree lock before changing
+anything and, when no active agent or command uses the folder and no other
+record owns it, switches the folder back to the room branch with a non-force
+checkout, keeping the branch it was on and its commits. A checkout with
+uncommitted, untracked or ignored work (other than aimebu runtime files), a
+changed or populated submodule or an embedded repository, a detached `HEAD`,
+an active or owned folder, or the room branch checked out elsewhere refuses
+(`branch_conflict`, `worktree_in_use`, `worktree_owned`, or a typed
+`worktree_guard_failed` / `worktree_switch_failed` error) and leaves the folder
+untouched; a failed or cancelled checkout reports the resulting state and
+makes no rollback promise. The server sends `ensure_guarded` only to a
+supervisor that advertises the capability; an older supervisor receives the
+existing `ensure` and its `branch_conflict` refusal stays in force. Agent
+own-worktree ensure remains the strict `ensure`. Doctor's
+`supports_worktree_ensure_guard` check names what degrades without it.
 ### Worktree removal
 
 Every Git command the supervisor runs on the host in a checkout an agent can

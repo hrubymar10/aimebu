@@ -286,7 +286,10 @@ environment or launcher arguments.
   to its folder cannot be continued there, its turns are held; `supports_providers`: an OpenCode agent on a
   custom provider cannot run there, its turns are held; `supports_provider_ids`: an OpenCode agent on a
   custom provider cannot run there until its supervisor is updated, its turns are held; `supports_worktree`: room worktrees cannot be created
-  on that machine; `supports_stop_replay`: a stop sent while the machine was
+  on that machine; `supports_worktree_ensure_guard`: a clean room worktree left
+  on another branch cannot be returned to the room branch by a spawn there, so
+  the spawn stays refused with `branch_conflict` until the supervisor is
+  updated; `supports_stop_replay`: a stop sent while the machine was
   offline is applied by a fallback that can kill a live process early;
   `supports_turn_interrupt`: a turn cannot be cut without stopping its agent,
   so interrupting an agent a team flow change waits for stops it and starts

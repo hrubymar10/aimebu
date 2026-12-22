@@ -2486,6 +2486,22 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   notes, memory revision snapshots, usage and room-scoped references follow the
   task-room removal path.
   A new chat between the same peers starts with an empty history.
+- **Task-room worktree on spawn:** before a spawn uses a task room's
+  worktree, a clean checkout on another local branch is switched back to the
+  room branch `aimebu/<room-id>` with a non-force checkout; the branch it was
+  on is kept with all its commits. Uncommitted, untracked or ignored work
+  (other than aimebu's own runtime files), a changed or populated submodule or
+  an embedded repository, a detached `HEAD`, an active agent or queued/running
+  command in the folder, another room or agent record owning it, or the room
+  branch checked out in another worktree refuses the spawn with 409
+  `branch_conflict`, `worktree_in_use` or `worktree_owned` and leaves the
+  checkout untouched; the message names the path, the current branch, the
+  room branch and how to clear the refusal. A failed or cancelled checkout is
+  reported with the resulting state and no rollback promise. The close sweep's
+  refusal of a worktree on another branch is unchanged. A remote supervisor
+  applies this only when it advertises `supports_worktree_ensure_guard`; an
+  older supervisor keeps the `branch_conflict` refusal. Agent own-worktree
+  ensure is unchanged and stays strict.
 - When a task room's closure finishes, the server removes its worktree without
   `--force` and with the keep rules of
   [supervisor](supervisor.md) ("Worktree removal": uncommitted or untracked
@@ -3153,7 +3169,7 @@ CLI takes that same lock before opening the database to snapshot it.
 
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
-  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
+  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_worktree_ensure_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
   supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_tool_progress?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
@@ -3429,11 +3445,26 @@ CLI takes that same lock before opening the database to snapshot it.
   room's own id as both `room_id` and `worktree_allowed_room`; a supervisor
   that omits the field gets the frame's `room_id` as the allowed room, which
   is today's behaviour.
-  Actions are `validate`, `ensure`, `remove`, `retire` (renames the kept branch of a removed
+  Actions are `validate`, `ensure`, `ensure_guarded`, `remove`, `retire` (renames the kept branch of a removed
   worktree to `<branch>-removed-<n>`, so the name is free; refused while a worktree stands
   there; a supervisor that does not know it answers an unknown-action error, and the removal of the agent that asked stops there until the machine is updated), and `inspect` (read-only: size,
   uncommitted file count, merge state, head commit and last activity, used by
   the cleanup); typed Git error codes are preserved in `worktree_result`.
+  A supervisor that advertises `supports_worktree_ensure_guard` accepts
+  `ensure_guarded` for a room worktree: when the existing folder is a clean
+  worktree on another local branch it asks the worktree guard under the
+  worktree lock before changing anything and, if no active agent or command
+  uses the folder and no other record owns it, switches the folder back to
+  the room branch with a non-force checkout, keeping the branch it was on and
+  its commits. Uncommitted, untracked or ignored work (other than aimebu
+  runtime files), a changed or populated submodule or an embedded repository,
+  a detached `HEAD`, an active or owned folder, or the room branch checked out
+  elsewhere refuses and leaves the folder untouched; a failed or cancelled
+  checkout reports the resulting state and makes no rollback promise. The
+  server sends `ensure_guarded` only to a supervisor that advertised the
+  capability; an older supervisor receives the existing `ensure` and its
+  `branch_conflict` refusal stays in force. Agent own-worktree ensure remains
+  the strict `ensure` on every supervisor.
   `base_commit`, when present and non-empty, is the room's recorded base
   commit: the merged test also counts a branch whose tree equals its tree (and
   the tree of any resolved base tip), checked before `git cherry`; a
@@ -3477,7 +3508,7 @@ CLI takes that same lock before opening the database to snapshot it.
   so a removal it cannot exempt is answered `worktree_owned` and stays kept.
   The server answers ownership and active-process state and the supervisor
   also checks its own live turns and command cwd. An owned or in-use target is
-  refused before removal.
+  refused before removal or an `ensure_guarded` switch.
 - S→M `agent_log_read{v,req_id,agent_id,log_lines?,log_max_bytes?,log_stream?,log_turn_id?}`; M→S
   `agent_log_result{v,req_id,agent_id,details?,code?,message?}`. The server asks
   the machine that ran an agent for the end of one of that agent's two logs,

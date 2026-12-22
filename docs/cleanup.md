@@ -32,6 +32,24 @@ repository that gets its first commit after an agent fell back to the project
 folder therefore does not give the next agent a worktree and split the room; an
 explicit worktree request is the person's choice and does change it.
 
+Before a spawn uses a task room's existing worktree, a clean checkout on
+another local branch is switched back to the room branch `aimebu/<room-id>`
+with a non-force checkout; the branch it was on is kept with all its commits.
+A checkout with uncommitted, untracked or ignored work (other than aimebu's
+own runtime files), a changed or populated submodule or an embedded
+repository, a detached `HEAD`, an active agent or queued/running command in
+the folder, or its room branch already checked out in another worktree is
+refused with 409 `branch_conflict` (or `worktree_in_use` / `worktree_owned`
+from the worktree guard) and left unchanged; the message names the checkout
+path, the current branch and the room branch, and says how to clear the
+refusal (commit, discard or remove the work, check out a named branch at a
+detached commit, or wait for the active work to finish). A failed or
+cancelled checkout reports the resulting state and makes no rollback promise.
+A remote supervisor applies this only when it advertises
+`supports_worktree_ensure_guard`; an older supervisor keeps its
+`branch_conflict` refusal. The close sweep's treatment of a worktree on another
+branch is unchanged: it preserves the worktree and records the refusal.
+
 The lead's home room always uses the project folder.
 
 Any number of agents may share a room checkout or the project folder. The Git

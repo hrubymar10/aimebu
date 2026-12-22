@@ -63,6 +63,16 @@ func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machin
 		if action == "validate" {
 			return worktree.Result{}, worktree.Validate(ctx, root)
 		}
+		if action == "ensure" {
+			return worktree.Ensure(ctx, root, roomID, baseRef)
+		}
+		// The room ensure's guarded action: an existing clean worktree on another branch is returned to the room branch
+		// under the worktree guard; agent own-worktree ensure keeps the strict action above.
+		if action == "ensure_guarded" {
+			return worktree.EnsureGuarded(ctx, root, roomID, baseRef, func(gctx context.Context, path string) (bool, bool, error) {
+				return s.Store.WorktreeGuard(gctx, machine.ID, path, allowedRoom)
+			})
+		}
 		if action == "remove" {
 			if reclaimable != nil {
 				return worktree.RemoveClosedRoomGuardedWithBase(ctx, root, roomID, baseRef, baseCommit, reclaimable, func(gctx context.Context, path string) (bool, bool, error) {
@@ -91,6 +101,12 @@ func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machin
 	if reclaimable != nil && !conn.supportsWorktreeCleanupGuard {
 		return worktree.Result{}, errWorktreeCleanupGuard
 	}
+	// The guarded room ensure goes only to a supervisor that advertised the capability; an older one receives the strict
+	// ensure, whose branch_conflict refusal stays in force for it.
+	sentAction := action
+	if action == "ensure_guarded" && !conn.supportsWorktreeEnsureGuard {
+		sentAction = "ensure"
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return worktree.Result{}, err
@@ -105,7 +121,7 @@ func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machin
 	conn.harnessMu.Unlock()
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
 	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: id,
-		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, BaseCommit: baseCommit, WorktreeAction: action, WorktreeForce: force,
+		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, BaseCommit: baseCommit, WorktreeAction: sentAction, WorktreeForce: force,
 		WorktreeClosed: reclaimable != nil, WorktreeReclaimable: reclaimable, WorktreeAllowedRoom: allowedRoom}); err != nil {
 		return worktree.Result{}, err
 	}
@@ -292,7 +308,7 @@ func (s *Server) ensureRoomWorktree(ctx context.Context, room store.Room, machin
 	if err != nil {
 		return item, err
 	}
-	result, err := s.machineWorktree(ctx, machine, root, room.ID, item.BaseRef, "ensure", false)
+	result, err := s.machineWorktree(ctx, machine, root, room.ID, item.BaseRef, "ensure_guarded", false)
 	if err != nil {
 		prior, found, lookupErr := s.Store.RoomWorktree(ctx, room.ID, machine.ID)
 		state := "failed"

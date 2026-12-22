@@ -255,11 +255,15 @@ type Frame struct {
 	// ignored non-build files, and the person's discard of one category. An older supervisor does not know them, so the
 	// server refuses those calls with supervisor_update_needed instead of sending a frame it would treat as unknown.
 	SupportsWorktreeScratch bool `json:"supports_worktree_scratch,omitempty"`
-	SupportsLaunchers       bool `json:"supports_launchers,omitempty"`
-	SupportsDetect          bool `json:"supports_detect,omitempty"`
-	SupportsDetectDir       bool `json:"supports_detect_dir,omitempty"`
-	SupportsAgentLogs       bool `json:"supports_agent_logs,omitempty"`
-	SupportsAgentLogSize    bool `json:"supports_agent_log_size,omitempty"`
+	// SupportsWorktreeEnsureGuard says the supervisor answers the `ensure_guarded` worktree action: a clean room worktree
+	// left on another branch can be returned to the room branch there under the worktree guard. A server that gets no
+	// flag sends the older strict `ensure`, whose branch_conflict refusal stays in force on that supervisor.
+	SupportsWorktreeEnsureGuard bool `json:"supports_worktree_ensure_guard,omitempty"`
+	SupportsLaunchers           bool `json:"supports_launchers,omitempty"`
+	SupportsDetect              bool `json:"supports_detect,omitempty"`
+	SupportsDetectDir           bool `json:"supports_detect_dir,omitempty"`
+	SupportsAgentLogs           bool `json:"supports_agent_logs,omitempty"`
+	SupportsAgentLogSize        bool `json:"supports_agent_log_size,omitempty"`
 	// SupportsAgentConversationLog says the supervisor keeps each agent's conversation log and answers an agent_log_read that names the
 	// stream. An older one ignores log_stream and would answer with stderr, so the server never asks it for a conversation.
 	SupportsAgentConversationLog bool `json:"supports_agent_conversation_log,omitempty"`

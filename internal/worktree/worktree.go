@@ -585,7 +585,26 @@ func dirtyCount(ctx context.Context, root string, ignored bool) (int, error) {
 	return count, nil
 }
 
+// Ensure creates the room's worktree or answers its current state. A path that holds another branch is refused with the
+// plain branch_conflict refusal, whatever shape the checkout there has; it never changes anything at the path.
 func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
+	return ensure(ctx, root, roomID, baseRef, nil, false)
+}
+
+// EnsureGuarded is Ensure with the supervisor's last look (Guard) and one recovery the strict Ensure must not do on its
+// own: when the existing path is a worktree of this repository left on another local branch, a clean one (only aimebu's
+// own ignored runtime files beside it, no nested repository, its HEAD attached) is switched back to the room branch with
+// a non-force checkout, with the guard asked under the worktree lock immediately before anything changes; the branch it
+// was on and every commit on it stay. A dirty, detached or otherwise unusable checkout, and every guard refusal, is a
+// typed refusal that names the path, the state it found and the room branch, and leaves the checkout untouched; a failed
+// or cancelled switch is a typed worktree_switch_failed that reports the resulting state and makes no rollback promise.
+// A missing guard is a typed worktree_guard_required, never a silent skip. A worktree already on the room branch is
+// answered ready without asking the guard, the same answer Ensure gives.
+func EnsureGuarded(ctx context.Context, root, roomID, baseRef string, guard Guard) (Result, error) {
+	return ensure(ctx, root, roomID, baseRef, guard, true)
+}
+
+func ensure(ctx context.Context, root, roomID, baseRef string, guard Guard, guarded bool) (Result, error) {
 	root, exclude, err := repo(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -636,14 +655,19 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 			if err != nil || filepath.Clean(actual) != path {
 				return Result{}, problem("path_exists", "worktree path is occupied by another directory")
 			}
-			current, err := git(ctx, path, "symbolic-ref", "--quiet", "--short", "HEAD")
-			if err != nil || current != branch {
-				return Result{}, problem("branch_conflict", "worktree path uses another branch")
-			}
+			// The common-dir check comes before the branch refusal, so a worktree of another repository at the path is
+			// reported as its own problem and not as a branch this room does not use.
 			rootCommon, rootErr := commonDir(ctx, root)
 			pathCommon, pathErr := commonDir(ctx, path)
 			if rootErr != nil || pathErr != nil || rootCommon != pathCommon {
 				return Result{}, problem("path_exists", "worktree path belongs to another repository")
+			}
+			if guarded {
+				return ensureRecovered(ctx, path, root, roomID, branch, commit, result, guard)
+			}
+			current, err := git(ctx, path, "symbolic-ref", "--quiet", "--short", "HEAD")
+			if err != nil || current != branch {
+				return Result{}, problem("branch_conflict", "worktree path uses another branch")
 			}
 			return result, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -660,6 +684,186 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 		}
 		return result, nil
 	})
+}
+
+// worktreeHead reads the full symbolic ref of HEAD in the worktree at path. Detached is true only for Git's own detached
+// answer (exit 1 with no output); every other failure is an error, so a Git read failure is never mistaken for a
+// detached HEAD.
+func worktreeHead(ctx context.Context, path string) (ref string, detached bool, err error) {
+	output, runErr := GitCommand(ctx, path, "symbolic-ref", "--quiet", "HEAD").Output()
+	text := strings.TrimSpace(string(output))
+	if runErr == nil {
+		return text, false, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 && text == "" {
+		return "", true, nil
+	}
+	detail := ""
+	if errors.As(runErr, &exitErr) && len(exitErr.Stderr) > 0 {
+		detail = ": " + strings.TrimSpace(string(exitErr.Stderr))
+	}
+	return "", false, fmt.Errorf("git symbolic-ref: %w%s", runErr, detail)
+}
+
+// worktreeStateLabel names the state a worktree's HEAD is in, for a refusal that must tell a person what it found:
+// "branch <name>" for an attached HEAD, "detached HEAD" otherwise (including a HEAD it could not read).
+func worktreeStateLabel(ref string, detached bool) string {
+	if detached || ref == "" {
+		return "detached HEAD"
+	}
+	return "branch " + strings.TrimPrefix(ref, "refs/heads/")
+}
+
+// branchCheckedOutPaths lists the worktree paths where the branch named fullRef is checked out, from
+// `git worktree list --porcelain`; a detached worktree lists no branch line and is never named.
+func branchCheckedOutPaths(ctx context.Context, root, fullRef string) ([]string, error) {
+	output, err := git(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	path, branch := "", ""
+	flush := func() {
+		if path != "" && branch == fullRef {
+			paths = append(paths, path)
+		}
+	}
+	for _, line := range strings.Split(output, "\n") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			flush()
+			path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			branch = ""
+		case strings.HasPrefix(line, "branch "):
+			branch = strings.TrimSpace(strings.TrimPrefix(line, "branch "))
+		case line == "":
+			flush()
+			path, branch = "", ""
+		}
+	}
+	flush()
+	return paths, nil
+}
+
+// sameWorktreePath says whether two spellings of a worktree path name the same folder, through their symlinks when both
+// resolve (a temp folder on macOS is a link); a spelling that does not resolve keeps its cleaned form.
+func sameWorktreePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if resolved, err := filepath.EvalSymlinks(a); err == nil {
+		a = filepath.Clean(resolved)
+	}
+	if resolved, err := filepath.EvalSymlinks(b); err == nil {
+		b = filepath.Clean(resolved)
+	}
+	return a == b
+}
+
+// ensureRecovered returns an existing worktree at path to its room branch. It runs with the worktree lock held, after
+// the shared checks proved the path is a real worktree of this repository; commit is the base commit a new room branch
+// would be created from, and result carries the metadata Ensure answers. A checkout already on the room branch is
+// answered without asking the guard, so agents keep sharing the room while another works in it; every other state is
+// either refused before anything changes, or switched back under the guard.
+func ensureRecovered(ctx context.Context, path, root, roomID, branch, commit string, result Result, guard Guard) (Result, error) {
+	fullRef := "refs/heads/" + branch
+	ref, detached, err := worktreeHead(ctx, path)
+	if err != nil {
+		return Result{}, err
+	}
+	if ref == fullRef {
+		return result, nil
+	}
+	if guard == nil {
+		return Result{}, problem("worktree_guard_required", "returning the worktree "+path+" to the room branch "+branch+" needs the worktree guard, and none was given")
+	}
+	current := worktreeStateLabel(ref, detached)
+	situation := "the worktree " + path + " is on " + current + "; the room branch is " + branch
+	if detached {
+		return Result{}, problem("branch_conflict", situation+" in a detached HEAD state; name the detached commit on a branch of its own first (for example git branch <name> HEAD), then retry; nothing was changed")
+	}
+	dirty, err := dirtyCount(ctx, path, true)
+	if err != nil {
+		return Result{}, err
+	}
+	if dirty > 0 {
+		return Result{}, problem("branch_conflict", fmt.Sprintf("%s and holds %d uncommitted, untracked or ignored files; commit, discard or remove that work on its branch (never stash), or wait for active work there to finish, then retry; nothing was changed", situation, dirty))
+	}
+	if nested, err := nestedRepos(ctx, path); err != nil {
+		return Result{}, err
+	} else if nested != "" {
+		return Result{}, problem("branch_conflict", situation+" and "+nested+"; remove the nested work (or its folder) by hand, then retry; nothing was changed")
+	}
+	if _, branchErr := git(ctx, root, "show-ref", "--verify", "--quiet", fullRef); branchErr == nil {
+		others, err := branchCheckedOutPaths(ctx, root, fullRef)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, other := range others {
+			if !sameWorktreePath(other, path) {
+				return Result{}, problem("branch_conflict", situation+", which is checked out in another worktree at "+other+"; check the room branch out here (or remove that worktree) first; nothing was changed")
+			}
+		}
+	}
+	if err := checkGuard(ctx, guard, path); err != nil {
+		return Result{}, guardRefused(err, situation)
+	}
+	args := []string{"switch", "--quiet", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules"}
+	if _, err := git(ctx, root, "show-ref", "--verify", "--quiet", fullRef); err == nil {
+		args = append(args, branch)
+	} else {
+		args = append(args, "-c", branch, commit)
+	}
+	if _, err := git(ctx, path, args...); err != nil {
+		return Result{}, switchOutcome(ctx, path, branch, gitReason(err))
+	}
+	after, afterDetached, err := worktreeHead(ctx, path)
+	if err != nil {
+		return Result{}, switchOutcome(ctx, path, branch, err.Error())
+	}
+	if afterDetached || after != fullRef {
+		return Result{}, switchOutcome(ctx, path, branch, "the checkout did not end on "+fullRef)
+	}
+	return result, nil
+}
+
+// guardRefused keeps a typed guard answer's code (worktree_in_use, worktree_owned, or whatever the guard answered) and
+// enriches it with where the checkout stood and how to clear the refusal; a guard error with no code becomes a typed
+// worktree_guard_failed with the same context.
+func guardRefused(err error, situation string) error {
+	remedy := map[string]string{
+		"worktree_in_use": "stop the agent or wait for its command to finish, then retry",
+		"worktree_owned":  "remove or detach the room or agent record that owns the folder, then retry",
+	}
+	var gitErr *Error
+	if errors.As(err, &gitErr) {
+		message := gitErr.Err.Error() + " (" + situation
+		if help, ok := remedy[gitErr.Code]; ok {
+			message += "; " + help
+		}
+		return &Error{Code: gitErr.Code, Err: fmt.Errorf("%s; nothing was changed)", message)}
+	}
+	return problem("worktree_guard_failed", err.Error()+" ("+situation+"; nothing was changed)")
+}
+
+// switchOutcome answers a failed or cancelled checkout as a typed worktree_switch_failed that reports the state the
+// worktree is actually in now: a failed checkout can leave partial changes, so no rollback is promised and nothing is
+// cleaned up behind Git's back; the person sees the path, the room branch, Git's reason, and the observed HEAD and
+// dirty count.
+func switchOutcome(ctx context.Context, path, branch, cause string) error {
+	ref, detached, err := worktreeHead(ctx, path)
+	state := "unreadable"
+	if err == nil {
+		state = worktreeStateLabel(ref, detached)
+	}
+	head := "unknown"
+	if commit, headErr := git(ctx, path, "rev-parse", "--verify", "HEAD^{commit}"); headErr == nil {
+		head = commit
+	}
+	dirty := -1
+	if count, countErr := dirtyCount(ctx, path, true); countErr == nil {
+		dirty = count
+	}
+	return problem("worktree_switch_failed", fmt.Sprintf("returning the worktree %s to the room branch %s failed: %s; it is now on %s (HEAD %s, %d uncommitted, untracked or ignored files); the checkout may have left partial changes, and nothing was rolled back or cleaned up", path, branch, cause, state, head, dirty))
 }
 
 func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Result, error) {

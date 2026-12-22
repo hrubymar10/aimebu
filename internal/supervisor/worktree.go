@@ -143,6 +143,8 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 		opErr = worktree.Validate(opCtx, frame.CheckoutPath)
 	case "ensure":
 		info, opErr = worktree.Ensure(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
+	case "ensure_guarded":
+		info, opErr = worktree.EnsureGuarded(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, guard)
 	case "remove":
 		if frame.WorktreeClosed {
 			info, opErr = worktree.RemoveClosedRoomGuardedWithBase(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.BaseCommit, frame.WorktreeReclaimable, guard)
