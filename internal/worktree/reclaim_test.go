@@ -251,3 +251,96 @@ func TestReclaimBuildOutputDoesNotFollowSymlinkedDir(t *testing.T) {
 		t.Fatalf("outside target changed: %q err=%v", data, err)
 	}
 }
+
+// The reserved scratch directory .aimebu/tmp is reclaimable like build output, whatever shape git reports it in: when .aimebu
+// holds a tracked file git names the ignored directory below it, and when nothing in .aimebu is tracked git collapses the whole
+// directory into one entry, which the probe maps back to .aimebu/tmp. The runtime files beside it never are.
+func TestReclaimBuildOutputReclaimsTheReservedTmpScratchInBothGitShapes(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.MkdirAll(filepath.Join(root, ".aimebu"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".aimebu", "keep.txt"), []byte("tracked\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", "-f", ".aimebu/keep.txt")
+	gitIn(t, root, "commit", "-qm", "a tracked runtime file")
+	item, err := Ensure(ctx, root, "room_tmp_named", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, ".aimebu", "tmp", "gohome"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, ".aimebu", "tmp", "gohome", "gitconfig"), []byte("cache\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := ReclaimBuildOutput(ctx, item.Path, DefaultReclaimableBuildDirs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimed.Reclaimed) != 1 || filepath.Base(reclaimed.Reclaimed[0].Path) != "tmp" {
+		t.Fatalf("the named .aimebu/tmp entry was not reclaimed: %+v", reclaimed.Reclaimed)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, ".aimebu", "tmp")); !os.IsNotExist(statErr) {
+		t.Fatalf(".aimebu/tmp survived the reclaim: %v", statErr)
+	}
+
+	collapsed, err := Ensure(ctx, root, "room_tmp_collapsed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(collapsed.Path, ".aimebu", "tmp", "cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(collapsed.Path, ".aimebu", "tmp", "cache", "blob"), []byte("cache\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err = ReclaimBuildOutput(ctx, collapsed.Path, DefaultReclaimableBuildDirs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimed.Reclaimed) != 1 || filepath.Base(reclaimed.Reclaimed[0].Path) != "tmp" {
+		t.Fatalf("the collapsed .aimebu entry was not mapped to .aimebu/tmp: %+v", reclaimed.Reclaimed)
+	}
+	if _, statErr := os.Stat(filepath.Join(collapsed.Path, ".aimebu", "tmp")); !os.IsNotExist(statErr) {
+		t.Fatalf(".aimebu/tmp survived the reclaim: %v", statErr)
+	}
+}
+
+// A reclaim that hits a tree nobody may change (a read-only directory holding a read-only file, the Go module cache's shape)
+// is not given up on: the tree is made writable once and the removal is tried again, so the candidate is reclaimed instead of
+// kept with an issue.
+func TestReclaimBuildOutputMakesAReadOnlyTreeRemovable(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore the build")
+	item, err := Ensure(ctx, root, "room_reclaim_ro", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "target", "cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "cache", "dep"), []byte("dep\n"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(item.Path, "target", "cache"), 0500); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := ReclaimBuildOutput(ctx, item.Path, DefaultReclaimableBuildDirs, false)
+	if err != nil {
+		t.Fatalf("a read-only tree kept the candidate: %v %+v", err, reclaimed.CleanupIssues)
+	}
+	if len(reclaimed.Reclaimed) != 1 {
+		t.Fatalf("reclaimed: %+v", reclaimed.Reclaimed)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, "target")); !os.IsNotExist(statErr) {
+		t.Fatalf("target survived the reclaim: %v", statErr)
+	}
+}

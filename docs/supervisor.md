@@ -697,17 +697,20 @@ root (nested ones included; a worktree registered elsewhere is never listed),
 `reclaim` removes ignored reclaimable
 build directories under `worktree_target` (each matched by its own name;
 dry-run when `worktree_dry_run` is true), and `remove_orphan` removes one unowned folder with the normal keep
-rules and `worktree_force`. Before `reclaim` or `remove_orphan` changes
-anything under its worktree lock, the supervisor sends a `worktree_guard`
-frame with the target (and the allowed closed room for preserved-room reclaim)
-and waits for `worktree_guard_result`; the server answers with `worktree_owned`
+rules and `worktree_force`. Before `reclaim`, `remove_orphan`, or an agent
+worktree removal changes anything under its worktree lock, the supervisor sends
+a `worktree_guard` frame with the target, the operation's room as `room_id`,
+and the allowed room — the room whose own records the ownership check exempts —
+as `worktree_allowed_room`, and waits for `worktree_guard_result`. A server
+that predates `worktree_allowed_room` reads `room_id` as the allowed room,
+which is the same room for every operation today. The server answers with `worktree_owned`
 and `worktree_in_use` from its room/agent/checkout and queued/running command
 records, while the supervisor also checks its own live turns and command cwd.
 An owned or in-use target is refused as `worktree_owned` or `worktree_in_use`
 before removal, and the same two answers also stop a clean, merged closed
 room's worktree from being removed by the close sweep: the sweep leaves the
 row exactly as it was for a later pass, and the hourly re-check keeps a
-preserved row preserved. One hourly re-check offers at most 50 preserved worktrees, from a cursor over (room, machine) that carries across runs and wraps when the end is reached, so every preserved row gets its turn without running all Git work at once. An older supervisor that lacks the capability receives none of these actions.
+preserved row preserved. One hourly re-check offers at most 50 preserved room worktrees, from a cursor over (room, machine) that carries across runs and wraps when the end is reached; preserved agent worktrees join the same hourly re-check on their own cursor over (agent, machine), also at most 50 per run, wrapping the same way, so every preserved row gets its turn without running all Git work at once. An older supervisor that lacks the capability receives none of these actions.
 A supervisor that advertises `supports_worktree_scratch` also accepts
 `inspect_scratch` and `discard_scratch`: inspect lists the room worktree's
 untracked and ignored non-build paths in two capped categories (200 each, with

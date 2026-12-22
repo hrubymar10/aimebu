@@ -42,17 +42,23 @@ func (s *Server) machineWorktree(ctx context.Context, machine store.Machine, roo
 }
 
 func (s *Server) machineWorktreeBase(ctx context.Context, machine store.Machine, root, roomID, baseRef, baseCommit, action string, force bool) (worktree.Result, error) {
-	return s.machineWorktreeOpBase(ctx, machine, root, roomID, baseRef, baseCommit, action, force, nil)
+	return s.machineWorktreeOpBase(ctx, machine, root, roomID, baseRef, baseCommit, action, force, nil, "")
 }
 
 // machineWorktreeOp is machineWorktree with the closed-room removal named: a non-nil reclaimable list (even an empty one) is the close
 // sweep's removal of a closed room's worktree, where those ignored build directories do not keep it; nil is every other call, including a
 // manual removal, which keeps every ignored file (see worktree.RemoveClosedRoom).
 func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, root, roomID, baseRef, action string, force bool, reclaimable []string) (worktree.Result, error) {
-	return s.machineWorktreeOpBase(ctx, machine, root, roomID, baseRef, "", action, force, reclaimable)
+	return s.machineWorktreeOpBase(ctx, machine, root, roomID, baseRef, "", action, force, reclaimable, "")
 }
 
-func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machine, root, roomID, baseRef, baseCommit, action string, force bool, reclaimable []string) (worktree.Result, error) {
+// machineWorktreeOpBase is machineWorktreeOp with the recorded base commit and, for the removal of an agent's own worktree, the allowed
+// room named: the frame's room_id is then only the worktree's name, and the owning room travels in WorktreeAllowedRoom for the guard
+// question. An empty allowedRoom keeps today's behaviour, where the worktree's own room is allowed.
+func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machine, root, roomID, baseRef, baseCommit, action string, force bool, reclaimable []string, allowedRoom string) (worktree.Result, error) {
+	if allowedRoom == "" {
+		allowedRoom = roomID
+	}
 	if machine.IsHost {
 		if action == "validate" {
 			return worktree.Result{}, worktree.Validate(ctx, root)
@@ -60,7 +66,7 @@ func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machin
 		if action == "remove" {
 			if reclaimable != nil {
 				return worktree.RemoveClosedRoomGuardedWithBase(ctx, root, roomID, baseRef, baseCommit, reclaimable, func(gctx context.Context, path string) (bool, bool, error) {
-					return s.Store.WorktreeGuard(gctx, machine.ID, path, roomID)
+					return s.Store.WorktreeGuard(gctx, machine.ID, path, allowedRoom)
 				})
 			}
 			return worktree.RemoveWithBase(ctx, root, roomID, baseRef, baseCommit, force)
@@ -100,7 +106,7 @@ func (s *Server) machineWorktreeOpBase(ctx context.Context, machine store.Machin
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
 	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: id,
 		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, BaseCommit: baseCommit, WorktreeAction: action, WorktreeForce: force,
-		WorktreeClosed: reclaimable != nil, WorktreeReclaimable: reclaimable}); err != nil {
+		WorktreeClosed: reclaimable != nil, WorktreeReclaimable: reclaimable, WorktreeAllowedRoom: allowedRoom}); err != nil {
 		return worktree.Result{}, err
 	}
 	timer := time.NewTimer(30 * time.Second)
@@ -702,6 +708,10 @@ type worktreeSweepState struct {
 	afterMachineID        string
 	preservedAfterRoom    string
 	preservedAfterMachine string
+	afterAgentID          string
+	afterAgentMachineID   string
+	preservedAfterAgent   string
+	preservedAfterAgentM  string
 	reportedErrors        map[string]bool
 }
 
@@ -816,7 +826,7 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		if err != nil {
 			continue
 		}
-		result, err := s.machineWorktreeOpBase(ctx, machine, root, item.RoomID, item.BaseRef, item.BaseCommit, "remove", false, reclaimable)
+		result, err := s.machineWorktreeOpBase(ctx, machine, root, item.RoomID, item.BaseRef, item.BaseCommit, "remove", false, reclaimable, "")
 		if err != nil {
 			// A removal that preserved the worktree may still have reclaimed part of the build output before it stopped: what
 			// was removed and what stayed still reach the log and the sweep's own output, so the partial answer is not lost to
@@ -936,7 +946,7 @@ func (s *Server) recheckPreservedClosedRoomWorktreesN(ctx context.Context, limit
 		if err != nil {
 			continue
 		}
-		result, err := s.machineWorktreeOpBase(ctx, machine, root, item.RoomID, item.BaseRef, item.BaseCommit, "remove", false, reclaimable)
+		result, err := s.machineWorktreeOpBase(ctx, machine, root, item.RoomID, item.BaseRef, item.BaseCommit, "remove", false, reclaimable, "")
 		if err != nil {
 			// The same partial answer as the sweep's: what a stopped reclaim removed is still logged.
 			if len(result.Reclaimed) > 0 {
@@ -962,6 +972,231 @@ func (s *Server) recheckPreservedClosedRoomWorktreesN(ctx context.Context, limit
 		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)
 		}
+	}
+}
+
+// sweepAgentError reports one agent's removal error at most once per server run, with the error text in the key so an agent
+// whose failure changes its cause can be reported again; the log line stays every time.
+func (state *worktreeSweepState) sweepAgentError(ctx context.Context, agentID string, err error) {
+	log.Printf("agent worktree sweep %s: %v", agentID, err)
+	text := err.Error()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.reportedErrors == nil {
+		state.reportedErrors = map[string]bool{}
+	}
+	key := "agent\x00" + agentID + "\x00" + text
+	if state.reportedErrors[key] {
+		return
+	}
+	state.reportedErrors[key] = true
+	telemetry.ReportErrorWithTags(ctx, "dispatcher", fmt.Errorf("agent worktree sweep: %w", err), map[string]string{"agent_id": agentID})
+}
+
+// sweepStoppedAgentWorktrees removes the own worktrees of fully stopped agents (desired and observed 'stopped') the way the
+// close sweep removes a closed room's worktree, whatever state the agent's room is in: no active agent checkout or queued or
+// running command uses the worktree, the removal can prove it clean under the closed-room keep rules (aimebu's own runtime
+// files and reserved .aimebu/tmp content and the reclaimable build directories do not keep it), and the branch's merge state is
+// not a gate — the branch is kept under its own name, and a later resume re-creates the worktree from it. The room's own live
+// records still hold the removal the same way: the guard question names the worktree as the operation's room and the owning
+// room as the allowed room, so the agent's own room and agent records do not count as a conflicting owner. Each pass starts
+// after the (agent, machine) pair the previous pass ended on and wraps around, so a row that stays in place on purpose never
+// starves the later ones. A machine that cannot be asked, and anything the removal would keep, are left for a later pass — or
+// for the owner's hand, as before.
+func (s *Server) sweepStoppedAgentWorktrees(ctx context.Context) {
+	s.sweepStoppedAgentWorktreesN(ctx, closedWorktreeSweepLimit)
+}
+
+// sweepStoppedAgentWorktreesN is sweepStoppedAgentWorktrees with the per-pass limit named: the rotation test drives it with a
+// limit of 2, the dispatcher's pass with the real one.
+func (s *Server) sweepStoppedAgentWorktreesN(ctx context.Context, limit int) {
+	state := s.worktreeSweep()
+	state.mu.Lock()
+	after, afterMachine := state.afterAgentID, state.afterAgentMachineID
+	state.mu.Unlock()
+	items, err := s.Store.StoppedAgentWorktrees(ctx, after, afterMachine, limit)
+	if err != nil {
+		log.Printf("agent worktree sweep: %v", err)
+		telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("agent worktree sweep: %w", err))
+		return
+	}
+	// The same cursor rule as the room sweep: advance to the last pair this pass offered, whatever became of it, and reset
+	// once a pass came back with fewer candidates than the limit after the cursor had moved (the rotation is complete).
+	state.mu.Lock()
+	if len(items) == 0 || len(items) < limit && after != "" {
+		state.afterAgentID, state.afterAgentMachineID = "", ""
+	} else if len(items) > 0 {
+		state.afterAgentID, state.afterAgentMachineID = items[len(items)-1].AgentID, items[len(items)-1].MachineID
+	}
+	state.mu.Unlock()
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		if item.InUse {
+			continue // a stopped agent whose stop has not been observed yet, or another checkout at the path: the next rotation asks again
+		}
+		// The same lock a start holds from making the worktree through recording it, and a manual removal holds: taken and
+		// released per row, so one slow row never holds the whole pass.
+		unlock := s.lockAgentWorktree(item.Name)
+		own, found, err := s.Store.AgentWorktreeOf(ctx, item.AgentID)
+		if err != nil || !found || own.State == "removed" || own.Name != item.Name {
+			unlock()
+			continue // the row moved while the page was in flight; the next rotation asks again
+		}
+		s.sweepOneAgentWorktree(ctx, state, own)
+		unlock()
+	}
+}
+
+// agentSweepDetachSeam, when set, runs between a sweep removal that answered removed and the detach that sends the agent back
+// to its room's checkout: a test injects the concurrent start of the agent here, the window where the folder is already gone
+// but the row is not yet detached. Nil in production.
+var agentSweepDetachSeam func(agentID string)
+
+// sweepOneAgentWorktree removes one re-read agent worktree row: it resolves the machine and the project from the fresh row, asks
+// the removal by the closed-room rules, and on a removed answer sends the agent back to its room's checkout. On detach
+// ErrConflict — the agent was started while its folder was being taken away — nothing is written: the row stays exactly as it
+// was, never marked removed, and once the agent is stopped again the next pass completes the removal of the missing path and the
+// detach. Every path out releases the caller's worktree lock.
+func (s *Server) sweepOneAgentWorktree(ctx context.Context, state *worktreeSweepState, own store.AgentWorktree) {
+	room, err := s.Store.RoomByID(ctx, own.RoomID)
+	if err != nil {
+		state.sweepAgentError(ctx, own.AgentID, err)
+		return
+	}
+	machine, err := s.Store.MachineByID(ctx, own.MachineID)
+	if err != nil || machine.RevokedAt.Valid {
+		return
+	}
+	root, err := s.selectedMachinePath(ctx, room.ProjectID, machine)
+	if err != nil {
+		return
+	}
+	reclaimable, err := s.Store.ProjectReclaimableBuildDirs(ctx, room.ProjectID)
+	if err != nil {
+		return
+	}
+	result, err := s.machineWorktreeOpBase(ctx, machine, root, own.Name, own.BaseRef, own.BaseCommit, "remove", false, reclaimable, own.RoomID)
+	if err != nil {
+		// A removal that preserved the worktree may still have reclaimed part of the build output before it stopped: what
+		// was removed and what stayed still reach the log, so the partial answer is not lost to the error answer.
+		if len(result.Reclaimed) > 0 {
+			s.logReclaimedBuildDirs(ctx, room.ProjectID, "build output in preserved worktree of stopped agent "+own.Name, "schedule", result.Reclaimed)
+		}
+		for _, issue := range result.CleanupIssues {
+			log.Printf("agent worktree sweep %s: reclaim kept %s (%s: %s)", own.Name, issue.Path, issue.Code, issue.Message)
+		}
+		if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
+			return
+		}
+		// A guard skip on a clean worktree (a queued or running command inside, another owner) is as expected as a refusal:
+		// the row stays as it was, with no record, and the rotation offers the pair again after it wraps.
+		if guardSkip(err) {
+			log.Printf("agent worktree sweep %s: %v", own.Name, err)
+			return
+		}
+		// A refusal that says the worktree is not provably safe to remove is an expected keep: it is recorded as the agent
+		// worktree's state, so the row leaves the ready rotation until the hourly re-check asks again, and nothing goes to
+		// telemetry — one issue per agent for one expected cause would be noise.
+		if refusal := removalRefusal(err); refusal != nil {
+			log.Printf("agent worktree sweep %s: %v", own.Name, err)
+			if recordErr := s.Store.SetAgentWorktreeState(ctx, own.AgentID, "preserved"); recordErr != nil {
+				state.sweepAgentError(ctx, own.AgentID, recordErr)
+			}
+			return
+		}
+		state.sweepAgentError(ctx, own.AgentID, err)
+		return
+	}
+	if len(result.Reclaimed) > 0 {
+		s.logReclaimedBuildDirs(ctx, room.ProjectID, "build output in preserved worktree of stopped agent "+own.Name, "schedule", result.Reclaimed)
+	}
+	for _, issue := range result.CleanupIssues {
+		log.Printf("agent worktree sweep %s: reclaim kept %s (%s: %s)", own.Name, issue.Path, issue.Code, issue.Message)
+	}
+	if result.State != "removed" {
+		if err := s.Store.SetAgentWorktreeState(ctx, own.AgentID, result.State); err != nil {
+			state.sweepAgentError(ctx, own.AgentID, err)
+		}
+		return
+	}
+	// The agent goes back to its room's checkout, so no way of starting it ever goes to the folder that is gone.
+	if agentSweepDetachSeam != nil {
+		agentSweepDetachSeam(own.AgentID)
+	}
+	roomPath, pathErr := s.existingCheckoutPath(ctx, room, machine)
+	if pathErr == nil {
+		pathErr = s.Store.DetachAgentWorktree(ctx, own.AgentID, own.MachineID, roomPath)
+	}
+	if errors.Is(pathErr, store.ErrConflict) {
+		// The agent was started while its folder was being taken away: the row stays exactly as it was — never marked
+		// removed — and once it is stopped again the next pass completes the removal of the missing path and the detach.
+		log.Printf("agent worktree sweep %s: the agent was started while its worktree was being removed; the next pass completes the detach", own.Name)
+		return
+	}
+	if pathErr != nil {
+		state.sweepAgentError(ctx, own.AgentID, pathErr)
+	}
+}
+
+// recheckPreservedAgentWorktrees offers the preserved own worktrees of fully stopped agents (a refusal's keep, or one a
+// person's manual removal recorded) to the removal again, on the hourly cadence beside the preserved room rows and on their
+// own cursor over (agent, machine): a keep that has cleared reaches the ordinary removal instead of waiting for a person for
+// ever. It reports nothing to telemetry: a refusal is an expected answer, and a real failure here is one the next pass of the
+// ready sweep reports when the row leaves the keep.
+func (s *Server) recheckPreservedAgentWorktrees(ctx context.Context) {
+	s.recheckPreservedAgentWorktreesN(ctx, preservedWorktreeRecheckLimit)
+}
+
+// recheckPreservedAgentWorktreesN is recheckPreservedAgentWorktrees with the per-run limit named for tests.
+func (s *Server) recheckPreservedAgentWorktreesN(ctx context.Context, limit int) {
+	state := s.worktreeSweep()
+	state.mu.Lock()
+	afterAgent, afterMachine := state.preservedAfterAgent, state.preservedAfterAgentM
+	state.mu.Unlock()
+	items, err := s.Store.PreservedStoppedAgentWorktrees(ctx, afterAgent, afterMachine, limit)
+	if err != nil {
+		log.Printf("agent worktree re-check: %v", err)
+		return
+	}
+	if len(items) == 0 && (afterAgent != "" || afterMachine != "") {
+		// The cursor reached the end of the preserved rows: start the next rotation at the beginning.
+		state.mu.Lock()
+		state.preservedAfterAgent, state.preservedAfterAgentM = "", ""
+		state.mu.Unlock()
+		afterAgent, afterMachine = "", ""
+		items, err = s.Store.PreservedStoppedAgentWorktrees(ctx, "", "", limit)
+		if err != nil {
+			log.Printf("agent worktree re-check: %v", err)
+			return
+		}
+	}
+	if len(items) > 0 {
+		state.mu.Lock()
+		if len(items) < limit {
+			state.preservedAfterAgent, state.preservedAfterAgentM = "", ""
+		} else {
+			last := items[len(items)-1]
+			state.preservedAfterAgent, state.preservedAfterAgentM = last.AgentID, last.MachineID
+		}
+		state.mu.Unlock()
+	}
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		if item.InUse {
+			continue // a checkout an agent still holds is not the person's to clean, and the removal would keep it anyway
+		}
+		unlock := s.lockAgentWorktree(item.Name)
+		own, found, err := s.Store.AgentWorktreeOf(ctx, item.AgentID)
+		if err != nil || !found || own.State != "preserved" || own.Name != item.Name {
+			unlock()
+			continue // the row moved while the page was in flight; the next rotation asks again
+		}
+		s.sweepOneAgentWorktree(ctx, state, own)
+		unlock()
 	}
 }
 

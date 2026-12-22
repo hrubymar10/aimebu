@@ -98,7 +98,7 @@ func removeWorktreeAtomically(ctx context.Context, root, common, target string) 
 	if err := unregisterWorktree(ctx, root, common, worktreeRoot, target); err != nil {
 		return err
 	}
-	if err := removeAll(trash); err != nil {
+	if err := removeTree(trash); err != nil {
 		return problem("worktree_remove_failed", "could not remove hidden worktree trash "+filepath.Base(trash)+": "+err.Error())
 	}
 	if err := requireAbsent(target); err != nil {
@@ -108,6 +108,69 @@ func removeWorktreeAtomically(ctx context.Context, root, common, target string) 
 		return problem("worktree_remove_failed", "hidden worktree trash still exists after removal")
 	}
 	return nil
+}
+
+// forceWritable makes a tree deletable after a removal failed on a path it may not change: every directory gains owner
+// read and exec so the walk can descend (owner write alone cannot rescue a 0000 or 0100 directory), every regular file
+// gains owner write, and a symlink is skipped, never followed. A path that vanished under the walk is not an error.
+func forceWritable(path string, info os.FileInfo) error {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if info.IsDir() {
+		if err := os.Chmod(path, info.Mode().Perm()|0o700); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		entries, err := dir.Readdirnames(-1)
+		dir.Close()
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		for _, name := range entries {
+			child := filepath.Join(path, name)
+			childInfo, err := os.Lstat(child)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := forceWritable(child, childInfo); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if info.Mode().IsRegular() {
+		if err := os.Chmod(path, info.Mode().Perm()|0o200); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeTree removes path, and when the first attempt fails (a read-only Go module cache file, a 0000-mode directory),
+// makes the tree writable once and tries again; the second failure is returned as it is.
+func removeTree(path string) error {
+	err := removeAll(path)
+	if err == nil {
+		return nil
+	}
+	info, statErr := os.Lstat(path)
+	if statErr != nil || forceWritable(path, info) != nil {
+		return err
+	}
+	return removeAll(path)
 }
 
 func reserveTrashPath(worktreeRoot string) (string, error) {

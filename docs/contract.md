@@ -2486,7 +2486,10 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   one of its directory components is one of the project's `reclaimable_build_dirs`
   (default `target, node_modules, dist, build, .venv, __pycache__, .gradle`,
   comma separated); aimebu's own `.aimebu/` runtime directories never keep it,
-  while a loose scratch file directly under `.aimebu/` does. The
+  while a loose scratch file directly under `.aimebu/` does. Content under
+  `.aimebu/tmp/` is reserved scratch and cache: it never keeps a swept
+  worktree, in the closed-room sweep and in the agent worktree sweep below,
+  while the scratch inspection still lists it. The
   server sends the list with the worktree remove frame, and a supervisor that
   ignores the field keeps every ignored file, as before. The
   dispatcher's sweep runs it after the close, at most once a minute and a few
@@ -2546,7 +2549,29 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   removal, so a command that starts between the list and the removal still
   blocks it; the pair is offered again after the rotation wraps, and a command
   that has ended frees the worktree for the ordinary removal with no person's
-  hand and no preserved notice. `GET /api/disk` lists unowned
+  hand and no preserved notice.
+
+  The same sweep also removes the own worktree of a fully stopped agent
+  (`desired='stopped' AND observed='stopped'`) — a reviewer's `<slug>`-named
+  worktree included — whatever state its room is in, ready rows in the minute
+  pass and preserved rows in the hourly rotation beside the room rows. It
+  removes by the same clean rule: no active process may use it, and the folder
+  may hold nothing but aimebu's ignored runtime files, reserved `.aimebu/tmp/`
+  content and reclaimable build output; the room's own live records still hold
+  the removal the same way. The removal holds the agent's worktree lock and
+  re-reads the row under it. If the agent is started while the folder is being
+  taken away, the row is left exactly as it was — never marked removed — but
+  the folder is already gone, the branch is kept under its own name, and the
+  agent's spawn then fails with `worktree_gone` and it remains desired active;
+  once it is stopped again, the next sweep pass completes the removal of the
+  missing path and the detach, and only a resume after that re-creates the
+  agent's own worktree from its branch (`worktree.Ensure`), with its HEAD on
+  its last commit. Its guard question carries the worktree's name as `room_id`
+  and the owning room as `worktree_allowed_room`; when a supervisor that
+  predates `worktree_allowed_room` asks the guard question, the server reads
+  its `room_id` as the allowed room, which exempts the same records today.
+
+  `GET /api/disk` lists unowned
   worktrees under `orphans` (only folders under the project's
   `.aimebu/worktrees/`, nested ones included; a worktree registered elsewhere
   is never an orphan); `aimebu prune-branches` lists them in its dry run
@@ -2575,8 +2600,10 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   removal reports an error instead of success; `.trash-` names
   are reserved and are never listed as orphan worktrees. The owner may request
   worktree removal from a live room; the request starts its normal archive and
-  proceeds when closure finishes immediately. Dirty, ignored (except aimebu's
-  own `.aimebu/` adapter files; reclaimable build output included), or unmerged
+  proceeds when closure finishes immediately. Dirty, ignored (the manual rule
+  ignores everything under `.aimebu/` — aimebu's own runtime files and any
+  loose scratch a person left there alike; reclaimable build output included),
+  or unmerged
   content is preserved with a room
   notice. Transient failures retain ready state. Reading a room's worktree
   checks that its path still exists: a `ready` or `preserved` worktree whose
@@ -3376,12 +3403,17 @@ CLI takes that same lock before opening the database to snapshot it.
   says a live process registered the session in `<config>/sessions/<pid>.json`;
   it is advisory. The server sends this frame only to supervisors that
   advertised `supports_session_scan`.
-- S→M `worktree_op{v,req_id,checkout_path,room_id,base_ref,base_commit?,
+- S→M `worktree_op{v,req_id,checkout_path,room_id,worktree_allowed_room?,base_ref,base_commit?,
   worktree_action,worktree_force,worktree_category?,worktree_digest?}`; M→S
   `worktree_result{v,req_id,details?,code?,message?}`. The supervisor runs
   bounded Git operations in the mapped project root and reports the canonical
   worktree path. The server sends this frame only when the hello advertised
   `supports_worktree`.
+  `worktree_allowed_room`, when present, names the room whose own room and
+  agent records the ownership check exempts. A resolved room removal sends the
+  room's own id as both `room_id` and `worktree_allowed_room`; a supervisor
+  that omits the field gets the frame's `room_id` as the allowed room, which
+  is today's behaviour.
   Actions are `validate`, `ensure`, `remove`, `retire` (renames the kept branch of a removed
   worktree to `<branch>-removed-<n>`, so the name is free; refused while a worktree stands
   there; a supervisor that does not know it answers an unknown-action error, and the removal of the agent that asked stops there until the machine is updated), and `inspect` (read-only: size,
@@ -3419,10 +3451,14 @@ CLI takes that same lock before opening the database to snapshot it.
   partial `details` in one frame: what was removed and what stayed (with a
   structured issue per kept candidate) travel beside the error, so the server
   records both. Those actions that change files send
-  S←M `worktree_guard{v,req_id,room_id?,worktree_target}` while holding the
+  S←M `worktree_guard{v,req_id,room_id?,worktree_allowed_room?,worktree_target}` while holding the
   worktree lock and wait for M→S
   `worktree_guard_result{v,req_id,worktree_owned,worktree_in_use,code?,message?}`;
-  the server answers ownership and active-process state and the supervisor
+  the guard question carries the operation's room as `room_id` and the exempt
+  room as `worktree_allowed_room`. A server that predates the field reads
+  `room_id` as the allowed room — the same room for every operation today —
+  so a removal it cannot exempt is answered `worktree_owned` and stays kept.
+  The server answers ownership and active-process state and the supervisor
   also checks its own live turns and command cwd. An owned or in-use target is
   refused before removal.
 - S→M `agent_log_read{v,req_id,agent_id,log_lines?,log_max_bytes?,log_stream?,log_turn_id?}`; M→S

@@ -79,9 +79,11 @@ func randomRequestID() string {
 }
 
 // queryWorktreeGuard asks the server, while the caller holds the worktree lock, whether a room or agent record owns target
-// or any active agent/command uses it. The server's answer is delivered by the connection read loop while WorktreeOp runs
-// in its own goroutine.
-func (c *Client) queryWorktreeGuard(ctx context.Context, conn *websocket.Conn, target, allowedRoomID string) (inUse, owned bool, err error) {
+// or any active agent/command uses it. The operation's room travels in room_id and the exempt room in worktree_allowed_room;
+// on the removal of an agent's own worktree the two differ. A server that predates worktree_allowed_room reads room_id as the
+// allowed room — the same room for every operation today. The server's answer is delivered by the connection read loop while
+// WorktreeOp runs in its own goroutine.
+func (c *Client) queryWorktreeGuard(ctx context.Context, conn *websocket.Conn, target, opRoom, allowedRoomID string) (inUse, owned bool, err error) {
 	id := randomRequestID()
 	ch := make(chan protocol.Frame, 1)
 	c.mu.Lock()
@@ -96,7 +98,7 @@ func (c *Client) queryWorktreeGuard(ctx context.Context, conn *websocket.Conn, t
 		c.mu.Unlock()
 	}()
 	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.WorktreeGuard, ReqID: id,
-		WorktreeTarget: target, RoomID: allowedRoomID}); err != nil {
+		WorktreeTarget: target, RoomID: opRoom, WorktreeAllowedRoom: allowedRoomID}); err != nil {
 		return false, false, err
 	}
 	timer := time.NewTimer(10 * time.Second)
@@ -114,12 +116,12 @@ func (c *Client) queryWorktreeGuard(ctx context.Context, conn *websocket.Conn, t
 	}
 }
 
-func (c *Client) worktreeGuard(ctx context.Context, conn *websocket.Conn, allowedRoomID string) worktree.Guard {
+func (c *Client) worktreeGuard(ctx context.Context, conn *websocket.Conn, opRoom, allowedRoomID string) worktree.Guard {
 	return func(ctx context.Context, target string) (bool, bool, error) {
 		if c.worktreeProcessInUse(target) {
 			return true, false, nil
 		}
-		inUse, owned, err := c.queryWorktreeGuard(ctx, conn, target, allowedRoomID)
+		inUse, owned, err := c.queryWorktreeGuard(ctx, conn, target, opRoom, allowedRoomID)
 		if err != nil {
 			return false, false, err
 		}
@@ -133,7 +135,9 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 	var opErr error
 	opCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	guard := c.worktreeGuard(opCtx, conn, frame.RoomID)
+	// The guard question carries the operation's room and the exempt room; when the frame names no exempt room the room
+	// itself is allowed, the same fallback the server applies to a supervisor that predates worktree_allowed_room.
+	guard := c.worktreeGuard(opCtx, conn, frame.RoomID, frame.WorktreeAllowedRoom)
 	switch frame.WorktreeAction {
 	case "validate":
 		opErr = worktree.Validate(opCtx, frame.CheckoutPath)

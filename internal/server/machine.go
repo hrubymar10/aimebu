@@ -957,7 +957,13 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 					return
 				}
 				if frame.Type == protocol.WorktreeGuard {
-					inUse, owned, guardErr := s.Store.WorktreeGuard(ctx, c.id, frame.WorktreeTarget, frame.RoomID)
+					allowed := frame.WorktreeAllowedRoom
+					if allowed == "" {
+						// A supervisor that predates worktree_allowed_room asks with room_id alone, so it reads room_id as the
+						// allowed room — the same room for every operation today — and the guard answers as it always has.
+						allowed = frame.RoomID
+					}
+					inUse, owned, guardErr := s.Store.WorktreeGuard(ctx, c.id, frame.WorktreeTarget, allowed)
 					result := protocol.Frame{V: protocol.Version, Type: protocol.WorktreeGuardResult, ReqID: frame.ReqID,
 						WorktreeInUse: inUse, WorktreeOwned: owned}
 					if guardErr != nil {

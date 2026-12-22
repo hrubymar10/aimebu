@@ -395,9 +395,14 @@ type Frame struct {
 	BaseRef         string   `json:"base_ref,omitempty"`
 	// BaseCommit, on a worktree remove or inspect action, is the room's recorded base commit: the merged rule also counts a branch
 	// whose tree is exactly that commit's tree. An older supervisor ignores the field and keeps more worktrees.
-	BaseCommit     string `json:"base_commit,omitempty"`
-	WorktreeAction string `json:"worktree_action,omitempty"`
-	WorktreeForce  bool   `json:"worktree_force,omitempty"`
+	BaseCommit string `json:"base_commit,omitempty"`
+	// WorktreeAllowedRoom, on a worktree operation or a guard question, names the room whose own room and agent records the ownership
+	// check exempts: on the removal of an agent's own worktree the frame's room_id is only the worktree's name, so the owning room
+	// travels here. An older server that lacks the field reads room_id as the allowed room — the same room for every operation today —
+	// and a removal it cannot exempt is answered worktree_owned and stays kept, which is safe.
+	WorktreeAllowedRoom string `json:"worktree_allowed_room,omitempty"`
+	WorktreeAction      string `json:"worktree_action,omitempty"`
+	WorktreeForce       bool   `json:"worktree_force,omitempty"`
 	// WorktreeClosed, on a remove action, marks the close sweep's removal of a closed room's worktree: its reclaimable ignored build
 	// directories, named in WorktreeReclaimable, do not keep the worktree. A manual removal leaves it false and keeps every ignored file.
 	// An older supervisor ignores both fields and keeps the worktree for any ignored file, which is safe (a later pass with a newer

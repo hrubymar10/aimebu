@@ -160,7 +160,7 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("room close: %w", failure.Err))
 	}
 	d.Server.sendRoomControls(ctx, controls)
-	// The close sweep removes a closed room's merged, clean worktree at most once a minute, a few rooms at a time, so a batch of closures
+	// The close sweep removes a closed room's clean worktree at most once a minute, a few rooms at a time, so a batch of closures
 	// spreads its git work over passes. A restart waits out the first minute too: the worktrees have waited this long already.
 	if time.Since(d.lastWorktreeSweep) >= time.Minute {
 		d.lastWorktreeSweep = time.Now()
@@ -478,12 +478,19 @@ func (d *Dispatcher) sendMigrationControls(ctx context.Context, cards []store.Ag
 	}
 }
 
-// sweepClosedWorktrees is the close sweep a pass starts; tests swap it to hold the sweep open.
-var sweepClosedWorktrees = (*Server).removeMergedClosedRoomWorktrees
+// sweepClosedWorktrees is the close sweep a pass starts: the closed rooms' worktrees, then, beside them in the same pass, the
+// own worktrees of fully stopped agents; tests swap it to hold the sweep open.
+var sweepClosedWorktrees = func(s *Server, ctx context.Context) {
+	s.removeMergedClosedRoomWorktrees(ctx)
+	s.sweepStoppedAgentWorktrees(ctx)
+}
 
-// sweepPreservedWorktrees is the preserved-worktree re-check a pass starts; tests call the real one through the
-// dispatcher's cadence or the server's method directly.
-var sweepPreservedWorktrees = (*Server).recheckPreservedClosedRoomWorktrees
+// sweepPreservedWorktrees is the preserved-worktree re-check a pass starts: the preserved room rows, then the preserved agent
+// rows on their own cursor; tests call the real ones through the dispatcher's cadence or the server's methods directly.
+var sweepPreservedWorktrees = func(s *Server, ctx context.Context) {
+	s.recheckPreservedClosedRoomWorktrees(ctx)
+	s.recheckPreservedAgentWorktrees(ctx)
+}
 
 // worktreeRecheckInterval is how often the re-check of the preserved closed-room worktrees runs (the first run is at
 // server start: the field's zero time makes time.Since report it due at once). A var so a test can shorten it.

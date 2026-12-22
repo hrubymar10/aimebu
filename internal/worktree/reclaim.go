@@ -121,11 +121,24 @@ func reclaimBuildOutputLocked(ctx context.Context, root string, reclaimable []st
 			continue
 		}
 		name := string(entry[3:])
-		if !strings.HasSuffix(name, "/") || !reclaimableTarget(name, set) {
+		if !strings.HasSuffix(name, "/") {
 			continue
 		}
 		rel := strings.TrimSuffix(name, "/")
-		if rel == "" || rel == "." || rel == ".git" || rel == ".aimebu" || strings.HasPrefix(rel, ".git/") || strings.HasPrefix(rel, ".aimebu/") {
+		if rel == "" || rel == "." || rel == ".git" || strings.HasPrefix(rel, ".git/") {
+			continue
+		}
+		if rel == ".aimebu" {
+			// Git collapses the whole .aimebu into one ignored entry when nothing inside is tracked, hiding what is below
+			// it: the reserved scratch directory inside it is still a candidate, the runtime files beside it never are.
+			rel = ".aimebu/tmp"
+		}
+		if rel == ".aimebu/tmp" || strings.HasPrefix(rel, ".aimebu/tmp/") {
+			// Reserved scratch and cache below .aimebu/tmp is reclaimable like build output; the safeguard below still
+			// proves the tree plain before anything is removed.
+		} else if strings.HasPrefix(rel, ".aimebu/") {
+			continue
+		} else if !reclaimableTarget(name, set) {
 			continue
 		}
 		candidates = append(candidates, rel)
@@ -183,7 +196,7 @@ func reclaimBuildOutputLocked(ctx context.Context, root string, reclaimable []st
 		}
 		accepted = append(accepted, rel)
 		if !dryRun {
-			if err := removeAll(clean); err != nil {
+			if err := removeTree(clean); err != nil {
 				issues = append(issues, CleanupIssue{Code: cleanupIOError, Message: err.Error(), Path: rel})
 				return reclaimed, issues, fmt.Errorf("could not remove %s: %w", rel, err)
 			}

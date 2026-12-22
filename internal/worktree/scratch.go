@@ -29,8 +29,9 @@ type workStatus struct {
 // statusWork classifies a worktree's status into tracked changes, untracked non-ignored paths, and ignored non-build paths
 // (aimebu's own runtime ignored files and reclaimable build output are not work). With limit <= 0 every path is listed;
 // with a positive limit each list stops at limit and truncated records that something was left out. The totals always
-// count everything.
-func statusWork(ctx context.Context, path string, reclaimable map[string]bool, limit int) (workStatus, error) {
+// count everything. In closed-room mode the reserved scratch and cache under .aimebu/tmp is not work either (the sweeps
+// may remove it with the worktree), while the scratch listing still reports it so a person can discard it by hand.
+func statusWork(ctx context.Context, path string, reclaimable map[string]bool, limit int, closedRoom bool) (workStatus, error) {
 	var status workStatus
 	output, err := GitCommand(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored").Output()
 	if err != nil {
@@ -62,6 +63,10 @@ func statusWork(ctx context.Context, path string, reclaimable map[string]bool, l
 				for _, rel := range loose {
 					add(&status.ignored, &status.ignoredTotal, rel)
 				}
+				continue
+			}
+			if closedRoom && (name == ".aimebu/tmp" || name == ".aimebu/tmp/" || strings.HasPrefix(name, ".aimebu/tmp/")) {
+				// Reserved scratch and cache: the sweeps may remove it with the worktree, so it never keeps one.
 				continue
 			}
 			if ignoredAdapterPath(name) || reclaimableIgnored(name, reclaimable) {
@@ -131,7 +136,7 @@ func InspectScratch(ctx context.Context, root, roomID, baseRef, baseCommit strin
 		}
 		return Result{}, err
 	}
-	status, err := statusWork(ctx, path, reclaimableSet(reclaimable), scratchListLimit)
+	status, err := statusWork(ctx, path, reclaimableSet(reclaimable), scratchListLimit, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -202,7 +207,7 @@ func DiscardScratch(ctx context.Context, root, roomID, baseRef, baseCommit, cate
 		if err := checkGuard(ctx, guard, path); err != nil {
 			return Result{}, err
 		}
-		status, err := statusWork(ctx, path, reclaimableSet(reclaimable), scratchListLimit)
+		status, err := statusWork(ctx, path, reclaimableSet(reclaimable), scratchListLimit, false)
 		if err != nil {
 			return Result{}, err
 		}

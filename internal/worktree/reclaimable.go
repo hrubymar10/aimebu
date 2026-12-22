@@ -104,10 +104,10 @@ func reclaimableTarget(name string, reclaimable map[string]bool) bool {
 }
 
 // closedRoomWork reports what keeps a closed room's worktree as work: uncommitted and untracked non-ignored entries, and ignored entries
-// that are neither reclaimable build output nor aimebu's own .aimebu/ runtime files. kept is the ignored entries that keep it, in the
-// order git prints them, for the preserved reason. A status that fails is an error, as in dirtyCount.
+// that are neither reclaimable build output nor aimebu's own .aimebu/ runtime files nor reserved scratch under .aimebu/tmp. kept is the
+// ignored entries that keep it, in the order git prints them, for the preserved reason. A status that fails is an error, as in dirtyCount.
 func closedRoomWork(ctx context.Context, path string, reclaimable map[string]bool) (dirty int, kept []string, err error) {
-	status, err := statusWork(ctx, path, reclaimable, 0)
+	status, err := statusWork(ctx, path, reclaimable, 0, true)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -259,3 +259,22 @@ func TestDiscardScratchRefusesTrackedChangesSymlinkAndNestedRepo(t *testing.T) {
 		t.Fatalf("nested refusal deleted scratch: %v", err)
 	}
 }
+
+// The scratch listing is untouched by the sweeps' rule for .aimebu/tmp: a live room's scratch view still names the reserved
+// scratch below .aimebu/tmp as ignored work a person may discard, because the sweeps' skip is the closed-room mode's alone.
+func TestInspectScratchStillListsTheReservedTmpScratch(t *testing.T) {
+	root, item := scratchFixture(t)
+	writeScratch(t, item.Path, ".aimebu/tmp/gohome/gitconfig", "cache")
+	writeScratch(t, item.Path, ".aimebu/tmp/cache/blob", "cache")
+	result, err := InspectScratch(context.Background(), root, "room_scratch", item.BaseRef, item.BaseCommit, []string{"build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignored := map[string]bool{}
+	for _, path := range result.IgnoredPaths {
+		ignored[path] = true
+	}
+	if result.IgnoredTotal != 2 || len(result.IgnoredPaths) != 2 || !ignored[".aimebu/tmp/gohome/gitconfig"] || !ignored[".aimebu/tmp/cache/blob"] {
+		t.Fatalf("ignored=%+v", result)
+	}
+}

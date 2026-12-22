@@ -1304,3 +1304,64 @@ func TestRemoveClosedRoomGuardedRefusesCleanRemovalWhileInUse(t *testing.T) {
 		t.Fatalf("idle removal left the directory: %v", statErr)
 	}
 }
+
+// Reserved scratch and cache below .aimebu/tmp never keeps a closed-room worktree: the sweeps may remove it with the
+// worktree, the way they may remove reclaimable build output, and the branch keeps every commit.
+func TestRemoveClosedRoomReclaimsTheReservedTmpScratch(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_tmp_scratch", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, ".aimebu", "tmp", "gohome"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, ".aimebu", "tmp", "gohome", "gitconfig"), []byte("cache\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(item.Path, ".aimebu", "tmp", "gohome", "gitconfig")
+	tip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	removed, err := RemoveClosedRoom(ctx, root, "room_tmp_scratch", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("reserved .aimebu/tmp scratch kept the worktree: %+v err=%v", removed, err)
+	}
+	if _, statErr := os.Stat(scratch); !os.IsNotExist(statErr) {
+		t.Fatalf("the scratch file survived the removal: %v", statErr)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch); got != tip {
+		t.Fatalf("branch tip=%s want %s", got, tip)
+	}
+}
+
+// A forced removal that hits a directory nobody may change (mode 0000) is not given up on: the tree is made writable once and
+// the removal is tried again, so the worktree is still removed and the branch kept. (A worktree an ordinary removal would keep
+// for an unreadable directory goes through the same trash on a force, which skips the keep rules.)
+func TestForcedRemoveRemovesATreeA0000DirectoryKeptBehind(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_mode_lock", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "locked"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "locked", "output"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(item.Path, "locked"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	tip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	removed, err := Remove(ctx, root, "room_mode_lock", item.BaseRef, true)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("a 0000-mode directory kept the worktree: %+v err=%v", removed, err)
+	}
+	if _, statErr := os.Stat(item.Path); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree path still there after removal: %v", statErr)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch); got != tip {
+		t.Fatalf("branch tip=%s want %s", got, tip)
+	}
+}

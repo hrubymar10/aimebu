@@ -97,7 +97,9 @@ such as a file named `build`, is not build output and keeps the worktree. Any
 other ignored file,
 including a loose scratch file directly under `.aimebu/`, keeps it, and the
 preserved reason names those files' size and first paths so a person can clean
-them up by hand. For a **manual** removal, the branch counts as merged when
+them up by hand. Reserved content under `.aimebu/tmp/` is the one exception:
+the sweep reclaims it instead of keeping the worktree for it, while the
+scratch inspection still lists it. For a **manual** removal, the branch counts as merged when
 every commit the branch has that the base lacks has a patch-equivalent commit
 in the base (`git cherry` prints no `+` line), so a cherry-picked or
 re-created pin counts; the check passes when `git cherry` prints no `+` line
@@ -113,6 +115,12 @@ commits still has no matching patch-id, so a manual removal keeps the worktree
 unless its resulting tree equals the base tree; a branch that merged the base
 into itself after its patch landed can likewise still show a `+` line. Those
 patch-id limits stay documented rather than guessed at from commit subjects.
+The close sweep and the agent worktree sweep do not ask the merge question as
+a gate: they remove every proven-clean worktree and word the recorded reason
+from the same checks the manual removal uses, so a branch whose merge neither
+the tree equality nor the patch-id rules above can prove is still removed, with
+`branch unmerged; worktree reclaimed, branch kept` when a base candidate exists
+and `base branch unknown; worktree reclaimed, branch kept` when none resolves.
 What the removal cannot prove clean, or cannot decide (a machine away, a
 supervisor too old for worktree operations), stays for a later pass, recorded
 as `preserved` with its reason or left `ready`. A worktree the removal refuses
@@ -129,9 +137,13 @@ closed rooms to the removal again, so a refusal that has cleared — the stray
 branch switched back to the room branch or deleted — is removed by the
 ordinary removal, with nothing to telemetry. One re-check offers at most 50
 preserved room worktrees, ordered by room and machine id from a cursor that
-carries across runs and wraps to the start once the end is reached. A server with
+carries across runs and wraps to the start once the end is reached; preserved
+agent worktrees join the same hourly re-check on their own cursor over agent
+and machine id, also at most 50 per run, wrapping the same way. A server with
 many kept worktrees spreads the git work over hours instead of running all of
-it in one dispatcher pass; every preserved row still gets its turn. A clean
+it in one dispatcher pass; every preserved row still gets its turn. Ready
+agent worktree rows are offered in the minute pass beside the closed rooms;
+preserved agent rows wait for the hourly rotation like the room rows. A clean
 worktree whose branch is unmerged is no longer kept at all: the
 first sweep pass after the close removes it and keeps the branch, so the
 re-check no longer sees that keep. The re-check covers the keeps that remain —
@@ -145,6 +157,20 @@ error still goes to telemetry, with the room id in a tag rather than in the
 message, so the same failure in many rooms groups into one issue. Only the
 worktree goes; the branch is kept, so reopening a room restores its worktree,
 and branch pruning stays with `aimebu prune-branches`.
+
+The same sweep also removes the own worktree of a fully stopped agent, whatever
+state its room is in: no active process may use it, and the folder may hold
+nothing but aimebu's ignored runtime files, reserved `.aimebu/tmp/` content and
+reclaimable build output — the branch's merge state is not a gate, and the
+branch is kept under its own name either way. The removal holds the agent's
+worktree lock and re-reads the row under it; an agent that starts while its
+folder is being taken away leaves the row as it was, its spawn then fails with
+`worktree_gone` and it remains desired active, and once it is stopped again the
+next pass completes the removal of the missing path and the detach. Only a
+resume after that re-creates the agent's own worktree from its branch
+(`worktree.Ensure`). When a supervisor that predates `worktree_allowed_room`
+asks the guard question, the server reads its `room_id` as the allowed room,
+which exempts the same records today.
 
 The close sweep and the daily cleanup also reclaim regenerable build output
 inside worktrees that stay preserved. When a closed room's worktree is kept
@@ -253,7 +279,7 @@ One routine decides, and it plans and removes with the same code:
 | Supervisor events | a `supervisor_activity` or `supervisor_usage` event older than **48 hours** whose turn has settled | younger ones, the newest activity row of every turn, and everything of a turn that has not settled; every other event kind and table stays |
 | Gone supervisor instances | beyond the three newest gone instances per machine, with no turn, command or current machine journal naming them | the newest three and any instance still named by one of those records |
 | Raw answer copies | after **10 days**, clear `candidate_raw` in a settled, non-held receipt and `body` in its committed outbox rows | younger values, held receipts, receipts of unsettled turns, and bodies of outbox rows that are not committed; receipt results and message history stay |
-| Reclaimable build dirs | inside a preserved closed-room worktree, or an unowned orphan worktree older than 24 hours, when the folder is still unused and unowned | active or owned folders, non-ignored files, and every other ignored file |
+| Reclaimable build dirs | inside a preserved closed-room worktree, or an unowned orphan worktree older than 24 hours, when the folder is still unused and unowned (reserved `.aimebu/tmp/` content counts as a candidate there too) | active or owned folders, non-ignored files, and every other ignored file |
 | Cleanup log | entries older than 90 days | |
 
 **Attachments:** the age counts from when the attachment **arrived in v2** (`attachment.arrived_at`): when it was uploaded, or, for one imported from v1 or already here when retention came in, when it was imported or the migration ran. A year-old v1 attachment is therefore kept for the retention after the import, never removed by the first run. The file is removed, but the attachment record and the message
