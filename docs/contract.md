@@ -1884,8 +1884,11 @@ a) **exec** (M-reported, S-stored): `pending → running | killed`;
    owner override (→ `unknown` → recovery; the override UI states that an
    old process may still be running) — **no timeout**, so a second
    process is never started silently. A hello never loses a turn its
-   journal reports with an answer, whatever it reports of the process:
-   the answer is durable and the journal owes the exit. `lost` is shown
+   journal reports with a settled answer — any recorded receipt except a
+   held one, `correction_requested` included — whatever it reports of the
+   process: the answer is durable and the journal owes the exit. A held
+   answer is not settled, so the hello treats a turn whose answer the
+   server held as an ordinary dead turn. `lost` is shown
    in the UI, never an
    invisible limbo. A late process exit or kill reported for a turn whose
    own recovery is already resolved by hello proof, owner override, or
@@ -3934,8 +3937,8 @@ CLI takes that same lock before opening the database to snapshot it.
   tool call only after verifying that result against that receipt (same
   digest, same result). The first durable candidate wins: a second,
   different candidate for the revision is `conflict` (the harness sees a
-  failed tool result), while the same digest replays idempotently and sends
-  the answer again. `not_running`: the supervisor runs no such active turn
+  failed tool result), while the same candidate replays idempotently and
+  sends the answer again. `not_running`: the supervisor runs no such active turn
   for that agent, or the frame's generation is not the generation the turn
   was admitted for — a turn whose agent was switched or restarted since its
   dispatch is refused the same way, never answered. `error`: the candidate could not be

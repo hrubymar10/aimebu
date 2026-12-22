@@ -149,10 +149,11 @@ func (s *Store) ReconcileMachineHelloWithRole(ctx context.Context, machineID, jo
 			}
 			// An answered turn the journal still lists as running is inside its answer-stop grace, or waits for a process check that
 			// could not tell: the supervisor that owns the journal owes its exit — the answer is durable, the grace settles the turn
-			// answered — so a hello never loses it while the server has not settled the answer against the agent. A receipt the server
-			// already closed without committing (a held answer is not an accepted one) ends that grace: no exit is owed for it, so the
-			// ordinary lost path takes the turn and blocks the agent's recovery. A hello whose journal no longer lists the turn (a reset
-			// or lost journal) still loses it: the exception holds only while the journal vouches for the turn.
+			// answered — so a hello never loses it while the server has not settled the answer against the agent. A settled receipt
+			// (committed, a requested correction or a superseded answer) keeps that grace; a receipt the server closed without
+			// settling the answer (a held answer is not a settled one, nor any other non-settled result) ends it: no exit is owed
+			// for it, so the ordinary lost path takes the turn and blocks the agent's recovery. A hello whose journal no longer lists
+			// the turn (a reset or lost journal) still loses it: the exception holds only while the journal vouches for the turn.
 			if !changed && found && journaled.Exec == "running" && journaled.HasAnswer {
 				owes, err := tx.answerOwesAnExit(item.id, journaled.AnswerRev)
 				if err != nil {
@@ -292,10 +293,11 @@ func (s *Store) ReconcileMachineHelloWithRole(ctx context.Context, machineID, jo
 	return receipts, err
 }
 
-// answerOwesAnExit reports whether the server still owes an answered turn its
-// exit: the answer's receipt has not landed yet, or it committed the answer.
-// A receipt the server closed without committing — a held answer is not an
-// accepted one — ends the answer-stop grace, so the turn may be lost.
+// answerOwesAnExit reports whether the server still owes an answered turn its exit: the answer's receipt has not landed
+// yet, or it settled under a result the answer endpoint reports as settled for the submitted candidate — committed, or a
+// held-for-delivery or requested-correction settlement (correction_requested, superseded) whose later step still owes the
+// exit. A receipt the server closed without settling — a held answer is not a settled one — ends the answer-stop grace,
+// so the turn may be lost.
 func (tx *Tx) answerOwesAnExit(turnID string, answerRev int) (bool, error) {
 	var resultJSON string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT result_json FROM receipt WHERE turn_id=? AND answer_rev=?`, turnID, answerRev).Scan(&resultJSON)
@@ -311,7 +313,7 @@ func (tx *Tx) answerOwesAnExit(turnID string, answerRev int) (bool, error) {
 	}
 	var result string
 	_ = json.Unmarshal(body["result"], &result)
-	return result == "committed", nil
+	return result == "" || result == "committed" || result == "correction_requested" || result == "superseded", nil
 }
 
 // openTurnItem is a dispatched turn that is still open on a machine.

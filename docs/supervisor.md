@@ -1074,7 +1074,8 @@ journaled turn never silently requeues work. An intact journal with no
 its notes. An answered turn the journal still reports running is never lost
 on a hello, even when its process is gone: the answer is durable and the
 journal that holds it owes the exit, which the answer-stop grace settles as
-answered.
+answered. A turn whose answer the server held is not a settled answer; the
+hello takes it down the ordinary lost path.
 
 Claude's failed `result` event and Codex's failed turn event also contribute
 bounded, redacted error evidence to the process exit. The server recognizes

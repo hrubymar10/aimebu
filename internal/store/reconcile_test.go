@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // A stop that cut a running turn waits for the supervisor's process exit. The
@@ -157,7 +158,7 @@ func TestHelloLosesAnAnsweredTurnItsJournalNoLongerReports(t *testing.T) {
 	}
 }
 
-// A held answer is not an accepted answer: the server closed it without
+// A held answer is not a settled answer: the server closed it without
 // committing, so the journal owes the turn no exit and the hello loses it like
 // any other unanswered dead turn, blocking the agent's recovery.
 func TestHelloLosesAnAnsweredTurnTheServerHeld(t *testing.T) {
@@ -192,5 +193,90 @@ func TestHelloLosesAnAnsweredTurnTheServerHeld(t *testing.T) {
 	}
 	if blocked != 1 {
 		t.Fatalf("the hello did not block the agent's recovery over a held answer")
+	}
+}
+
+// A committed receipt keeps the answered-turn exception: the answer stands,
+// the journal owes the exit, and the answer-stop grace settles the turn
+// answered — the hello leaves the dead turn alone.
+func TestHelloKeepsAnAnsweredTurnTheServerCommitted(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	// Same setup as the keeps-test: the journal owns the turn and the machine answers to it, so only the receipt decides.
+	if _, err := s.db.Exec(`UPDATE machine SET journal_id='same-journal' WHERE id=?`, f.agent.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET journal_id='same-journal' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES ('rcv-test-committed',?,1,'abc','{"result":"committed"}',?)`, f.turn.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]JournalTurn{f.turn.ID: {TurnID: f.turn.ID, Exec: "running", ProcessAlive: false, HasAnswer: true, AnswerRev: 1, Digest: "abc"}}
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), open); err != nil {
+		t.Fatal(err)
+	}
+	var exec string
+	if err := s.db.QueryRow(`SELECT exec FROM turn WHERE id=?`, f.turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "running" {
+		t.Fatalf("a committed receipt lost its answered turn on hello: exec=%q", exec)
+	}
+	var blocked int
+	if err := s.db.QueryRow(`SELECT recovery_block FROM agent WHERE id=?`, f.agent.ID).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked != 0 {
+		t.Fatalf("the hello blocked the agent's recovery over a committed answer")
+	}
+}
+
+// A requested-correction receipt is a settled answer the endpoint reports as
+// accepted (the submitted candidate stands): the journal still owes the exit,
+// so the hello keeps the turn for the answer-stop grace instead of losing it.
+func TestHelloKeepsAnAnsweredTurnWhoseCorrectionWasRequested(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	// Same setup as the keeps-test: the journal owns the turn and the machine answers to it, so only the receipt decides.
+	if _, err := s.db.Exec(`UPDATE machine SET journal_id='same-journal' WHERE id=?`, f.agent.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET journal_id='same-journal' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES ('rcv-test-correction',?,1,'abc','{"result":"correction_requested"}',?)`, f.turn.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]JournalTurn{f.turn.ID: {TurnID: f.turn.ID, Exec: "running", ProcessAlive: false, HasAnswer: true, AnswerRev: 1, Digest: "abc"}}
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), open); err != nil {
+		t.Fatal(err)
+	}
+	var exec string
+	if err := s.db.QueryRow(`SELECT exec FROM turn WHERE id=?`, f.turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "running" {
+		t.Fatalf("a requested-correction receipt lost its answered turn on hello: exec=%q", exec)
+	}
+	var blocked int
+	if err := s.db.QueryRow(`SELECT recovery_block FROM agent WHERE id=?`, f.agent.ID).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked != 0 {
+		t.Fatalf("the hello blocked the agent's recovery over a requested correction")
+	}
+	// The keep holds only while the journal still reports the turn: a later hello without it takes the ordinary lost path
+	// even though the receipt settled the answer.
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT exec FROM turn WHERE id=?`, f.turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "lost" {
+		t.Fatalf("a kept answered turn its journal stopped reporting stayed %q, want lost", exec)
 	}
 }
