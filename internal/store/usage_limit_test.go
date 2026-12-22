@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"testing"
@@ -218,5 +219,174 @@ func TestLocalUsageDayAcrossSkippedMidnight(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v: %s", zone, err, out)
 		}
+	}
+}
+
+func archivedUsageLimitFixture(t *testing.T) (*Store, executionFixture, string) {
+	t.Helper()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_owner','owner','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error { return tx.AddProjectOwner(f.project.ID, "usr_owner") }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET exec='running',started_at=? WHERE id=?`, timestamp(), f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	cap := 1.0
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.UpdateUsageLimit(f.project.ID, "usr_owner", UsageLimitInput{CostMode: "custom", Cost: &cap, TurnMode: "none"}, 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame, _ := json.Marshal(map[string]any{"usage": map[string]any{"cost_estimate": 1.0}})
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "use_full", "usage", "", frame); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ArchiveProject(ctx, f.project.ID, "usr_owner"); err != nil {
+		t.Fatal(err)
+	}
+	return s, f, "usr_owner"
+}
+
+func usageLimitCounts(t *testing.T, s *Store, projectID string) (messages, events, items int) {
+	t.Helper()
+	queries := []struct {
+		query string
+		dst   *int
+	}{
+		{`SELECT COUNT(*) FROM message m JOIN room r ON r.id=m.room_id WHERE r.project_id=?`, &messages},
+		{`SELECT COUNT(*) FROM event WHERE project_id=?`, &events},
+		{`SELECT COUNT(*) FROM inbox_item WHERE project_id=? AND kind IN ('usage_info','usage_limit')`, &items},
+	}
+	for _, q := range queries {
+		if err := s.db.QueryRow(q.query, projectID).Scan(q.dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return messages, events, items
+}
+
+func TestArchivedProjectSkipsUsageLimitRolloverAndReconcile(t *testing.T) {
+	t.Parallel()
+	s, f, actor := archivedUsageLimitFixture(t)
+	ctx := context.Background()
+	gate := func() string {
+		t.Helper()
+		var gate string
+		if err := s.db.QueryRow(`SELECT gate FROM project WHERE id=?`, f.project.ID).Scan(&gate); err != nil {
+			t.Fatal(err)
+		}
+		return gate
+	}
+	if gate() != "paused" {
+		t.Fatalf("archive gate=%q", gate())
+	}
+	raised := 5.0
+	var rev int64
+	if err := s.db.QueryRow(`SELECT rev FROM usage_limit WHERE scope_kind='project' AND scope_id=?`, f.project.ID).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.UpdateUsageLimit(f.project.ID, actor, UsageLimitInput{CostMode: "custom", Cost: &raised, TurnMode: "none"}, rev)
+		return err
+	})
+	if !errors.Is(err, ErrProjectArchived) {
+		t.Fatalf("UpdateUsageLimit on archived project: %v", err)
+	}
+	messages, events, items := usageLimitCounts(t, s, f.project.ID)
+	current, _, _ := localUsageDay(time.Now())
+	previous, _, _ := localUsageDay(time.Now().AddDate(0, 0, -1))
+	currentKey, previousKey := current.UTC().Format(timestampLayout), previous.UTC().Format(timestampLayout)
+	if _, err := s.db.Exec(`UPDATE usage_limit_day SET day_start=? WHERE scope_kind='project' AND scope_id=? AND day_start=?`,
+		previousKey, f.project.ID, currentKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceUsageDays(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if gate() != "paused" {
+		t.Fatalf("rollover reopened archived gate: %q", gate())
+	}
+	var paused, rolled int
+	if err := s.db.QueryRow(`SELECT paused,rolled_over FROM usage_limit_day WHERE scope_kind='project' AND scope_id=? AND day_start=?`,
+		f.project.ID, previousKey).Scan(&paused, &rolled); err != nil {
+		t.Fatal(err)
+	}
+	if paused != 1 || rolled != 0 {
+		t.Fatalf("rollover changed archived day: paused=%d rolled_over=%d", paused, rolled)
+	}
+	if m, e, i := usageLimitCounts(t, s, f.project.ID); m != messages || e != events || i != items {
+		t.Fatalf("rollover changed archived project: messages %d->%d events %d->%d items %d->%d", messages, m, events, e, items, i)
+	}
+	if _, err := s.db.Exec(`UPDATE usage_limit SET daily_cost_cap=? WHERE scope_kind='project' AND scope_id=?`, raised, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error { return tx.reconcileUsageLimit("project", f.project.ID, actor) }); err != nil {
+		t.Fatal(err)
+	}
+	if gate() != "paused" {
+		t.Fatalf("reconcile reopened archived gate: %q", gate())
+	}
+	var days int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM usage_limit_day WHERE scope_kind='project' AND scope_id=?`, f.project.ID).Scan(&days); err != nil || days != 1 {
+		t.Fatalf("reconcile changed archived day rows=%d err=%v", days, err)
+	}
+	if m, e, i := usageLimitCounts(t, s, f.project.ID); m != messages || e != events || i != items {
+		t.Fatalf("reconcile changed archived project: messages %d->%d events %d->%d items %d->%d", messages, m, events, e, items, i)
+	}
+}
+
+func TestArchivedProjectSkipsUsageLimitEvaluation(t *testing.T) {
+	t.Parallel()
+	s, f, _ := archivedUsageLimitFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`DELETE FROM usage_limit_day WHERE scope_kind='project' AND scope_id=?`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	messages, events, items := usageLimitCounts(t, s, f.project.ID)
+	if err := s.Tx(ctx, func(tx *Tx) error { return tx.evaluateUsageLimit("project", f.project.ID, time.Now()) }); err != nil {
+		t.Fatal(err)
+	}
+	var days int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM usage_limit_day WHERE scope_kind='project' AND scope_id=?`, f.project.ID).Scan(&days); err != nil || days != 0 {
+		t.Fatalf("evaluate created archived day rows=%d err=%v", days, err)
+	}
+	if m, e, i := usageLimitCounts(t, s, f.project.ID); m != messages || e != events || i != items {
+		t.Fatalf("evaluate changed archived project: messages %d->%d events %d->%d items %d->%d", messages, m, events, e, items, i)
+	}
+}
+
+func TestArchivedProjectRefusesUsageLimitDecision(t *testing.T) {
+	t.Parallel()
+	s, f, actor := archivedUsageLimitFixture(t)
+	ctx := context.Background()
+	var itemID string
+	var rev int
+	if err := s.db.QueryRow(`SELECT id,rev FROM inbox_item WHERE project_id=? AND kind='usage_limit' ORDER BY created_at DESC LIMIT 1`, f.project.ID).Scan(&itemID, &rev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE inbox_item SET state='open',rev=rev+1,resolved_by=NULL,resolved_at=NULL WHERE id=?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	var currentRev int
+	if err := s.db.QueryRow(`SELECT rev FROM inbox_item WHERE id=?`, itemID).Scan(&currentRev); err != nil {
+		t.Fatal(err)
+	}
+	for _, choice := range []string{"continue", "abandon"} {
+		if _, _, err := s.DecideUsageLimit(ctx, itemID, actor, "archived-"+choice, choice, currentRev); !errors.Is(err, ErrProjectArchived) {
+			t.Fatalf("%s on archived project: %v", choice, err)
+		}
+	}
+	var gate, state string
+	if err := s.db.QueryRow(`SELECT gate FROM project WHERE id=?`, f.project.ID).Scan(&gate); err != nil || gate != "paused" {
+		t.Fatalf("decision changed archived gate=%q err=%v", gate, err)
+	}
+	if err := s.db.QueryRow(`SELECT state FROM inbox_item WHERE id=?`, itemID).Scan(&state); err != nil || state != "open" {
+		t.Fatalf("decision changed archived item state=%q err=%v", state, err)
 	}
 }
