@@ -125,3 +125,28 @@ func TestFailedLivePollLogsAndSuccessEndsTheWindow(t *testing.T) {
 		t.Fatalf("a failure after a success logged %d lines: %q", len(lines), lines)
 	}
 }
+
+// A login the provider rejects (401 at the usage endpoint) comes back as a
+// snapshot with auth_missing and no error, so it must not pass for a
+// successful poll: the live row logs its cause like any other failed poll,
+// once per window.
+func TestRejectedLiveLoginLogsThePollFailure(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now()
+	g.r.now = func() time.Time { return now }
+	g.mu.Lock()
+	g.fail = http.StatusUnauthorized
+	g.failLive = true
+	g.mu.Unlock()
+
+	lines := captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 1 || !strings.Contains(lines[0], "usages: claude-code/local") || !strings.Contains(lines[0], "auth_missing") {
+		t.Fatalf("a rejected live login logged %d lines: %q", len(lines), lines)
+	}
+	// Inside the window a repeat logs nothing.
+	now = now.Add(time.Minute)
+	lines = captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 0 {
+		t.Fatalf("a repeat inside the window logged %d lines: %q", len(lines), lines)
+	}
+}
