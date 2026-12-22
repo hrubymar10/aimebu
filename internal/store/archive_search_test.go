@@ -227,7 +227,10 @@ func TestArchiveSearchMentionBoundaryKeepsLiveProseOnly(t *testing.T) {
 // An ordinal token names the n-th agent of that name in creation order, and a
 // project-qualified token resolves through the slug of this project. The
 // ordinal order is read over the whole project, not over the room the stored
-// mention was written in: an approximation of the room-time count.
+// mention was written in: an approximation of the room-time count. The
+// ordinal reading never widens to the base name: only the n-th holder's
+// stored mentions answer to it, and an exact slug or login always wins over
+// the ordinal reading (an agent really called name-2 is not shadowed by it).
 func TestArchiveSearchOrdinalAndQualifiedForms(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
@@ -245,16 +248,37 @@ func TestArchiveSearchOrdinalAndQualifiedForms(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: "ping @" + second.ID + " about the panel"}); err != nil {
-		t.Fatal(err)
+	ordinalBodies := map[string]string{
+		"first":   "first ping @" + first.ID + " about the panel",
+		"second":  "second ping @" + second.ID + " about the panel",
+		"literal": "literal @wren about the panel",
+	}
+	for _, body := range ordinalBodies {
+		if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: body}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	hits, err := s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren-2", 50)
-	if err != nil || len(hits) != 1 {
+	if err != nil || len(hits) != 1 || hits[0].Snippet != "second ping @wren-2 about the panel" {
 		t.Fatalf("ordinal archive search: %+v %v", hits, err)
 	}
+	hits, err = s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren", 50)
+	if err != nil || len(hits) != 3 {
+		t.Fatalf("plain name archive search: %+v %v", hits, err)
+	}
 	hits, err = s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren@verda", 50)
-	if err != nil || len(hits) != 1 {
+	if err != nil || len(hits) != 2 {
 		t.Fatalf("qualified archive search: %+v %v", hits, err)
+	}
+	// An agent really called wren-2 is not shadowed by the ordinal reading of
+	// the token: its stored mentions are the only ones @wren-2 answers to.
+	third := mentionAgent(t, s, "wren-2", room.ID)
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: "third ping @" + third.ID + " about the panel"}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", "@wren-2", 50)
+	if err != nil || len(hits) != 1 || hits[0].Snippet != "third ping @wren-2 about the panel" {
+		t.Fatalf("exact-slug archive search: %+v %v", hits, err)
 	}
 }
 

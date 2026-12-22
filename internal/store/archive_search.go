@@ -149,8 +149,10 @@ func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query str
 		return "", nil, mention, err
 	}
 	// names carries one lookup entry per distinct name: the name itself and,
-	// for an ordinal token, the base name with its position.
+	// for an ordinal token, the base name with its position. An exact-slug
+	// token resolves only through itself, so it takes a separate list.
 	var names []archiveNameLookup
+	var ordinalNames []archiveNameLookup
 	seen := map[string]bool{}
 	addToken := func(token string) {
 		mention.tokens[token] = true
@@ -161,6 +163,13 @@ func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query str
 			return
 		}
 		seen[key] = true
+		if ordinal >= 2 {
+			// An ordinal token resolves only through the ordinal query: the
+			// base name never enters the slug lookup, so no other holder of
+			// the base name matches an ordinal token.
+			ordinalNames = append(ordinalNames, archiveNameLookup{name: name, ordinal: ordinal})
+			return
+		}
 		names = append(names, archiveNameLookup{name: name, ordinal: ordinal})
 	}
 	for _, m := range mentionPattern.FindAllStringSubmatch(query, -1) {
@@ -177,8 +186,17 @@ func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query str
 			}
 			name = token[:at]
 		}
+		// An exact slug or login always wins over the ordinal reading (an
+		// agent really called name-2 is not shadowed by it), the way the
+		// write path reads the token. Only when nothing answers to the full
+		// token does name-2 read as the n-th agent of name.
+		if exact, err := archiveExactNameExists(ctx, q, projectID, name); err != nil {
+			return "", nil, mention, err
+		} else if exact {
+			addName(name, 0)
+			continue
+		}
 		if base, n, ok := splitDuplicateSuffix(name); ok {
-			addToken(base)
 			addName(base, n)
 			continue
 		}
@@ -210,29 +228,29 @@ func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query str
 		if err := rows.Err(); err != nil {
 			return "", nil, mention, err
 		}
-		// An ordinal token names the n-th agent of that name in creation
-		// order, the way the display shows duplicates. The order is read over
-		// the whole project, not over the room a stored mention was written
-		// in: an approximation of the room-time count, good enough for a
-		// search. Removed agents participate like the slug lookup above.
-		for _, item := range names {
-			if item.ordinal < 2 {
-				continue
-			}
-			var id string
-			err := q.QueryRowContext(ctx, `SELECT a.id FROM agent a
-				WHERE a.project_id=? AND lower(a.slug)=? ORDER BY a.created_at,a.id LIMIT 1 OFFSET ?`,
-				projectID, item.name, item.ordinal-1).Scan(&id)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return "", nil, mention, err
-			}
-			clauses = append(clauses, `m.body LIKE ? ESCAPE '\'`)
-			args = append(args, likePattern("@"+id))
-			mention.ids[strings.ToLower(id)] = true
+	}
+	// An ordinal token names the n-th agent of that name in creation
+	// order, the way the display shows duplicates. The order is read over
+	// the whole project, not over the room a stored mention was written
+	// in: an approximation of the room-time count, good enough for a
+	// search. Removed agents participate like the slug lookup above.
+	for _, item := range ordinalNames {
+		if item.ordinal < 2 {
+			continue
 		}
+		var id string
+		err := q.QueryRowContext(ctx, `SELECT a.id FROM agent a
+			WHERE a.project_id=? AND lower(a.slug)=? ORDER BY a.created_at,a.id LIMIT 1 OFFSET ?`,
+			projectID, item.name, item.ordinal-1).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", nil, mention, err
+		}
+		clauses = append(clauses, `m.body LIKE ? ESCAPE '\'`)
+		args = append(args, likePattern("@"+id))
+		mention.ids[strings.ToLower(id)] = true
 	}
 	return strings.Join(clauses, " OR "), args, mention, nil
 }
@@ -243,6 +261,26 @@ func namesToArgs(names []string) []any {
 		args[i] = name
 	}
 	return args
+}
+
+// archiveExactNameExists says whether an agent slug or a project member's
+// login answers to the exact full token, the lookup the ordinal reading of a
+// name-N token defers to. An error propagates; false without one means no
+// exact holder.
+func archiveExactNameExists(ctx context.Context, q rowQuerier, projectID, name string) (bool, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT a.id FROM agent a
+		WHERE a.project_id=? AND lower(a.slug)=?
+		UNION ALL
+		SELECT u.id FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id
+		WHERE lower(u.login)=? LIMIT 1`, projectID, name, projectID, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // likePattern escapes LIKE wildcards so a query cannot widen its own match.
