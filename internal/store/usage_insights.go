@@ -1824,7 +1824,7 @@ func (s *Store) insightsQuota(ctx context.Context, since, until time.Time, out *
 			}
 			sampledAt = parsed
 		}
-		if sampledAt.Before(since) || sampledAt.After(until) {
+		if sampledAt.Before(since) || !sampledAt.Before(until) {
 			continue
 		}
 		if decision.Tool != "" {

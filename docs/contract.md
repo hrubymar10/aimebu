@@ -1564,7 +1564,9 @@ Inbox, usage, events, settings
   the quota peaks in each five-hour window per account, the per-harness tables,
   and the list of what the data cannot answer. `range` defaults to `30d` and an
   unknown value answers `400`; `tz` defaults to `UTC` and an unknown IANA zone
-  answers `400`. Days and hours are bucketed in `tz`. Every figure comes from
+  answers `400`. Days and hours are bucketed in `tz`. The range is half-open:
+  a quota reading sampled at the range's end instant belongs to the next
+  range, not this one. Every figure comes from
   aimebu's own data: `usage_record`, `turn`, the agent's role and harness, the
   provider-limit and quota-switch events, and the quota switcher's decision
   journal. A token count nobody reported is `null`, never `0`, and so is any

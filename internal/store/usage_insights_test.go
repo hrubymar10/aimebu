@@ -551,8 +551,8 @@ func TestUsageInsightsQuotaRangeExcludesTheEndInstant(t *testing.T) {
 	if out.Quota.Samples != 1 {
 		t.Fatalf("quota samples: %d, want 1 (only the reading at the range start, not one at the range end)", out.Quota.Samples)
 	}
-	if len(out.Quota.Windows) != 1 || out.Quota.Windows[0].Start != "2026-05-16T20:00:00.000000000Z" {
-		t.Fatalf("quota windows: %+v, want one starting at the range start", out.Quota.Windows)
+	if len(out.Quota.Windows) != 1 || out.Quota.Windows[0].Start != "2026-05-16T19:00:00.000000000Z" {
+		t.Fatalf("quota windows: %+v, want one holding the range-start reading", out.Quota.Windows)
 	}
 	if len(out.Quota.WeeklyPeak) != 1 || out.Quota.WeeklyPeak[0].Percent != 40 || out.Quota.WeeklyPeak[0].Observed != "2026-05-16T20:00:00.000000000Z" {
 		t.Fatalf("weekly peaks: %+v, want the reading at the range start", out.Quota.WeeklyPeak)
