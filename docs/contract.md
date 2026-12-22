@@ -992,6 +992,30 @@ Roles, agents
   limited to 1,500 characters. These are prior context, not new requests.
   If starting needs folder or machine approval, the pending request retains
   the explicit fresh choice until it is approved.
+  A model-only switch — the same harness, variant, launcher, machine and
+  checkout, a different model — can keep the session instead of replacing it.
+  When the agent begins such a switch, the handoff row is written with the
+  status `kept` and the agent stays not-accepting while it drains: no handoff
+  turn runs and no handoff summary is written. At the cutover the new
+  `native_resume` session copies the outgoing session's native handle and its
+  start stamp — it never mints a handle of its own — so the first turn under
+  the new model resumes the same native conversation. The generation still
+  rises by one, so the toolbox key clears and a warm process of the old
+  generation retires. The agent is told in one targeted notice naming the old
+  and new model. The switch keeps the session only when the harness resumes a
+  native session under another model (Claude Code and Codex), the outgoing
+  session has a started native handle, and the latest usage report puts the
+  session's context under 90% of the new model's window; anything else falls
+  back to the ordinary handoff path. A model name that marks a long-context
+  variant matches its base model both ways when the window is looked up.
+  A kept session whose first turn under the new model fails before any answer
+  and with nothing a special path owns (a provider limit, a cancel, an
+  interrupt, resource exhaustion) falls back once, on its own: the kept
+  native session is reset and a fresh one starts with a handoff note naming
+  the reason, the switch row moving `kept` to `kept_fallback`. A first turn
+  that already reported spend takes the ordinary recovery path instead. A
+  kept lead's first turn is not a fresh leader start: the project handbook is
+  not re-sent as state from the previous leader.
   An owner or operator may request Clear context for an active agent. The
   request waits for any running turn to finish, then ends the current session
   and increments the generation. The new `fresh_with_history` session has no
@@ -2479,6 +2503,27 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   static level list supports it (the same check spawn makes; otherwise 400
   `invalid_effort`); an absent field keeps the stored preference, subject to
   the existing rule that a preference the new harness cannot pass is cleared.
+  The switch request may carry `session_plan`: `"keep"` asks for the kept
+  session above, `"fresh"` asks for today's handoff path, and an absent field
+  keeps the session where possible. The plan joins the request key, so a
+  repeated confirm replays the same plan. The preview answers
+  `keep_possible` and `keep_blocked_reason` for the chosen target whatever
+  the requested plan is, and `session_plan` with the plan the request will
+  follow (a requested keep that cannot be kept is answered `fresh` with the
+  reason in `session_plan_reason`). The dialog's "Start as a new session"
+  checkbox is disabled only when keeping is impossible for the target, titled
+  with `keep_blocked_reason`, and changing it re-previews without clearing
+  the rest of the form. A kept switch writes the handoff row `kept` at the
+  begin and moves it to `kept_started` when the new session is confirmed; the
+  card shows "Session kept" instead of the handoff line. A kept switch writes
+  no cost-reset marker and nulls no totals. Codex prices each report from
+  tokens, so at the cutover the chain's remembered cost total — the newest
+  total in the chain, including one a cost-less row carried forward — is
+  re-priced at the new model's base rate over the tokens the chain has
+  already spent: spend already reported is unchanged, and the next
+  cumulative report subtracts the rebased baseline. Claude Code reports its
+  own cumulative cost, so its remembered total stays as reported. Pool respawns keep the
+  session where possible; a team-flow migration starts fresh.
   `POST /api/agents/{id}/compact` with `{rev}` queues manual compaction for the agent’s next turn boundary and returns the agent card. The project owner, an operator, or a person who is an active member of a room containing the agent may request it. The session, pending-request, and supervisor-capability refusals are the same as for `compact_agent`.
 - **Set effort preference** (owner/operator): `PUT /api/agents/{id}/effort`
   with `{effort}` sets (`"high"`) or clears (`""`) the agent's
@@ -3212,7 +3257,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_worktree_guard?, supports_worktree_ensure_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_tool_progress?, supports_effort?, supports_attachment_save?, supports_answer_submit?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_tool_progress?, supports_effort?, supports_attachment_save?, supports_answer_submit?, supports_handoff_outcome?, supports_model_resume?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,

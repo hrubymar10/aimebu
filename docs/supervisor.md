@@ -104,6 +104,16 @@ the command line is what carries them. The lock script inside the container
 applies `GOMAXPROCS` and the `GOFLAGS` parallel-build cap inside the active
 window.
 
+### Model-resume capability
+
+Every supervisor that advertises `supports_model_resume` in `hello` can
+resume an agent's native session under a different model, which is what a
+model-only switch that keeps the session needs. A supervisor without the
+capability never keeps a session across a switch: every switch of model on
+its machines starts a fresh session with a handoff summary, the way switches
+always ran, and the doctor lists the capability per machine so the missing
+flag can be told apart from a harness that cannot resume.
+
 ### Disk space watchdog
 
 Every supervisor that advertises `supports_disk_watch` in `hello` measures
