@@ -297,14 +297,14 @@ type quotaActuator struct {
 }
 
 func (a quotaActuator) Switch(ctx context.Context, tool, from, to string) (bool, string, error) {
-	// The profile that is active now stops being live when the switch lands,
-	// so its row must receive the live snapshot the reader holds.
-	outgoing, _ := a.s.Switcher.Active(tool)
+	// from is the profile the switch is expected to retire: the guard verifies
+	// it is still active when the swap lands, so its row receives the live
+	// snapshot the usage reader holds.
 	_, changed, err := a.s.Switcher.SwitchGuarded(tool, to, switcher.SwitchGuard{ExpectedActive: from, Automatic: true})
 	switch {
 	case err == nil:
 		if changed {
-			a.s.accountSwitched(ctx, tool, outgoing)
+			a.s.accountSwitched(ctx, tool, from)
 		}
 		return changed, "", nil
 	case errors.Is(err, switcher.ErrMaintenanceBusy), errors.Is(err, switcher.ErrMigrationRaced):
