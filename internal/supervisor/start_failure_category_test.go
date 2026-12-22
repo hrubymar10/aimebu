@@ -210,6 +210,41 @@ func TestConfirmedDockerDownHasLocalOnlyPrecedenceIncludingDegraded(t *testing.T
 	}
 }
 
+// A stored session the pre-turn compaction could not shrink because nothing is left to compact (the adapter's
+// ErrSessionUncompactable, carried by Pi's exact "Nothing to compact (session too small)" refusal) is an overflow
+// outcome of the session, not a harness start defect: the exit keeps the full sanitized overflow evidence — without
+// the "harness failed to start: " prefix — with DefiniteFailure but without StartFailure, the store's overflow
+// continuation reads it as before, and the reporting stays local-only: telemetry gets nothing even though the
+// session's own overflow category is a warning one, and the local log keeps the whole agent- and turn-scoped error.
+func TestUncompactableSessionStartFailureKeepsEvidenceWithoutFailedStart(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := startReporting(t)
+	var logged []string
+	c := &Client{OnError: func(err error) { logged = append(logged, err.Error()) }}
+	refusal := adapter.ClassifyError(errors.New("Pi compact: Nothing to compact (session too small)"), adapter.ErrSessionUncompactable)
+	oversize := adapter.ClassifyError(fmt.Errorf("the stored native session (300000 tokens) exceeds the model's context window (262144 tokens) and compaction failed: %w", refusal),
+		adapter.ErrContextOverflowCompactionFailed)
+	exit := startFailureExit(oversize, true)
+	reason := adapter.SanitizeStderr(oversize.Error())
+	want := adapter.ExitInfo{ExitCode: 1, StderrTail: reason, ErrorSummary: reason, DefiniteFailure: true}
+	if exit != want {
+		t.Fatalf("exit = %+v, want %+v", exit, want)
+	}
+	if !adapter.ContextOverflow(exit.StderrTail) || !strings.Contains(exit.StderrTail, "300000") {
+		t.Fatalf("the exit lost the overflow evidence: %+v", exit)
+	}
+	c.reportStartFailureCategory(startFailureCategory(oversize, exit),
+		fmt.Errorf("agent agt_uncompactable turn turn_uncompactable: harness failed to start: %w", oversize))
+	telemetry.Current().Flush(time.Second)
+	if got := transport.sent(); len(got) != 0 {
+		t.Fatalf("an uncompactable session must send nothing to telemetry, got %+v", got)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "agt_uncompactable") || !strings.Contains(logged[0], "turn_uncompactable") ||
+		!strings.Contains(logged[0], "Nothing to compact") {
+		t.Fatalf("the failure must stay in the local log whole, got %v", logged)
+	}
+}
+
 // A preflight start failure is excluded from the launch-resource category: even an EAGAIN text there is unknown,
 // not resource_exhausted, and the exit carries neither resource flag.
 func TestPreflightResourceFailureIsNotClassifiedResourceExhausted(t *testing.T) {

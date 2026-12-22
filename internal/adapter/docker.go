@@ -165,6 +165,13 @@ var ErrHarnessImageOutdated = errors.New("harness image is outdated")
 // (internal/adapter/pi/session_context.go, oversizeSessionError), so the reporting path matches the error kind.
 var ErrContextOverflowCompactionFailed = errors.New("context overflow compaction failed")
 
+// ErrSessionUncompactable means the stored session's own compaction refused because nothing is left to compact: the
+// branch after the newest compaction holds no complete turn Pi could summarize ("Nothing to compact (session too
+// small)"), so the refusal is structural and a retry cannot succeed. The adapter knows this condition at the producer
+// (internal/adapter/pi/compact.go, the parsed compact RPC events), so the reporting path matches the error kind and the
+// supervisor leaves the session's continuation to the store's overflow recovery without a failed start.
+var ErrSessionUncompactable = errors.New("stored session cannot be compacted")
+
 // classified pairs an error with a sentinel kind so errors.Is(err, kind) matches while the error's own message
 // and cause chain stay unchanged. Producers use ClassifyError for a condition they already know at the boundary;
 // the reporting path classifies by the kind, never by matching message text.

@@ -1110,6 +1110,17 @@ window the last error is reported as the definite start failure, and recovery
 shows it and offers Retry or Abandon without a diagnostic or a warning that
 work may have run, as before. A missing tools access error tells the owner to
 start the agent again before retrying.
+One start failure is the stored session's, not the harness's: when the
+pre-turn compaction refused because the session has nothing left to compact
+(Pi's exact `Nothing to compact (session too small)`, typed
+`adapter.ErrSessionUncompactable`), the exit keeps the sanitized overflow
+evidence without the `harness failed to start: ` prefix and without
+`StartFailure` — the store's overflow continuation matches the evidence text,
+not the flag, and continues the agent on a fresh native session with the
+overflow handoff as before, and the exit never counts as a manager-infra
+start failure either. The report stays local-only, like a confirmed
+Docker-down failure. A manual compact of the same session is journaled as its
+result event and reported the same local-only way.
 A turn the agent's own deliberate stop ends is not a failure: when a person,
 the lead or the dispatcher stops the agent (or closes its room, which stops its
 agents) and the stop kills the running turn (the supervisor reports the exit as

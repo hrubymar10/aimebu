@@ -1699,7 +1699,15 @@ func (c *Client) compactBeforeTurn(ctx context.Context, delivery protocol.Delive
 		}
 	}
 	if compactErr != nil {
-		c.report("session compaction before a turn failed", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+		if errors.Is(compactErr, adapter.ErrSessionUncompactable) {
+			// A stored session with nothing left to compact is an overflow outcome the store continues on its own
+			// (the fresh-session overflow continuation, whose evidence this error carries), not a defect: the local
+			// log keeps the agent- and turn-scoped error and telemetry gets nothing, for the automatic pre-turn
+			// recovery and for an explicit request alike.
+			c.expected(fmt.Errorf("session compaction before a turn failed: agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+		} else {
+			c.report("session compaction before a turn failed", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+		}
 		if !manual {
 			return nil // automatic 429 recovery reports the error and starts the turn without a compaction frame
 		}
@@ -1766,8 +1774,16 @@ func (c *Client) reportStartFailureWithResource(ctx context.Context, conn *webso
 
 func startFailureExit(startErr error, harnessLaunch bool) adapter.ExitInfo {
 	reason := adapter.SanitizeStderr(startErr.Error())
-	exit := adapter.ExitInfo{ExitCode: 1, StderrTail: "harness failed to start: " + reason,
-		ErrorSummary: reason, DefiniteFailure: true, StartFailure: true}
+	// A stored session the pre-turn compaction could not shrink because nothing is left to compact never reached the
+	// harness: the failure is the session's, not a harness start's, so the exit carries the overflow evidence without
+	// the failed-start flags and the store's overflow continuation decides the course as after any other failed compact.
+	uncompactable := errors.Is(startErr, adapter.ErrSessionUncompactable)
+	stderrTail := reason
+	if !uncompactable {
+		stderrTail = "harness failed to start: " + reason
+	}
+	exit := adapter.ExitInfo{ExitCode: 1, StderrTail: stderrTail,
+		ErrorSummary: reason, DefiniteFailure: true, StartFailure: !uncompactable}
 	exit.ResourceExhausted = harnessLaunch && resourceLaunchError(startErr) && resourceExhaustion(exit)
 	exit.ResourceNeverStarted = exit.ResourceExhausted
 	if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, fs.ErrNotExist) {
@@ -2673,15 +2689,20 @@ func (c *Client) report(cause string, err error) {
 }
 
 // reportStartFailureCategory dispatches a classified start failure after computing its exit: the local log gets the
-// whole error once, a confirmed Docker-down failure stays local-only before any level dispatch, and telemetry gets
-// only the category-qualified fixed cause and the validated cause_category tag. Warnings are the categories the
-// system recovers from or an environment condition; every other category is an error.
+// whole error once, a confirmed Docker-down failure and a stored session whose compaction refused because nothing is
+// left to compact stay local-only before any level dispatch, and telemetry gets only the category-qualified fixed
+// cause and the validated cause_category tag. Warnings are the categories the system recovers from or an environment
+// condition; every other category is an error.
 func (c *Client) reportStartFailureCategory(category StartFailureCategory, err error) {
 	if err == nil {
 		return
 	}
 	c.reportLocal(err)
-	if errors.Is(err, adapter.ErrDockerUnavailable) || category == StartFailureDockerUnavailable {
+	// A confirmed Docker-down failure stays local-only before any dispatch, and so does a stored session whose
+	// compaction refused because nothing is left to compact: the store continues the agent on a fresh native session
+	// on its own (the overflow continuation), so telemetry gets nothing and only the local log keeps the whole error.
+	if errors.Is(err, adapter.ErrDockerUnavailable) || category == StartFailureDockerUnavailable ||
+		errors.Is(err, adapter.ErrSessionUncompactable) {
 		return
 	}
 	if !category.Valid() {

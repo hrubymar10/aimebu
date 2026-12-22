@@ -1034,7 +1034,7 @@ Docker turn reads the copy its layer step makes, so a restricted Docker turn,
 whose layer does not run, has no window and skips the check). A session that
 exceeds the window is compacted first with the same explicit `Compact`
 operation a turn marked `compact_session` gets, and the result rides the turn
-as a compaction event. A compact that fails fails the start: the exit's
+as a compaction event. Other than the nothing-left-to-compact refusal below, a compact that fails fails the start: the exit's
 reason names the stored size and the declared window and is classified as a
 context overflow, so the store continues the agent on a fresh native session
 with the overflow handoff and the re-orientation block, the way it continues
@@ -1043,7 +1043,14 @@ usage in the session file) or whose model has no declared window skips the
 check; the named silent-exit evidence below is the backstop. The compact's
 `--session-dir` is the checkout path the harness process sees (the visible
 path of a Docker turn), since the compact's process runs where the turn's
-does.
+does. The compact's own refusal when the stored session has nothing left to
+compact — Pi's exact `Nothing to compact (session too small)`, on the RPC
+response or wrapped in the `Compaction failed: ` compaction-end message — is
+typed `adapter.ErrSessionUncompactable` beside the overflow evidence: the
+branch after the newest compaction holds no complete turn to summarize, so the
+refusal is structural and a retry cannot succeed. The wording is matched
+exactly, never by a substring: any other refusal stays an ordinary failed
+compact.
 Once `aimebu_submit_answer` returns its acceptance (`agenttools.AnswerAccepted`), the Pi adapter
 ends the turn itself: it takes the accepted arguments as the final answer, sends the process group
 SIGTERM without recording a cancel intent, ignores whatever Pi prints while it dies, and reports a

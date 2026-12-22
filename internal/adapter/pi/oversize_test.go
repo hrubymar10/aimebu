@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,6 +124,29 @@ func oversizeTurnEvents() []map[string]any {
 		{"type": "turn_end", "message": reply},
 		{"type": "agent_settled"},
 	}
+}
+
+// oversizeRpcFakePi is a stand-in Pi whose explicit Compact operation answers with the one RPC line given; its turn
+// never runs, because the fixture session is oversize and a failed or refused compact never starts the turn.
+func oversizeRpcFakePi(t *testing.T, root, rpcLine string) string {
+	t.Helper()
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *" --mode rpc "*)
+    printf '%%s\n' "$@" >> %q
+    read request
+    printf '%%s\n' %s
+    exit 0
+    ;;
+esac
+echo started >> %q
+cat >/dev/null
+`, filepath.Join(root, "rpc-args"), quoteShellLines([]string{rpcLine}), filepath.Join(root, "turn-started"))
+	path := filepath.Join(root, "pi")
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func startOversizeTurn(t *testing.T, root, path string) (adapter.Turn, error) {
@@ -256,5 +280,70 @@ func TestFittingSessionIsNotCompacted(t *testing.T) {
 	}
 	if _, statErr := os.Stat(rpcArgs); !os.IsNotExist(statErr) {
 		t.Fatalf("a fitting session was compacted: %v", statErr)
+	}
+}
+
+// The compact's nothing-left-to-compact refusal (Pi's "Nothing to compact (session too small)", on the RPC response
+// and wrapped in the compaction_end error message) is a structural condition of the stored session — the branch after
+// the newest compaction holds no complete turn to summarize, so a retry cannot succeed. The start failure carries the
+// adapter's ErrSessionUncompactable beside the overflow evidence, so the supervisor reports the outcome without a
+// failed-start dispatch and the store continues the agent on a fresh native session as after any other failed compact.
+func TestOversizedSessionCompactRefusalClassifiesAsUncompactable(t *testing.T) {
+	for name, rpcLine := range map[string]string{
+		"response error":       `{"type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small)"}`,
+		"compaction_end error": `{"type":"compaction_end","errorMessage":"Compaction failed: Nothing to compact (session too small)"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeOversizeFixtures(t, root, &[3]int64{oversizeUsedTokens - 250000, 250000, 0})
+			turnMarker := filepath.Join(root, "turn-started")
+			path := oversizeRpcFakePi(t, root, rpcLine)
+			_, err := startOversizeTurn(t, root, path)
+			if err == nil {
+				t.Fatal("the turn started on a session the compact refused")
+			}
+			if !errors.Is(err, adapter.ErrSessionUncompactable) {
+				t.Fatalf("the refusal is not classified as an uncompactable session: %q", err)
+			}
+			if !adapter.ContextOverflow(err.Error()) {
+				t.Fatalf("the refusal does not carry the overflow evidence: %q", err)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprint(oversizeUsedTokens)) || !strings.Contains(err.Error(), fmt.Sprint(oversizeWindow)) {
+				t.Fatalf("the refusal does not name the stored size and the declared window: %q", err)
+			}
+			if _, statErr := os.Stat(turnMarker); !os.IsNotExist(statErr) {
+				t.Fatalf("the turn's harness was started although the compact refused: %v", statErr)
+			}
+		})
+	}
+}
+
+// The refusal's text is matched exactly, on the message Pi sends: a refusal that says anything else — different
+// wording, a changed case, a changed suffix, or the compaction_end prefix around a changed message — is an ordinary
+// failed compact, classified as a context overflow by the size evidence but never as an uncompactable session.
+func TestOversizedSessionCompactRefusalMatchesExactly(t *testing.T) {
+	for name, rpcLine := range map[string]string{
+		"different wording": `{"type":"response","command":"compact","success":false,"error":"the session cannot be compacted"}`,
+		"changed case":      `{"type":"response","command":"compact","success":false,"error":"nothing to compact (session too small)"}`,
+		"changed suffix":    `{"type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small!)"}`,
+		"prefix on changed": `{"type":"compaction_end","errorMessage":"Compaction failed: nothing to compact (session too small)"}`,
+		"empty error field": `{"type":"response","command":"compact","success":false,"error":""}`,
+		"bare refusal text": `{"type":"compaction_end","errorMessage":"Nothing to compact (session too small)"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeOversizeFixtures(t, root, &[3]int64{oversizeUsedTokens - 250000, 250000, 0})
+			path := oversizeRpcFakePi(t, root, rpcLine)
+			_, err := startOversizeTurn(t, root, path)
+			if err == nil {
+				t.Fatal("the turn started on a session whose compact failed")
+			}
+			if errors.Is(err, adapter.ErrSessionUncompactable) {
+				t.Fatalf("a non-refusal message classified as an uncompactable session: %q", err)
+			}
+			if !errors.Is(err, adapter.ErrContextOverflowCompactionFailed) || !adapter.ContextOverflow(err.Error()) {
+				t.Fatalf("the failure is not classified as a context overflow: %q", err)
+			}
+		})
 	}
 }

@@ -18,6 +18,14 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
+// piCompactNothingToCompact is Pi's own refusal when the stored session has nothing left to compact: the branch after
+// the newest compaction holds no complete turn to summarize, so the refusal is structural and a retry cannot succeed
+// (pi-coding-agent agent-session raises it as a plain error with no code, and the RPC events carry only this text).
+const piCompactNothingToCompact = "Nothing to compact (session too small)"
+
+// piCompactNothingPrefix is the prefix Pi's compaction_end event puts before the refusal's own message.
+const piCompactNothingPrefix = "Compaction failed: "
+
 // Compact requests manual compaction in a separate, tool-free Pi RPC process.
 // Print-mode /compact is a model prompt and does not compact the session.
 func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.Compaction, error) {
@@ -118,11 +126,13 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 			continue
 		}
 		if event.Type == "response" && event.Command == "compact" && event.Success != nil && !*event.Success {
-			return adapter.Compaction{}, fmt.Errorf("Pi compact: %s", event.Error)
+			return adapter.Compaction{}, compactRefusal(fmt.Errorf("Pi compact: %s", event.Error),
+				event.Error == piCompactNothingToCompact)
 		}
 		if event.Type == "compaction_end" {
 			if event.ErrorMessage != "" {
-				return adapter.Compaction{}, fmt.Errorf("Pi compact: %s", event.ErrorMessage)
+				return adapter.Compaction{}, compactRefusal(fmt.Errorf("Pi compact: %s", event.ErrorMessage),
+					event.ErrorMessage == piCompactNothingPrefix+piCompactNothingToCompact)
 			}
 			if event.Result.TokensBefore == nil || event.Result.EstimatedTokensAfter == nil {
 				return adapter.Compaction{}, errors.New("Pi compact returned no token counts")
@@ -137,4 +147,13 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 		return adapter.Compaction{}, err
 	}
 	return adapter.Compaction{}, errors.New("Pi compact ended without a result")
+}
+
+// compactRefusal tags a nothing-left-to-compact refusal with the adapter's sentinel for the reporting path; any other
+// failure keeps its plain error, and every other compact failure still fails the start the way it always has.
+func compactRefusal(wrapped error, nothingToCompact bool) error {
+	if nothingToCompact {
+		return adapter.ClassifyError(wrapped, adapter.ErrSessionUncompactable)
+	}
+	return wrapped
 }
