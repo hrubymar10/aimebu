@@ -28,6 +28,7 @@ const turnInterruptTerminateGrace = keepAliveTerminateGrace
 // whose launcher confirms the end of the session in it.
 type activeTurn struct {
 	turnID        string
+	generation    int // the generation the delivery was admitted for; an answer_submit for another generation is not this turn's
 	mode          adapter.Mode
 	containerized bool
 	confirmsEnd   bool

@@ -68,7 +68,7 @@ func installAnswerMachine(t *testing.T, f *fixture, supported, answerSubmit bool
 				if frame.Type != protocol.AnswerSubmit || !answerSubmit {
 					continue
 				}
-				applied := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: 0,
+				applied := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: frame.Generation,
 					TurnID: frame.TurnID, AnswerRev: 0, Digest: frame.Digest, Candidate: frame.Candidate, AnswerTool: &truth}
 				if err := f.srv.handleAgentFrame(context.Background(), machine, applied, nil); err != nil {
 					t.Errorf("apply the submitted answer: %v", err)
@@ -293,4 +293,70 @@ func answerDigest(candidate string) string {
 
 func answerSubmitAcceptedText() string {
 	return agenttools.AnswerAccepted
+}
+
+// answerSubmitFixtureGens is answerSubmitFixture with the agent and its turn moved to the given generations before the
+// agent's key is issued, the way a switch or a restart leaves the world: a new key bound to the agent's new generation,
+// while a turn still running under the old one keeps its own row's generation.
+func answerSubmitFixtureGens(t *testing.T, agentGeneration, turnGeneration int) (*fixture, store.Agent, store.Turn, string) {
+	t.Helper()
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE agent SET generation=? WHERE id=?`, agentGeneration, agent.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE turn SET generation=? WHERE id=?`, turnGeneration, turn.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE turn SET exec='running', journal_id=? WHERE id=?`, "jrnl_answer", turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.srv.Auth.IssueAgentKey(t.Context(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, agent, turn, key
+}
+
+// TestAnswerSubmitCarriesTheTurnGeneration routes a submit whose agent and turn sit at generation 1: the frame must
+// carry that generation, and a stand-in supervisor that checks it the way the real one does answers the tool.
+func TestAnswerSubmitCarriesTheTurnGeneration(t *testing.T) {
+	t.Parallel()
+	f, agent, turn, key := answerSubmitFixtureGens(t, 1, 1)
+	candidate := candidateFor(f.room.ID)
+	_, frames, _ := installAnswerMachine(t, f, true, true)
+	text := mcpSubmitAnswer(t, f, key, turn.ID, candidate)
+	if text != answerSubmitAcceptedText() {
+		t.Fatalf("tool result %q, want the accepted text after the durable receipt", text)
+	}
+	select {
+	case frame := <-frames:
+		if frame.Type != protocol.AnswerSubmit || frame.AgentID != agent.ID || frame.TurnID != turn.ID {
+			t.Fatalf("frame sent to the machine: %+v", frame)
+		}
+		if frame.Generation != 1 {
+			t.Fatalf("answer_submit frame generation %d, want the turn's 1", frame.Generation)
+		}
+	default:
+		t.Fatal("no answer_submit frame reached the machine")
+	}
+}
+
+// TestAnswerSubmitRefusesAStaleGenerationTurn routes a submit whose turn row names a generation the agent has moved off
+// (the turn is still running under its old generation): the turn is not the agent's current one, the frame is never sent.
+func TestAnswerSubmitRefusesAStaleGenerationTurn(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixtureGens(t, 1, 0)
+	machine, frames, _ := installAnswerMachine(t, f, true, true)
+	text := mcpSubmitAnswer(t, f, key, turn.ID, candidateFor(f.room.ID))
+	if text == answerSubmitAcceptedText() {
+		t.Fatalf("a stale-generation turn was answered: %q", text)
+	}
+	if len(frames) != 0 {
+		t.Fatalf("%d frames reached the machine, want none for a stale-generation turn", len(frames))
+	}
+	_ = machine
 }

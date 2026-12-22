@@ -55,7 +55,7 @@ func (s *Server) agentTurnAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := agentToolCaller(r)
-	targetAgent, mode, exec, journalID, err := s.Store.TurnAnswerTarget(r.Context(), turn)
+	targetAgent, mode, exec, journalID, turnGeneration, err := s.Store.TurnAnswerTarget(r.Context(), turn)
 	if errors.Is(err, sql.ErrNoRows) {
 		apiError(w, http.StatusNotFound, "no_open_turn", "no such open turn")
 		return
@@ -84,6 +84,12 @@ func (s *Server) agentTurnAnswer(w http.ResponseWriter, r *http.Request) {
 	agentRuntime, err := s.Store.AgentRuntimeByID(r.Context(), caller.ID)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if turnGeneration != agentRuntime.Generation {
+		// The turn was dispatched for a generation the agent has since left (a switch or a restart): it is no longer the
+		// agent's current turn, the same refusal a misplaced answer frame meets.
+		apiError(w, http.StatusConflict, "no_open_turn", "the turn is not the agent's open running turn")
 		return
 	}
 	conn, err := s.machineForOwner(agentRuntime.MachineID, journalID)
@@ -120,7 +126,8 @@ func (s *Server) agentTurnAnswer(w http.ResponseWriter, r *http.Request) {
 	conn.pathPending[reqID] = channel
 	conn.harnessMu.Unlock()
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, reqID); conn.harnessMu.Unlock() }()
-	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmit, ReqID: reqID, AgentID: caller.ID, TurnID: turn, Digest: digest, Candidate: string(candidate)}); err != nil {
+	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmit, ReqID: reqID, AgentID: caller.ID,
+		Generation: turnGeneration, TurnID: turn, Digest: digest, Candidate: string(candidate)}); err != nil {
 		apiError(w, http.StatusServiceUnavailable, "answer_submit_unavailable", "the turn's supervisor is not connected")
 		return
 	}

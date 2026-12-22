@@ -46,10 +46,7 @@ func (c *Client) handleAnswerSubmit(ctx context.Context, conn *websocket.Conn, f
 	_, tracked := c.desired[frame.AgentID]
 	ok := tracked && c.active[frame.AgentID] == frame.TurnID && info.turnID == frame.TurnID && info.answerAccepted != nil
 	mode, answerTool := info.mode, info.answerTool
-	generation := frame.Generation
-	if ok {
-		generation = c.desired[frame.AgentID].Generation
-	}
+	generation := info.generation
 	c.mu.Unlock()
 	if !ok || generation != frame.Generation {
 		return answerSubmitResult(frame, "not_running", "", "")

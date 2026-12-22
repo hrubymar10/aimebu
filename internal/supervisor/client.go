@@ -1548,7 +1548,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	}
 	c.active[delivery.AgentID] = delivery.TurnID
 	c.noteReviewer(delivery, spec) // an admitted delivery only: a refused one must not change what an active turn's jobs are guarded as
-	c.noteActiveTurn(delivery.AgentID, activeTurn{turnID: delivery.TurnID, mode: delivery.Mode, containerized: containerized, confirmsEnd: launcherConfirmsEnd, checkout: delivery.CheckoutPath, launcherID: delivery.Agent.LauncherID, answerTool: answerTool, answerAccepted: make(chan struct{})})
+	c.noteActiveTurn(delivery.AgentID, activeTurn{turnID: delivery.TurnID, generation: delivery.Generation, mode: delivery.Mode, containerized: containerized, confirmsEnd: launcherConfirmsEnd, checkout: delivery.CheckoutPath, launcherID: delivery.Agent.LauncherID, answerTool: answerTool, answerAccepted: make(chan struct{})})
 	c.turns.Add(1)
 	c.mu.Unlock()
 	release := true

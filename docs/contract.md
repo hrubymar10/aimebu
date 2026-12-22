@@ -3913,7 +3913,7 @@ CLI takes that same lock before opening the database to snapshot it.
   the server then judges the note by the machine's last probed harness
   version. Machine frames decode with plain JSON unmarshalling on both sides,
   so a server that does not know the field ignores it and keeps working.
-- S→M `answer_submit{v, req_id, agent_id, turn_id, digest, candidate}`;
+- S→M `answer_submit{v, req_id, agent_id, generation, turn_id, digest, candidate}`;
   M→S `answer_submit_result{v, req_id, agent_id, turn_id,
   result[committed|held|correction_requested|superseded|conflict|not_running|error],
   digest, message?}`. The answer-tool endpoint behind the `submit_answer` tool
@@ -3933,7 +3933,9 @@ CLI takes that same lock before opening the database to snapshot it.
   different candidate for the revision is `conflict` (the harness sees a
   failed tool result), while the same digest replays idempotently and sends
   the answer again. `not_running`: the supervisor runs no such active turn
-  for that agent and generation. `error`: the candidate could not be
+  for that agent, or the frame's generation is not the generation the turn
+  was admitted for — a turn whose agent was switched or restarted since its
+  dispatch is refused the same way, never answered. `error`: the candidate could not be
   journaled, its answer frame could not be sent (it stays durable, so a
   reconnect replays it), or the receipt never arrived within the result
   bound. A supervisor that did not declare `supports_answer_submit` is never

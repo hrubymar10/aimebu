@@ -53,13 +53,19 @@ func answerSubmitFixtureServer(t *testing.T) (string, chan protocol.Frame) {
 // answerSubmitClient is a client with one admitted turn of the agent "agent" (generation 2) and a hanging harness, the
 // state an answer_submit arrives in.
 func answerSubmitClient(t *testing.T, journal *Journal, turn adapter.Turn, turnID string) *Client {
+	return answerSubmitClientAtGeneration(t, journal, turn, turnID, 2)
+}
+
+// answerSubmitClientAtGeneration is answerSubmitClient with the agent's desired snapshot at the given generation, the
+// generation the turn's delivery was admitted for.
+func answerSubmitClientAtGeneration(t *testing.T, journal *Journal, turn adapter.Turn, turnID string, generation int) *Client {
 	t.Helper()
 	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
 	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(time.Hour), Max: durationPtr(0)}
-	client.desired["agent"] = protocol.DesiredAgent{AgentID: "agent", Generation: 2, Desired: "active", DesiredRev: 3}
+	client.desired["agent"] = protocol.DesiredAgent{AgentID: "agent", Generation: generation, Desired: "active", DesiredRev: 3}
 	client.active["agent"] = turnID
 	client.running["agent"] = turn
-	client.noteActiveTurn("agent", activeTurn{turnID: turnID, mode: adapter.ModeNormal, answerTool: true, answerAccepted: make(chan struct{})})
+	client.noteActiveTurn("agent", activeTurn{turnID: turnID, generation: generation, mode: adapter.ModeNormal, answerTool: true, answerAccepted: make(chan struct{})})
 	return client
 }
 
@@ -94,10 +100,15 @@ func dialAnswerSubmitServer(t *testing.T, ctx context.Context, client *Client, u
 
 // submitAnswer applies one answer_submit the way the read loop does: the handler runs off it, its result is sent after it.
 func submitAnswer(t *testing.T, client *Client, conn *websocket.Conn, reqID, turnID, candidate string) {
+	submitAnswerAtGeneration(t, client, conn, reqID, turnID, candidate, 2)
+}
+
+// submitAnswerAtGeneration applies one answer_submit that names the given generation.
+func submitAnswerAtGeneration(t *testing.T, client *Client, conn *websocket.Conn, reqID, turnID, candidate string, generation int) {
 	t.Helper()
 	go func() {
 		result := client.handleAnswerSubmit(context.Background(), conn, protocol.Frame{V: protocol.Version,
-			Type: protocol.AnswerSubmit, ReqID: reqID, AgentID: "agent", Generation: 2, TurnID: turnID, Candidate: candidate})
+			Type: protocol.AnswerSubmit, ReqID: reqID, AgentID: "agent", Generation: generation, TurnID: turnID, Candidate: candidate})
 		_ = client.send(context.Background(), conn, result)
 	}()
 }
@@ -265,5 +276,53 @@ func TestAnswerSubmitSameDigestReplaysAndConflictStays(t *testing.T) {
 	var answers int
 	if err := journal.db.QueryRow(`SELECT COUNT(*) FROM answer`).Scan(&answers); err != nil || answers != 1 {
 		t.Fatalf("answers=%d %v", answers, err)
+	}
+}
+
+// TestAnswerSubmitGenerationMustMatchTheAdmittedTurn submits against a turn admitted at generation 1: the frame at that
+// generation is applied, and one at any other generation is refused as not_running, never answered.
+func TestAnswerSubmitGenerationMustMatchTheAdmittedTurn(t *testing.T) {
+	ctx := context.Background()
+	journal := openTestJournal(t)
+	turnID := "turn-submit-gen"
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: turnID, AgentID: "agent", Generation: 1, Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	url, frames := answerSubmitFixtureServer(t)
+	clock := newFakeTurnClock()
+	events := make(chan adapter.Event)
+	done := make(chan struct{})
+	turn := &answeredHangTurn{events: events, done: done}
+	client := answerSubmitClientAtGeneration(t, journal, turn, turnID, 1)
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	oldGrace := answerStopGrace
+	answerStopGrace = time.Hour // the turn ends by its own exit; the generation refusals must not end it
+	t.Cleanup(func() { answerStopGrace = oldGrace })
+	conn := dialAnswerSubmitServer(t, ctx, client, url)
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", Generation: 1, TurnID: turnID, Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "fake"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+
+	candidate := `{"messages":[{"room":"room_x","body":"done"}]}`
+	submitAnswerAtGeneration(t, client, conn, "req-gen-1", turnID, candidate, 1)
+	waitAnswerSubmitResult(t, frames, "committed")
+	// Another generation's frame is not this turn's submit, whatever its candidate.
+	submitAnswerAtGeneration(t, client, conn, "req-gen-0", turnID, candidate, 0)
+	waitAnswerSubmitResult(t, frames, "not_running")
+	submitAnswerAtGeneration(t, client, conn, "req-gen-2", turnID, candidate, 2)
+	waitAnswerSubmitResult(t, frames, "not_running")
+	// The refused frames answered nothing: the turn still runs and ends by its own exit.
+	close(events)
+	close(done)
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never ended")
+	}
+	var answers int
+	if err := journal.db.QueryRow(`SELECT COUNT(*) FROM answer`).Scan(&answers); err != nil || answers != 1 {
+		t.Fatalf("answers=%d, want only the admitted generation's %v", answers, err)
 	}
 }

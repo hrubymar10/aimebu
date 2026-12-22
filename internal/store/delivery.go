@@ -141,14 +141,16 @@ func (s *Store) TurnOwner(ctx context.Context, turnID string) (string, error) {
 }
 
 // TurnAnswerTarget reads everything the answer-submit endpoint must check before it routes a harness's answer to the owning
-// supervisor: the agent that owns the turn, its mode, whether it is still running, and the supervisor instance that owns it.
-func (s *Store) TurnAnswerTarget(ctx context.Context, turnID string) (agentID, mode, exec, journalID string, err error) {
+// supervisor: the agent that owns the turn, its mode, whether it is still running, the supervisor instance that owns it, and
+// the generation the turn was dispatched for — the endpoint refuses a turn whose agent has since been switched or restarted
+// (a stale generation), the same refusal a misplaced answer frame meets.
+func (s *Store) TurnAnswerTarget(ctx context.Context, turnID string) (agentID, mode, exec, journalID string, generation int, err error) {
 	if err := s.checkTxReentry(ctx); err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", 0, err
 	}
 	var owner sql.NullString
-	err = s.db.QueryRowContext(ctx, `SELECT agent_id,mode,exec,COALESCE(journal_id,'') FROM turn WHERE id=?`, turnID).Scan(&agentID, &mode, &exec, &owner)
-	return agentID, mode, exec, owner.String, err
+	err = s.db.QueryRowContext(ctx, `SELECT agent_id,mode,exec,COALESCE(journal_id,''),generation FROM turn WHERE id=?`, turnID).Scan(&agentID, &mode, &exec, &owner, &generation)
+	return agentID, mode, exec, owner.String, generation, err
 }
 
 // AgentOpenTurnOwner is the journal holding an agent's dispatched open turn.
