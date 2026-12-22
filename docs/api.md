@@ -726,8 +726,9 @@ caps in force (`daily_cost_cap`, `daily_turn_cap`), `cost_mode`, `turn_mode`,
 the inherited defaults, `daily_cost`, `daily_turns`,
 `cost_coverage` (`known`, `estimated`, `partial`, or `unknown`),
 `turns_with_estimated_cost`, `day_start`, `tz`,
-`desired`, `effective_state`, and `rev`. The day begins at midnight in the
-server's local time zone, including daylight-saving transitions. A turn
+`desired`, `effective_state`, and `rev`. The day begins at the first instant
+of the local date in the server's local time zone (when a DST transition skips
+midnight, at the transition instant), and ends at the next local date's start. A turn
 counts when it starts; cost is the sum of reported cost records dated in
 that local day. A turn with unknown cost still counts toward the turn cap.
 At 80% of either cap the server posts one notice and an informational inbox

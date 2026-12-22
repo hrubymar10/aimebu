@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/timezone"
 )
 
 // Daily limits belong to a project (all its rooms together). A project either inherits the global default or sets its own value or none,
@@ -37,8 +39,9 @@ type UsageLimit struct {
 func localUsageDay(now time.Time) (start, end time.Time, tz string) {
 	local := now.In(time.Local)
 	y, m, d := local.Date()
-	start = time.Date(y, m, d, 0, 0, 0, 0, time.Local)
-	end = start.AddDate(0, 0, 1)
+	start = timezone.At(time.Local, y, m, d, 0, 0)
+	ny, nm, nd := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1).Date()
+	end = timezone.At(time.Local, ny, nm, nd, 0, 0)
 	tz = time.Local.String()
 	if tz == "Local" {
 		tz, _ = start.Zone()
