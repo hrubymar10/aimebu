@@ -610,7 +610,7 @@ Projects, rooms, people
   task-note turn context. Rooms cannot enable memory above a disabled project.
   The override controls content flow and does not erase saved records.
 - **schedule**(id, task or home room (never dm/lobby), project, creator
-  kind/id, target agent or lead, body, kind[once|interval|daily|weekly|cron], IANA time zone, interval/local time/
+  kind/id, target agent or lead, body, kind[once|interval|daily|weekly|cron], browser-compatible IANA time zone (same validation as time preferences), interval/local time/
   weekday, cron expression (`cron_expr`, kind cron only), enabled, next UTC run, last outcome/reason/time, rev, timestamps).
   At most 20 enabled schedules per room; note length ≤2000 characters and
   ≤8000 bytes; interval ≥5 minutes. **schedule_run**(schedule_id, due_at,

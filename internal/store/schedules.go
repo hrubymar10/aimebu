@@ -54,6 +54,9 @@ type Schedule struct {
 // scans real instants: a spring gap moves forward and a fall overlap uses the
 // first occurrence, exactly once on that local date.
 func NextScheduleTime(s Schedule, after time.Time) (time.Time, error) {
+	if !ValidTimeZone(s.Timezone) {
+		return time.Time{}, ErrScheduleInvalid
+	}
 	loc, err := time.LoadLocation(s.Timezone)
 	if err != nil {
 		return time.Time{}, ErrScheduleInvalid
@@ -128,7 +131,7 @@ func validateSchedule(s Schedule, now time.Time) (Schedule, error) {
 	if s.Body == "" || utf8.RuneCountInString(s.Body) > 2000 || len(s.Body) > 8000 || (s.TargetAgentID == "") == !s.TargetLead {
 		return s, ErrScheduleInvalid
 	}
-	if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "Local" {
+	if !ValidTimeZone(s.Timezone) {
 		return s, ErrScheduleInvalid
 	}
 	if s.Kind != "cron" {

@@ -11,6 +11,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/cron"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/timezone"
 )
 
 type scheduleRequest struct {
@@ -256,8 +257,12 @@ func (s *Server) agentToolSchedules(w http.ResponseWriter, r *http.Request) {
 // and writes nothing; a bad expression or zone is a 200 with `error` set, so the form can show it inline.
 func (s *Server) cronPreview(w http.ResponseWriter, r *http.Request) {
 	expr, zone := r.URL.Query().Get("expr"), r.URL.Query().Get("timezone")
+	if !timezone.Valid(zone) {
+		writeJSON(w, 200, map[string]any{"error": "unknown time zone"})
+		return
+	}
 	loc, err := time.LoadLocation(zone)
-	if err != nil || zone == "" || zone == "Local" {
+	if err != nil {
 		writeJSON(w, 200, map[string]any{"error": "unknown time zone"})
 		return
 	}

@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/timezone"
 )
 
 var Weekdays = []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
@@ -49,13 +50,8 @@ func ValidWindow(window string) bool {
 }
 
 func Validate(s Settings) error {
-	if s.TimeZone != "" {
-		if s.TimeZone == "Local" {
-			return fmt.Errorf("unknown IANA time zone %q", s.TimeZone)
-		}
-		if _, err := time.LoadLocation(s.TimeZone); err != nil {
-			return fmt.Errorf("unknown IANA time zone %q", s.TimeZone)
-		}
+	if s.TimeZone != "" && !timezone.Valid(s.TimeZone) {
+		return fmt.Errorf("unknown IANA time zone %q", s.TimeZone)
 	}
 	for i, row := range s.Schedules {
 		if !ValidWindow(row.Window) {
