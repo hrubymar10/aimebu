@@ -22,8 +22,14 @@ final class NotificationResponseRouter {
     weak var delegate: (any NotificationResponseDelegate)?
 
     /// A response arrived with its action and the notification's payload; the completion runs exactly once, on
-    /// every path.
+    /// every path. Only the default action - the person's tap - activates and routes: a dismissal or an unknown
+    /// action is completed without touching the app's state, so clearing or swiping away a notification never
+    /// navigates, and a tap an earlier response kept pending stays.
     @MainActor func handle(actionIdentifier: String, userInfo: [AnyHashable: Any], completion: @escaping () -> Void) {
+        guard actionIdentifier == Self.defaultAction else {
+            completion()
+            return
+        }
         let route = NotificationRoute(userInfo: userInfo)
         delegate?.activateForNotificationTap()
         if let route { delegate?.openNotification(route) }
