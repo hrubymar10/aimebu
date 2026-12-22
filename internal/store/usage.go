@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/pricing"
 )
 
 // AgentUsage holds the latest measured context for the current process
@@ -788,3 +789,40 @@ const previousTotalSQL = `SELECT u.cost_total FROM usage_record u LEFT JOIN turn
 		WHERE current.id=? AND (current.id=prior.id OR
 			(current.native_session_id IS NOT NULL AND current.native_session_id=prior.native_session_id)))
 	ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`
+
+// rebaseKeptSessionCost re-prices the chain's remembered cost total at the new model, for a harness whose cost aimebu
+// estimates from tokens (Codex): its next cumulative report covers the whole native thread, so a remembered total priced
+// at the old model would charge the pre-switch spend again at the new model's rates. The row re-priced is the one the cost
+// difference reads (previousTotalSQL): the newest row of the native session's chain that carries a total. A harness that
+// reports its own cumulative cost (Claude Code) keeps its remembered total unchanged, so the caller skips this.
+func (tx *Tx) rebaseKeptSessionCost(agentID, sessionID, newModel string) error {
+	var rowID string
+	var in, out, read, write sql.NullInt64
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT u.id,u.tokens_in_total,u.tokens_out_total,u.tokens_cache_read_total,u.tokens_cache_write_total FROM usage_record u LEFT JOIN turn t ON t.id=u.turn_id
+		WHERE u.agent_id=? AND u.cost_total IS NOT NULL AND EXISTS (
+			SELECT 1 FROM session current JOIN session prior ON prior.id=COALESCE(t.session_id,u.session_id)
+			WHERE current.id=? AND (current.id=prior.id OR
+				(current.native_session_id IS NOT NULL AND current.native_session_id=prior.native_session_id)))
+		ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`, agentID, sessionID).Scan(&rowID, &in, &out, &read, &write)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rebased := pricing.EstimateAtBaseRate(newModel, nullInt64Value(in), nullInt64Value(out), nullInt64Value(read), nullInt64Value(write))
+	if rebased == nil {
+		return nil
+	}
+	_, err = tx.Exec(`UPDATE usage_record SET cost_total=? WHERE id=?`, *rebased, rowID)
+	return err
+}
+
+// nullInt64Value keeps a remembered total's value, or nil when the row never recorded that category.
+func nullInt64Value(v sql.NullInt64) *int64 {
+	if v.Valid {
+		value := v.Int64
+		return &value
+	}
+	return nil
+}

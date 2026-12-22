@@ -1987,14 +1987,15 @@ func (s *Server) agentEffortSet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RoomID     string  `json:"room_id"`
-		Tool       string  `json:"tool"`
-		Variant    string  `json:"variant"`
-		LauncherID string  `json:"launcher_id,omitempty"`
-		Model      string  `json:"model"`
-		MachineID  string  `json:"machine_id,omitempty"`
-		Effort     *string `json:"effort,omitempty"`
-		Rev        int64   `json:"rev"`
+		RoomID      string  `json:"room_id"`
+		Tool        string  `json:"tool"`
+		Variant     string  `json:"variant"`
+		LauncherID  string  `json:"launcher_id,omitempty"`
+		Model       string  `json:"model"`
+		MachineID   string  `json:"machine_id,omitempty"`
+		Effort      *string `json:"effort,omitempty"`
+		SessionPlan string  `json:"session_plan,omitempty"`
+		Rev         int64   `json:"rev"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -2007,6 +2008,16 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	if req.RoomID == "" {
 		apiError(w, 400, "invalid_request", "room_id required")
 		return
+	}
+	if req.SessionPlan != "" && req.SessionPlan != "keep" && req.SessionPlan != "fresh" {
+		apiError(w, 400, "invalid_request", "session_plan must be keep, fresh, or empty (keep where possible)")
+		return
+	}
+	// "keep" and an absent field ask for the same plan, so they must also
+	// replay as the same request: normalize before the idempotency digest.
+	sessionPlan := req.SessionPlan
+	if sessionPlan == "keep" {
+		sessionPlan = ""
 	}
 	id := r.PathValue("id")
 	// Who may switch this agent is decided before anything is read or asked of a machine: the checks below look up the agent's card, pick its
@@ -2024,7 +2035,7 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	if req.Effort != nil {
 		effortDigest = "\x00clear=" + *req.Effort
 	}
-	digestBytes := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d", id, req.RoomID, req.Tool, req.Variant, req.LauncherID, req.Model, req.MachineID, effortDigest, req.Rev)))
+	digestBytes := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d", id, req.RoomID, req.Tool, req.Variant, req.LauncherID, req.Model, req.MachineID, effortDigest, sessionPlan, req.Rev)))
 	requestKey := store.RequestKey{ActorKind: "user", ActorID: userID(r), Kind: "switch", Key: key, Digest: hex.EncodeToString(digestBytes[:])}
 	if _, found, err := s.Store.RequestResult(r.Context(), requestKey); err != nil {
 		spawnError(w, err)
@@ -2188,7 +2199,10 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(serverSwitchKey{}) != nil {
 			tx.TrustSwitchActor()
 		}
-		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, req.Effort, targetID, path, launcherID, req.Rev, false)
+		// A supervisor without the model-resume capability cannot keep a session: every switch it runs starts a fresh one, the
+		// way an old server ran them. An explicit "fresh" plan starts fresh even where keeping is possible.
+		freshSession := !selectedConn.supportsModelResume || sessionPlan == "fresh"
+		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, req.Effort, targetID, path, launcherID, req.Rev, freshSession)
 		if err != nil {
 			return "", err
 		}

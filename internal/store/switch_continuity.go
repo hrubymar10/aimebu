@@ -118,7 +118,7 @@ func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant,
 			return AgentCard{}, err
 		}
 	}
-	keep, err := tx.switchKeepDecision(id, tool, variant, machineID, checkoutPath, model, freshSession)
+	keep, _, err := tx.switchKeepDecision(id, tool, variant, machineID, checkoutPath, launcherID, model, freshSession)
 	if err != nil {
 		return AgentCard{}, err
 	}
@@ -162,39 +162,45 @@ func switchKeepCapableTool(tool string) bool {
 
 // switchKeepDecision decides whether this switch can keep the native session:
 // it must not have been forced fresh, it must change the model only (same
-// tool, variant, machine and checkout), the harness must resume a session
-// under another model, the current generation must have a started native
+// tool, variant, launcher, machine and checkout), the harness must resume a
+// session under another model, the current generation must have a started native
 // handle to resume, and the context must sit under the new model's window.
 // The caller passes the target machine already resolved to the agent's own
 // when the request left it empty, and an empty checkout path when the switch
-// keeps the current checkout.
-func (tx *Tx) switchKeepDecision(id, tool, variant, machineID, checkoutPath, newModel string, freshSession bool) (bool, error) {
+// keeps the current checkout. An empty launcher means the machine's default
+// launcher, the same way the cutover writes the agent's launcher back. It
+// reports the decision and, when false, the
+// reason the switch falls back, in the words the dialog and the preview show.
+func (tx *Tx) switchKeepDecision(id, tool, variant, machineID, checkoutPath, launcherID, newModel string, freshSession bool) (bool, string, error) {
 	if freshSession {
-		return false, nil
+		return false, "", nil
 	}
-	var currentTool, currentVariant, currentMachine string
+	var currentTool, currentVariant, currentMachine, currentLauncher string
 	var generation int
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,variant,COALESCE(machine_id,''),generation FROM agent WHERE id=?`, id).Scan(&currentTool, &currentVariant, &currentMachine, &generation); err != nil {
-		return false, err
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,variant,COALESCE(machine_id,''),COALESCE(launcher_id,''),generation FROM agent WHERE id=?`, id).Scan(&currentTool, &currentVariant, &currentMachine, &currentLauncher, &generation); err != nil {
+		return false, "", err
 	}
-	if tool != currentTool || variant != currentVariant || machineID != currentMachine || checkoutPath != "" {
-		return false, nil
+	if tool != currentTool || variant != currentVariant || machineID != currentMachine || checkoutPath != "" || launcherID != currentLauncher {
+		return false, "only a model change keeps the session", nil
 	}
 	if !switchKeepCapableTool(tool) {
-		return false, nil
+		return false, "this harness cannot resume a session under another model", nil
 	}
 	var handle, started sql.NullString
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT native_session_id,native_session_started_at FROM session WHERE agent_id=? AND generation=?`, id, generation).Scan(&handle, &started)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, "the outgoing session has no started native handle to resume", nil
 	} else if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !handle.Valid || !started.Valid {
-		return false, nil
+		return false, "the outgoing session has no started native handle to resume", nil
 	}
 	blocked, err := tx.switchWindowBlocksKeep(id, newModel)
-	return !blocked, err
+	if blocked {
+		return false, "the session is at or over 90% of the new model's context window", err
+	}
+	return true, "", err
 }
 
 func (tx *Tx) switchAutomaticHandoff(agentID, roomID, reason string) error {
@@ -429,9 +435,22 @@ type SwitchPreview struct {
 	CanCancel        bool   `json:"can_cancel"`
 	CanRetry         bool   `json:"can_retry"`
 	CanContinue      bool   `json:"can_continue"`
+	// SessionPlan is the plan this switch will follow: "keep" when the native session is kept under the new model, "fresh"
+	// when a new session starts with a handoff summary. The plan follows the request's session_plan: an empty one keeps where
+	// possible and falls back to fresh with the reason in SessionPlanReason.
+	SessionPlan string `json:"session_plan"`
+	// SessionPlanReason, when the plan is fresh though a keep was possible to hope for, says why the switch falls back.
+	SessionPlanReason string `json:"session_plan_reason,omitempty"`
+	// KeepPossible and KeepBlockedReason are computed for the target whatever the request asked for, so the dialog's
+	// "Start as a new session" checkbox shows the same possibility whatever it is set to and can always be turned back.
+	KeepPossible      bool   `json:"keep_possible"`
+	KeepBlockedReason string `json:"keep_blocked_reason,omitempty"`
 }
 
-func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID string) (SwitchPreview, error) {
+// AgentSwitchPreview previews a switch of the agent. tool, variant, model, machineID and launcherID are the target the request asks
+// about, the machine resolved to the agent's own when the request left it empty; sessionPlan is the request's session_plan
+// ("", "keep" or "fresh"); canKeepCapability says the target machine's supervisor can resume a session under another model.
+func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID, tool, variant, model, machineID, launcherID, sessionPlan string, canKeepCapability bool) (SwitchPreview, error) {
 	var out SwitchPreview
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var projectID, roleID, desired, observed string
@@ -464,7 +483,9 @@ func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID
 		if err == nil {
 			out.HandoffStatus = status
 			out.CanCancel = switchState == "draining" && (status == "waiting" || status == "pending" || status == "handing_off" || status == "automatic" || status == "ready" || status == "kept")
-			out.CanContinue = out.CanCancel
+			// A kept switch already continues without a handoff; it offers no
+			// continue action (the same rule as the card's setContinuityActions).
+			out.CanContinue = out.CanCancel && status != "kept"
 			out.CanRetry = switchState == "draining" && status == "automatic"
 			if out.CanRetry && turnID != "" {
 				var open bool
@@ -472,6 +493,37 @@ func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID
 					return err
 				}
 				out.CanRetry = !open
+			}
+		}
+		if machineID == "" {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(machine_id,'') FROM agent WHERE id=?`, agentID).Scan(&machineID); err != nil {
+				return err
+			}
+		}
+		// The keep picture is computed for the target whatever the request asked for: the dialog's checkbox must show the same
+		// possibility whatever it is set to now, so a user can always turn it back.
+		keepPossible, keepBlockedReason := false, ""
+		if canKeepCapability {
+			var keep bool
+			keep, keepBlockedReason, err = tx.switchKeepDecision(agentID, tool, variant, machineID, "", launcherID, model, false)
+			if err != nil {
+				return err
+			}
+			keepPossible = keep
+		} else {
+			keepBlockedReason = "the machine's supervisor cannot resume a session under another model"
+		}
+		out.KeepPossible = keepPossible
+		out.KeepBlockedReason = keepBlockedReason
+		switch sessionPlan {
+		case "fresh":
+			out.SessionPlan = "fresh"
+		case "", "keep":
+			if keepPossible {
+				out.SessionPlan = "keep"
+			} else {
+				out.SessionPlan = "fresh"
+				out.SessionPlanReason = keepBlockedReason
 			}
 		}
 		return nil

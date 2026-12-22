@@ -243,6 +243,9 @@ type Frame struct {
 	RetireTool          string `json:"retire_tool,omitempty"`
 	SupportsSessionScan bool   `json:"supports_session_scan,omitempty"`
 	SupportsSessionFork bool   `json:"supports_session_fork,omitempty"`
+	// SupportsModelResume says the supervisor can start an agent's turn on the same native session with another model (a model-only
+	// switch's kept session). One that does not would start the turn fresh, so the server never asks it to keep a session.
+	SupportsModelResume bool `json:"supports_model_resume,omitempty"`
 	// SupportsSessionCopy says the supervisor copies a Claude Code session to another folder's project directory when a session_scan names
 	// ScanSessionID and CopyTo. One that does not would ignore CopyTo and answer as a plain lookup, so the server never asks it.
 	SupportsSessionCopy bool `json:"supports_session_copy,omitempty"`

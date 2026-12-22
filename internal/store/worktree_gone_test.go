@@ -151,7 +151,7 @@ func TestSwitchRetryHandoffRefusesRemovedWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := s.AgentSwitchPreview(ctx, agent.ID, "usr_switch_cont", room.ID)
+	preview, err := s.AgentSwitchPreview(ctx, agent.ID, "usr_switch_cont", room.ID, agent.Tool, agent.Variant, "haiku", agent.MachineID, "", "", true)
 	if err != nil || !preview.CanRetry {
 		t.Fatalf("retry preview %+v %v", preview, err)
 	}

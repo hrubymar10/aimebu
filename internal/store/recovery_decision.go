@@ -600,6 +600,16 @@ func (tx *Tx) releaseOverflowTurn(turnID, agentID string) error {
 // (the supervisor's description of its last commit, when it had one) and which of the agent's commands still run, since the fresh session
 // remembers neither.
 func (tx *Tx) contextOverflowHandoff(agentID, workTree string) (string, error) {
+	state, err := tx.switchHandoffState(agentID, workTree)
+	if err != nil {
+		return "", err
+	}
+	return "Handoff: your previous session ran out of context and was replaced by this fresh one in the same checkout. " + state, nil
+}
+
+// switchHandoffState is the state part of a reset handoff: where the checkout stood (the supervisor's description of its last commit,
+// when it had one) and which of the agent's commands still run, since a fresh native session remembers neither.
+func (tx *Tx) switchHandoffState(agentID, workTree string) (string, error) {
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,label,cmd FROM command_job WHERE agent_id=? AND state IN ('queued','running') ORDER BY created_at,id`, agentID)
 	if err != nil {
 		return "", err
@@ -623,7 +633,7 @@ func (tx *Tx) contextOverflowHandoff(agentID, workTree string) (string, error) {
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	body := "Handoff: your previous session ran out of context and was replaced by this fresh one in the same checkout. "
+	body := ""
 	if workTree != "" {
 		body += "Last commit and checkout state when it ended: " + workTree + ". "
 	} else {

@@ -276,6 +276,76 @@ func TestAgentSwitchEndpointIdempotencyAndCatalog(t *testing.T) {
 	}
 }
 
+// The switch POST's session_plan values are "keep", "fresh" and an absent field, and "keep" asks for the same plan the
+// absent field does (docs/api.md): the route must accept it, record the kept status on a model-only switch, and replay a
+// keyed retry of the empty form as the same request, while "fresh" stays its own request.
+func TestAgentSwitchSessionPlanKeepReplaysAsTheEmptyPlan(t *testing.T) {
+	t.Setenv("AIMEBU_ALLOW_NATIVE", "1")
+	f := newFixture(t)
+	f.seed()
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}, supportsModelResume: true,
+		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}, {Tool: "claude", Environment: adapter.Environment{Variant: "native"}}}}
+	f.srv.machineMu.Unlock()
+	status, card, raw := f.spawnRequest(t, "plan-spawn", "worker")
+	if status != 201 || card.ID == "" {
+		t.Fatalf("spawn %d %+v", status, raw)
+	}
+	// Turn the worker into a Claude agent whose session carries a started native handle, the shape a model-only keep needs.
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE agent SET tool='claude',variant='native',model='sonnet' WHERE id=?`, card.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE session SET native_session_id='thr_srv',native_session_started_at=? WHERE agent_id=?`, time.Now().UTC().Format(time.RFC3339Nano), card.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	switchPost := func(key, plan string, rev int64) (int, store.AgentCard, map[string]any) {
+		t.Helper()
+		body := map[string]any{"room_id": f.room.ID, "tool": "claude", "variant": "native", "model": "haiku", "rev": rev}
+		if plan != "" {
+			body["session_plan"] = plan
+		}
+		encoded, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/agents/"+card.ID+"/switch", bytes.NewReader(encoded))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", f.csrf)
+		req.Header.Set("Idempotency-Key", key)
+		req.AddCookie(f.cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var raw map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(raw)
+		var got store.AgentCard
+		_ = json.Unmarshal(data, &got)
+		return resp.StatusCode, got, raw
+	}
+	status, kept, raw := switchPost("plan-keep", "keep", card.DesiredRev)
+	if status != 202 || kept.Switch == nil || kept.Switch.HandoffStatus != "kept" || kept.Desired != "not_accepting" {
+		t.Fatalf("a keep plan must record the kept switch: %d %+v %+v", status, kept.Switch, raw)
+	}
+	// The same key with the empty form is the same request: it replays the kept switch instead of conflicting.
+	status, replay, _ := switchPost("plan-keep", "", card.DesiredRev)
+	if status != 200 || replay.DesiredRev != kept.DesiredRev || replay.Switch == nil || replay.Switch.HandoffStatus != "kept" {
+		t.Fatalf("the empty plan must replay the keep request: %d %+v", status, replay.Switch)
+	}
+	// "fresh" asks for a different plan, so the same key conflicts.
+	if status, _, raw := switchPost("plan-keep", "fresh", card.DesiredRev); status != 409 || raw["error"] != "idempotency_conflict" {
+		t.Fatalf("a fresh plan under the keep key must conflict: %d %+v", status, raw)
+	}
+	// An unknown plan is refused.
+	if status, _, raw := switchPost("plan-bogus", "whenever", card.DesiredRev); status != 400 || raw["error"] != "invalid_request" {
+		t.Fatalf("an unknown plan must be refused: %d %+v", status, raw)
+	}
+}
+
 func TestReactivateQueuesSpawnWithoutWaitingForMachinePing(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

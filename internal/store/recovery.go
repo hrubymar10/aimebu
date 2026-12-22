@@ -154,8 +154,12 @@ const (
 	eventLimitContinuation       = "turn_limit_continuation"
 	eventInterruptedContinuation = "turn_interrupted_continuation"
 	eventOverflowContinuation    = "turn_overflow_continuation"
-	eventResourceRetry           = "turn_resource_retry"
-	eventResourceContinuation    = "turn_resource_continuation"
+	// eventKeptFallbackContinuation rides the continuation turn that follows the failed first turn of a session a model-only
+	// switch kept (kept_fallback). It is its own allowance, outside the chain's one-continuation rule: the switch row's kept →
+	// kept_fallback move is what bounds the repetition, so a later genuine overflow of the chain can still continue.
+	eventKeptFallbackContinuation = "turn_kept_fallback_continuation"
+	eventResourceRetry            = "turn_resource_retry"
+	eventResourceContinuation     = "turn_resource_continuation"
 	// eventUncachedContinuation rides the continuation turn that follows the provider's uncached-tokens refusal. It is its own
 	// allowance: the chain's one-continuation rule does not apply, because the cool-down (uncachedLimitWindow) is what stops the
 	// loop — a second refusal inside the window takes the provider-limit gate instead of another continuation, and one after the
@@ -303,10 +307,118 @@ func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error
 	}
 	// The native session the turn ran in is dead: every later turn of the session would resume it and fail the same way. Forget it, so
 	// the child starts a fresh native session with the room's history, and forget what the dead session had been delivered and spent.
-	if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, "context_overflow"); err != nil {
+	return tx.createResetContinuation(originID, agentID, roomID, projectID, sessionID, attempt, generation, workTree,
+		"context_overflow", eventOverflowContinuation, "turn_overflow", tx.overflowContinuationNote)
+}
+
+// createKeptFallbackContinuation continues once, on its own, the failed first turn of a session a model-only switch kept: the switch
+// kept the native session under the new model and its first turn failed before any receipt with nothing the special paths name, so the
+// kept session resets and the switch falls back the way an overflow does — a fresh native session with a handoff note naming the reason.
+// The switch row moves kept to kept_fallback, so the fallback fires at most once per switch. It reports whether it continued; anything
+// else (not the kept session's first turn, a turn with a receipt or a child, an agent not active, a switch already fallen back) falls to
+// the ordinary recovery path.
+func (tx *Tx) createKeptFallbackContinuation(originID, workTree, errorSummary, stderr, errorEvent string) (bool, error) {
+	var agentID, roomID, projectID, sessionID, tool, desired string
+	var attempt, generation int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT t.agent_id,t.room_id,a.project_id,t.session_id,t.attempt,t.generation,a.tool,a.desired
+		FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.id=?`, originID).
+		Scan(&agentID, &roomID, &projectID, &sessionID, &attempt, &generation, &tool, &desired); err != nil {
 		return false, err
 	}
-	noteBody, readRooms, err := tx.overflowContinuationNote(agentID, workTree)
+	if desired != "active" {
+		return false, nil
+	}
+	// Only the first turn of a kept session: its session started as the switch's native resume, and the turn has no parent.
+	var startMode string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT start_mode FROM session WHERE id=?`, sessionID).Scan(&startMode); err != nil {
+		return false, err
+	}
+	if startMode != "native_resume" {
+		return false, nil
+	}
+	var root int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE id=? AND parent_turn_id IS NULL`, originID).Scan(&root); err != nil {
+		return false, err
+	}
+	if root == 0 {
+		return false, nil
+	}
+	var existing int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='normal'`, originID).Scan(&existing); err != nil {
+		return false, err
+	}
+	if existing > 0 {
+		return false, nil
+	}
+	var hasReceipt bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM receipt WHERE turn_id=?) OR EXISTS(SELECT 1 FROM usage_record WHERE turn_id=?)`, originID, originID).Scan(&hasReceipt); err != nil {
+		return false, err
+	}
+	if hasReceipt {
+		return false, nil
+	}
+	// The once-per-switch bound: only a switch still in a kept status falls back here.
+	res, err := tx.Exec(`UPDATE switch_handoff SET status='kept_fallback' WHERE agent_id=? AND successor_generation=? AND status IN ('kept','kept_started')`, agentID, generation)
+	if err != nil {
+		return false, err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return false, nil
+	}
+	reason := "its first turn under the new model failed before any answer"
+	if line := keptFallbackReasonLine(errorSummary, stderr, errorEvent); line != "" {
+		reason += ": " + line
+	}
+	return tx.createResetContinuation(originID, agentID, roomID, projectID, sessionID, attempt, generation, workTree,
+		"kept_switch_failed", eventKeptFallbackContinuation, "turn_overflow",
+		func(agentID, workTree string) (string, []string, error) {
+			return tx.keptFallbackContinuationNote(agentID, workTree, reason)
+		})
+}
+
+// keptFallbackReasonLine turns what the harness said into one line the fallback notice can name.
+func keptFallbackReasonLine(errorSummary, stderr, errorEvent string) string {
+	line := errorSummary
+	if line == "" {
+		line = errorEvent
+	}
+	if line == "" {
+		line = strings.TrimSpace(stderr)
+	}
+	if line == "" {
+		return ""
+	}
+	line = strings.ReplaceAll(strings.TrimSpace(line), "\n", " ")
+	return excerptRunes(line, 200)
+}
+
+// keptFallbackContinuationNote is what the agent is told with the continuation that follows the failed first turn of a kept session:
+// the kept session is gone and a fresh one starts in the same checkout, with the same state notes the overflow handoff carries.
+func (tx *Tx) keptFallbackContinuationNote(agentID, workTree, reason string) (string, []string, error) {
+	state, err := tx.switchHandoffState(agentID, workTree)
+	if err != nil {
+		return "", nil, err
+	}
+	body := "Handoff: a model-only switch kept your previous session, but " + reason + "; the session starts fresh in the same checkout. " + state
+	block, rooms, err := tx.reorientation(agentID)
+	if err != nil {
+		// Best effort: the handoff alone still restarts the agent on a fresh session.
+		return body, nil, nil
+	}
+	return body + "\n\n" + block, rooms, nil
+}
+
+// createResetContinuation finishes a reset continuation the overflow path shapes: the dead native session is forgotten, the turn's notes
+// move to a child turn, and a targeted note carries the caller's handoff body and the re-orientation block, so a session whose native
+// context is gone does not leave the agent behind a recovery card. note builds the body (it may keep the room reads it computed); reason
+// names the reset in the stored state and the event; wakeReason is the note's wake reason when the addressing machinery made none. It
+// reports whether it continued.
+func (tx *Tx) createResetContinuation(originID, agentID, roomID, projectID, sessionID string, attempt, generation int,
+	workTree, reason, eventKind, wakeReason string, note func(agentID, workTree string) (string, []string, error)) (bool, error) {
+	if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, reason); err != nil {
+		return false, err
+	}
+	noteBody, readRooms, err := note(agentID, workTree)
 	if err != nil {
 		return false, err
 	}
@@ -336,7 +448,7 @@ func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error
 	var noteID string
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM note WHERE agent_id=? AND message_id=?`, agentID, message.ID).Scan(&noteID)
 	if errors.Is(err, sql.ErrNoRows) {
-		note, err := tx.InsertNote(Note{AgentID: agentID, MessageID: message.ID, RoomID: roomID, WakeReason: "turn_overflow"})
+		note, err := tx.InsertNote(Note{AgentID: agentID, MessageID: message.ID, RoomID: roomID, WakeReason: wakeReason})
 		if err != nil {
 			return false, err
 		}
@@ -353,11 +465,11 @@ func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error
 	if _, err := tx.Exec(`UPDATE turn SET settle='settled' WHERE id=? AND settle='pending'`, originID); err != nil {
 		return false, err
 	}
-	payload := map[string]string{"reason": "context_overflow", "origin_turn_id": originID}
+	payload := map[string]string{"reason": reason, "origin_turn_id": originID}
 	if workTree != "" {
 		payload["work_tree"] = workTree
 	}
-	_, err = tx.AppendEvent(Event{Kind: eventOverflowContinuation, ProjectID: projectID, RoomID: roomID,
+	_, err = tx.AppendEvent(Event{Kind: eventKind, ProjectID: projectID, RoomID: roomID,
 		AgentID: agentID, TurnID: turn.ID, PayloadJSON: payloadJSON(payload)})
 	if err != nil {
 		return false, err

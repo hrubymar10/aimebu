@@ -14,14 +14,15 @@ import (
 
 func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RoomID     string  `json:"room_id"`
-		Tool       string  `json:"tool"`
-		Variant    string  `json:"variant"`
-		LauncherID string  `json:"launcher_id"`
-		Model      string  `json:"model"`
-		MachineID  string  `json:"machine_id"`
-		Effort     *string `json:"effort"`
-		Rev        int64   `json:"rev"`
+		RoomID      string  `json:"room_id"`
+		Tool        string  `json:"tool"`
+		Variant     string  `json:"variant"`
+		LauncherID  string  `json:"launcher_id"`
+		Model       string  `json:"model"`
+		MachineID   string  `json:"machine_id"`
+		SessionPlan string  `json:"session_plan"`
+		Effort      *string `json:"effort"`
+		Rev         int64   `json:"rev"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -106,7 +107,13 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	if refuseInvalidEffort(w, req.Tool, req.Effort) {
 		return
 	}
-	preview, err := s.Store.AgentSwitchPreview(r.Context(), id, userID(r), req.RoomID)
+	// The machine's supervisor decides whether a kept session is possible at all: a supervisor without the model-resume
+	// capability always starts a fresh session, and the preview says so.
+	canKeepCapability := true
+	if !selectedConn.supportsModelResume {
+		canKeepCapability = false
+	}
+	preview, err := s.Store.AgentSwitchPreview(r.Context(), id, userID(r), req.RoomID, req.Tool, req.Variant, model, machineID, launcherID, req.SessionPlan, canKeepCapability)
 	if err != nil {
 		spawnError(w, err)
 		return
@@ -115,7 +122,15 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	if req.Effort != nil {
 		target["effort"] = *req.Effort
 	}
-	writeJSON(w, 200, map[string]any{"handoff_status": preview.HandoffStatus, "history_window": preview.HistoryWindow, "room_id": req.RoomID, "handbook_included": preview.HandbookIncluded, "can_cancel": preview.CanCancel, "can_retry": preview.CanRetry, "can_continue": preview.CanContinue, "target": target})
+	out := map[string]any{"handoff_status": preview.HandoffStatus, "history_window": preview.HistoryWindow, "room_id": req.RoomID, "handbook_included": preview.HandbookIncluded, "can_cancel": preview.CanCancel, "can_retry": preview.CanRetry, "can_continue": preview.CanContinue, "session_plan": preview.SessionPlan, "keep_possible": preview.KeepPossible, "target": target}
+	// A requested plan needs no reason; only a fallback the preview chose itself carries one.
+	if preview.SessionPlanReason != "" {
+		out["session_plan_reason"] = preview.SessionPlanReason
+	}
+	if preview.KeepBlockedReason != "" {
+		out["keep_blocked_reason"] = preview.KeepBlockedReason
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) agentSwitchProgress(w http.ResponseWriter, r *http.Request) {

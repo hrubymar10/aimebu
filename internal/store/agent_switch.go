@@ -509,12 +509,41 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			if err != nil {
 				return err
 			}
-			nativeID, err := nativeSessionID(item.tool)
-			if err != nil {
-				return err
+			// A kept switch carries the outgoing session's native session into the new one instead of minting a fresh handle:
+			// the handle is copied, never re-created, so the next turn resumes the same native session under the new model.
+			keptSession := false
+			var handle, started, priorFork sql.NullString
+			if handoffStatus == "kept" {
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT native_session_id,native_session_started_at,COALESCE(fork_of,'') FROM session WHERE agent_id=? AND generation=?`, item.id, generation).Scan(&handle, &started, &priorFork); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if handle.Valid && started.Valid && handle.String != "" {
+					keptSession = true
+					if priorFork.String != handle.String {
+						priorFork = sql.NullString{}
+					}
+				} else {
+					// Downgrade to the ordinary handoff: there is nothing to resume, so the switch falls back and says why.
+					if err := tx.switchAutomaticHandoff(item.id, handoffRoom, "The session could not be kept: the outgoing session had no started native handle."); err != nil {
+						return err
+					}
+				}
 			}
-			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at,native_session_id) VALUES (?,?,?,'fresh_with_history',?,?)`, sessionID, item.id, generation+1, timestamp(), nullableString(nativeID)); err != nil {
-				return err
+			var freshID string
+			if !keptSession {
+				freshID, err = nativeSessionID(item.tool)
+				if err != nil {
+					return err
+				}
+			}
+			if keptSession {
+				if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at,native_session_id,native_session_started_at,fork_of) VALUES (?,?,?,'native_resume',?,?,?,?)`, sessionID, item.id, generation+1, timestamp(), handle.String, started.String, priorFork); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at,native_session_id) VALUES (?,?,?,'fresh_with_history',?,?)`, sessionID, item.id, generation+1, timestamp(), nullableString(freshID)); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=?,launcher_id=?,model=?,provider=?,desired='active',desired_rev=desired_rev+1,generation=generation+1,observed='idle',stopped_at=NULL,key_hash='',key_machine_id=NULL,key_generation=NULL WHERE id=?`, item.tool, item.variant, nullableString(item.launcherID), item.model, item.provider, item.id); err != nil {
 				return err
@@ -541,8 +570,23 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			if err := tx.clearProviderLimit(item.id); err != nil {
 				return err
 			}
-			if err := tx.insertSwitchHandoff(item.id, item.roomID, currentTool, currentVariant, currentProvider, currentModel, item.tool, item.variant, item.provider, item.model, moved); err != nil {
-				return err
+			if keptSession {
+				// The kept session keeps its history, so there is no handoff summary: the agent gets one targeted notice naming
+				// the old and new model. The cost bookkeeping follows the harness: Codex's estimate is rebuilt from tokens, so
+				// the chain's remembered total is re-priced at the new model; Claude Code reports its own cumulative cost, so its
+				// remembered total stays as reported.
+				if item.tool == "codex" {
+					if err := tx.rebaseKeptSessionCost(item.id, sessionID, item.model); err != nil {
+						return err
+					}
+				}
+				if err := tx.insertKeptSwitchNotice(item.id, item.roomID, currentModel, item.model); err != nil {
+					return err
+				}
+			} else {
+				if err := tx.insertSwitchHandoff(item.id, item.roomID, currentTool, currentVariant, currentProvider, currentModel, item.tool, item.variant, item.provider, item.model, moved); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(`UPDATE agent_switch SET state='starting' WHERE agent_id=?`, item.id); err != nil {
 				return err
@@ -638,6 +682,14 @@ func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvi
 		return err
 	}
 	_, err = tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, SwitchHandoffJSON: meta, OnlyTargets: []string{agentID}})
+	return err
+}
+
+// insertKeptSwitchNotice posts the one-line notice a kept switch announces with: the model changed, the native session
+// continues with its history, and no handoff was needed. It addresses the agent alone, like the handoff summary would.
+func (tx *Tx) insertKeptSwitchNotice(agentID, roomID, oldModel, newModel string) error {
+	body := fmt.Sprintf("Switched model from %s to %s; the native session continues with its history. No handoff was needed.", oldModel, newModel)
+	_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{agentID}})
 	return err
 }
 

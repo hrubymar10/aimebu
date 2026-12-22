@@ -87,6 +87,7 @@ var doctorCapabilities = []struct {
 	{"supports_detect_dir", "auto-detect cannot run in a chosen folder", func(c *machineConn) bool { return c.supportsDetectDir }},
 	{"supports_session_scan", "Claude Code sessions on this machine cannot be listed for import", func(c *machineConn) bool { return c.supportsSessionScan }},
 	{"supports_session_fork", "a Claude Code session cannot be continued as a copy (fork); only continued in place", func(c *machineConn) bool { return c.supportsSessionFork }},
+	{"supports_model_resume", "a model-only switch cannot keep the session: every switch of model starts a fresh session with a handoff summary", func(c *machineConn) bool { return c.supportsModelResume }},
 	{"supports_session_copy", "a Claude Code session cannot be worked on as a copy in a worktree of its own", func(c *machineConn) bool { return c.supportsSessionCopy }},
 	{"supports_legacy_session_copy", "an imported Codex, Pi, OpenCode or Vibe session cannot be continued on this machine", func(c *machineConn) bool { return c.supportsLegacySessionCopy }},
 	{"supports_launch_path", "a Claude Code session made under a link to its folder cannot be continued on this machine: its turns are held", func(c *machineConn) bool { return c.supportsLaunchPath }},

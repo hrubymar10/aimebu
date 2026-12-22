@@ -778,6 +778,19 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			}
 			uncachedContinued = continued
 		}
+		// The failed first turn of a session a model-only switch kept falls back on its own, once: the kept native session is
+		// reset and a fresh one starts with a handoff naming the reason, the way an overflow continues. A provider limit, a
+		// cancel, an interrupt, a resource exhaustion or any other path above owns its failure — only an unclaimed failure
+		// falls back here, and only before any receipt (the session did nothing the new model could keep).
+		keptFallbackContinued := false
+		if !terminal && !cancel && mode == "normal" && !limitStall && !limitContinued && !requeued && !threadMissing && !providerLimited &&
+			!diskFull && !resourceExhausted && !interrupted && !overflowContinued && !uncachedContinued && !adapter.ContextOverflow(errorEvent, info.ErrorSummary, stderr) {
+			continued, err := tx.createKeptFallbackContinuation(turnID, workTree, info.ErrorSummary, stderr, errorEvent)
+			if err != nil {
+				return err
+			}
+			keptFallbackContinued = continued
+		}
 		if sessionRecreated && terminal {
 			// The answer receipt may arrive after the process exit. Reset the
 			// lost native context now without changing that answer's outcome.
@@ -825,6 +838,13 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		} else if uncachedContinued {
+			if err := TurnOutcomeTransitions.Transition("none", "unknown"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE turn SET outcome='unknown' WHERE id=?`, turnID); err != nil {
+				return err
+			}
+		} else if keptFallbackContinued {
 			if err := TurnOutcomeTransitions.Transition("none", "unknown"); err != nil {
 				return err
 			}
@@ -914,7 +934,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		}
-		if limitContinued || requeued || overflowContinued || uncachedContinued {
+		if limitContinued || requeued || overflowContinued || uncachedContinued || keptFallbackContinued {
 			// The continuation turn carries the notes (or they are queued again) and the recovery path is not taken: there is no card to resolve.
 		} else if stoppedByStop {
 			// The deliberate stop cancelled the turn: no recovery item, no Inbox card, no lead note.

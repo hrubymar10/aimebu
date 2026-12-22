@@ -206,7 +206,7 @@ func TestSwitchContinuityHandoffDeadlineAndRetry(t *testing.T) {
 	if err != nil || card.Switch == nil || card.Switch.HandoffStatus != "automatic" {
 		t.Fatalf("timeout %+v %v", card, err)
 	}
-	preview, err := s.AgentSwitchPreview(ctx, agent.ID, "usr_switch_cont", room.ID)
+	preview, err := s.AgentSwitchPreview(ctx, agent.ID, "usr_switch_cont", room.ID, agent.Tool, agent.Variant, "haiku", agent.MachineID, "", "", true)
 	if err != nil || preview.CanRetry {
 		t.Fatalf("running retry preview %+v %v", preview, err)
 	}
@@ -220,7 +220,7 @@ func TestSwitchContinuityHandoffDeadlineAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err = s.AgentSwitchPreview(ctx, agent.ID, "usr_switch_cont", room.ID)
+	preview, err = s.AgentSwitchPreview(ctx, agent.ID, "usr_switch_cont", room.ID, agent.Tool, agent.Variant, "haiku", agent.MachineID, "", "", true)
 	if err != nil || !preview.CanRetry {
 		t.Fatalf("settled retry preview %+v %v", preview, err)
 	}

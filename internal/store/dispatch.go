@@ -114,7 +114,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			r.lifecycle,r.gate,p.gate,EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id) FROM turn t JOIN room r ON r.id=t.room_id JOIN agent ag ON ag.id=t.agent_id JOIN project p ON p.id=ag.project_id
 			WHERE t.agent_id=? AND t.exec='pending' AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') AND (t.mode IN ('correction','diagnostic')
 			OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id)
-			OR (t.mode='normal' AND t.parent_turn_id IS NOT NULL AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_uncached_limit_continuation','turn_resource_retry','turn_resource_continuation'))))
+			OR (t.mode='normal' AND t.parent_turn_id IS NOT NULL AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_kept_fallback_continuation','turn_uncached_limit_continuation','turn_resource_retry','turn_resource_continuation'))))
 			AND COALESCE((SELECT json_extract(e.payload_json,'$.next_attempt_at') FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_resource_retry','turn_resource_continuation') LIMIT 1),'')<=?
 			ORDER BY t.id LIMIT 1`, agentID, s.resourceNow().Format(timestampLayout)).
 			Scan(&special.ID, &special.SessionID, &special.Generation, &special.RoomID, &parentID, &special.Attempt, &special.Mode, &special.Exec, &special.CompactSession, &lifecycle, &roomGate, &projectGate, &handoffTurn)
@@ -645,6 +645,14 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT start_mode,native_session_started_at FROM session WHERE id=?`, sessionID).Scan(&startMode, &nativeStarted); err != nil {
 			return err
 		}
+		// A kept switch's session resumes the previous leader's native session: its first turn is not a fresh leader start, so the
+		// handbook is not re-sent as state from the previous leader (the leader still holds it from its own context).
+		sessionContinuityKept := false
+		if startMode == "native_resume" {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM switch_handoff WHERE agent_id=? AND successor_generation=? AND status IN ('kept','kept_started'))`, agentID, generation).Scan(&sessionContinuityKept); err != nil {
+				return err
+			}
+		}
 		if startMode == "fresh_with_history" && !nativeStarted.Valid {
 			history, err := tx.recentRoomHistory(agentID)
 			if err != nil {
@@ -679,7 +687,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			if warning := handbookWarning(handbook, time.Now().UTC()); warning != "" {
 				contextData["project_handbook_warning"] = warning
 			}
-			if !nativeStarted.Valid || sessionTurns == 1 {
+			if !nativeStarted.Valid || (sessionTurns == 1 && !sessionContinuityKept) {
 				contextData["project_handbook"] = handbook
 				contextData["project_handbook_note"] = "This handbook is state from the previous leader. Verify it against current project and room evidence before relying on it."
 			} else if handbook.OverBudget {
@@ -1072,7 +1080,7 @@ func (s *Store) SweepUndispatchedNormalTurns(ctx context.Context) (int, error) {
 	count := 0
 	err := s.Tx(ctx, func(tx *Tx) error {
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT t.id,t.agent_id,t.room_id,a.project_id FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.exec='pending' AND t.mode='normal'
-			AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_dispatch_requested','recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_resource_retry','turn_resource_continuation'))`)
+			AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_dispatch_requested','recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_kept_fallback_continuation','turn_resource_retry','turn_resource_continuation'))`)
 		if err != nil {
 			return err
 		}
