@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -86,6 +87,60 @@ func TestAKeepsTheOtherInactiveRowsWhenItSwitches(t *testing.T) {
 	kept, ok = g.r.StoredProfile("claude-code", "other")
 	if !ok || kept.Status != "backing_off" || len(kept.Windows) != 1 || kept.Windows[0].PercentUsed != 85 || !kept.Stale {
 		t.Fatalf("the other inactive row after its own failed poll = %+v ok=%v", kept, ok)
+	}
+}
+
+// A stored refresh that read its profile list before a switch must not drop
+// the row the switch handed over when it finishes after a later refresh has
+// already settled the handoff note: the older pass's list still called the
+// outgoing profile active.
+func TestALateStoredRefreshKeepsTheRowALaterRefreshHandedOver(t *testing.T) {
+	g := newProfileRig(t)
+	g.r.Refresh(context.Background())
+	g.r.mu.RLock()
+	origLister, origLock := g.r.profiles, g.r.profileLock
+	g.r.mu.RUnlock()
+	oldList, err := origLister()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	staleRead := make(chan struct{})
+	releaseOld := make(chan struct{})
+	g.r.SetProfiles(func() ([]StoredProfile, error) {
+		switch calls.Add(1) {
+		case 1:
+			return oldList, nil
+		case 2:
+			close(staleRead)
+			<-releaseOld
+			return oldList, nil
+		default:
+			return origLister()
+		}
+	}, origLock)
+
+	oldDone := make(chan struct{})
+	go func() {
+		defer close(oldDone)
+		g.r.refreshStored(context.Background(), 1)
+	}()
+	select {
+	case <-staleRead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the older stored refresh never reached its stale lister read")
+	}
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+	g.r.refreshStored(context.Background(), 1)
+	close(releaseOld)
+	<-oldDone
+
+	main, ok := g.r.StoredProfile("claude-code", "main")
+	if !ok || len(main.Windows) != 1 || main.Windows[0].PercentUsed != 10 || !main.Stale {
+		t.Fatalf("the row the switch handed over was lost by the late refresh: %+v ok=%v", main, ok)
 	}
 }
 
