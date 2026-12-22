@@ -187,7 +187,12 @@ func (r *Reader) ForgetProfile(provider, name string) {
 		}
 		r.providerGeneration[provider]++
 		delete(r.backoff, provider+"\x00"+name)
-		delete(r.handedOff, provider)
+		if notes, ok := r.handedOff[provider]; ok {
+			delete(notes, name)
+			if len(notes) == 0 {
+				delete(r.handedOff, provider)
+			}
+		}
 		delete(r.pollLog, provider+"\x00"+name)
 		r.forgetHistoryLocked(provider, name)
 		r.dropStoredLocked(i, func() map[string]bool {
@@ -306,17 +311,27 @@ func (r *Reader) refreshStored(ctx context.Context, i int) {
 	// A switch that landed while this refresh ran hands the outgoing live
 	// snapshot to the profile that stopped being active; a list read before
 	// that switch still calls it active, so the row must survive this pass.
-	// The note is settled either way: the next list read decides normally.
+	// Each note settles on its own: the next list read decides normally.
 	keep := present
-	if handed, ok := r.handedOff[key]; ok {
-		if !handed.At.Before(readAt) {
-			keep = make(map[string]bool, len(present)+1)
-			for name := range present {
-				keep[name] = true
+	keptHanded := false
+	if notes, ok := r.handedOff[key]; ok {
+		for name, at := range notes {
+			if at.Before(readAt) {
+				delete(notes, name)
+				continue
 			}
-			keep[handed.Name] = true
+			if !keptHanded {
+				keptHanded = true
+				keep = make(map[string]bool, len(present)+len(notes))
+				for name := range present {
+					keep[name] = true
+				}
+			}
+			keep[name] = true
 		}
-		delete(r.handedOff, key)
+		if len(notes) == 0 {
+			delete(r.handedOff, key)
+		}
 	}
 	r.dropStoredLocked(i, keep)
 	for k := range r.backoff {

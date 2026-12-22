@@ -170,7 +170,7 @@ func TestTheRacingStoredRefreshKeepsTheHandedRow(t *testing.T) {
 	g.active = "main"
 	g.mu.Unlock()
 	g.r.mu.Lock()
-	g.r.handedOff["claude-code"] = handedProfile{Name: "main", At: g.r.now().Add(time.Minute)}
+	g.r.handedOff["claude-code"] = map[string]time.Time{"main": g.r.now().Add(time.Minute)}
 	g.r.mu.Unlock()
 	g.r.refreshStored(context.Background(), 1)
 	if _, ok := g.r.StoredProfile("claude-code", "main"); !ok {
@@ -179,7 +179,7 @@ func TestTheRacingStoredRefreshKeepsTheHandedRow(t *testing.T) {
 	// The note settles with the next lister read: main is active again, so
 	// its row goes.
 	g.r.mu.Lock()
-	g.r.handedOff["claude-code"] = handedProfile{Name: "main", At: g.r.now().Add(-time.Minute)}
+	g.r.handedOff["claude-code"] = map[string]time.Time{"main": g.r.now().Add(-time.Minute)}
 	g.r.mu.Unlock()
 	g.mu.Lock()
 	g.active = "main"
@@ -205,12 +205,16 @@ func TestTwoSwitchesKeepBothHandedRows(t *testing.T) {
 	g.r.Invalidate("claude-code", "main")
 	g.r.refreshLocalOne(context.Background(), 1) // the live row fills again
 	g.mu.Lock()
-	g.active = "main"
+	g.active = "third"
 	g.mu.Unlock()
 	g.r.Invalidate("claude-code", "work")
 
 	// The lister's next read still says main is active (it was taken before
-	// the switches): only the handoff notes keep main's row alive.
+	// the switches): only the handoff notes keep main's row alive, while work
+	// is a plain inactive profile of that list.
+	g.mu.Lock()
+	g.active = "main"
+	g.mu.Unlock()
 	g.r.refreshStored(context.Background(), 1)
 	main, ok := g.r.StoredProfile("claude-code", "main")
 	if !ok || !main.Stale || len(main.Windows) != 1 || main.Windows[0].PercentUsed != 10 {

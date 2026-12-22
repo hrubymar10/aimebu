@@ -165,20 +165,15 @@ type Reader struct {
 	profileLock func(func() error) error
 	activePrint map[string]string
 	backoff     map[string]backoffState
-	// handedOff remembers the row a switch just handed to the profile that
+	// handedOff remembers the rows a switch just handed to the profiles that
 	// stopped being live, so a stored refresh whose list of inactive profiles
-	// was read before the switch does not drop it (see refreshStored).
-	handedOff   map[string]handedProfile
+	// was read before the switch does not drop them (see refreshStored). It
+	// holds one note per handed profile: two switches in a row hand two rows.
+	handedOff   map[string]map[string]time.Time
 	pollLog     map[string]time.Time
 	history     map[string][]HistoryPoint
 	historyPath string
 	now         func() time.Time
-}
-
-// handedProfile names the row a switch handed off and when it happened.
-type handedProfile struct {
-	Name string
-	At   time.Time
 }
 
 func New(cacheDir string) (*Reader, error) {
@@ -208,7 +203,7 @@ func New(cacheDir string) (*Reader, error) {
 		forceCooldown:      MinForceCooldown,
 		activePrint:        map[string]string{},
 		backoff:            map[string]backoffState{},
-		handedOff:          map[string]handedProfile{},
+		handedOff:          map[string]map[string]time.Time{},
 		pollLog:            map[string]time.Time{},
 		history:            map[string][]HistoryPoint{},
 		historyPath:        historyPathFor(cacheDir),
@@ -490,7 +485,12 @@ func (r *Reader) handOffLocked(i int, provider string, outgoing StoredProfile, l
 	if !replaced {
 		r.response.Providers[i].Profiles = append(profiles, handed)
 	}
-	r.handedOff[provider] = handedProfile{Name: handed.ProfileName, At: r.now()}
+	notes, ok := r.handedOff[provider]
+	if !ok {
+		notes = map[string]time.Time{}
+		r.handedOff[provider] = notes
+	}
+	notes[handed.ProfileName] = r.now()
 	r.persistLocked()
 }
 
