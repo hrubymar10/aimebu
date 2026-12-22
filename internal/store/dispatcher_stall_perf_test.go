@@ -67,9 +67,6 @@ func (f *stallFixture) seedMessagesAndNotes(t *testing.T, count int) {
 }
 
 func TestDispatcherRoundCommitManyRoundsAndNotesStayFast(t *testing.T) {
-	if raceDetectorEnabled {
-		t.Skip("timing assertion is skipped under the race detector")
-	}
 	f := newStallFixture(t)
 	const rounds = 300
 	older := f.manyRounds(t, rounds)
@@ -94,21 +91,32 @@ func TestDispatcherRoundCommitManyRoundsAndNotesStayFast(t *testing.T) {
 		}
 		return elapsed
 	}
+	const hangGuard = 30 * time.Second
 	handoffBody := "handoff complete"
+	f.resetDispatcherLookupCounters()
 	handoffDuration := commit(Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: handoffBody,
 		ReplyTo: target.ID, Outcome: "done", SourceOutID: "out_perf_handoff"},
 		answer.Message{Room: f.room.ID, Body: handoffBody, ReplyTo: target.ID, Handoff: true, Outcome: "done"})
-	if handoffDuration >= 50*time.Millisecond {
-		t.Fatalf("handoff round commit took %s over %d rounds and 60000 notes, want under 50ms", handoffDuration, rounds)
+	handoffCounts := f.dispatcherLookupCounts()
+	if handoffDuration > hangGuard {
+		t.Errorf("handoff round commit took %s over %d rounds and 60000 notes, over the %s hang guard", handoffDuration, rounds, hangGuard)
+	}
+	if want := [4]int64{0, 1, 1, 1}; handoffCounts != want {
+		t.Errorf("handoff lookup counts [handoff,token,role,turn]=%v, want %v", handoffCounts, want)
 	}
 	assignmentBody := "@stall-w2 next batch"
+	f.resetDispatcherLookupCounters()
 	assignmentDuration := commit(Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: assignmentBody,
 		SourceOutID: "out_perf_assignment"},
 		answer.Message{Room: f.room.ID, Body: assignmentBody, ExpectsReplies: []string{f.workers[1].ID}})
-	if assignmentDuration >= 50*time.Millisecond {
-		t.Fatalf("new-assignment round commit took %s over %d rounds and 60000 notes, want under 50ms", assignmentDuration, rounds)
+	assignmentCounts := f.dispatcherLookupCounts()
+	if assignmentDuration > hangGuard {
+		t.Errorf("new-assignment round commit took %s over %d rounds and 60000 notes, over the %s hang guard", assignmentDuration, rounds, hangGuard)
 	}
-	t.Logf("round commit timings: handoff=%s new-assignment=%s", handoffDuration, assignmentDuration)
+	if want := [4]int64{1, 1, 1, 1}; assignmentCounts != want {
+		t.Errorf("new-assignment lookup counts [handoff,token,role,turn]=%v, want %v", assignmentCounts, want)
+	}
+	t.Logf("round commit timings: handoff=%s new-assignment=%s; lookup counts: handoff=%v new-assignment=%v", handoffDuration, assignmentDuration, handoffCounts, assignmentCounts)
 	var total, canceled, open int
 	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round`).Scan(&total); err != nil {
 		t.Fatal(err)

@@ -1101,33 +1101,81 @@ func TestDispatcherRoundCommitSkipsOrdinaryMessageRoundLookup(t *testing.T) {
 }
 
 func TestDispatcherRoundCommitLookupCountsStayFlatAcrossRounds(t *testing.T) {
-	var counts [2][4]int64
-	for i, n := range []int{30, 300} {
-		f := newStallFixture(t)
-		rounds := f.manyRounds(t, n)
-		f.resetDispatcherLookupCounters()
-		raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing off","reply_to":%q,"handoff":true}]}`, f.room.ID, rounds[0].ID)
-		receipt, _ := f.commitAnswer(t, f.dispatcher, raw)
-		if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
-			t.Fatalf("%d rounds: handoff receipt=%+v", n, receipt)
-		}
-		counts[i] = f.dispatcherLookupCounts()
-		if want := [4]int64{1, 1, 1, 1}; counts[i] != want {
-			t.Fatalf("%d rounds: lookups [handoff,token,role,turn]=%v, want %v", n, counts[i], want)
-		}
-		var canceled, open int
-		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE canceled_at IS NOT NULL`).Scan(&canceled); err != nil {
+	state := func(t *testing.T, f *stallFixture) (total, canceled, superseded, open int) {
+		t.Helper()
+		if err := f.s.db.QueryRow(`SELECT COUNT(*),
+			COALESCE(SUM(CASE WHEN canceled_at IS NOT NULL THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN superseded_at IS NOT NULL THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN superseded_at IS NULL AND canceled_at IS NULL THEN 1 ELSE 0 END),0)
+			FROM dispatcher_round`).Scan(&total, &canceled, &superseded, &open); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL`).Scan(&open); err != nil {
-			t.Fatal(err)
-		}
-		if canceled != 1 || open != n-1 {
-			t.Fatalf("%d rounds: canceled=%d open=%d, want 1 and %d", n, canceled, open, n-1)
-		}
+		return total, canceled, superseded, open
 	}
-	if counts[0] != counts[1] {
-		t.Fatalf("lookup counts grew with rounds: 30=%v 300=%v", counts[0], counts[1])
+	cases := []struct {
+		name       string
+		raw        func(f *stallFixture, round Message) string
+		want       [4]int64
+		wantStates func(n int) (total, canceled, superseded, open int)
+	}{
+		{
+			name: "handoff",
+			raw: func(f *stallFixture, round Message) string {
+				return fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing off","reply_to":%q,"handoff":true}]}`, f.room.ID, round.ID)
+			},
+			want: [4]int64{1, 1, 1, 1},
+			wantStates: func(n int) (total, canceled, superseded, open int) {
+				return n, 1, 0, n - 1
+			},
+		},
+		{
+			name: "new-assignment",
+			raw: func(f *stallFixture, round Message) string {
+				return fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-w2 next batch","expects_replies":[%q]}]}`, f.room.ID, f.workers[1].ID)
+			},
+			want: [4]int64{1, 1, 1, 1},
+			wantStates: func(n int) (total, canceled, superseded, open int) {
+				return n + 1, 0, 0, n + 1
+			},
+		},
+		{
+			name: "ordinary",
+			raw: func(f *stallFixture, round Message) string {
+				return fmt.Sprintf(`{"messages":[{"room":%q,"body":"status noted","reply_to":%q}]}`, f.room.ID, round.ID)
+			},
+			want: [4]int64{1, 0, 0, 0},
+			wantStates: func(n int) (total, canceled, superseded, open int) {
+				return n, 0, 0, n
+			},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			var counts [2][4]int64
+			for i, n := range []int{30, 300} {
+				f := newStallFixture(t)
+				rounds := f.manyRounds(t, n)
+				f.resetDispatcherLookupCounters()
+				receipt, _ := f.commitAnswer(t, f.dispatcher, tc.raw(f, rounds[0]))
+				if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+					t.Fatalf("%d rounds: %s receipt=%+v", n, tc.name, receipt)
+				}
+				counts[i] = f.dispatcherLookupCounts()
+				if counts[i] != tc.want {
+					t.Errorf("%d rounds: %s lookups [handoff,token,role,turn]=%v, want %v", n, tc.name, counts[i], tc.want)
+				}
+				total, canceled, superseded, open := state(t, f)
+				wantTotal, wantCanceled, wantSuperseded, wantOpen := tc.wantStates(n)
+				if total != wantTotal || canceled != wantCanceled || superseded != wantSuperseded || open != wantOpen {
+					t.Errorf("%d rounds: %s state total=%d canceled=%d superseded=%d open=%d, want %d, %d, %d, %d",
+						n, tc.name, total, canceled, superseded, open, wantTotal, wantCanceled, wantSuperseded, wantOpen)
+				}
+			}
+			if counts[0] != counts[1] {
+				t.Errorf("%s lookup counts grew with rounds: 30=%v 300=%v", tc.name, counts[0], counts[1])
+			}
+		})
 	}
 }
 
