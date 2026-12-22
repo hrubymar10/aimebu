@@ -203,3 +203,39 @@ func TestDispatchContextHostWithoutZoneCarriesQuietHours(t *testing.T) {
 		t.Fatalf("the host's active window: %+v", state)
 	}
 }
+
+func TestDispatchContextQuietHoursUntilOnDSTTransitions(t *testing.T) {
+	s, _, room, one, _ := wakeFixture(t)
+	ctx := context.Background()
+	cases := []struct {
+		zone, window, until string
+		when                time.Time
+	}{
+		{"Europe/Prague", "01:00-02:30", "2026-03-29T03:00:00+02:00", time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)},
+		{"Europe/Prague", "00:00-02:30", "2026-10-25T02:30:00+02:00", time.Date(2026, 10, 24, 23, 30, 0, 0, time.UTC)},
+		{"America/Havana", "22:00-00:00", "2026-03-08T01:00:00-04:00", time.Date(2026, 3, 8, 4, 30, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		pinQuietNow(t, c.when)
+		if err := s.SetMachineQuietHours(ctx, one.MachineID, quiet.Settings{
+			Schedules: []quiet.Schedule{{Days: []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, Window: c.window, Cores: 2}},
+			TimeZone:  c.zone,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw := dispatchContextQuiet(t, s, room.ID, one.ID)
+		i := strings.Index(raw, "{")
+		if i < 0 {
+			t.Fatalf("%s %s: no quiet_hours state in %s", c.zone, c.window, raw)
+		}
+		end := raw[i:]
+		end = end[:strings.Index(end, "}")+1]
+		var state quiet.State
+		if err := json.Unmarshal([]byte(end), &state); err != nil {
+			t.Fatalf("the block is not the state object: %s", raw)
+		}
+		if !state.Active || state.Until != c.until {
+			t.Fatalf("%s %s: active=%t until=%q, want active until %q", c.zone, c.window, state.Active, state.Until, c.until)
+		}
+	}
+}

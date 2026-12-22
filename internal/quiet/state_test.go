@@ -322,3 +322,21 @@ func TestValidateRejectsBrowserIncompatibleTimeZones(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateUntilOnDSTGapAndOverlap(t *testing.T) {
+	cases := []struct {
+		name, zone, window, until string
+		now                       time.Time
+	}{
+		{"Prague spring gap", "Europe/Prague", "01:00-02:30", "2026-03-29T03:00:00+02:00", time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)},
+		{"Prague fall overlap", "Europe/Prague", "00:00-02:30", "2026-10-25T02:30:00+02:00", time.Date(2026, 10, 24, 23, 30, 0, 0, time.UTC)},
+		{"Havana skipped midnight", "America/Havana", "22:00-00:00", "2026-03-08T01:00:00-04:00", time.Date(2026, 3, 8, 4, 30, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		settings := Settings{Schedules: []Schedule{{Days: AllDays, Window: c.window, Cores: 2}}, TimeZone: c.zone}
+		state := Evaluate(settings, c.now)
+		if !state.Active || state.Until != c.until {
+			t.Errorf("%s: active=%t until=%q, want active until %q", c.name, state.Active, state.Until, c.until)
+		}
+	}
+}
