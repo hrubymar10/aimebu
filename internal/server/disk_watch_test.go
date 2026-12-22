@@ -149,6 +149,10 @@ func TestDiskSettingsAPIDefaultsAndOverride(t *testing.T) {
 		{"notice", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 70}}},
 		{"refusal", map[string]any{"refusal": map[string]any{"unit": "gib_free", "value": 4}}},
 		{"both with overrides", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 70}, "overrides": []any{}}},
+		// A key present with a JSON nil is refused like a value: the nil pointer
+		// field would read it as absent and let the PUT through.
+		{"null notice with empty overrides", map[string]any{"notice": nil, "overrides": []any{}}},
+		{"null refusal", map[string]any{"refusal": nil}},
 		{"empty", map[string]any{}},
 	} {
 		resp = f.request("PUT", "/api/disk/settings", tc.body, true)
