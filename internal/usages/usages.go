@@ -395,10 +395,13 @@ func (r *Reader) Invalidate(provider, from string) {
 	for i := range r.response.Providers {
 		if r.response.Providers[i].ProviderName == provider {
 			live := r.response.Providers[i].Profiles[0]
-			// Only the just-handed row keeps its snapshot here; the other
-			// inactive accounts reappear with the stored poller's next list
-			// read, each carrying the snapshot its last refresh recorded.
-			r.response.Providers[i].Profiles = []Profile{{ProfileName: "local", Active: true, Status: "refreshing"}}
+			// The inactive rows keep their snapshots: their accounts did not
+			// change, and the stored poller refreshes them on its own cadence.
+			// Only the row of the profile this switch made active goes — its
+			// login is the live one now, and its old numbers would linger as a
+			// duplicate of the live row.
+			kept := rowsBesides(r.response.Providers[i].Profiles[1:], names[provider])
+			r.response.Providers[i].Profiles = append([]Profile{{ProfileName: "local", Active: true, Status: "refreshing"}}, kept...)
 			if outgoing != nil {
 				r.handOffLocked(i, provider, *outgoing, live)
 			}
@@ -431,6 +434,21 @@ func providerTool(provider string) string {
 		return "claude"
 	}
 	return "codex"
+}
+
+// rowsBesides copies kept rows, dropping the one whose name is apart (the
+// profile a switch just made active, "" keeps everything).
+func rowsBesides(rows []Profile, apart string) []Profile {
+	if apart == "" {
+		return rows
+	}
+	kept := make([]Profile, 0, len(rows))
+	for _, row := range rows {
+		if row.ProfileName != apart {
+			kept = append(kept, row)
+		}
+	}
+	return kept
 }
 
 // handOffLocked moves the outgoing live snapshot onto the row of the profile
