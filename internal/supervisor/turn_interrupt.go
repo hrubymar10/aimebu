@@ -33,6 +33,11 @@ type activeTurn struct {
 	confirmsEnd   bool
 	checkout      string // the turn's checkout on this machine (where attachment_save writes)
 	launcherID    string // the agent's launcher, whose path map turns a path in the checkout into the one the agent sees
+	// answerTool is what the turn's adapter decided about the submit_answer tool; it rides the answer frame the
+	// answer-submit handler sends. answerAccepted is closed once an answer_submit for the turn has been recorded: the
+	// turn's loop ends its idle watchdog there and lets the answer-stop grace be the only deadline left.
+	answerTool     bool
+	answerAccepted chan struct{}
 }
 
 // turnInterrupt is one requested interrupt. terminated, when it is set, gets the answer of the terminate the turn's process was sent: whether

@@ -248,7 +248,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			tools = append(tools, "codemode")
 		}
 		if adapter.OffersAnswerTool("pi", spec) {
-			endpoint = adapter.AnswerToolEndpoint(endpoint)
+			endpoint = adapter.AnswerToolEndpoint(endpoint, spec.TurnID)
 		}
 		servers["aimebu"] = map[string]any{"url": endpoint, "headers": map[string]string{"Authorization": "Bearer ${" + adapter.AgentKeyEnv + "}"}, "exposure": "direct"}
 		config, err := json.Marshal(map[string]any{"mcpServers": servers})

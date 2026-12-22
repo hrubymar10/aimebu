@@ -1,0 +1,296 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
+)
+
+// The answer-submit endpoint: a harness that accepted its answer through the submit_answer tool must see the tool's
+// success only after the server's durable receipt exists, with the answer travelling the same answer → ApplyAnswer →
+// receipt chain as a stdout answer.
+
+func candidateFor(roomID string) string {
+	return `{"messages":[{"room":"` + roomID + `","body":"done"}]}`
+}
+
+func answerOtherCandidateFor(roomID string) string {
+	return `{"messages":[{"room":"` + roomID + `","body":"different"}]}`
+}
+
+// answerSubmitFixture is one agent with one running turn owned by the stand-in supervisor journal, with the agent's key.
+func answerSubmitFixture(t *testing.T) (*fixture, store.Agent, store.Turn, string) {
+	t.Helper()
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	const owner = "jrnl_answer"
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE turn SET exec='running', journal_id=? WHERE id=?`, owner, turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.srv.Auth.IssueAgentKey(t.Context(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, agent, turn, key
+}
+
+// installAnswerMachine puts a stand-in connection for the agent's machine in place. answerSubmit, when set, plays the
+// supervisor for each answer_submit frame: it applies the answer through the real machine route, reads the receipt the
+// server sends back for it, and answers the frame the way a supervisor that journaled the answer would.
+func installAnswerMachine(t *testing.T, f *fixture, supported, answerSubmit bool) (*machineConn, chan protocol.Frame, func()) {
+	t.Helper()
+	const owner = "jrnl_answer"
+	machine := &machineConn{id: f.machineID, journalID: owner, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}, supportsAnswerSubmit: supported}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	frames := make(chan protocol.Frame, 8)
+	truth := true
+	go func() {
+		for {
+			select {
+			case frame := <-machine.sendQueue:
+				frames <- frame
+				if frame.Type != protocol.AnswerSubmit || !answerSubmit {
+					continue
+				}
+				applied := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: 0,
+					TurnID: frame.TurnID, AnswerRev: 0, Digest: frame.Digest, Candidate: frame.Candidate, AnswerTool: &truth}
+				if err := f.srv.handleAgentFrame(context.Background(), machine, applied, nil); err != nil {
+					t.Errorf("apply the submitted answer: %v", err)
+					return
+				}
+				select {
+				case receipt := <-machine.sendQueue:
+					frames <- receipt
+					machine.harnessMu.Lock()
+					waiter := machine.pathPending[frame.ReqID]
+					machine.harnessMu.Unlock()
+					if waiter != nil {
+						waiter <- protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmitResult, ReqID: frame.ReqID, Result: receipt.Result, Digest: receipt.Digest}
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("the server never receipted the submitted answer")
+				case <-machine.done:
+					return
+				}
+			case <-machine.done:
+				return
+			}
+		}
+	}()
+	closeMachine := sync.OnceFunc(func() { close(machine.done) })
+	t.Cleanup(closeMachine)
+	return machine, frames, closeMachine
+}
+
+// mcpSubmitAnswer calls submit_answer through the server's HTTP MCP endpoint with the turn parameter a harness that
+// offers the tool appends, and returns the text of the tool result.
+func mcpSubmitAnswer(t *testing.T, f *fixture, key, turnID, candidate string) string {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_answer","arguments":` + candidate + `}}`
+	req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/mcp?answer_tool=1&turn="+turnID, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var decoded struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded.Result.Content) == 0 {
+		t.Fatalf("MCP answer %s: %v", raw, err)
+	}
+	return decoded.Result.Content[len(decoded.Result.Content)-1].Text
+}
+
+func TestAnswerSubmitThroughEndpointIsDurableBeforeTheToolSucceeds(t *testing.T) {
+	t.Parallel()
+	f, agent, turn, key := answerSubmitFixture(t)
+	candidate := candidateFor(f.room.ID)
+	_, frames, _ := installAnswerMachine(t, f, true, true)
+	text := mcpSubmitAnswer(t, f, key, turn.ID, candidate)
+	if text != answerSubmitAcceptedText() {
+		t.Fatalf("tool result %q, want the accepted text after the durable receipt", text)
+	}
+	select {
+	case frame := <-frames:
+		if frame.Type != protocol.AnswerSubmit || frame.AgentID != agent.ID || frame.TurnID != turn.ID ||
+			frame.Digest != answerDigest(candidate) || frame.Candidate != candidate || frame.ReqID == "" {
+			t.Fatalf("frame sent to the machine: %+v", frame)
+		}
+	default:
+		t.Fatal("no answer_submit frame reached the machine before the tool returned")
+	}
+	digest, resultJSON, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0)
+	if err != nil {
+		t.Fatalf("the submitted answer left no durable receipt: %v", err)
+	}
+	if digest != answerDigest(candidate) {
+		t.Fatalf("receipt digest %q, want the submitted candidate's", digest)
+	}
+	var receipt store.AnswerReceipt
+	if err := json.Unmarshal([]byte(resultJSON), &receipt); err != nil || receipt.Result != "committed" {
+		t.Fatalf("receipt %s %v", resultJSON, err)
+	}
+}
+
+func TestAnswerSubmitMixedVersionOldSupervisorBehavesAsToday(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	candidate := candidateFor(f.room.ID)
+	// A supervisor that did not declare supports_answer_submit: its connection is never routed.
+	_, frames, _ := installAnswerMachine(t, f, false, false)
+	text := mcpSubmitAnswer(t, f, key, turn.ID, candidate)
+	if text != answerSubmitAcceptedText() {
+		t.Fatalf("tool result %q, want today's accepted text", text)
+	}
+	select {
+	case frame := <-frames:
+		t.Fatalf("an old supervisor's connection was sent %+v", frame)
+	default:
+	}
+	if _, _, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0); err == nil {
+		t.Fatal("an unrouted submit left a durable receipt")
+	}
+}
+
+func TestAnswerSubmitConflictFirstCandidateWins(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	candidate := candidateFor(f.room.ID)
+	installAnswerMachine(t, f, true, true)
+	if text := mcpSubmitAnswer(t, f, key, turn.ID, candidate); text != answerSubmitAcceptedText() {
+		t.Fatalf("first candidate: %q", text)
+	}
+	other := answerOtherCandidateFor(f.room.ID)
+	text := mcpSubmitAnswer(t, f, key, turn.ID, other)
+	if !strings.Contains(text, "conflict") {
+		t.Fatalf("second candidate answered %q, want a conflict", text)
+	}
+	digest, _, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0)
+	if err != nil || digest != answerDigest(candidate) {
+		t.Fatalf("the recorded answer changed: digest=%q %v", digest, err)
+	}
+}
+
+func TestAnswerSubmitRefusesTurnsItMustNotAnswer(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	candidate := candidateFor(f.room.ID)
+	installAnswerMachine(t, f, true, true)
+	// A turn that is not running (a replayed URL from an old process) is refused.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if text := mcpSubmitAnswer(t, f, key, turn.ID, candidate); strings.Contains(text, "Answer accepted") {
+		t.Fatalf("an ended turn's submit answered %q", text)
+	}
+	// A second agent's running turn is refused for the first agent's key.
+	foreign := otherRunningTurn(t, f, "")
+	if text := mcpSubmitAnswer(t, f, key, foreign, candidate); strings.Contains(text, "Answer accepted") {
+		t.Fatalf("a foreign turn's submit answered %q", text)
+	}
+}
+
+// otherRunningTurn inserts a second agent with its own session and running turn and returns the turn id.
+func otherRunningTurn(t *testing.T, f *fixture, _ string) string {
+	t.Helper()
+	ctx := t.Context()
+	other, err := f.db.CreateAgent(ctx, store.Agent{Slug: "worker-2", ProjectID: f.project.ID, RoleID: "role_t6", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.machineID, CheckoutID: "chk_t6", KeyHash: "pending", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AddMember(ctx, f.room.ID, "agent", other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_answer2',?,0,'fresh_with_history','2026-10-13T00:00:00.000000000Z')`, other.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := f.db.RecordTurn(ctx, store.Turn{AgentID: other.ID, SessionID: "ses_answer2", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE turn SET journal_id='jrnl_answer' WHERE id=?`, turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if turn.ID == "" {
+		t.Fatalf("turn %+v", turn)
+	}
+	return turn.ID
+}
+
+// A submit whose supervisor disappears before it answers must not hang the tool call: the pending reply is dropped with
+// the connection and the tool gets an error, never a silent acceptance.
+func TestAnswerSubmitPendingReplyEndsWithTheConnection(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	candidate := candidateFor(f.room.ID)
+	oldWait := answerSubmitWait
+	answerSubmitWait = 300 * time.Millisecond
+	t.Cleanup(func() { answerSubmitWait = oldWait })
+	machine, frames, closeMachine := installAnswerMachine(t, f, true, false)
+	_ = machine
+	done := make(chan string, 1)
+	go func() { done <- mcpSubmitAnswer(t, f, key, turn.ID, candidate) }()
+	select {
+	case frame := <-frames:
+		if frame.Type != protocol.AnswerSubmit {
+			t.Fatalf("frame %+v", frame)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer_submit frame reached the machine")
+	}
+	// The stand-in supervisor dies without answering.
+	closeMachine()
+	select {
+	case got := <-done:
+		if strings.Contains(got, "Answer accepted") {
+			t.Fatalf("a submit whose supervisor died answered %q", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the tool call outlived its supervisor's connection")
+	}
+}
+
+func answerDigest(candidate string) string {
+	sum := sha256.Sum256([]byte(candidate))
+	return hex.EncodeToString(sum[:])
+}
+
+func answerSubmitAcceptedText() string {
+	return agenttools.AnswerAccepted
+}

@@ -100,6 +100,12 @@ const (
 	AttachmentSaveResult = "attachment_save_result"
 	AttachmentPut        = "attachment_put"
 	AttachmentPutResult  = "attachment_put_result"
+	// AnswerSubmit asks the supervisor that owns a running turn to record the answer its harness accepted through the
+	// answer-tool endpoint (Frame.ReqID, AgentID, TurnID, Digest, Candidate), exactly as it would one seen on stdout, and
+	// to answer AnswerSubmitResult (the same ReqID) once the server's receipt for that answer revision has arrived. The
+	// server routes it only to a supervisor whose hello declared SupportsAnswerSubmit.
+	AnswerSubmit       = "answer_submit"
+	AnswerSubmitResult = "answer_submit_result"
 	// RetireWarm asks a supervisor to end the idle warm processes of one tool (an account switch is about to change the login they hold) and to answer
 	// with RetireWarmResult: Result "ok" once every one is confirmed gone, "error" (with Message) when one is not.
 	RetireWarm       = "retire_warm"
@@ -296,6 +302,11 @@ type Frame struct {
 	// SupportsAgentKeys says the supervisor keeps each agent's key in memory only, tells the server which keys it holds (HeldKeys) and takes new
 	// ones in hello_ack (AgentKeys). The server grants keys only to a supervisor that says so; an older one keeps its keys on disk.
 	SupportsAgentKeys bool `json:"supports_agent_keys,omitempty"`
+	// SupportsAnswerSubmit says the supervisor records an answer_submit frame for its agents' answer-tool turns: it journals the
+	// candidate and settles it through the same answer → receipt chain as a stdout answer, and answers answer_submit_result.
+	// Without the flag the server does not route the tool call, and the answer-tool endpoint behaves as it does today: the tool
+	// answers at once and the answer travels on stdout.
+	SupportsAnswerSubmit bool `json:"supports_answer_submit,omitempty"`
 	// SupportsAgentKeysFrame says the supervisor handles the standalone agent_keys frame the server sends before a delivery on a new instance. A
 	// build that has SupportsAgentKeys but not this one has no handler for the frame and drops the connection on it, so the server sends it only
 	// to a supervisor that says so; for any other the key stays for the next hello_ack.

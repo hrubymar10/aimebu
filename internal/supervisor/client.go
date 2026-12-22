@@ -163,11 +163,15 @@ type Client struct {
 	pendingStopAck     map[string]protocol.Frame
 	activeTurns        map[string]activeTurn     // the turn each agent was last admitted for (see turn_interrupt.go)
 	turnInterrupts     map[string]*turnInterrupt // the interrupt asked for an agent's running turn
-	agentKeys          map[string]string         // each agent's key, in memory only (see agent_tools.go)
-	reviewerAgents     sync.Map                  // agent id -> bool: whether its last delivery named it a reviewer, for the git guard of its run_command jobs (see noteReviewer)
-	telemetryEnv       map[string]string         // the reporting variables the agent-tools bridge is started with (SetTelemetryEnv)
-	currentConn        *websocket.Conn
-	stopping           bool
+	// answerSubmitWaiters holds the answer_submit frames waiting for the server's receipt, keyed by their req_id; the
+	// read loop's receipt case feeds them (see answer_submit.go).
+	answerSubmitMu      sync.Mutex
+	answerSubmitWaiters map[string]*answerSubmitWaiter
+	agentKeys           map[string]string // each agent's key, in memory only (see agent_tools.go)
+	reviewerAgents      sync.Map          // agent id -> bool: whether its last delivery named it a reviewer, for the git guard of its run_command jobs (see noteReviewer)
+	telemetryEnv        map[string]string // the reporting variables the agent-tools bridge is started with (SetTelemetryEnv)
+	currentConn         *websocket.Conn
+	stopping            bool
 	// refusedSettled holds the exits a terminal refusal (stale_generation, already_terminal) already settled, so the one log line per turn stays one across repeated
 	// refusals of the same turn's frames.
 	refusedSettled map[string]bool
@@ -510,7 +514,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsWorktreeCleanupGuard: true, SupportsWorktreeScratch: true, SupportsWorktreeEnsureGuard: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsAgentLogTurn: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsToolProgress: true, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsWorktreeCleanupGuard: true, SupportsWorktreeScratch: true, SupportsWorktreeEnsureGuard: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsAgentLogTurn: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsToolProgress: true, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), SupportsAnswerSubmit: true, HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -824,6 +828,19 @@ func (c *Client) RunOnce(ctx context.Context) error {
 					c.report("an attachment save answer could not be sent", err)
 				}
 			}(frame)
+		case protocol.AnswerSubmit:
+			// The submit journals the answer, sends the answer frame and waits for the server's receipt, so it runs off
+			// the read loop; only its result is answered on it.
+			go func(request protocol.Frame) {
+				defer telemetry.Recover(ctx)
+				result := c.handleAnswerSubmit(ctx, conn, request)
+				if ctx.Err() != nil {
+					return
+				}
+				if err := c.send(ctx, conn, result); err != nil && ctx.Err() == nil {
+					c.report("an answer submit result could not be sent", err)
+				}
+			}(frame)
 		case protocol.WorktreeOp:
 			// Worktree operations may ask the server for a guard answer while holding the worktree lock, so they run off the
 			// read loop and the answer is delivered there (see worktree.go).
@@ -1090,6 +1107,8 @@ func (c *Client) RunOnce(ctx context.Context) error {
 			if err := c.Journal.RecordReceipt(ctx, receipt); err != nil {
 				return err
 			}
+			// An answer_submit that waits for this receipt is released with it.
+			c.signalAnswerSubmitWaiters(receipt)
 		case protocol.Ack:
 			if frame.Level == "command_exit" {
 				if frame.JobID == "" {
@@ -1529,7 +1548,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	}
 	c.active[delivery.AgentID] = delivery.TurnID
 	c.noteReviewer(delivery, spec) // an admitted delivery only: a refused one must not change what an active turn's jobs are guarded as
-	c.noteActiveTurn(delivery.AgentID, activeTurn{turnID: delivery.TurnID, mode: delivery.Mode, containerized: containerized, confirmsEnd: launcherConfirmsEnd, checkout: delivery.CheckoutPath, launcherID: delivery.Agent.LauncherID})
+	c.noteActiveTurn(delivery.AgentID, activeTurn{turnID: delivery.TurnID, mode: delivery.Mode, containerized: containerized, confirmsEnd: launcherConfirmsEnd, checkout: delivery.CheckoutPath, launcherID: delivery.Agent.LauncherID, answerTool: answerTool, answerAccepted: make(chan struct{})})
 	c.turns.Add(1)
 	c.mu.Unlock()
 	release := true
@@ -2000,6 +2019,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	// answered, with or without the harness's cooperation.
 	var graceArmed, graceFired bool
 	var graceDeadline time.Time
+	// The channel an answer_submit closes once the endpoint answer is journaled: the same transition a stdout answer
+	// applies applies here, and the answer-stop grace becomes the only deadline left.
+	answerAccepted := c.turnAnswerAccepted(delivery.AgentID, delivery.TurnID)
 	// The wake channel of the pending deadline. rearm replaces it, so a deadline that fell due while the loop was busy elsewhere is
 	// dropped with its channel and the next one is armed from the watch's own state; with no deadline the nil channel never wakes.
 	var deadlineC <-chan time.Time
@@ -2114,6 +2136,18 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 					// no longer a stall of the work itself.
 					watch = newTurnWatch(TurnLimits{}, now())
 				}
+				rearm()
+			case <-answerAccepted:
+				// An answer accepted through the endpoint is journaled: end the
+				// idle watchdog the way a stdout answer does, and let the
+				// answer-stop grace be the only deadline left. An answer that a
+				// stdout event delivered first keeps its own grace deadline.
+				if !graceArmed {
+					graceArmed = true
+					graceDeadline = now().Add(answerStopGrace)
+				}
+				watch = newTurnWatch(TurnLimits{}, now())
+				answerAccepted = nil
 				rearm()
 			case <-deadlineC:
 				if graceArmed && !graceFired {

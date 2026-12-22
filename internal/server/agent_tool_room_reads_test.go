@@ -47,6 +47,7 @@ var toolRoomReads = map[string]struct{ class, why string }{
 	"DELETE /api/agent/memory/{id}":                          {recordsRoomReads, "memory_remove: answers the removed task note, which is its room's content"},
 	"POST /api/agent/recoveries/{item}/decision":             {noRoomContent, "resolve_recovery: the decision"},
 	"POST /api/agent/inbox/{item}/answer":                    {noRoomContent, "answer_ask: ids of the answer the manager sent or the escalation"},
+	"POST /api/agent/turns/{turn}/answer":                    {noRoomContent, "submit_answer: the submit's result (routed, settled, conflict), never a room's content"},
 	"POST /api/agent/inbox/{item}/withdraw":                  {noRoomContent, "withdraw_ask: 204 or a generic error, with no room content"},
 	"POST /api/agent/inbox/withdraw":                         {noRoomContent, "withdraw by message number: 204 or a generic error, with no room content"},
 	"POST /api/agent/rooms/{room}/schedules":                 {noRoomContent, "create_schedule: echoes what the agent wrote"},

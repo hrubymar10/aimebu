@@ -3181,7 +3181,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_worktree_cleanup_guard?, supports_worktree_scratch?, supports_worktree_ensure_guard?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_tool_progress?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_agent_log_turn?, supports_telemetry_config?, supports_disk_watch?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_tool_progress?, supports_effort?, supports_attachment_save?, supports_answer_submit?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -3211,6 +3211,14 @@ CLI takes that same lock before opening the database to snapshot it.
 - `supports_attachment_put=true` in `hello` says the supervisor answers an
   `attachment_put` frame. An older supervisor returns an unsupported error
   for `attachment_put` over the HTTP MCP endpoint.
+- `supports_answer_submit=true` in `hello` says the supervisor applies an
+  `answer_submit` frame (§4.2) to its agent's active turn exactly like a
+  final answer seen on stdout, and answers `answer_submit_result` once the
+  server's receipt for that answer revision arrives. The server routes a
+  turn's answer-tool endpoint (`POST /api/agent/turns/{turn}/answer`) only
+  to a supervisor that says so; for any other the endpoint answers unrouted
+  and the `submit_answer` tool behaves as it does without the endpoint — the
+  answer travels on stdout as today.
 - `supports_handoff_outcome=true` in `hello` says the supervisor's adapters
   put the handoff `outcome` (§4.4) in their prompts and response schemas. The
   server rejects a handoff without an outcome only in the answer to a turn
@@ -3905,6 +3913,32 @@ CLI takes that same lock before opening the database to snapshot it.
   the server then judges the note by the machine's last probed harness
   version. Machine frames decode with plain JSON unmarshalling on both sides,
   so a server that does not know the field ignores it and keeps working.
+- S→M `answer_submit{v, req_id, agent_id, turn_id, digest, candidate}`;
+  M→S `answer_submit_result{v, req_id, agent_id, turn_id,
+  result[committed|held|correction_requested|superseded|conflict|not_running|error],
+  digest, message?}`. The answer-tool endpoint behind the `submit_answer` tool
+  of a turn's HTTP MCP connection sends this frame only for a running turn of
+  the calling agent that is the agent's one open running turn and is owned by
+  the supervisor connection it is routed on — the owner is rechecked after
+  the connection is located, and a turn whose owner changed in between
+  answers 503 with `Retry-After: 1` (the tool's idempotency key makes the
+  POST replayable, so the call retries). The server journals nothing itself:
+  the supervisor treats the candidate exactly like a final answer seen on
+  stdout — it journals it under the turn's answer revision (0 normal, 1
+  correction), ends the turn's idle watchdog and arms the answer-stop grace,
+  and sends the ordinary `answer` frame; the result goes out only after the
+  server's `receipt` for that revision arrives, and the server answers the
+  tool call only after verifying that result against that receipt (same
+  digest, same result). The first durable candidate wins: a second,
+  different candidate for the revision is `conflict` (the harness sees a
+  failed tool result), while the same digest replays idempotently and sends
+  the answer again. `not_running`: the supervisor runs no such active turn
+  for that agent and generation. `error`: the candidate could not be
+  journaled, its answer frame could not be sent (it stays durable, so a
+  reconnect replays it), or the receipt never arrived within the result
+  bound. A supervisor that did not declare `supports_answer_submit` is never
+  sent the frame: the endpoint answers `{"routed":false}` and the tool
+  succeeds at once, with the answer travelling on stdout.
 - M→S `process{v, agent_id, generation, turn_id,
   exit:{exit_code, terminal_event, cancel_intent, stderr_tail?, error_event?,
   limit_stall?, interrupted?, resource_exhausted?, resource_never_started?, work_tree?}}`. `work_tree` rides a `limit_stall`

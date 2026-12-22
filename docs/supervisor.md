@@ -1912,6 +1912,17 @@ probe of. An answer frame without the field is one an older supervisor sent: the
 machine's last probed harness version, which knows nothing about a launcher's harness and keeps the schema-only
 note.
 
+When the turn's HTTP MCP connection offered the tool and the supervisor announced `supports_answer_submit`
+in `hello`, a `submit_answer` call does not end at the tool's immediate acceptance: the toolbox POSTs the raw
+candidate to `POST /api/agent/turns/{turn}/answer`, the server routes it to the owning supervisor as an
+`answer_submit` frame, and the supervisor applies it exactly like a final answer seen on stdout — same journal
+revision (0 normal, 1 correction), same idle-watchdog reset and answer-stop grace, same `answer` frame, the
+result sent only once the server's receipt for that revision has arrived. The tool's result follows the receipt:
+the settled results (`committed`, `held`, `correction_requested`, `superseded`) succeed, a different second
+candidate is a conflict and fails the call (the first durable candidate wins), and the same digest replays
+idempotently. A supervisor without the flag is not routed: the endpoint answers unrouted and the tool succeeds
+at once as it does today, with the answer travelling on stdout.
+
 The server can also ask a supervisor to **save an attachment** into an agent's workspace. A
 supervisor that announces `supports_attachment_save` in `hello` takes an `attachment_save`
 frame (agent, turn, attachment) when `attachment_get` runs in the server, over the HTTP MCP

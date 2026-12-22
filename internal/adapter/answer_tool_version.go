@@ -80,15 +80,18 @@ func AnswerToolSupport(tool, version string) (bool, string) {
 	return false, fmt.Sprintf("update %s to %s or newer for submit_answer", tool, minimum)
 }
 
-// AnswerToolEndpoint marks an MCP endpoint as belonging to a turn that reads submit_answer, so the toolbox lists the tool for it and for no other harness.
-// Callers use it only when SupportsAnswerTool holds for the turn.
-func AnswerToolEndpoint(endpoint string) string {
+// AnswerToolEndpoint marks an MCP endpoint as belonging to a turn that reads submit_answer, so the toolbox lists the tool for it and for no other harness,
+// and names the turn whose answer the tool submits. Callers use it only when SupportsAnswerTool holds for the turn.
+func AnswerToolEndpoint(endpoint, turnID string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return endpoint
 	}
 	q := u.Query()
 	q.Set("answer_tool", "1")
+	if turnID != "" {
+		q.Set("turn", turnID)
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }

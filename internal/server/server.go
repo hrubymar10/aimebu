@@ -492,6 +492,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/rooms/{room}/attachments/{attachment}", s.Auth.RequireUser(http.HandlerFunc(s.deleteAttachment)))
 	mux.Handle("GET /api/attachments/{attachment}", s.Auth.RequireUser(http.HandlerFunc(s.downloadAttachment)))
 	mux.HandleFunc("GET /api/agent/turns/{turn}/attachments/{attachment}", s.turnAttachment)
+	mux.Handle("POST /api/agent/turns/{turn}/answer", s.requireAgentTool(http.HandlerFunc(s.agentTurnAnswer)))
 	mux.Handle("GET /api/rooms/{room}/task-notes", s.Auth.RequireUser(http.HandlerFunc(s.taskNotes)))
 	mux.Handle("POST /api/rooms/{room}/task-notes", s.Auth.RequireUser(http.HandlerFunc(s.taskNotes)))
 	mux.Handle("GET /api/rooms/{room}/task-notes/{id}/history", s.Auth.RequireUser(http.HandlerFunc(s.taskNoteHistory)))

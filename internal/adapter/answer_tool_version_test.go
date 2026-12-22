@@ -25,8 +25,11 @@ func TestAnswerToolSupport(t *testing.T) {
 }
 
 func TestAnswerToolEndpoint(t *testing.T) {
-	if got := AnswerToolEndpoint("http://127.0.0.1:9897/api/agent/mcp"); got != "http://127.0.0.1:9897/api/agent/mcp?answer_tool=1" {
+	if got := AnswerToolEndpoint("http://127.0.0.1:9897/api/agent/mcp", "turn_abc"); got != "http://127.0.0.1:9897/api/agent/mcp?answer_tool=1&turn=turn_abc" {
 		t.Fatalf("got %q", got)
+	}
+	if got := AnswerToolEndpoint("http://127.0.0.1:9897/api/agent/mcp", ""); got != "http://127.0.0.1:9897/api/agent/mcp?answer_tool=1" {
+		t.Fatalf("no turn: got %q", got)
 	}
 }
 

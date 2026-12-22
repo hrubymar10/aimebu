@@ -140,6 +140,17 @@ func (s *Store) TurnOwner(ctx context.Context, turnID string) (string, error) {
 	return owner.String, err
 }
 
+// TurnAnswerTarget reads everything the answer-submit endpoint must check before it routes a harness's answer to the owning
+// supervisor: the agent that owns the turn, its mode, whether it is still running, and the supervisor instance that owns it.
+func (s *Store) TurnAnswerTarget(ctx context.Context, turnID string) (agentID, mode, exec, journalID string, err error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return "", "", "", "", err
+	}
+	var owner sql.NullString
+	err = s.db.QueryRowContext(ctx, `SELECT agent_id,mode,exec,COALESCE(journal_id,'') FROM turn WHERE id=?`, turnID).Scan(&agentID, &mode, &exec, &owner)
+	return agentID, mode, exec, owner.String, err
+}
+
 // AgentOpenTurnOwner is the journal holding an agent's dispatched open turn.
 func (s *Store) AgentOpenTurnOwner(ctx context.Context, agentID string) (string, error) {
 	var owner sql.NullString

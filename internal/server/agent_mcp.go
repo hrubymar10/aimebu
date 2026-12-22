@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 )
 
 // agentToolMCP exposes the same narrow toolbox over streamable HTTP. The
@@ -17,15 +18,23 @@ func (s *Server) agentToolMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
-	if err != nil || len(raw) > 1<<20 {
+	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	caller := agentToolCaller(r)
+	answerTool := r.URL.Query().Get(agenttools.AnswerToolQuery) == "1"
+	// A connection that was offered the answer tool may submit an answer of the size a turn's answer frame may carry:
+	// the candidate rides the tool call's arguments, so the body bound must cover it.
+	limit := int64(1<<20 + 1)
+	if answerTool {
+		limit = answer.MaxAnswerBytes + 1<<16
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit))
+	if err != nil || int64(len(raw)) > limit-1 {
 		apiError(w, http.StatusRequestEntityTooLarge, "invalid_request", "MCP request too large")
 		return
 	}
-	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	caller := agentToolCaller(r)
-	toolbox := agenttools.Server{URL: "http://aimebu.local", Key: key, AnswerTool: r.URL.Query().Get(agenttools.AnswerToolQuery) == "1", Dispatcher: caller.IsDispatcher,
-		Client: &http.Client{Transport: localAgentTransport{handler: s.localHandler(), remoteAddr: r.RemoteAddr}}}
+	toolbox := agenttools.Server{URL: "http://aimebu.local", Key: key, AnswerTool: answerTool, TurnID: r.URL.Query().Get("turn"),
+		Dispatcher: caller.IsDispatcher,
+		Client:     &http.Client{Transport: localAgentTransport{handler: s.localHandler(), remoteAddr: r.RemoteAddr}}}
 	response, notification := toolbox.Process(r.Context(), raw)
 	if notification {
 		w.WriteHeader(http.StatusAccepted)

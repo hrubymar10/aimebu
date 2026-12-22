@@ -38,7 +38,9 @@ type Server struct {
 	// AnswerTool offers submit_answer. Only the harnesses whose adapter reads the call (OpenCode and Pi at a supported version) opt in, through the
 	// endpoint's answer_tool=1 query; for any other harness the call would be accepted and its answer lost, so the tool is neither listed nor callable.
 	AnswerTool bool
-	// Dispatcher is true when the authenticated caller has the dispatcher role; submit_answer then carries the dispatcher schema.
+	// TurnID is the turn the endpoint's turn=<id> query names: the turn whose answer submit_answer submits. Empty on a
+	// connection whose harness was not told the turn, or on the stdio bridge; there the tool keeps today's behavior.
+	TurnID      string
 	Dispatcher  bool
 	retryWindow time.Duration // tests shorten the default minute
 }
@@ -379,6 +381,61 @@ func toolResult(body string, failed bool) any {
 // AnswerAccepted is the text submit_answer returns for a valid answer. An adapter that must end the turn itself matches on it.
 const AnswerAccepted = "Answer accepted. End the turn now."
 
+// submitAnswerToEndpoint posts the candidate to the turn's answer endpoint and turns the response into the tool result:
+// the accepted text only for a routed, settled answer, a conflict for a second different candidate, and today's accepted
+// text when the server says the connection was not routed (an old supervisor, or none at all at that moment).
+func (s Server) submitAnswerToEndpoint(ctx context.Context, raw json.RawMessage) any {
+	turn := strings.TrimPrefix(s.TurnID, "turn=")
+	if turn == "" || len(turn) > 100 {
+		return toolResult("the connection's turn is unknown; the answer was not submitted", true)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+"/api/agent/turns/"+url.PathEscape(turn)+"/answer", bytes.NewReader(raw))
+	if err != nil {
+		return toolResult(err.Error(), true)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "submit_answer:"+turn)
+	client := s.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return toolResult("the answer could not be submitted: "+err.Error(), true)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil {
+		return toolResult("the answer could not be submitted: "+err.Error(), true)
+	}
+	var body struct {
+		Routed bool   `json:"routed"`
+		Result string `json:"result"`
+	}
+	_ = json.Unmarshal(data, &body)
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300 && !body.Routed:
+		// Not routed (no supervisor that takes answer_submit): today's behavior.
+		return toolResult(AnswerAccepted, false)
+	case resp.StatusCode >= 200 && resp.StatusCode < 300 && answerSettled(body.Result):
+		return toolResult(AnswerAccepted, false)
+	case resp.StatusCode == http.StatusConflict && body.Result == "answer_conflict":
+		return toolResult("the answer was not submitted: a different answer is already recorded for this turn; the first durable candidate wins", true)
+	default:
+		message := strings.TrimSpace(string(data))
+		if len(message) > 300 {
+			message = message[:300]
+		}
+		return toolResult("the answer was not submitted (HTTP "+fmt.Sprint(resp.StatusCode)+"): "+message, true)
+	}
+}
+
+// answerSettled says whether an answer-submit result leaves the submitted candidate standing durably.
+func answerSettled(result string) bool {
+	return result == "committed" || result == "held" || result == "correction_requested" || result == "superseded"
+}
+
 func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any {
 	var args map[string]json.RawMessage
 	if len(raw) > 0 && json.Unmarshal(raw, &args) != nil {
@@ -409,7 +466,12 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if _, err := answer.Parse(raw, false); err != nil {
 			return toolResult(answer.SafeError(err), true)
 		}
-		return toolResult(AnswerAccepted, false)
+		// A turn-bound connection submits the candidate to the answer endpoint and waits for the server's durable
+		// receipt before it says accepted; anything else keeps today's behavior, with the answer travelling on stdout.
+		if s.TurnID == "" {
+			return toolResult(AnswerAccepted, false)
+		}
+		return s.submitAnswerToEndpoint(ctx, raw)
 	case "list_recoveries":
 		path = "/api/agent/recoveries"
 	case "resolve_recovery":

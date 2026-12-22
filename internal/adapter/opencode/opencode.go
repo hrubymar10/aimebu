@@ -142,7 +142,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			return nil, err
 		}
 		if adapter.OffersAnswerTool("opencode", spec) {
-			endpoint = adapter.AnswerToolEndpoint(endpoint)
+			endpoint = adapter.AnswerToolEndpoint(endpoint, spec.TurnID)
 		}
 		servers := map[string]any{}
 		// The person's own servers (see user_mcp.go); a container gets the remote ones only, since a command on the host is not in it.

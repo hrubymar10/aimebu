@@ -99,6 +99,14 @@ OpenCode adapter ends the turn itself: it takes the accepted arguments as the fi
 answer, sends the process group SIGTERM through `turn.stop` without recording a cancel
 intent, ignores whatever OpenCode prints while it dies except the accepting step's
 `step_finish`, whose usage and cost still count for the turn, and reports a terminal exit 0.
+On a turn whose HTTP MCP connection carries `?answer_tool=1&turn=<id>` and whose
+supervisor announced `supports_answer_submit`, that acceptance reflects the durable
+settlement rather than the mere receipt of the call: the toolbox POSTs the raw candidate
+to the turn's answer endpoint and the tool answers from the supervisor's verified result —
+the settled results (`committed`, `held`, `correction_requested`, `superseded`) succeed,
+a conflict (a different candidate is already durably recorded) fails the call, and an
+unrouted supervisor (without the flag) answers as it does today, succeeding at once with
+the answer travelling on stdout.
 An OpenCode worker told "End the turn now." can keep calling the tool every few seconds
 until the turn limit (the beta.3 self-test's opencode worker mia3 resubmitted at about
 one call per 5 s to the 1h30m limit, exit 143), so waiting for OpenCode to stop is not
