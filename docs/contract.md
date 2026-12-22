@@ -3927,8 +3927,8 @@ CLI takes that same lock before opening the database to snapshot it.
   the calling agent that is the agent's one open running turn and is owned by
   the supervisor connection it is routed on — the owner is rechecked after
   the connection is located, and a turn whose owner changed in between
-  answers 503 with `Retry-After: 1` (the tool's idempotency key makes the
-  POST replayable, so the call retries). The server journals nothing itself:
+  answers 503 with `Retry-After: 1` (the same candidate replays idempotently,
+  so the call retries). The server journals nothing itself:
   the supervisor treats the candidate exactly like a final answer seen on
   stdout — it journals it under the turn's answer revision (0 normal, 1
   correction), ends the turn's idle watchdog and arms the answer-stop grace,
