@@ -20,18 +20,22 @@ import (
 // profileRig is a Reader wired to fake credential files and a fake usage
 // endpoint that reports a different utilization per bearer token.
 type profileRig struct {
-	t         *testing.T
-	r         *Reader
-	live      string
-	stored    string
-	mu        sync.Mutex
-	active    string // which profile the lister reports as active: "main" or "work"
-	requests  []string
-	onRequest func(token string)
-	locks     int
-	lockErr   error
-	fail      int  // HTTP status to answer with for the stored token, 0 = healthy
-	failLive  bool // also answer the live token with fail
+	t          *testing.T
+	r          *Reader
+	live       string
+	stored     string
+	mu         sync.Mutex
+	active     string // which profile the lister reports as active: "main" or "work"
+	requests   []string
+	onRequest  func(token string)
+	locks      int
+	lockErr    error
+	fail       int  // HTTP status to answer with for the stored token, 0 = healthy
+	failLive   bool // also answer the live token with fail
+	usage      map[string]int
+	extraName  string // an optional third profile the lister reports
+	extraToken string
+	extraCred  string
 }
 
 func claudeCreds(token string, expiresAt time.Time) []byte {
@@ -43,7 +47,7 @@ func newProfileRig(t *testing.T) *profileRig {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir()) // no `claude --version` probe
 	dir := t.TempDir()
-	rig := &profileRig{t: t, live: filepath.Join(dir, "live.json"), stored: filepath.Join(dir, "work.json"), active: "main"}
+	rig := &profileRig{t: t, live: filepath.Join(dir, "live.json"), stored: filepath.Join(dir, "work.json"), active: "main", usage: map[string]int{"live-token": 10, "stored-token": 70}}
 	valid := time.Now().Add(time.Hour)
 	rig.write(rig.live, claudeCreds("live-token", valid))
 	rig.write(rig.stored, claudeCreds("stored-token", valid))
@@ -59,12 +63,13 @@ func newProfileRig(t *testing.T) *profileRig {
 		}
 		rig.mu.Lock()
 		fail := rig.fail
+		usage := rig.usage
 		rig.mu.Unlock()
-		if fail != 0 && (token == "stored-token" || (rig.failLive && token == "live-token")) {
+		if fail != 0 && (token == "stored-token" || token == rig.extraToken || (rig.failLive && token == "live-token")) {
 			w.WriteHeader(fail)
 			return
 		}
-		used := map[string]int{"live-token": 10, "stored-token": 70}[token]
+		used := usage[token]
 		fmt.Fprintf(w, `{"five_hour":{"utilization":%d,"resets_at":%q}}`, used, reset)
 	}))
 	t.Cleanup(endpoint.Close)
@@ -77,10 +82,14 @@ func newProfileRig(t *testing.T) *profileRig {
 	r.SetProfiles(func() ([]StoredProfile, error) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
-		return []StoredProfile{
+		list := []StoredProfile{
 			{Tool: "claude", Name: "main", Active: rig.active == "main", CredPath: filepath.Join(dir, "main.json"), HasCredentials: true},
 			{Tool: "claude", Name: "work", Active: rig.active == "work", CredPath: rig.stored, HasCredentials: true, Email: "w@example.test"},
-		}, nil
+		}
+		if rig.extraName != "" {
+			list = append(list, StoredProfile{Tool: "claude", Name: rig.extraName, Active: rig.active == rig.extraName, CredPath: rig.extraCred, HasCredentials: true})
+		}
+		return list, nil
 	}, func(fn func() error) error {
 		rig.mu.Lock()
 		rig.locks++
@@ -100,6 +109,18 @@ func (g *profileRig) write(path string, data []byte) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		g.t.Fatal(err)
 	}
+}
+
+// addStoredProfile wires a third stored profile into the rig's lister and its
+// usage answer, so a test can hold two inactive accounts at once.
+func (g *profileRig) addStoredProfile(name, token string) {
+	g.t.Helper()
+	cred := filepath.Join(filepath.Dir(g.stored), name+".json")
+	g.write(cred, claudeCreds(token, time.Now().Add(time.Hour)))
+	g.mu.Lock()
+	g.extraName, g.extraToken, g.extraCred = name, token, cred
+	g.usage[token] = 85
+	g.mu.Unlock()
 }
 
 func (g *profileRig) tokens() []string {

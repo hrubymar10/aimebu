@@ -50,6 +50,45 @@ func TestSwitchHandsTheLiveSnapshotToTheOutgoingProfile(t *testing.T) {
 	}
 }
 
+// A switch resets only the live row: the rows of the accounts that were
+// already inactive keep their snapshots (windows, credits and their age), so
+// an account whose own stored poll is backing off or failing never falls back
+// to "No usage data yet" because some other account was switched.
+func TestAKeepsTheOtherInactiveRowsWhenItSwitches(t *testing.T) {
+	g := newProfileRig(t)
+	g.addStoredProfile("other", "other-token")
+	g.r.Refresh(context.Background())
+	other, ok := g.r.StoredProfile("claude-code", "other")
+	if !ok || other.Status != "ok" || len(other.Windows) != 1 || other.Windows[0].PercentUsed != 85 || other.LastRefreshAt == nil {
+		t.Fatalf("precondition: the other inactive row = %+v ok=%v", other, ok)
+	}
+	fresh := *other.LastRefreshAt
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+
+	kept, ok := g.r.StoredProfile("claude-code", "other")
+	if !ok || len(kept.Windows) != 1 || kept.Windows[0].PercentUsed != 85 || kept.LastRefreshAt == nil || !kept.LastRefreshAt.Equal(fresh) {
+		t.Fatalf("a switch must leave the other inactive row's snapshot alone: %+v ok=%v", kept, ok)
+	}
+	// The profile the switch made active had a stored row of its own; its login
+	// is the live one now, so its old row must not linger as a duplicate.
+	if _, ok := g.r.StoredProfile("claude-code", "work"); ok {
+		t.Fatal("the incoming profile kept a stale duplicate row")
+	}
+	// The other inactive account's own stored poll now fails: the row stays,
+	// backing off with the snapshot it kept through the switch.
+	g.mu.Lock()
+	g.fail = http.StatusInternalServerError
+	g.mu.Unlock()
+	g.r.refreshStored(context.Background(), 1)
+	kept, ok = g.r.StoredProfile("claude-code", "other")
+	if !ok || kept.Status != "backing_off" || len(kept.Windows) != 1 || kept.Windows[0].PercentUsed != 85 || !kept.Stale {
+		t.Fatalf("the other inactive row after its own failed poll = %+v ok=%v", kept, ok)
+	}
+}
+
 // The handed row is a bridge: a transient failure of the outgoing profile's
 // own stored fetch keeps the handed windows instead of dropping the row back
 // to nothing.
