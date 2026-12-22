@@ -883,7 +883,19 @@ time, in a goroutine of its own (one sweep at a time, so a machine that
 answers slowly never holds the dispatch pass); a worktree an agent checkout still uses, a machine that cannot be
 asked or one too old for `worktree_op`, and anything the removal would keep
 stay for a later pass or for the owner's hand, and the branch itself is
-never touched (`held/*` included).
+never touched (`held/*` included). The closed-room removal reads the
+checkout's branch shape instead of refusing every HEAD that is not the room
+branch: a repository of another kind at the path is refused outright
+(`path_exists`) and nothing in it is reclaimed; a Git operation in progress
+(a paused rebase, a merge, a cherry-pick, a revert, a bisect), a detached
+`HEAD` whose commit no local branch holds (`for-each-ref --contains` over
+`refs/heads/` only — tags, remote-tracking refs and stashes do not count),
+a `HEAD` on an unborn branch, a `HEAD` whose ref is not a local branch and a
+`HEAD` that cannot be read keep the worktree as `preserved` with the reclaim
+of the build output; a proven-clean worktree on another named local branch,
+or detached at a commit a local branch holds, is removed with both branches
+kept. The agent worktree sweep applies the same rules to a stopped agent's
+own worktree.
 The server resends an unconfirmed active spawn after reconnect and
 periodically while the machine remains connected, at most 16 per pass; a
 retry with the same HTTP idempotency key also resends it. Stopped agents are

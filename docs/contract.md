@@ -2510,8 +2510,9 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   `branch_conflict`, `worktree_in_use` or `worktree_owned` and leaves the
   checkout untouched; the message names the path, the current branch, the
   room branch and how to clear the refusal. A failed or cancelled checkout is
-  reported with the resulting state and no rollback promise. The close sweep's
-  refusal of a worktree on another branch is unchanged. A remote supervisor
+  reported with the resulting state and no rollback promise. The close sweep
+  reads the checkout's branch shape instead of refusing a worktree on another
+  branch (below). A remote supervisor
   applies this only when it advertises `supports_worktree_ensure_guard`; an
   older supervisor keeps the `branch_conflict` refusal. Agent own-worktree
   ensure is unchanged and stays strict.
@@ -2535,7 +2536,18 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   no uncommitted or untracked work, no kept ignored file): a proven-clean
   worktree is removed even when the room branch is unmerged or no base
   candidate resolves, because the branch keeps every commit and reopening the
-  room re-adds the worktree from it (`worktree.Ensure`). The recorded reason
+  room re-adds the worktree from it (`worktree.Ensure`). The closed-room
+  removal also reads the checkout's branch shape: a repository of another kind
+  at the path is refused outright and nothing in it is reclaimed; a Git
+  operation in progress (a paused rebase, a merge, a cherry-pick, a revert, a
+  bisect), a detached `HEAD` whose commit no local branch holds
+  (`for-each-ref --contains` over `refs/heads/` only — tags, remote-tracking
+  refs and stashes do not count), a `HEAD` on an unborn branch, a `HEAD` whose
+  ref is not a local branch and an unreadable `HEAD` keep the worktree as
+  `preserved` with the reclaim; a proven-clean worktree on another named local
+  branch, or detached at a commit a local branch holds, is removed with both
+  branches kept, and the reason says so. The agent worktree sweep below
+  applies the same rules. The recorded reason
   says which held: none when the branch counts as merged, `branch unmerged;
   worktree reclaimed, branch kept` when a base candidate exists and the branch
   is unmerged by the manual rule below, `base branch unknown; worktree

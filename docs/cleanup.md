@@ -47,8 +47,9 @@ detached commit, or wait for the active work to finish). A failed or
 cancelled checkout reports the resulting state and makes no rollback promise.
 A remote supervisor applies this only when it advertises
 `supports_worktree_ensure_guard`; an older supervisor keeps its
-`branch_conflict` refusal. The close sweep's treatment of a worktree on another
-branch is unchanged: it preserves the worktree and records the refusal.
+`branch_conflict` refusal. The close sweep reads the checkout's branch shape
+instead of refusing a worktree on another branch; its rules are under "The
+close sweep and the agent worktree sweep" below.
 
 The lead's home room always uses the project folder.
 
@@ -141,19 +142,32 @@ the tree equality nor the patch-id rules above can prove is still removed, with
 and `base branch unknown; worktree reclaimed, branch kept` when none resolves.
 What the removal cannot prove clean, or cannot decide (a machine away, a
 supervisor too old for worktree operations), stays for a later pass, recorded
-as `preserved` with its reason or left `ready`. A worktree the removal refuses
-because it cannot prove it safe at all — another branch checked out at the
-path, the path occupied by something the worktree is not, the path in another
-repository — is left for a person the same way: it is recorded as `preserved`
-with the refusal as its reason and the worktree's real path, the reason and
-the row show where the worktree state is shown (the room's settings and
-Health's worktree list), and the refusal is never reported to telemetry,
-because an expected keep is not a failure and a report per room would turn
-one cause into one issue per room. A keep is not permanent: once at server
-start and then about hourly, the server offers preserved worktrees of
-closed rooms to the removal again, so a refusal that has cleared — the stray
-branch switched back to the room branch or deleted — is removed by the
-ordinary removal, with nothing to telemetry. One re-check offers at most 50
+as `preserved` with its reason or left `ready`. The closed-room removal reads
+the checkout's branch shape instead of refusing every HEAD that is not the
+room branch. A repository of another kind at the path is refused outright
+(`path_exists`, the same identity check a spawn's ensure applies first) and
+nothing in it is reclaimed. A Git operation in progress in the checkout — a
+paused rebase, a merge, a cherry-pick, a revert, a bisect — keeps the worktree
+as `preserved` with the reclaim of the build output, as do a detached `HEAD`
+whose commit no local branch holds (`git for-each-ref --contains` over local
+branches only: tags, remote-tracking refs and stashes do not count as
+reachable), a `HEAD` on an unborn branch, a `HEAD` whose ref is not a local
+branch, and a `HEAD` that cannot be read. A proven-clean worktree on another
+named local branch is removed — both branches keep every commit, and the
+reason says so (`on branch <name>; worktree reclaimed, branches kept`) — as is
+one detached at a commit a local branch holds. A worktree on another branch
+that still holds work the keeps name (uncommitted files, an ignored
+non-build file such as `tmp/`) stays `preserved` and only loses its build
+directories, so the preserved row count does not drop to zero. The path
+occupied by something the worktree is not stays a refusal recorded as
+`preserved` with the worktree's real path; the reason and the row show where
+the worktree state is shown (the room's settings and Health's worktree list),
+and an expected keep is never reported to telemetry, because a report per room
+would turn one cause into one issue per room. A keep is not permanent: once at
+server start and then about hourly, the server offers preserved worktrees of
+closed rooms to the removal again, so a keep that has cleared — the work
+committed or switched back to the room branch — is removed by the ordinary
+removal, with nothing to telemetry. One re-check offers at most 50
 preserved room worktrees, ordered by room and machine id from a cursor that
 carries across runs and wraps to the start once the end is reached; preserved
 agent worktrees join the same hourly re-check on their own cursor over agent
@@ -180,7 +194,11 @@ The same sweep also removes the own worktree of a fully stopped agent, whatever
 state its room is in: no active process may use it, and the folder may hold
 nothing but aimebu's ignored runtime files, reserved `.aimebu/tmp/` content and
 reclaimable build output — the branch's merge state is not a gate, and the
-branch is kept under its own name either way. The removal holds the agent's
+branch is kept under its own name either way. The branch-shape rules above
+apply to the agent's own worktree the same way: a proven-clean one on the
+agent's own local branch is removed with both branches kept, and the other
+shapes (an operation in progress, a detached commit no local branch holds, an
+unborn branch) keep it as `preserved` with the reclaim. The removal holds the agent's
 worktree lock and re-reads the row under it; an agent that starts while its
 folder is being taken away leaves the row as it was, its spawn then fails with
 `worktree_gone` and it remains desired active, and once it is stopped again the

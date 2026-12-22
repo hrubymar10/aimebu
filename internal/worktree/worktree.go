@@ -715,6 +715,49 @@ func worktreeStateLabel(ref string, detached bool) string {
 	return "branch " + strings.TrimPrefix(ref, "refs/heads/")
 }
 
+// pausedOperation names the in-progress Git operation the checkout's git dir still holds ("" when none): a paused rebase
+// or apply, a merge, cherry-pick, revert or bisect mid-flight. A paused rebase also looks like a detached HEAD, so the
+// closed-room removal asks it before the branch-shape decisions and keeps the worktree whatever the checkout's shape is;
+// the sweep re-asks later, and a person finishes or aborts the operation.
+func pausedOperation(ctx context.Context, path string) (string, error) {
+	dir, err := git(ctx, path, "rev-parse", "--git-dir")
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(path, dir)
+	}
+	for _, marker := range []struct{ file, name string }{
+		{"rebase-merge", "a paused rebase"},
+		{"rebase-apply", "a rebase or apply"},
+		{"MERGE_HEAD", "a merge"},
+		{"CHERRY_PICK_HEAD", "a cherry-pick"},
+		{"REVERT_HEAD", "a revert"},
+		{"BISECT_LOG", "a bisect"},
+	} {
+		_, statErr := os.Lstat(filepath.Join(dir, marker.file))
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", statErr
+		}
+		return marker.name + " is in progress in the worktree", nil
+	}
+	return "", nil
+}
+
+// localBranchHolds says whether any local branch contains the commit, through `git for-each-ref --contains` over
+// refs/heads/ only: tags, remote-tracking refs and stashes do not count as reachable, so a commit only they hold keeps
+// the worktree. A repository with no local branches holds nothing, so it answers false there too.
+func localBranchHolds(ctx context.Context, root, commit string) (bool, error) {
+	output, err := git(ctx, root, "for-each-ref", "--contains", commit, "--count=1", "refs/heads/")
+	if err != nil {
+		return false, err
+	}
+	return output != "", nil
+}
+
 // branchCheckedOutPaths lists the worktree paths where the branch named fullRef is checked out, from
 // `git worktree list --porcelain`; a detached worktree lists no branch line and is never named.
 func branchCheckedOutPaths(ctx context.Context, root, fullRef string) ([]string, error) {
@@ -882,6 +925,14 @@ func RemoveWithBase(ctx context.Context, root, roomID, baseRef, baseCommit strin
 // deletes ignored files. Any other ignored file, and every uncommitted or untracked non-ignored file, keeps the worktree; a keep for
 // ignored files names their size and first paths, so a person can clean them up by hand. A live room's manual removal keeps Remove's
 // stricter rule and preserves every ignored file.
+//
+// The closed-room removal also reads the checkout's branch shape instead of refusing every HEAD that is not the room branch: a
+// repository of another kind at the path is still refused outright (nothing in it is reclaimed), and a Git operation in progress (a
+// paused rebase, a merge, a cherry-pick, a revert, a bisect) keeps the worktree as preserved with the reclaim of the build output;
+// the same keep answers a detached HEAD whose commit no local branch holds (tags, remote-tracking refs and stashes do not count as
+// reachable), a HEAD on an unborn branch, a HEAD whose ref is not a local branch, and a HEAD that cannot be read. A proven-clean
+// worktree on another named local branch is removed with both branches kept, as is one detached at a commit a local branch holds; the
+// reason says what stayed. The kept branch rules run before the dirty counts, so a keep never reclaims below a nested repository.
 func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaimable []string) (Result, error) {
 	return remove(ctx, root, roomID, baseRef, "", false, true, reclaimable, nil)
 }
@@ -949,14 +1000,55 @@ func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return Result{}, problem("unsafe_path", "worktree path must be a real directory")
 		}
-		current, err := git(ctx, path, "symbolic-ref", "--quiet", "--short", "HEAD")
-		if err != nil || current != branch {
-			return Result{}, problem("branch_conflict", "worktree path does not use the room branch")
-		}
+		// The common-dir check comes before the branch handling, so a worktree of another repository at the path is refused
+		// outright and nothing in it is reclaimed (the same precedence Ensure applies).
 		rootCommon, rootErr := commonDir(ctx, root)
 		pathCommon, pathErr := commonDir(ctx, path)
 		if rootErr != nil || pathErr != nil || rootCommon != pathCommon {
 			return Result{}, problem("path_exists", "worktree path belongs to another repository")
+		}
+		// otherBranch names a real local branch a closed-room worktree's HEAD is attached to that is not the room's, and
+		// detachedAt names the commit a detached HEAD stands on that some local branch holds; both stay empty when HEAD is on
+		// the room branch or when the caller keeps the plain refusal below (a live room's manual removal, or a forced one).
+		var otherBranch, detachedAt string
+		if closedRoom && !force {
+			ref, headDetached, headErr := worktreeHead(ctx, path)
+			if headErr != nil {
+				// A HEAD that cannot be read is a keep, not a failure: when unsure, keep, and the re-check asks again.
+				return keepPreserved("the worktree's HEAD could not be read ("+headErr.Error()+")", false)
+			}
+			if why, whyErr := pausedOperation(ctx, path); whyErr != nil {
+				return Result{}, whyErr
+			} else if why != "" {
+				return keepPreserved(why, false)
+			}
+			if headDetached {
+				detachedAt, err = git(ctx, path, "rev-parse", "--verify", "HEAD^{commit}")
+				if err != nil {
+					return Result{}, err
+				}
+				held, heldErr := localBranchHolds(ctx, root, detachedAt)
+				if heldErr != nil {
+					return Result{}, heldErr
+				}
+				if !held {
+					return keepPreserved("detached HEAD at "+detachedAt+"; no local branch holds it", false)
+				}
+				// The removal goes on: the commit and its history stay reachable from the local branch that holds it.
+			} else if ref != "refs/heads/"+branch {
+				if !strings.HasPrefix(ref, "refs/heads/") {
+					return keepPreserved("HEAD is on "+ref+", not a local branch", false)
+				}
+				otherBranch = strings.TrimPrefix(ref, "refs/heads/")
+				if _, branchErr := git(ctx, root, "show-ref", "--verify", "--quiet", ref); branchErr != nil {
+					return keepPreserved("on unborn branch "+otherBranch, false)
+				}
+			}
+		} else {
+			current, err := git(ctx, path, "symbolic-ref", "--quiet", "--short", "HEAD")
+			if err != nil || current != branch {
+				return Result{}, problem("branch_conflict", "worktree path does not use the room branch")
+			}
 		}
 		if !force {
 			// The nested-repository check runs before the dirty counts, so a keep for a nested repository never reclaims: the
@@ -989,32 +1081,35 @@ func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force
 					return keepPreserved(fmt.Sprintf("%d uncommitted or generated files", dirty), false)
 				}
 			}
-			bases := removalBases(ctx, root, baseRef)
-			merged, err := treeMatchesAnyBase(ctx, root, branch, baseCommit, bases)
-			if err != nil {
-				return Result{}, err
-			}
-			if !merged && len(bases) > 0 {
-				merged, err = mergedIntoAny(ctx, root, branch, bases)
-				if err != nil {
-					return Result{}, err
-				}
-			}
 			// The branch keeps every commit whether or not its merge can be proven, and reopening the room re-adds the worktree
 			// from it (Ensure), so a proven-clean closed-room worktree is removed even when the branch is unmerged or no base
 			// candidate resolves; the reason words which held instead of keeping the folder. A live room's manual removal keeps
-			// the stricter merged rule and preserves the worktree.
-			if !merged {
-				if !closedRoom {
-					if len(bases) == 0 {
-						return keepPreserved("base branch is unknown", false)
-					}
-					return keepPreserved("room branch has unmerged commits", false)
+			// the stricter merged rule and preserves the worktree. A worktree on another local branch, or detached at a commit a
+			// local branch holds, skips the question entirely: the branch that holds the work is kept either way.
+			if otherBranch == "" && detachedAt == "" {
+				bases := removalBases(ctx, root, baseRef)
+				merged, err := treeMatchesAnyBase(ctx, root, branch, baseCommit, bases)
+				if err != nil {
+					return Result{}, err
 				}
-				if len(bases) == 0 {
-					result.Reason = "base branch unknown; worktree reclaimed, branch kept"
-				} else {
-					result.Reason = "branch unmerged; worktree reclaimed, branch kept"
+				if !merged && len(bases) > 0 {
+					merged, err = mergedIntoAny(ctx, root, branch, bases)
+					if err != nil {
+						return Result{}, err
+					}
+				}
+				if !merged {
+					if !closedRoom {
+						if len(bases) == 0 {
+							return keepPreserved("base branch is unknown", false)
+						}
+						return keepPreserved("room branch has unmerged commits", false)
+					}
+					if len(bases) == 0 {
+						result.Reason = "base branch unknown; worktree reclaimed, branch kept"
+					} else {
+						result.Reason = "branch unmerged; worktree reclaimed, branch kept"
+					}
 				}
 			}
 		}
@@ -1024,6 +1119,11 @@ func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force
 			if err := checkGuard(ctx, guard, path); err != nil {
 				return Result{}, err
 			}
+		}
+		if otherBranch != "" {
+			result.Reason = "on branch " + otherBranch + "; worktree reclaimed, branches kept"
+		} else if detachedAt != "" {
+			result.Reason = "detached HEAD at " + detachedAt + "; worktree reclaimed, branches kept"
 		}
 		if err := removeWorktreeAtomically(ctx, root, rootCommon, path); err != nil {
 			return Result{}, err
