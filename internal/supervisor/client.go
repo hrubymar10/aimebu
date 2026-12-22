@@ -1745,8 +1745,13 @@ func (c *Client) reportStartFailureWithResource(ctx context.Context, conn *webso
 	// Compute the exit once, after the Docker-down mark, so reporting classifies the same ResourceNeverStarted and
 	// sanitized evidence the journaled and sent exit carries, while the settlement order stays unchanged.
 	exit := startFailureExit(startErr, launchedByHarness)
-	c.reportStartFailureCategory(startFailureCategory(startErr, exit),
-		fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr))
+	reportErr := fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr)
+	if errors.Is(startErr, adapter.ErrSessionUncompactable) {
+		// A stored session with nothing left to compact is an overflow outcome, not a failed start: the local log
+		// keeps the agent- and turn-scoped error without the failed-start prefix the exit evidence also drops.
+		reportErr = fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, startErr)
+	}
+	c.reportStartFailureCategory(startFailureCategory(startErr, exit), reportErr)
 	c.forgetTurnInterrupt(delivery.AgentID, delivery.TurnID) // an interrupt that came while it was starting has nothing left to cut
 	if err := c.Journal.RecordExitInfo(ctx, delivery.TurnID, exit); err != nil {
 		return err

@@ -219,8 +219,14 @@ func TestConfirmedDockerDownHasLocalOnlyPrecedenceIncludingDegraded(t *testing.T
 func TestUncompactableSessionStartFailureKeepsEvidenceWithoutFailedStart(t *testing.T) {
 	telemetry.ResetCaptured()
 	transport := startReporting(t)
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.Close() // the exit cannot be recorded, so reportStartFailure returns before any frame would be written
 	var logged []string
-	c := &Client{OnError: func(err error) { logged = append(logged, err.Error()) }}
+	c := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	c.OnError = func(err error) { logged = append(logged, err.Error()) }
 	refusal := adapter.ClassifyError(errors.New("Pi compact: Nothing to compact (session too small)"), adapter.ErrSessionUncompactable)
 	oversize := adapter.ClassifyError(fmt.Errorf("the stored native session (300000 tokens) exceeds the model's context window (262144 tokens) and compaction failed: %w", refusal),
 		adapter.ErrContextOverflowCompactionFailed)
@@ -233,8 +239,10 @@ func TestUncompactableSessionStartFailureKeepsEvidenceWithoutFailedStart(t *test
 	if !adapter.ContextOverflow(exit.StderrTail) || !strings.Contains(exit.StderrTail, "300000") {
 		t.Fatalf("the exit lost the overflow evidence: %+v", exit)
 	}
-	c.reportStartFailureCategory(startFailureCategory(oversize, exit),
-		fmt.Errorf("agent agt_uncompactable turn turn_uncompactable: harness failed to start: %w", oversize))
+	delivery := protocol.Delivery{AgentID: "agt_uncompactable", Generation: 1, TurnID: "turn_uncompactable"}
+	if err := c.reportStartFailure(context.Background(), nil, delivery, oversize); err == nil {
+		t.Fatal("the exit was recorded in a closed journal")
+	}
 	telemetry.Current().Flush(time.Second)
 	if got := transport.sent(); len(got) != 0 {
 		t.Fatalf("an uncompactable session must send nothing to telemetry, got %+v", got)
@@ -242,6 +250,9 @@ func TestUncompactableSessionStartFailureKeepsEvidenceWithoutFailedStart(t *test
 	if len(logged) != 1 || !strings.Contains(logged[0], "agt_uncompactable") || !strings.Contains(logged[0], "turn_uncompactable") ||
 		!strings.Contains(logged[0], "Nothing to compact") {
 		t.Fatalf("the failure must stay in the local log whole, got %v", logged)
+	}
+	if strings.Contains(logged[0], "failed to start") {
+		t.Fatalf("an uncompactable session must not be logged as a failed start, got %q", logged[0])
 	}
 }
 
