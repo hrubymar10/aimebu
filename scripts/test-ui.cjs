@@ -4112,7 +4112,10 @@ async function main() {
     await settingsPage.waitForFunction(() => ![...document.querySelectorAll('#usages-list .usages-b-tile[data-provider="ollama-cloud"] button')].some(el => el.textContent === 'Clear credentials'));
     await settingsPage.evaluate(() => [...document.querySelectorAll('#usages-list .usages-b-tile[data-provider="github-copilot"] button')].find(el => el.textContent === 'Sign in with GitHub').click());
     await settingsPage.waitForFunction(() => [...document.querySelectorAll('#usages-list .usages-b-tile[data-provider="github-copilot"] button')].some(el => el.textContent === 'Sign out'));
-    assert.equal(await settingsPage.$eval('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected', el => el.textContent.includes('milo')), true, 'switch impact should name affected agents');
+    await settingsPage.$eval('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected', el => { if (!el.textContent.match(/Switch affects \d+ agents? in \d+ projects?/)) throw new Error(`unexpected affected summary: ${el.textContent}`); });
+    await settingsPage.$eval('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected-toggle', el => el.click());
+    await settingsPage.waitForFunction(() => !!document.querySelector('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected-groups'));
+    assert.equal(await settingsPage.$eval('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected', el => el.textContent.includes('milo')), true, 'the expanded card names the affected agents');
     assert.deepEqual(await settingsPage.$$eval('#settings-usages [aria-label="Account maintenance"] .usage-token-state', els => els.map(el => el.textContent)), ['Claude: off', 'Codex: off'], 'Account maintenance shows each tool as off by default');
     await domClick(settingsPage, '#usage-token-auto-refresh');
     await settingsPage.waitForFunction(() => document.querySelector('#usage-token-auto-refresh')?.checked && [...document.querySelectorAll('.usage-token-state')].some(el => el.textContent === 'Codex: waiting: codex is running'));

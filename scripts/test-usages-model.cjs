@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'usages', 'model.js'), 'utf8');
 const context = vm.createContext({});
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { toolOf, isSwitchable, sortProviders, providerStatus, profileKey, affectedText, impactGroups, impactText, canEnable, providerConfigured, movedOrder, usageSettingsBody, refreshMessage, WARMUP_MODES, warmupBody, warmupDisabled, tokenStatesPending, tokenStateLine, alertKind, ollamaBody, flowText, pollDelay, flowExpired, profileStatusLine, staleReason, switchView };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { toolOf, isSwitchable, sortProviders, providerStatus, profileKey, affectedText, affectedTotals, affectedGroups, affectedAgentLabel, countWord, impactGroups, impactText, canEnable, providerConfigured, movedOrder, usageSettingsBody, refreshMessage, WARMUP_MODES, warmupBody, warmupDisabled, tokenStatesPending, tokenStateLine, alertKind, ollamaBody, flowText, pollDelay, flowExpired, profileStatusLine, staleReason, switchView };', context);
 const plain = value => JSON.parse(JSON.stringify(value));
 // What the vm returns carries its own Object and Array, which deepStrictEqual tells apart: results are copied into this realm.
 const m = Object.fromEntries(Object.entries(context.api).map(([name, value]) => [name, typeof value === 'function' ? (...args) => plain(value(...args)) : plain(value)]));
@@ -18,9 +18,23 @@ assert.deepEqual([m.providerStatus({ available: false }), m.providerStatus({ ava
 assert.equal(m.profileKey('codex', { profile_name: 'main' }), 'codex/main');
 assert.equal(m.profileKey('codex', {}), 'codex/local');
 
-// Which agents a switch touches, as the card line and as the confirm's text.
+// Which agents a switch touches: collapsed, one sentence with the counts (the hidden projects' agents counted through the server's tally);
+// expanded, the agents as slug@project grouped by project, the current project first, and never a raw id.
+const switchAgents = [
+  { id: 'agt_worker_one', slug: 'milo', project: { id: 'prj_a', name: 'Alpha' }, running: true },
+  { id: 'agt_worker_two', slug: 'ada', project: { id: 'prj_a', name: 'Alpha' } },
+  { id: 'agt_worker_three', slug: 'rex', project: { id: 'prj_b', name: 'Beta' } },
+];
+assert.deepEqual([m.affectedText(switchAgents), m.affectedText(switchAgents, { agents: 2, projects: 1 }), m.affectedText([], { agents: 1, projects: 1 }), m.affectedText([])],
+  ['Switch affects 3 agents in 2 projects', 'Switch affects 5 agents in 3 projects', 'Switch affects 1 agent in 1 project', 'No agents use this tool']);
+assert.deepEqual(plain(m.affectedTotals(switchAgents, { agents: 2, projects: 1 })), { agents: 5, projects: 3 }, 'the hidden projects add their agents and their distinct projects to the counts');
+assert.deepEqual(plain(m.affectedGroups(switchAgents, 'prj_b').map(group => [group.id, group.agents.map(agent => agent.slug)])),
+  [['prj_b', ['rex']], ['prj_a', ['milo', 'ada']]], 'the current project sorts first, the others by name');
+assert.deepEqual(plain(m.affectedGroups(switchAgents).map(group => group.id)), ['prj_a', 'prj_b'], 'with no current project the groups go by name');
+assert.deepEqual([m.affectedAgentLabel(switchAgents[0]), m.affectedAgentLabel({ slug: 'ada' })], ['milo@Alpha (running)', 'ada@Unnamed project']);
+assert.equal(m.countWord(1, 'agent') + ' / ' + m.countWord(2, 'agent'), '1 agent / 2 agents');
+assert.doesNotMatch([m.affectedText(switchAgents), ...m.affectedGroups(switchAgents).flatMap(group => group.agents.map(m.affectedAgentLabel))].join(' '), /agt_/, 'no raw agent id reaches the card');
 const agents = [{ id: 'milo@x', running: true }, { id: 'ada@x' }];
-assert.deepEqual([m.affectedText(agents), m.affectedText([])], ['Switch affects: milo@x (running), ada@x', 'No agents use this tool']);
 assert.deepEqual([m.impactText(agents), m.impactText([])], ['Switching will affect Agents without a room: 2 agents.', 'No affected agents.']);
 const grouped = [
   { id: 'agt_1', role: 'worker', room: { id: 'room_b', name: 'Beta' } },

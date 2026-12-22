@@ -90,7 +90,14 @@ async function main() {
           marker: !!window.querySelector('.usages-pace-tick'), spark: !!window.querySelector('svg.usages-b-spark polyline'), pace: window.querySelector('.usages-pace-text').textContent, credits: card.querySelector('.usages-credits-row').textContent, switchHidden: !card.querySelector('.usages-b-switch') };
       }), { name: 'main', active: true, windows: 3, label: 'Session left', now: '58', marker: true, spark: true, pace: '13% in reserve·Lasts until reset', credits: 'Credits: 12.50', switchHidden: true });
       await click(page, `${cardOf('codex')} .usages-b-manage`);
-      assert.equal(await page.$eval(`${cardOf('codex')} .usage-affected`, el => el.textContent), 'Switch affects: milo@mock', 'the gear opens the tile\'s management panel');
+      assert.equal(await page.$eval(`${cardOf('codex')} .usage-affected`, el => el.textContent), 'Switch affects 3 agents in 3 projects', 'the gear opens the tile\'s management panel with the collapsed count');
+      await click(page, `${cardOf('codex')} .usage-affected-toggle`);
+      assert.deepEqual(await page.$$eval(`${cardOf('codex')} .usage-affected-groups li`, els => els.map(el => el.textContent)),
+        ['Mock project milo@Mock project', 'Other project ada@Other project (running)', 'Not visible to you 1 agent in 1 project'], 'expanded, the agents show as slug@project grouped by project, the hidden ones counted only');
+      assert.doesNotMatch(await page.$eval(`${cardOf('codex')} .usage-affected`, el => el.textContent), /agt_/, 'no raw agent id anywhere in the card');
+      await page.evaluate(async () => { const { currentProjectID } = await import('/js/pages/usages/context.js'); currentProjectID.value = 'prj_other'; });
+      await page.waitForFunction(() => document.querySelector('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected-groups li strong')?.textContent === 'Other project', { polling: 20 });
+      await page.evaluate(async () => { const { currentProjectID } = await import('/js/pages/usages/context.js'); currentProjectID.value = ''; });
       assert.ok(/expected pace/.test(await page.$eval('#usages-list .usages-legend', el => el.textContent)) && /In reserve/.test(await page.$eval('#usages-list .usages-legend', el => el.textContent)), 'the marks on a card are explained');
       assert.equal(await page.$eval(`${cardOf('claude-code')} .usages-b-profile .usages-b-login`, el => el.textContent), 'Login: file', 'the profile row says where its login lives');
       assert.equal(await page.evaluate(async () => { const { profileStatusLine } = await import('/js/pages/usages/model.js'); return profileStatusLine({ status: 'auth_missing', error: 'keychain: access denied. macOS refused reading the Claude Code-credentials item; allow it once (Always Allow on the prompt, or in Keychain Access), then restart the server.' }); }), 'keychain: access denied', 'a refused Keychain read is its own state');
@@ -122,7 +129,7 @@ async function main() {
       await click(page, `${cardOf('codex')} .usages-b-profile[data-profile=backup] .usages-b-switch`);
       await dialog(page);
       assert.deepEqual(await page.$eval('#app-dialog .app-dialog-message', el => ({ intro: el.querySelector('p:first-child').textContent, items: [...el.querySelectorAll('li')].map(item => item.textContent), question: el.querySelector('p:last-child').textContent })),
-        { intro: 'Switching will affect:', items: ['Example room: 1 worker'], question: 'Switch to backup?' });
+        { intro: 'Switching will affect:', items: ['Example room: 1 worker', 'Second room: 1 worker'], question: 'Switch to backup?' });
       await click(page, '#app-dialog .app-dialog-cancel');
       await settle(page);
       assert.equal(await calls(page, 'use'), 0, 'declining switches nothing');
