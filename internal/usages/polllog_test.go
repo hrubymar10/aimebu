@@ -1,0 +1,107 @@
+package usages
+
+import (
+	"bytes"
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// captureLog runs fn with the standard logger writing into a buffer, and
+// returns the lines it wrote.
+func captureLog(t *testing.T, fn func()) []string {
+	t.Helper()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	fn()
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// Every failed usage poll of an inactive profile logs one line with the login
+// and the failure's class, and never a credential; the line is rate-limited,
+// so a long outage cannot flood the log.
+func TestFailedStoredPollLogsTheLoginAndTheCauseOncePerWindow(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now()
+	g.r.now = func() time.Time { return now }
+	g.r.Refresh(context.Background())
+	g.mu.Lock()
+	g.fail = http.StatusTooManyRequests
+	g.mu.Unlock()
+
+	lines := captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })
+	if len(lines) != 1 {
+		t.Fatalf("first failure logged %d lines: %q", len(lines), lines)
+	}
+	if !strings.Contains(lines[0], "usages: claude-code/work") || !strings.Contains(lines[0], "rate_limited (HTTP 429)") {
+		t.Fatalf("the line must name the login and the cause: %q", lines[0])
+	}
+	if strings.Contains(lines[0], "stored-token") {
+		t.Fatalf("the line must never carry a credential: %q", lines[0])
+	}
+
+	// A failure inside the window logs nothing, however often the poller ticks.
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Minute)
+		lines = captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })
+		if len(lines) != 0 {
+			t.Fatalf("a failure inside the window logged %d lines: %q", len(lines), lines)
+		}
+	}
+
+	// Past the interval the next failure is visible again.
+	now = now.Add(pollFailureLogInterval)
+	lines = captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })
+	if len(lines) != 1 {
+		t.Fatalf("a failure past the interval logged %d lines: %q", len(lines), lines)
+	}
+}
+
+// A successful poll ends the rate-limit window, so a later failure is logged
+// at once; the live account's failed poll logs under its own name.
+func TestFailedLivePollLogsAndSuccessEndsTheWindow(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now()
+	g.r.now = func() time.Time { return now }
+	g.mu.Lock()
+	g.fail = http.StatusInternalServerError
+	g.failLive = true
+	g.mu.Unlock()
+
+	lines := captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 1 || !strings.Contains(lines[0], "usages: claude-code/local") || !strings.Contains(lines[0], "fetch_failed (HTTP 500)") {
+		t.Fatalf("the live poll's failure line = %q", lines)
+	}
+	// Inside the window nothing more is logged.
+	lines = captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 0 {
+		t.Fatalf("a second failure inside the window logged %d lines: %q", len(lines), lines)
+	}
+	// A success clears the window; the next failure is logged at once.
+	g.mu.Lock()
+	g.fail, g.failLive = 0, false
+	g.mu.Unlock()
+	lines = captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 0 {
+		t.Fatalf("a success logged %d lines: %q", len(lines), lines)
+	}
+	now = now.Add(time.Minute)
+	g.mu.Lock()
+	g.fail, g.failLive = http.StatusInternalServerError, true
+	g.mu.Unlock()
+	lines = captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 1 {
+		t.Fatalf("a failure after a success logged %d lines: %q", len(lines), lines)
+	}
+}

@@ -30,7 +30,8 @@ type profileRig struct {
 	onRequest func(token string)
 	locks     int
 	lockErr   error
-	fail      int // HTTP status to answer with for the stored token, 0 = healthy
+	fail      int  // HTTP status to answer with for the stored token, 0 = healthy
+	failLive  bool // also answer the live token with fail
 }
 
 func claudeCreds(token string, expiresAt time.Time) []byte {
@@ -59,7 +60,7 @@ func newProfileRig(t *testing.T) *profileRig {
 		rig.mu.Lock()
 		fail := rig.fail
 		rig.mu.Unlock()
-		if fail != 0 && token == "stored-token" {
+		if fail != 0 && (token == "stored-token" || (rig.failLive && token == "live-token")) {
 			w.WriteHeader(fail)
 			return
 		}

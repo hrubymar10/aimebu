@@ -521,6 +521,25 @@ async function main() {
         await page.close();
       }
     }
+    // The backing-off label names its cause even while the last snapshot is young enough that the stale line is hidden: the status line carries
+    // the cause, the HTTP status the provider reported and the next try.
+    {
+      const page = await mount();
+      await page.evaluate(async () => {
+        const list = window.__source.list.bind(window.__source);
+        window.__source.list = async () => {
+          const out = await list(); const profile = out.providers[0].profiles[0];
+          profile.last_refresh_at = new Date(Date.now() - 30 * 1000).toISOString();
+          Object.assign(profile, { status: 'backing_off', stale: true, error_kind: 'fetch_failed', retry_at: new Date(Date.now() + 120000).toISOString(), error_detail: { fields: { 'claude.http_status': 'http_503' } } });
+          return out;
+        };
+        await window.__usages.load();
+      });
+      const view = await page.evaluate(() => ({ status: document.querySelector('.usages-error-line')?.textContent.replace(/\s+/g, ' ').trim(), stale: document.querySelector('.usages-stale-line')?.textContent.replace(/\s+/g, ' ').trim() }));
+      assert.match(view.status, /^backing off: Last fetch failed \(HTTP 503\), retrying at \d{1,2}:\d{2}/, `the backing-off label names the cause: ${JSON.stringify(view)}`);
+      assert.ok(!/HTTP 503/.test(view.stale || ''), `the stale line stays hidden while the snapshot is young: ${JSON.stringify(view)}`);
+      await page.close();
+    }
     // Disabling the account switcher is a danger button at the bottom of the page behind a confirm, and Enable is the one primary button at the top of a disabled one.
     {
       const page = await mount();
