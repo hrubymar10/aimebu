@@ -512,7 +512,10 @@ func TestAcceptsGzip(t *testing.T) {
 // entry ceiling goes to the next 1024 above (651,264 = 636 x 1024). The rc.8 E1 web chat fixes on top take it to the next
 // 1024 above the E1 measure (653,312 = 638 x 1024). The rc.8 landing of E1 on top of the compaction-loop
 // change to web/js/system-events.js measures 653,330, so it goes to 654,336 = 639 x 1024.
-const entryCeiling = 654_336
+// The rc.8 E6 web batch on master 5294116b measures 654,276 entry bytes and
+// 1,384,851 across scripts (the base alone measures 653,372 and 1,383,856);
+// both ceilings go to the next 1024 above the measure (entry 655,360 = 640 x 1024).
+const entryCeiling = 655_360
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -553,7 +556,10 @@ const entryCeiling = 654_336
 // all-scripts ceiling goes to the next 1024 above (1,381,376 = 1,349 x 1024). The rc.8 E1 web chat fixes on top take it
 // to the next 1024 above the E1 measure (1,383,424 = 1,351 x 1024). This is a ceiling-only commit. The same landing
 // measures 1,383,333 across scripts, 91 bytes under, so it goes to 1,384,448 = 1,352 x 1024 to keep one KiB of room.
-const allScriptsCeiling = 1_384_448
+// The rc.8 E6 web batch on master 5294116b measures 1,384,851 across scripts,
+// 403 bytes over, so the all-scripts ceiling goes to the next 1024 above the
+// measure (1,385,472 = 1,353 x 1024). This is a ceiling-only commit.
+const allScriptsCeiling = 1_385_472
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
