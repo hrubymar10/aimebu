@@ -87,6 +87,103 @@ func migrateDispatcherTracks(ctx context.Context, tx *sql.Tx) ([]string, error) 
 	return append(keyFacts, ownerFacts...), nil
 }
 
+// migrateTrackCloseClosedRoomSeats (migration 226) repairs the room_member
+// seats of non-routing task rooms in lifecycle closing or closed that a track
+// close handed to a dispatcher owner without seating it, while a stopped or
+// track-closed dispatcher still holds an active seat there. For each matching
+// room the assigner is seated quietly (auto=1) and every stale dispatcher seat
+// other than the assigner is ended; non-dispatcher members stay untouched.
+// The condition requires both the missing assigner seat and a stale dispatcher
+// seat, so legacy owner-never-member rooms without a stale seat, open rooms,
+// flow-keyed rooms and rooms with only an active track dispatcher leave
+// nothing to change. Replay-safe: the seated assigner and ended stale seats
+// no longer match.
+func migrateTrackCloseClosedRoomSeats(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.project_id,r.assigner_agent_id
+		FROM room r
+		JOIN agent a ON a.id=r.assigner_agent_id
+		JOIN role ro ON ro.id=a.role_id
+		WHERE r.kind='task' AND COALESCE(r.team_flow_room_key,'')=''
+			AND r.lifecycle IN ('closing','closed')
+			AND r.assigner_agent_id IS NOT NULL
+			AND ro.role_key='dispatcher'
+			AND NOT EXISTS (SELECT 1 FROM room_member own
+				WHERE own.room_id=r.id AND own.member_kind='agent'
+					AND own.member_id=r.assigner_agent_id AND own.left_at IS NULL)
+			AND EXISTS (SELECT 1 FROM room_member m
+				JOIN agent ma ON ma.id=m.member_id
+				JOIN role mr ON mr.id=ma.role_id
+				WHERE m.room_id=r.id AND m.member_kind='agent' AND m.left_at IS NULL
+					AND mr.role_key='dispatcher' AND m.member_id<>r.assigner_agent_id
+					AND (ma.desired='stopped' OR NOT EXISTS (
+						SELECT 1 FROM room rr
+						WHERE rr.project_id=r.project_id AND rr.kind='task' AND rr.lifecycle='open'
+							AND `+routingRoomKeySQL("rr.team_flow_room_key")+`
+							AND rr.assigner_agent_id=m.member_id)))
+		ORDER BY r.id`)
+	if err != nil {
+		return nil, err
+	}
+	type seatRepair struct{ roomID, projectID, assignerID string }
+	var repairs []seatRepair
+	for rows.Next() {
+		var item seatRepair
+		if err := rows.Scan(&item.roomID, &item.projectID, &item.assignerID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		repairs = append(repairs, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	now := timestamp()
+	repaired, seated, ended := 0, 0, 0
+	for _, item := range repairs {
+		result, err := tx.ExecContext(ctx, `UPDATE room_member SET left_at=?
+			WHERE room_id=? AND member_kind='agent' AND left_at IS NULL AND member_id<>?
+				AND member_id IN (
+					SELECT ma.id FROM agent ma JOIN role mr ON mr.id=ma.role_id
+					WHERE mr.role_key='dispatcher'
+						AND (ma.desired='stopped' OR NOT EXISTS (
+							SELECT 1 FROM room rr
+							WHERE rr.project_id=? AND rr.kind='task' AND rr.lifecycle='open'
+								AND `+routingRoomKeySQL("rr.team_flow_room_key")+`
+								AND rr.assigner_agent_id=ma.id)))`,
+			now, item.roomID, item.assignerID, item.projectID)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return nil, err
+		} else {
+			ended += int(n)
+		}
+		result, err = tx.ExecContext(ctx, `INSERT INTO room_member(room_id,member_kind,member_id,joined_at,auto)
+			SELECT ?, 'agent', ?, ?, 1
+			WHERE NOT EXISTS (SELECT 1 FROM room_member
+				WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`,
+			item.roomID, item.assignerID, now, item.roomID, item.assignerID)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return nil, err
+		} else {
+			seated += int(n)
+		}
+		repaired++
+	}
+	if repaired == 0 {
+		return nil, nil
+	}
+	return []string{fmt.Sprintf("track-close closed room seats: %d room(s) repaired; %d target seat(s) added; %d stale dispatcher seat(s) ended", repaired, seated, ended)}, nil
+}
+
 // migrateLegacyRoutingRoomKeys (migration 214) fills the stored routing key of
 // open task rooms in a project whose flow has a dispatcher role and that
 // predate routing keys and still have only the hard routing-<name> title. A

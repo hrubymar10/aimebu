@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -649,5 +650,173 @@ func TestCloseDispatcherTrackSeatsTargetInClosedRooms(t *testing.T) {
 		if !seen[roomID] {
 			t.Errorf("target full room list missing handed-over room %s", roomID)
 		}
+	}
+}
+
+func TestMigration226SeatsAssignerInHandedOverClosedRooms(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m226.sqlite"), 223)
+	defer db.Close()
+	statements := []string{
+		`INSERT INTO machine(id,name,key_hash,approved,is_host) VALUES ('m226','host','hash',1,1)`,
+		`INSERT INTO project(id,name,folder,created_at,team_flow_key) VALUES ('prj_m226','seats','/tmp/m226','2026-01-01T00:00:00Z','leader-dispatcher')`,
+		`INSERT INTO settings_project(project_id) VALUES ('prj_m226')`,
+		`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('c226','prj_m226','m226','/tmp/m226')`,
+		`INSERT INTO room(id,project_id,kind,title,depth,team_flow_room_key,purpose,restricted,created_by,created_at,lifecycle) VALUES
+			('r_home','prj_m226','home','Seats',0,'','task',0,'owner','2026-01-01T00:00:00Z','open'),
+			('r_routing_active','prj_m226','task','routing-active',1,'routing-active','general',1,'owner','2026-01-01T00:00:00Z','open'),
+			('r_routing_live','prj_m226','task','routing-live',1,'routing-live','general',1,'owner','2026-01-01T00:00:00Z','open'),
+			('r_closed','prj_m226','task','closed',1,'','task',0,'owner','2026-01-01T00:00:00Z','closed'),
+			('r_closing','prj_m226','task','closing',1,'','task',0,'owner','2026-01-01T00:00:00Z','closing'),
+			('r_legacy','prj_m226','task','legacy',1,'','task',0,'owner','2026-01-01T00:00:00Z','closed'),
+			('r_open','prj_m226','task','open',1,'','task',0,'owner','2026-01-01T00:00:00Z','open'),
+			('r_live_other','prj_m226','task','live other',1,'','task',0,'owner','2026-01-01T00:00:00Z','closing'),
+			('r_keyed','prj_m226','task','keyed',1,'general','general',0,'owner','2026-01-01T00:00:00Z','closed'),
+			('r_advice_other','prj_m226','task','advice other',1,'advice','general',0,'owner','2026-01-01T00:00:00Z','open'),
+			('r_keyed_handover','prj_m226','task','keyed handover',1,'','task',0,'owner','2026-01-01T00:00:00Z','closing')`,
+		`UPDATE room SET assigner_agent_id='agt_disp_active' WHERE id IN ('r_closed','r_closing','r_legacy','r_open','r_live_other','r_keyed','r_keyed_handover')`,
+		`UPDATE room SET assigner_agent_id='agt_disp_active' WHERE id='r_routing_active'`,
+		`UPDATE room SET assigner_agent_id='agt_disp_live' WHERE id='r_routing_live'`,
+		`UPDATE room SET assigner_agent_id='agt_disp_keyed_live' WHERE id='r_advice_other'`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_disp_active','active','prj_m226',id,'fake','test','test','fake','m226','c226','h1','owner','2026-01-01T00:00:00Z','r_routing_active','active' FROM role WHERE role_key='dispatcher' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_disp_stopped','stopped','prj_m226',id,'fake','test','test','fake','m226','c226','h2','owner','2026-01-01T00:00:00Z',NULL,'stopped' FROM role WHERE role_key='dispatcher' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_disp_no_track','notrack','prj_m226',id,'fake','test','test','fake','m226','c226','h3','owner','2026-01-01T00:00:00Z',NULL,'active' FROM role WHERE role_key='dispatcher' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_disp_live','live','prj_m226',id,'fake','test','test','fake','m226','c226','h4','owner','2026-01-01T00:00:00Z','r_routing_live','active' FROM role WHERE role_key='dispatcher' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_disp_keyed_live','keyedlive','prj_m226',id,'fake','test','test','fake','m226','c226','h6','owner','2026-01-01T00:00:00Z','r_advice_other','active' FROM role WHERE role_key='dispatcher' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,home_room_id,desired)
+		 SELECT 'agt_worker','worker','prj_m226',id,'fake','test','test','fake','m226','c226','h5','owner','2026-01-01T00:00:00Z','r_closed','active' FROM role WHERE role_key='worker' AND project_id IS NULL LIMIT 1`,
+		`INSERT INTO room_member(room_id,member_kind,member_id,joined_at,auto) VALUES
+			('r_closed','agent','agt_disp_stopped','2026-01-01T00:00:00Z',0),
+			('r_closed','agent','agt_worker','2026-01-01T00:00:00Z',0),
+			('r_closing','agent','agt_disp_no_track','2026-01-01T00:00:00Z',0),
+			('r_open','agent','agt_disp_stopped','2026-01-01T00:00:00Z',0),
+			('r_live_other','agent','agt_disp_live','2026-01-01T00:00:00Z',0),
+			('r_keyed','agent','agt_disp_stopped','2026-01-01T00:00:00Z',0),
+			('r_advice_other','agent','agt_disp_keyed_live','2026-01-01T00:00:00Z',0),
+			('r_keyed_handover','agent','agt_disp_keyed_live','2026-01-01T00:00:00Z',0)`,
+	}
+	for i, statement := range statements {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("seed %d: %v", i, err)
+		}
+	}
+	if err := migrateUpTo(ctx, db, 226); err != nil {
+		t.Fatalf("migrate to 226: %v", err)
+	}
+	s := &Store{db: db}
+	activeSeat := func(roomID, agentID string) int {
+		t.Helper()
+		var auto int
+		if err := db.QueryRow(`SELECT COALESCE(MAX(auto),-1) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, agentID).Scan(&auto); err != nil {
+			t.Fatalf("active seat %s/%s: %v", roomID, agentID, err)
+		}
+		return auto
+	}
+	leftSeats := func(roomID, agentID string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NOT NULL`, roomID, agentID).Scan(&n); err != nil {
+			t.Fatalf("left seats %s/%s: %v", roomID, agentID, err)
+		}
+		return n
+	}
+	listedCount := func(agentID, roomID string) int {
+		t.Helper()
+		rooms, err := s.RoomsForAgent(ctx, agentID, "prj_m226", roomID)
+		if err != nil {
+			t.Fatalf("RoomsForAgent(%s,%s): %v", agentID, roomID, err)
+		}
+		return len(rooms)
+	}
+	for _, tc := range []struct{ roomID, staleID string }{
+		{"r_closed", "agt_disp_stopped"},
+		{"r_closing", "agt_disp_no_track"},
+		{"r_keyed_handover", "agt_disp_keyed_live"},
+	} {
+		if auto := activeSeat(tc.roomID, "agt_disp_active"); auto != 1 {
+			t.Errorf("%s assigner active seat auto = %d; want quiet auto=1", tc.roomID, auto)
+		}
+		if got := listedCount("agt_disp_active", tc.roomID); got != 1 {
+			t.Errorf("assigner RoomsForAgent(%s) = %d; want 1", tc.roomID, got)
+		}
+		if auto := activeSeat(tc.roomID, tc.staleID); auto != -1 {
+			t.Errorf("%s stale dispatcher active seat = %d; want none", tc.roomID, auto)
+		}
+		if leftSeats(tc.roomID, tc.staleID) != 1 {
+			t.Errorf("%s stale dispatcher seat was not ended with left_at", tc.roomID)
+		}
+		if got := listedCount(tc.staleID, tc.roomID); got != 0 {
+			t.Errorf("stale dispatcher RoomsForAgent(%s) = %d; want 0", tc.roomID, got)
+		}
+	}
+	if auto := activeSeat("r_closed", "agt_worker"); auto != 0 {
+		t.Errorf("worker seat in r_closed changed: auto=%d; want original active seat auto=0", auto)
+	}
+	// Legacy owner-never-member room without a stale seat stays untouched.
+	var memberCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM room_member WHERE room_id='r_legacy'`).Scan(&memberCount); err != nil || memberCount != 0 {
+		t.Errorf("legacy room members = %d, err=%v; want 0", memberCount, err)
+	}
+	if got := listedCount("agt_disp_active", "r_legacy"); got != 0 {
+		t.Errorf("assigner seated in legacy room without stale seat: listed=%d", got)
+	}
+	// Open room and flow-keyed room stay untouched even with a stale seat.
+	if auto := activeSeat("r_open", "agt_disp_stopped"); auto != 0 {
+		t.Errorf("open room stale seat changed: active auto=%d; want 0", auto)
+	}
+	if auto := activeSeat("r_open", "agt_disp_active"); auto != -1 {
+		t.Errorf("open room assigner was seated: auto=%d", auto)
+	}
+	if got := listedCount("agt_disp_stopped", "r_open"); got != 1 {
+		t.Errorf("stale dispatcher lost open room listing: %d", got)
+	}
+	if auto := activeSeat("r_keyed", "agt_disp_stopped"); auto != 0 {
+		t.Errorf("flow-keyed room stale seat changed: active auto=%d; want 0", auto)
+	}
+	if auto := activeSeat("r_keyed", "agt_disp_active"); auto != -1 {
+		t.Errorf("flow-keyed room assigner was seated: auto=%d", auto)
+	}
+	if auto := activeSeat("r_advice_other", "agt_disp_keyed_live"); auto != 0 {
+		t.Errorf("keyed dispatcher seat in its own open room changed: auto=%d; want 0", auto)
+	}
+	// A room whose other dispatcher is active with an open routing room stays untouched.
+	if auto := activeSeat("r_live_other", "agt_disp_live"); auto != 0 {
+		t.Errorf("live dispatcher seat in r_live_other changed: auto=%d; want 0", auto)
+	}
+	if auto := activeSeat("r_live_other", "agt_disp_active"); auto != -1 {
+		t.Errorf("assigner was seated in r_live_other: auto=%d", auto)
+	}
+	// Replaying the migration changes nothing.
+	var totalMembers, leftCount int
+	if err := db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN left_at IS NOT NULL THEN 1 ELSE 0 END) FROM room_member`).Scan(&totalMembers, &leftCount); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := migrateTrackCloseClosedRoomSeats(ctx, tx)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("replay migration: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 0 {
+		t.Errorf("replay facts = %v; want none", facts)
+	}
+	var totalAfter, leftAfter int
+	if err := db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN left_at IS NOT NULL THEN 1 ELSE 0 END) FROM room_member`).Scan(&totalAfter, &leftAfter); err != nil {
+		t.Fatal(err)
+	}
+	if totalAfter != totalMembers || leftAfter != leftCount {
+		t.Errorf("replay changed memberships: total %d->%d left %d->%d", totalMembers, totalAfter, leftCount, leftAfter)
 	}
 }
