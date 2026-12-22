@@ -1,0 +1,152 @@
+package usages
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// A switch hands the outgoing live snapshot to the profile that stopped being
+// live: its row keeps the last known windows and their age, so the inactive
+// account never falls back to "No usage data yet" while a snapshot exists.
+func TestSwitchHandsTheLiveSnapshotToTheOutgoingProfile(t *testing.T) {
+	g := newProfileRig(t)
+	g.r.Refresh(context.Background())
+	live, want := g.r.Snapshot().Providers[1].Profiles[0], time.Now()
+	if live.Status != "ok" || len(live.Windows) != 1 || live.LastRefreshAt == nil {
+		t.Fatalf("live snapshot = %+v", live)
+	}
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+
+	handed, ok := g.r.StoredProfile("claude-code", "main")
+	if !ok {
+		t.Fatal("the outgoing account lost its row")
+	}
+	if handed.Active || handed.ProfileName != "main" || handed.HasCredentials != true {
+		t.Fatalf("handed row identity = %+v", handed)
+	}
+	if len(handed.Windows) != 1 || handed.Windows[0].PercentUsed != live.Windows[0].PercentUsed {
+		t.Fatalf("handed windows = %+v, want the live ones", handed.Windows)
+	}
+	if live.Credits != nil && (handed.Credits == nil || handed.Credits.Balance != live.Credits.Balance) {
+		t.Fatalf("handed credits = %+v, want the live ones", handed.Credits)
+	}
+	if handed.LastRefreshAt == nil || !handed.LastRefreshAt.Equal(*live.LastRefreshAt) {
+		t.Fatalf("handed age = %v, want %v", handed.LastRefreshAt, live.LastRefreshAt)
+	}
+	if !handed.Stale {
+		t.Fatal("a handed snapshot predates the switch and must read stale")
+	}
+	if got := g.r.Snapshot().Providers[1].Profiles[0]; got.Status != "refreshing" || got.ProfileName != "local" {
+		t.Fatalf("live row after the switch = %+v", got)
+	}
+	if handed.LastRefreshAt.After(want.Add(time.Minute)) {
+		t.Fatalf("handed age is from the future: %v", handed.LastRefreshAt)
+	}
+}
+
+// The handed row is a bridge: a transient failure of the outgoing profile's
+// own stored fetch keeps the handed windows instead of dropping the row back
+// to nothing.
+func TestHandedSnapshotSurvivesAStoredFetchFailure(t *testing.T) {
+	g := newProfileRig(t)
+	g.r.Refresh(context.Background())
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+	if _, ok := g.r.StoredProfile("claude-code", "main"); !ok {
+		t.Fatal("precondition: the handoff row is there")
+	}
+	// The outgoing profile's own stored copy now exists and its poll fails.
+	valid := time.Now().Add(time.Hour)
+	g.write(filepath.Join(filepath.Dir(g.stored), "main.json"), claudeCreds("stored-token", valid))
+	g.mu.Lock()
+	g.fail = http.StatusTooManyRequests
+	g.mu.Unlock()
+	g.r.refreshStored(context.Background(), 1)
+	handed, ok := g.r.StoredProfile("claude-code", "main")
+	if !ok || handed.Status != "backing_off" || len(handed.Windows) != 1 || handed.Windows[0].PercentUsed != 10 || !handed.Stale {
+		t.Fatalf("the outgoing account's row after its own failed poll = %+v ok=%v", handed, ok)
+	}
+}
+
+// A switch through a name the switcher no longer lists as an inactive profile
+// (its removal, or an unknown name) hands off nothing: the row of a removed
+// profile must not reappear.
+func TestHandoffSkipsAProfileTheSwitcherDoesNotList(t *testing.T) {
+	g := newProfileRig(t)
+	g.r.Refresh(context.Background())
+	g.r.Invalidate("claude-code", "removed")
+	if _, ok := g.r.StoredProfile("claude-code", "removed"); ok {
+		t.Fatal("a removed profile came back with the live snapshot")
+	}
+	g.r.Invalidate("claude-code", "")
+	if _, ok := g.r.StoredProfile("claude-code", "main"); ok {
+		t.Fatal("an unnamed switch invented a row")
+	}
+	if got := g.r.Snapshot().Providers[1].Profiles[0]; got.Status != "refreshing" {
+		t.Fatalf("live row after the switch = %+v", got)
+	}
+}
+
+// The live samples were recorded under the outgoing profile's name all along,
+// so the handoff adds none: re-recording the old numbers at now would draw a
+// flat stretch of chart that nobody measured.
+func TestHandoffRecordsNoHistorySample(t *testing.T) {
+	g := newProfileRig(t)
+	g.r.Refresh(context.Background())
+	key := "claude-code\x00main\x00session"
+	before := len(g.r.history[key])
+	if before == 0 {
+		t.Fatal("precondition: the live samples are recorded under the profile's name")
+	}
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+	if len(g.r.history[key]) != before {
+		t.Fatalf("history samples = %d, want the %d from before the switch", len(g.r.history[key]), before)
+	}
+}
+
+// A refreshStored whose list of inactive profiles was read before the switch
+// (it still says the outgoing profile is active) must not drop the row that
+// was just handed off; once a later lister read has caught up, the normal
+// rules apply and a profile that is active again or removed loses its row.
+func TestTheRacingStoredRefreshKeepsTheHandedRow(t *testing.T) {
+	g := newProfileRig(t)
+	g.r.Refresh(context.Background())
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+	// The stale list still says main is active, so present excludes it.
+	g.mu.Lock()
+	g.active = "main"
+	g.mu.Unlock()
+	g.r.mu.Lock()
+	g.r.handedOff["claude-code"] = handedProfile{Name: "main", At: g.r.now().Add(time.Minute)}
+	g.r.mu.Unlock()
+	g.r.refreshStored(context.Background(), 1)
+	if _, ok := g.r.StoredProfile("claude-code", "main"); !ok {
+		t.Fatal("a stored refresh that started before the switch dropped the handed row")
+	}
+	// The note settles with the next lister read: main is active again, so
+	// its row goes.
+	g.r.mu.Lock()
+	g.r.handedOff["claude-code"] = handedProfile{Name: "main", At: g.r.now().Add(-time.Minute)}
+	g.r.mu.Unlock()
+	g.mu.Lock()
+	g.active = "main"
+	g.mu.Unlock()
+	g.r.refreshStored(context.Background(), 1)
+	if _, ok := g.r.StoredProfile("claude-code", "main"); ok {
+		t.Fatal("a profile the switcher made active again kept a handed row")
+	}
+}
