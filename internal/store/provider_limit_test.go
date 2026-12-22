@@ -543,6 +543,33 @@ func TestProviderLimitParsesClockResetFromHarnessError(t *testing.T) {
 	}
 }
 
+func TestProviderLimitBoundsRelativeResetDelay(t *testing.T) {
+	now := time.Date(2026, 12, 4, 16, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		message, reset string
+	}{
+		{"usage limit reached; resets in 24 hours", "2026-12-05T16:00:00.000000000Z"},
+		{"usage limit reached; resets in 25 hours", ""},
+		{"usage limit reached; retry in 1441 minutes", ""},
+		{"usage limit reached; resets in 1440 hours", ""},
+	} {
+		reset, limited := providerLimitEvidence("codex", test.message, "", now)
+		if !limited || reset != test.reset {
+			t.Fatalf("message=%q limited=%t reset=%q want %q", test.message, limited, reset, test.reset)
+		}
+	}
+}
+
+func TestProviderLimitDoesNotGuessMonthlyClockReset(t *testing.T) {
+	now := time.Date(2026, 12, 4, 16, 0, 0, 0, time.UTC)
+	for _, tool := range []string{"claude", "codex"} {
+		reset, limited := providerLimitEvidence(tool, `usage_limit_reached: You've hit your monthly limit, resets 3pm (UTC)`, "", now)
+		if !limited || reset != "" {
+			t.Fatalf("tool=%s limited=%t reset=%q", tool, limited, reset)
+		}
+	}
+}
+
 func TestAgentHealthStuckAndExistingInboxFlags(t *testing.T) {
 	t.Parallel()
 	s, f := answerFixture(t, false)
