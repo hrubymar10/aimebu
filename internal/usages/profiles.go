@@ -188,6 +188,7 @@ func (r *Reader) ForgetProfile(provider, name string) {
 		r.providerGeneration[provider]++
 		delete(r.backoff, provider+"\x00"+name)
 		delete(r.handedOff, provider)
+		delete(r.pollLog, provider+"\x00"+name)
 		r.forgetHistoryLocked(provider, name)
 		r.dropStoredLocked(i, func() map[string]bool {
 			keep := map[string]bool{}
@@ -445,14 +446,33 @@ func pollFailureCause(p Profile) string {
 	}
 	if p.ErrorDetail != nil {
 		for key, value := range p.ErrorDetail.Fields {
-			if strings.HasSuffix(key, ".http_status") && strings.HasPrefix(value, "http_") {
-				if code := strings.TrimPrefix(value, "http_"); code != "" {
+			if strings.HasSuffix(key, ".http_status") {
+				if code := httpStatusCode(value); code != "" {
 					return kind + " (HTTP " + code + ")"
 				}
 			}
 		}
 	}
 	return kind
+}
+
+// httpStatusCode reads the digits of an "http_429"-style error field, and
+// returns "" when the value is not a numeric status, matching the page's
+// /^http_\d+$/ helper.
+func httpStatusCode(value string) string {
+	if !strings.HasPrefix(value, "http_") {
+		return ""
+	}
+	code := strings.TrimPrefix(value, "http_")
+	if code == "" {
+		return ""
+	}
+	for _, digit := range code {
+		if digit < '0' || digit > '9' {
+			return ""
+		}
+	}
+	return code
 }
 
 func stillInactive(list []StoredProfile, sp StoredProfile) bool {
