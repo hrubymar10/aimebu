@@ -66,9 +66,10 @@ final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate 
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let route = NotificationRoute(userInfo: response.notification.request.content.userInfo)
         Task { @MainActor in
+            // The app comes forward here; the window that takes the tap is fronted by the delivery itself, which
+            // resolves the window and the view whose page navigates as one pair.
             #if os(macOS)
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first?.makeKeyAndOrderFront(nil)
             #endif
             if let route {
                 if let model { model.openNotification(route) }

@@ -60,7 +60,11 @@ final class AppModel: ObservableObject {
     }
 
     func openNotification(_ route: NotificationRoute) {
-        delivery.open(route, ready: loadState == .loaded && webView != nil)
+        // Readiness comes from the registry, not the shared slot: after the newest window closed, the slot is
+        // empty while a surviving view stays registered and ready, and gating on the slot would park the tap
+        // until a load that never comes. A tap with no ready view stays pending and the next didFinish delivers
+        // it.
+        delivery.open(route, ready: delivery.targets.hasReadyTarget)
     }
 
     /// The page finished loading: the tap held for it can go out now.

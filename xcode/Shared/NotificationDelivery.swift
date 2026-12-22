@@ -68,6 +68,8 @@ final class NotificationDelivery {
         attemptGeneration += 1
         let generation = attemptGeneration
         Task { @MainActor [weak self, target] in
+            // The window that is fronted is the one whose page navigates: activate the pair before the script runs.
+            target.activateWindow()
             let accepted = await target.deliver(route.javaScript)
             // A superseded attempt (the page ended, the server changed) leaves the slot and the tap as the
             // bumper left them.
