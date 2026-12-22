@@ -91,7 +91,7 @@ func TestACodexOverwriteBeforeTheFirstCheckIsRepaired(t *testing.T) {
 	if err := os.WriteFile(live, []byte(codexAuth("acct-old", "old-access-2", "old-refresh-2")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.accountSwitched(context.Background(), switcher.ToolCodex)
+	f.srv.accountSwitched(context.Background(), switcher.ToolCodex, "")
 	if got := readLive(t, live); !strings.Contains(got, "acct-new") || strings.Contains(got, "acct-old") {
 		t.Fatalf("the old account written back before the first check stayed installed: %s", got)
 	}

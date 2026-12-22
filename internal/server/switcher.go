@@ -122,8 +122,12 @@ func (s *Server) switcherImport(w http.ResponseWriter, r *http.Request) {
 		switcherError(w, err)
 		return
 	}
+	// Import adopts the login that is live right now, so the account itself
+	// did not change: the live row stays valid, and only a re-poll is due (the
+	// profile that was active before it lost nothing — its own stored copy is
+	// its own account, and the stored poller fetches it on its own cadence).
 	s.clearReactiveStop(r.PathValue("tool")) // an imported login is a new situation for the reactive refresh's stop
-	s.refreshSwitchedUsage(r.PathValue("tool"))
+	s.rePollUsage(r.PathValue("tool"))
 	writeJSON(w, 201, map[string]string{"active": req.Name})
 }
 
@@ -140,6 +144,9 @@ func (s *Server) switcherUse(w http.ResponseWriter, r *http.Request) {
 	}
 	// A switch never waits for agents: a running turn keeps the token it holds, and the swap itself keeps what protects the credentials (the account
 	// lock, the incoming refresh and, for Claude, its own refresh locks). The warm processes of the tool are ended in the background afterwards.
+	// The switcher is the word on which profile stopped being live: its row
+	// must receive the live snapshot the reader holds before the swap drops it.
+	from, _ := s.Switcher.Active(r.PathValue("tool"))
 	var active string
 	var changed bool
 	var err error
@@ -153,7 +160,7 @@ func (s *Server) switcherUse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if changed {
-		s.accountSwitched(r.Context(), r.PathValue("tool"))
+		s.accountSwitched(r.Context(), r.PathValue("tool"), from)
 	}
 	writeJSON(w, 200, map[string]any{"active": active, "switched": changed})
 }
@@ -170,7 +177,8 @@ func (s *Server) switcherRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if active == name {
 		// Removing the active profile deletes the live login: like a switch, it does not wait for agents, and the warm processes of the tool
-		// are ended in the background afterwards.
+		// are ended in the background afterwards. There is no row to hand the
+		// live snapshot to: the profile itself is gone.
 		defer s.retireWarmAfterSwitch(tool)
 	}
 	started := time.Now()
@@ -180,7 +188,7 @@ func (s *Server) switcherRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if active == name {
-		s.refreshSwitchedUsage(tool)
+		s.refreshSwitchedUsage(tool, "")
 	} else if s.Usages != nil {
 		s.Usages.ForgetProfile(usageProvider(tool), name)
 	}
@@ -229,15 +237,30 @@ func (s *Server) switcherRename(w http.ResponseWriter, r *http.Request) {
 		switcherError(w, err)
 		return
 	}
-	s.refreshSwitchedUsage(tool)
+	// A rename never touches the live credential file, so no account changed
+	// and the snapshots stay: only a re-poll is due, so the renamed profile's
+	// row is fetched without dropping the live one.
+	s.rePollUsage(tool)
 	writeJSON(w, 200, map[string]string{"name": req.Name})
 }
 
-func (s *Server) refreshSwitchedUsage(tool string) {
+// refreshSwitchedUsage drops the live snapshot the reader holds after the
+// login of tool changed, handing the outgoing one to the profile from that
+// stopped being live ("" when none did), and re-polls every snapshot.
+func (s *Server) refreshSwitchedUsage(tool, from string) {
 	if s.Usages == nil {
 		return
 	}
-	s.Usages.Invalidate(usageProvider(tool))
+	s.Usages.Invalidate(usageProvider(tool), from)
+	s.rePollUsage(tool)
+}
+
+// rePollUsage re-polls every usage snapshot without dropping any: for an
+// operation that did not change which login is live (an import, a rename).
+func (s *Server) rePollUsage(tool string) {
+	if s.Usages == nil {
+		return
+	}
 	s.usageRefreshes.Add(1)
 	// A refresh runs while the request is answered: a panic in it is reported (when telemetry is on) and raised
 	// again, so the process dies as it always did (telemetry.Go).

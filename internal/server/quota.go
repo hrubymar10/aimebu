@@ -248,11 +248,12 @@ func (s *Server) providerLimitHeadroom(tool, login, detectedAt, resetAt string) 
 	return resetPassed
 }
 
-// accountSwitched is what follows a switch that changed the host's login of tool: the usage snapshot is refreshed, and the provider limits the
+// accountSwitched is what follows a switch that changed the host's login of tool: the usage snapshot is refreshed with the outgoing one handed to
+// the profile from that stopped being live, and the provider limits the
 // host's agents of the tool met on the old login are lifted, so they go on with the new one instead of waiting for the old one's reset.
-func (s *Server) accountSwitched(ctx context.Context, tool string) {
+func (s *Server) accountSwitched(ctx context.Context, tool, from string) {
 	s.clearReactiveStop(tool) // a switch is a new situation for the reactive refresh's stop
-	s.refreshSwitchedUsage(tool)
+	s.refreshSwitchedUsage(tool, from)
 	// A switch never waits for agents: the warm processes of the tool are ended in the background, and a Codex login that a running session writes
 	// back is put right again.
 	s.retireWarmAfterSwitch(tool)
@@ -296,11 +297,14 @@ type quotaActuator struct {
 }
 
 func (a quotaActuator) Switch(ctx context.Context, tool, from, to string) (bool, string, error) {
+	// The profile that is active now stops being live when the switch lands,
+	// so its row must receive the live snapshot the reader holds.
+	outgoing, _ := a.s.Switcher.Active(tool)
 	_, changed, err := a.s.Switcher.SwitchGuarded(tool, to, switcher.SwitchGuard{ExpectedActive: from, Automatic: true})
 	switch {
 	case err == nil:
 		if changed {
-			a.s.accountSwitched(ctx, tool)
+			a.s.accountSwitched(ctx, tool, outgoing)
 		}
 		return changed, "", nil
 	case errors.Is(err, switcher.ErrMaintenanceBusy), errors.Is(err, switcher.ErrMigrationRaced):

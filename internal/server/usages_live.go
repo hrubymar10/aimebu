@@ -187,7 +187,9 @@ func (s *Server) refreshRejectedLogins(ctx context.Context, logins []usages.Reje
 				s.reactiveMu.Unlock()
 			}()
 			if res := tr.RefreshRejected(ctx, tool, profile); res.Outcome == usages.ReactiveRotated {
-				s.refreshSwitchedUsage(tool)
+				// The token rotated for the same login: no account changed, so
+				// the snapshots stay and only a re-poll is due.
+				s.rePollUsage(tool)
 			}
 		})
 	}

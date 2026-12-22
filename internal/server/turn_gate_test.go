@@ -17,7 +17,7 @@ func TestWaitUsageRefreshesJoinsTheRefreshASwitchStarted(t *testing.T) {
 	}
 	f.useUsages(reader)
 	for i := 0; i < 20; i++ {
-		f.srv.refreshSwitchedUsage("claude")
+		f.srv.refreshSwitchedUsage("claude", "")
 	}
 	f.srv.WaitUsageRefreshes()
 	if err := os.RemoveAll(dir); err != nil {
