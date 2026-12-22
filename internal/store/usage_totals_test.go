@@ -158,3 +158,76 @@ func TestUsageTotalsQueriesNeverScan(t *testing.T) {
 		}
 	}
 }
+
+// Usage ranges are half-open and bounded above: a usage row dated after today's end and after now belongs to neither today nor 7d,
+// for a room, a project and the instance alike.
+func TestUsageTotalsExcludeFutureRows(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	record := func(turn Turn, id string, fields map[string]any) {
+		t.Helper()
+		if err := s.RecordTurnEvent(ctx, turn.ID, f.agent.ID, id, "usage", "", usageFrame(fields)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(f.turn, "inside", map[string]any{"tokens_in": 10, "tokens_out": 1, "cost_estimate": 0.1, "model": "m1"})
+	future := nextTurn(t, s, f, "ses_test", 0)
+	record(future, "future", map[string]any{"tokens_in": 1000, "tokens_out": 100, "cost_estimate": 1.0, "model": "m1"})
+	for {
+		now := time.Now()
+		start, end, _ := localUsageDay(now)
+		if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id='inside'`, now.UTC().Format(timestampLayout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id='future'`, end.Add(time.Hour).UTC().Format(timestampLayout)); err != nil {
+			t.Fatal(err)
+		}
+		roomToday, err := s.UsageTotalsFor(ctx, "room", f.room.ID, "today")
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectToday, err := s.UsageTotalsFor(ctx, "project", f.project.ID, "today")
+		if err != nil {
+			t.Fatal(err)
+		}
+		instanceToday, err := s.UsageInstanceTotals(ctx, "today")
+		if err != nil {
+			t.Fatal(err)
+		}
+		roomWeek, err := s.UsageTotalsFor(ctx, "room", f.room.ID, "7d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectWeek, err := s.UsageTotalsFor(ctx, "project", f.project.ID, "7d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		instanceWeek, err := s.UsageInstanceTotals(ctx, "7d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, _, _ := localUsageDay(time.Now())
+		if !after.Equal(start) {
+			continue
+		}
+		for _, got := range []struct {
+			label string
+			turns int
+			in    *int64
+		}{
+			{"room today", roomToday.Turns, roomToday.TokensIn},
+			{"project today", projectToday.Turns, projectToday.TokensIn},
+			{"instance today", instanceToday.Turns, instanceToday.TokensIn},
+			{"room 7d", roomWeek.Turns, roomWeek.TokensIn},
+			{"project 7d", projectWeek.Turns, projectWeek.TokensIn},
+			{"instance 7d", instanceWeek.Turns, instanceWeek.TokensIn},
+		} {
+			if got.turns != 1 || got.in == nil || *got.in != 10 {
+				t.Fatalf("%s: turns=%d tokens_in=%v, want the one inside row only (turns=1, tokens_in=10)", got.label, got.turns, got.in)
+			}
+		}
+		return
+	}
+}
