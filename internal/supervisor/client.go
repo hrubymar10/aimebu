@@ -698,7 +698,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	for _, session := range sessions {
 		if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.NativeSessionStarted,
 			AgentID: session.AgentID, Generation: session.Generation, TurnID: session.TurnID,
-			SourceEventID: session.SourceEventID, NativeSessionHandle: session.Handle}); err != nil {
+			SourceEventID: session.SourceEventID, NativeSessionHandle: session.Handle, NativeSessionCWD: session.Cwd}); err != nil {
 			return err
 		}
 	}
@@ -1420,7 +1420,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	// the launcher check still answers with the gone prefix the spawn check uses.
 	delivery.CheckoutPath = resolveBestEffort(delivery.CheckoutPath)
 	spec := adapter.TurnSpec{TurnID: delivery.TurnID, Agent: delivery.Agent, NativeSessionHandle: delivery.NativeSessionHandle,
-		NativeSessionStarted: delivery.NativeSessionStarted, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
+		NativeSessionStarted: delivery.NativeSessionStarted, NativeSessionCWD: delivery.NativeSessionCWD, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
 		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer, ToolCatalogRev: delivery.ToolCatalogRev,
 		CompactSession: delivery.CompactSession}
 	containerized := c.deliveryContainerized(delivery)
@@ -2133,6 +2133,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		case adapter.EventNativeSessionStarted:
 			frame.Type = protocol.NativeSessionStarted
 			frame.NativeSessionHandle = event.NativeSessionHandle
+			frame.NativeSessionCWD = event.NativeSessionCWD
 			c.keepAliveNativeSessionStarted(delivery.AgentID, event.NativeSessionHandle)
 		case adapter.EventFinalAnswer:
 			frame.Type = protocol.Answer

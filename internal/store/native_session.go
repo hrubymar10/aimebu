@@ -6,11 +6,32 @@ import (
 	"errors"
 )
 
+// ensureSessionNativeCwdColumn adds session.native_session_cwd (migration 224), the canonical working directory the
+// harness ran in when the session's native handle was first reported; NULL resumes as before. Replaying the migration
+// cannot add a column an earlier run already added.
+func ensureSessionNativeCwdColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='native_session_cwd'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE session ADD COLUMN native_session_cwd TEXT`)
+	return err
+}
+
 // RecordNativeSessionStarted binds a CLI-reported session handle to the
 // admitted turn's session. Journal replay is idempotent, including after a
 // generation changes, but a different handle cannot replace the first one.
-func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID string, generation int, sourceID, handle string) error {
-	if sourceID == "" || handle == "" || len(handle) > 512 {
+// cwd is the canonical working directory the harness ran in at that turn
+// (symlinks resolved, path cleaned, taken on the host where the harness runs);
+// like the handle it is recorded at the first report and carried by every
+// later deliver of the same session, so a resume can tell that the checkout
+// moved. An empty cwd — an older supervisor, which sends none — leaves the
+// column NULL and the resume decides as it does today.
+func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID string, generation int, sourceID, handle, cwd string) error {
+	if sourceID == "" || handle == "" || len(handle) > 512 || len(cwd) > 512 {
 		return ErrConflict
 	}
 	return s.Tx(ctx, func(tx *Tx) error {
@@ -37,7 +58,11 @@ func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID 
 		if existing.Valid && existing.String != handle && !forking {
 			return ErrConflict
 		}
-		payload := payloadJSON(map[string]string{"source_event_id": sourceID, "native_session_handle": handle})
+		payloadMap := map[string]string{"source_event_id": sourceID, "native_session_handle": handle}
+		if cwd != "" {
+			payloadMap["native_session_cwd"] = cwd
+		}
+		payload := payloadJSON(payloadMap)
 		var oldPayload string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT payload_json FROM event WHERE turn_id=? AND kind='native_session_started'
 			AND json_extract(payload_json,'$.source_event_id')=?`, turnID, sourceID).Scan(&oldPayload)
@@ -50,8 +75,8 @@ func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID 
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE session SET native_session_id=?,native_session_started_at=COALESCE(native_session_started_at,?) WHERE id=?`,
-			handle, timestamp(), sessionID); err != nil {
+		if _, err := tx.Exec(`UPDATE session SET native_session_id=?,native_session_cwd=COALESCE(native_session_cwd,?),native_session_started_at=COALESCE(native_session_started_at,?) WHERE id=?`,
+			handle, cwd, timestamp(), sessionID); err != nil {
 			return err
 		}
 		if forking {
@@ -65,31 +90,32 @@ func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID 
 	})
 }
 
-func sessionNativeState(tx *Tx, sessionID string) (string, bool, error) {
-	handle, started, _, err := sessionNativeFork(tx, sessionID)
-	return handle, started, err
+func sessionNativeState(tx *Tx, sessionID string) (string, string, bool, error) {
+	handle, cwd, started, _, err := sessionNativeFork(tx, sessionID)
+	return handle, cwd, started, err
 }
 
-// sessionNativeFork is sessionNativeState and whether the session is a fork whose copy has not been named yet: the next turn forks the
+// sessionNativeFork is sessionNativeState with the session's stored cwd and
+// whether the session is a fork whose copy has not been named yet: the next turn forks the
 // session it names (the original) and reports the copy's id.
-func sessionNativeFork(tx *Tx, sessionID string) (handle string, started, forking bool, err error) {
-	var h, s, f sql.NullString
+func sessionNativeFork(tx *Tx, sessionID string) (handle, cwd string, started, forking bool, err error) {
+	var h, s, f, c sql.NullString
 	var tool string
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT se.native_session_id,se.native_session_started_at,se.fork_of,a.tool FROM session se JOIN agent a ON a.id=se.agent_id WHERE se.id=?`, sessionID).Scan(&h, &s, &f, &tool)
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT se.native_session_id,se.native_session_started_at,se.fork_of,se.native_session_cwd,a.tool FROM session se JOIN agent a ON a.id=se.agent_id WHERE se.id=?`, sessionID).Scan(&h, &s, &f, &c, &tool)
 	if err != nil {
-		return "", false, false, err
+		return "", "", false, false, err
 	}
 	if !h.Valid && !s.Valid {
 		// A session of a tool that names its own session (claude, pi) always has a handle: the pi adapter refuses a turn without one
 		// (pi.go Start). A session cleared before resets named a new one (forgetNativeSession) is given one here, at the first delivery.
 		fresh, err := nativeSessionID(tool)
 		if err != nil || fresh == "" {
-			return "", false, false, err
+			return "", "", false, false, err
 		}
 		if _, err := tx.Exec(`UPDATE session SET native_session_id=? WHERE id=? AND native_session_id IS NULL`, fresh, sessionID); err != nil {
-			return "", false, false, err
+			return "", "", false, false, err
 		}
 		h = sql.NullString{String: fresh, Valid: true}
 	}
-	return h.String, s.Valid, f.Valid && h.Valid && h.String == f.String, nil
+	return h.String, c.String, s.Valid, f.Valid && h.Valid && h.String == f.String, nil
 }

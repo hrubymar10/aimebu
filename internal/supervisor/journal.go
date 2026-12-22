@@ -485,7 +485,9 @@ func (j *Journal) RecordEvent(ctx context.Context, turnID, sourceID, kind, summa
 
 type NativeSessionEvent struct {
 	TurnID, AgentID, SourceEventID, Handle string
-	Generation                             int
+	// Cwd is the canonical working directory the event payload carried, empty from an older payload.
+	Cwd        string
+	Generation int
 }
 
 // NativeSessionEvents replays durable thread handles for turns still in the
@@ -514,6 +516,7 @@ func (j *Journal) NativeSessionEvents(ctx context.Context) ([]NativeSessionEvent
 			return nil, ErrJournalConflict
 		}
 		event.Handle = body.NativeSessionHandle
+		event.Cwd = body.NativeSessionCWD
 		events = append(events, event)
 	}
 	return events, rows.Err()

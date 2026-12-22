@@ -464,6 +464,10 @@ type Frame struct {
 	AgentIsReviewer      bool               `json:"agent_is_reviewer,omitempty"`
 	NativeSessionHandle  string             `json:"native_session,omitempty"`
 	NativeSessionStarted bool               `json:"native_session_started,omitempty"`
+	// NativeSessionCWD, when set, is the canonical working directory the session was first started in (see the native_session_started
+	// frame): the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, the OpenCode native
+	// adapter). An older server sends none and the supervisor resumes as before.
+	NativeSessionCWD string `json:"native_session_cwd,omitempty"`
 	// ImportLegacySession asks a native supervisor to copy the imported v1 session into this agent's isolated runtime before resume.
 	ImportLegacySession bool `json:"import_legacy_session,omitempty"`
 	// ForkSession says this turn resumes NativeSessionHandle as a copy: the harness saves it under a new id, which the turn reports as its
@@ -818,10 +822,15 @@ type Delivery struct {
 	CompactSession       bool   `json:"compact_session,omitempty"`
 	NativeSessionHandle  string `json:"native_session,omitempty"`
 	NativeSessionStarted bool   `json:"native_session_started,omitempty"`
-	ImportLegacySession  bool   `json:"import_legacy_session,omitempty"`
-	ForkSession          bool   `json:"fork_session,omitempty"`
-	CompactRequestID     string `json:"compact_request_id,omitempty"`
-	CheckoutPath         string `json:"checkout_path,omitempty"`
+	// NativeSessionCWD, on a native_session_started frame, is the canonical working directory (symlinks resolved, path cleaned) the
+	// harness ran in at the turn that first reported the handle; the server records it beside the handle (the session table's
+	// native_session_cwd) and every later deliver of the same session carries it back, so a resume can tell that the checkout moved. An
+	// older supervisor sends none; the server records NULL.
+	NativeSessionCWD    string `json:"native_session_cwd,omitempty"`
+	ImportLegacySession bool   `json:"import_legacy_session,omitempty"`
+	ForkSession         bool   `json:"fork_session,omitempty"`
+	CompactRequestID    string `json:"compact_request_id,omitempty"`
+	CheckoutPath        string `json:"checkout_path,omitempty"`
 	// LaunchPath: see Frame.LaunchPath.
 	LaunchPath       string `json:"launch_path,omitempty"`
 	AttachmentBearer string `json:"attachment_bearer,omitempty"`

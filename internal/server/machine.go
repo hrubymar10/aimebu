@@ -1910,7 +1910,7 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 		return nil
 	case protocol.NativeSessionStarted:
 		return s.Store.RecordNativeSessionStarted(ctx, frame.TurnID, frame.AgentID, frame.Generation,
-			frame.SourceEventID, frame.NativeSessionHandle)
+			frame.SourceEventID, frame.NativeSessionHandle, frame.NativeSessionCWD)
 	case protocol.Answer:
 		var phases *store.AnswerPhases
 		if timing != nil {

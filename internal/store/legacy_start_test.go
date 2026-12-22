@@ -97,7 +97,7 @@ func TestStartFromLegacyContinuesTheSessionKeepsTheNameAndLinksBothWays(t *testi
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM session WHERE agent_id=?`, card.ID).Scan(&sessionID); err != nil {
 			return err
 		}
-		h, st, err := sessionNativeState(tx, sessionID)
+		h, _, st, err := sessionNativeState(tx, sessionID)
 		started = st && h == info.SessionID
 		return err
 	}); err != nil || !started {

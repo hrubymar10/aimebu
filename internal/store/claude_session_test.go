@@ -198,7 +198,7 @@ func TestForkedSessionsLeaveTheOriginalFree(t *testing.T) {
 		}
 		sessionID := mustSession(t, s, card.ID)
 		err = s.Tx(ctx, func(tx *Tx) error {
-			handle, started, forking, err := sessionNativeFork(tx, sessionID)
+			handle, _, started, forking, err := sessionNativeFork(tx, sessionID)
 			if handle != ccSessionA || !started || !forking {
 				t.Fatalf("the first turn of a copy resumes the original and forks it: %q %v %v", handle, started, forking)
 			}
@@ -303,16 +303,16 @@ func TestForkedSessionNamesItsCopyOnce(t *testing.T) {
 	}
 	const copyID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	// Reporting the original again changes nothing.
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-0", ccSessionA); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-0", ccSessionA, ""); err != nil {
 		t.Fatalf("the original: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID, ""); err != nil {
 		t.Fatalf("the copy: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID, ""); err != nil {
 		t.Fatalf("journal replay: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-2", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"); !errors.Is(err, ErrConflict) {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-2", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a second copy id: %v", err)
 	}
 	var native, original, forked string
@@ -321,7 +321,7 @@ func TestForkedSessionNamesItsCopyOnce(t *testing.T) {
 		t.Fatalf("session=%q original=%q copy=%q err=%v", native, original, forked, err)
 	}
 	err := s.Tx(ctx, func(tx *Tx) error {
-		handle, started, forking, err := sessionNativeFork(tx, f.turn.SessionID)
+		handle, _, started, forking, err := sessionNativeFork(tx, f.turn.SessionID)
 		if handle != copyID || !started || forking {
 			t.Fatalf("after the copy is named the session is an ordinary one: %q %v %v", handle, started, forking)
 		}

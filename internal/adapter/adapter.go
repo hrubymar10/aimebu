@@ -75,6 +75,10 @@ type TurnSpec struct {
 	Agent                AgentSpec
 	NativeSessionHandle  string
 	NativeSessionStarted bool
+	// NativeSessionCWD, when set, is the canonical working directory (symlinks resolved, path cleaned) the session was first started in
+	// (the deliver's native_session_cwd): an adapter that resumes a native session compares it with the turn's checkout and may start
+	// fresh instead. Empty — an older server, or a session from before the column — resumes as before.
+	NativeSessionCWD string
 	// ForkSession resumes NativeSessionHandle as a copy (Claude's --fork-session): the harness saves it under a new id, which the turn
 	// reports in its native_session_started event.
 	ForkSession bool
@@ -298,7 +302,10 @@ type Event struct {
 	Answer              json.RawMessage `json:"answer,omitempty"`
 	Exit                *ExitInfo       `json:"exit,omitempty"`
 	NativeSessionHandle string          `json:"native_session_handle,omitempty"`
-	Tools               []ToolEvent     `json:"tools,omitempty"`
+	// NativeSessionCWD, on a native_session_started event, is the canonical working directory the harness ran in at that turn; it rides
+	// the journal payload and the replayed frame so the server can record it beside the handle.
+	NativeSessionCWD string      `json:"native_session_cwd,omitempty"`
+	Tools            []ToolEvent `json:"tools,omitempty"`
 	// Detail is diagnostic text about the event (what a harness's result said, output that came between two turns), redacted. It is kept
 	// in the supervisor journal with the event and is not part of the frame sent to the server.
 	Detail string `json:"detail,omitempty"`
