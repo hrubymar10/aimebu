@@ -223,3 +223,35 @@ func TestUsageCostMixedWarmAndColdSequenceKeepsTheSpend(t *testing.T) {
 		t.Fatalf("the recorded spend %v does not add up to the remembered total %v: spend was lost or counted twice", sum, finalTotal)
 	}
 }
+
+// A chain's cost-less own rows do not give the first costed report a baseline: it counts in full and remembers its total, and later
+// cost-less rows carry that remembered total forward unchanged so the next cumulative report is priced as the difference.
+func TestDerivedCostBaselineSurvivesACostlessRow(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	record := func(turn Turn, id string, fields map[string]any) {
+		t.Helper()
+		if err := s.RecordTurnEvent(ctx, turn.ID, f.agent.ID, id, "usage", "", usageFrame(fields)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	near := func(got sql.NullFloat64, want float64) bool { return got.Valid && math.Abs(got.Float64-want) < 1e-9 }
+	record(f.turn, "costless-first", map[string]any{"tokens_in": 1000, "tokens_out": 100})
+	if cost, total := costOf(t, s, "costless-first"); cost.Valid || total.Valid {
+		t.Fatalf("the first cost-less row: cost %+v total %+v, want both unset (the chain has no costed row yet)", cost, total)
+	}
+	record(nextTurn(t, s, f, "ses_test", 0), "first-costed", map[string]any{"tokens_in": 10, "tokens_out": 1, "cost_estimate": 2.0})
+	if cost, total := costOf(t, s, "first-costed"); !near(cost, 2.0) || !near(total, 2.0) {
+		t.Fatalf("the first costed own row: cost %+v total %+v, want 2.0 recorded in full as the baseline", cost, total)
+	}
+	record(nextTurn(t, s, f, "ses_test", 0), "costless-after", map[string]any{"tokens_in": 20, "tokens_out": 2})
+	if cost, total := costOf(t, s, "costless-after"); cost.Valid || !near(total, 2.0) {
+		t.Fatalf("the cost-less row after the baseline: cost %+v total %+v, want no cost and the baseline carried forward at 2.0", cost, total)
+	}
+	record(nextTurn(t, s, f, "ses_test", 0), "cumulative-after", map[string]any{"tokens_in": 30, "tokens_out": 3, "cost_estimate": 5.0, "cost_cumulative": true})
+	if cost, total := costOf(t, s, "cumulative-after"); !near(cost, 3.0) || !near(total, 5.0) {
+		t.Fatalf("the cumulative report after the cost-less row: cost %+v total %+v, want the difference 3.0 from the carried baseline 2.0", cost, total)
+	}
+}
