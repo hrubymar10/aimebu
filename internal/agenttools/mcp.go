@@ -383,8 +383,10 @@ const AnswerAccepted = "Answer accepted. End the turn now."
 
 // submitAnswerToEndpoint posts the candidate to the turn's answer endpoint and turns the response into the tool result:
 // the accepted text only for a routed, settled answer, a conflict for a second different candidate, and today's accepted
-// text when the server says the connection was not routed (an old supervisor). A 503 that says the turn's supervisor is
-// not connected sent nothing and recorded nothing, so the submit retries within a short bound, honouring Retry-After.
+// text when the server says the connection was not routed (an old supervisor). A 503 may follow a supervisor that is not
+// connected, a frame the connection refused, or a connection that dropped while the answer was in flight — the candidate
+// may already be journaled by then. The retry within the short bound, honouring Retry-After, is safe only because the
+// same candidate replays idempotently: the first durable candidate wins, a replay never conflicts with itself.
 func (s Server) submitAnswerToEndpoint(ctx context.Context, raw json.RawMessage) any {
 	turn := strings.TrimPrefix(s.TurnID, "turn=")
 	if turn == "" || len(turn) > 100 {
@@ -423,7 +425,8 @@ func (s Server) submitAnswerToEndpoint(ctx context.Context, raw json.RawMessage)
 		if probe.Error != "answer_submit_unavailable" {
 			break
 		}
-		// Nothing was sent for this attempt; the supervisor may connect within moments.
+		// The 503 says the submit did not settle this attempt; the candidate may or may not be journaled already, and the
+		// same-candidate replay below is idempotent either way. The supervisor may connect within moments.
 		delay := 500 * time.Millisecond
 		if after, err := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err == nil && after > 0 {
 			delay = after
