@@ -95,10 +95,10 @@ func TestClaudeCostIsPricedAsTheDifferenceFromTheSessionTotal(t *testing.T) {
 	if cost, total := costOf(t, s, "h"); !near(cost, 0.01) || !near(total, 0.0109) {
 		t.Errorf("a per-turn cost: %+v %+v, want 0.01 and the derived running total 0.0109", cost, total)
 	}
-	// A turn with no cost leaves the chain alone: no row becomes the previous total.
+	// A turn with no cost carries the chain's last remembered cost total forward unchanged, so the next report still subtracts from it.
 	record(nextTurn(t, s, f, "ses_next", 1), "i", map[string]any{"tokens_in": 3, "partial": true})
-	if cost, total := costOf(t, s, "i"); cost.Valid || total.Valid {
-		t.Errorf("a turn with no cost: %+v %+v", cost, total)
+	if cost, total := costOf(t, s, "i"); cost.Valid || !near(total, 0.0109) {
+		t.Errorf("a turn with no cost: %+v %+v, want unknown cost and the carried baseline 0.0109", cost, total)
 	}
 	// The next cumulative report is priced from the derived running total (0.0109 after h), not from the last harness-reported one.
 	record(nextTurn(t, s, f, "ses_next", 1), "j", cumulative(0.0122))

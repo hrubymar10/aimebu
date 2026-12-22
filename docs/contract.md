@@ -1524,7 +1524,11 @@ Inbox, usage, events, settings
   same fresh/resumed/unknown rules, and a native session that is lost takes
   its remembered totals with it. A row of own per-turn deltas (a warm Codex
   turn) remembers the totals the session is left at — the previous totals
-  plus its own — so the next cold report subtracts the warm turns too.
+  plus its own — so the next cold report subtracts the warm turns too. A row
+  that records no cost carries the chain's last remembered cost total forward
+  unchanged, so the next costed report subtracts from that total; a chain with
+  no costed row yet has no baseline, and its first costed report counts in
+  full.
   `partial` marks what a
   turn spent before it ended without a report (killed, crashed): Claude gives
   its input and cache tokens only (its output tokens and cost stay unknown),

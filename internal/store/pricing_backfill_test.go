@@ -25,8 +25,8 @@ func TestBackfillUsageCostsFillsAnUnpricedTurnOnce(t *testing.T) {
 		}
 	}
 	record(f.turn, "priced-later", map[string]any{"tokens_in": 100, "tokens_out": 10, "tokens_cache_read": 50, "tokens_cache_write": 5, "model": "gpt-6-sol"})
-	record(nextTurn(t, s, f, "ses_test", 0), "already-priced", map[string]any{"tokens_in": 7, "tokens_out": 3, "cost_estimate": 1.0, "model": "gpt-6-sol"})
-	record(nextTurn(t, s, f, "ses_test", 0), "unpriced-model", map[string]any{"tokens_in": 7, "tokens_out": 3, "model": "unlisted-model"})
+	record(nextTurn(t, s, f, "ses_costed", 1), "already-priced", map[string]any{"tokens_in": 7, "tokens_out": 3, "cost_estimate": 1.0, "model": "gpt-6-sol"})
+	record(nextTurn(t, s, f, "ses_unlisted", 2), "unpriced-model", map[string]any{"tokens_in": 7, "tokens_out": 3, "model": "unlisted-model"})
 
 	filled, err := s.BackfillUsageCosts(ctx, 100)
 	if err != nil {

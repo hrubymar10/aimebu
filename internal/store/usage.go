@@ -627,17 +627,23 @@ func intTotalAfter(previous sql.NullInt64, own *int64) *int64 {
 }
 
 // costTotalAfterOwn returns the session's running cost total a row of own per-turn cost leaves the session at, the way totalsAfterOwn works
-// for tokens: the previous total plus this row's own cost when the chain has a baseline, the own cost when the row is the first report of a
-// session that started empty (a cost reset marks that case), and nothing when the session continues history the store never measured. The
-// prices are linear in the tokens, so the derived total is the running total the next cumulative report is priced against.
+// for tokens: the previous total plus this row's own cost when the chain has a baseline, the own cost when the row is the first costed report
+// of a session that started empty (a cost reset marks that case), and nothing when the session continues history the store never measured. A
+// row that records no cost carries the chain's last remembered total forward unchanged, so the next costed report subtracts from that total;
+// a chain with no costed row yet has no baseline, and its first costed report counts in full. The prices are linear in the tokens, so the
+// derived total is the running total the next cumulative report is priced against.
 func (tx *Tx) costTotalAfterOwn(sessionID, agentID string, cost *float64) (*float64, error) {
-	if cost == nil {
-		return nil, nil
-	}
 	var previous sql.NullFloat64
 	err := tx.tx.QueryRowContext(tx.ctx, previousTotalSQL, agentID, sessionID).Scan(&previous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if cost == nil {
+		if previous.Valid {
+			total := previous.Float64
+			return &total, nil
+		}
+		return nil, nil
 	}
 	if previous.Valid {
 		total := previous.Float64 + *cost
@@ -655,11 +661,11 @@ func (tx *Tx) costTotalAfterOwn(sessionID, agentID string, cost *float64) (*floa
 	if err != nil || resumed {
 		return nil, err
 	}
-	var history int
-	if err := tx.tx.QueryRowContext(tx.ctx, sessionChainUsageSQL, agentID, sessionID).Scan(&history); err != nil {
+	var priced int
+	if err := tx.tx.QueryRowContext(tx.ctx, sessionChainCostSQL, agentID, sessionID).Scan(&priced); err != nil {
 		return nil, err
 	}
-	if history > 0 {
+	if priced > 0 {
 		return nil, nil
 	}
 	return cost, nil
