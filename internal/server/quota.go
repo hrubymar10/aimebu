@@ -185,15 +185,15 @@ func (s *Server) noteProviderLimit(ctx context.Context, agentID string) {
 	}
 }
 
-// quotaSnapshotProvider maps a tool to the provider name the release decision matches in the usage snapshot. It keeps a release whose
-// snapshot has no entry of the tool's own clock-based: vibe's usage is tracked under mistral (boundedAdapters pairs them), but its
-// release after a known reset stays on the clock (TestProviderLimitWithoutSnapshotReleasesAfterKnownReset) — only the spawn gates read
-// vibe's mistral entry, through snapshotProvider.
+// quotaSnapshotProvider maps a tool to the provider name the release decision matches in the usage snapshot. It reads the one
+// snapshot-provider mapping table (snapshotProviderNames, role_spawn_defaults.go) but keeps a release whose snapshot has no entry of
+// the tool's own clock-based: vibe's usage is tracked under mistral, yet its release after a known reset stays on the clock
+// (TestProviderLimitWithoutSnapshotReleasesAfterKnownReset) — only the spawn gates read vibe's mistral entry, through snapshotProvider.
 func quotaSnapshotProvider(tool string) string {
-	if tool == "pi" {
-		return "ollama-cloud"
+	if tool == "vibe" {
+		return usageProvider(tool)
 	}
-	return usageProvider(tool)
+	return snapshotProvider(tool)
 }
 
 // providerLimitHeadroom waits for a known reset clock, then uses a fresh reading
