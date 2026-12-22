@@ -2605,6 +2605,184 @@ func drainMachineConn(t *testing.T) *websocket.Conn {
 	return conn
 }
 
+// claimAckingConn returns a live machine websocket whose server answers a warm claim after delay — later than the scope wait, inside the
+// claim's own longer one: it stands in for a server whose serial inbound loop was busy storing a slow answer frame when the claim arrived.
+// The test's own reader delivers the ack the way the connection's read loop does (keepAliveScopeAcked); cleanup is registered before the
+// harness is made, so the harness shuts down before the connection closes.
+func claimAckingConn(t *testing.T, c *Client, delay time.Duration) *websocket.Conn {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			frame, err := readFrame(r.Context(), conn)
+			if err != nil {
+				return
+			}
+			if frame.Type == protocol.WarmClaimFrame {
+				time.Sleep(delay)
+				data, err := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.WarmClaimAckFrame, ReqID: frame.ReqID})
+				if err != nil {
+					return
+				}
+				if err := conn.Write(r.Context(), websocket.MessageText, data); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	conn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		srv.Close()
+		t.Fatal(err)
+	}
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			frame, err := readFrame(context.Background(), conn)
+			if err != nil {
+				return
+			}
+			if frame.Type == protocol.WarmClaimAckFrame {
+				c.keepAliveScopeAcked(frame.ReqID, frame)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		conn.CloseNow()
+		<-readerDone
+	})
+	c.mu.Lock()
+	c.currentConn = conn
+	c.mu.Unlock()
+	return conn
+}
+
+// A warm claim whose answer is late but inside the claim's own longer wait keeps the process: the ack arrives before the claim's wait runs
+// out, so the process is kept and nothing is counted as an unconfirmed end.
+func TestWarmClaimKeptWhenItsAnswerArrivesLate(t *testing.T) {
+	oldClaim, oldScope := warmClaimWait, keepAliveScopeWait
+	warmClaimWait, keepAliveScopeWait = 2*time.Second, 300*time.Millisecond
+	t.Cleanup(func() { warmClaimWait, keepAliveScopeWait = oldClaim, oldScope })
+	h := newWarmHarness(t)
+	h.c.warmClaim = nil // the claim goes out on the connection and waits for its real ack
+	claimAckingConn(t, h.c, time.Second)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	if !h.idle("agt_a") {
+		t.Fatal("a warm process whose claim was confirmed late was not kept")
+	}
+	h.c.warmUnkeptMu.Lock()
+	count := len(h.c.warmUnkept)
+	h.c.warmUnkeptMu.Unlock()
+	if count != 0 {
+		t.Fatalf("a late-but-confirmed claim was counted as an unconfirmed end: %d", count)
+	}
+}
+
+// claimSeenConn returns a live machine websocket whose server only reads frames but signals, on seen, when it has received a warm claim:
+// the test cuts the wait only once the claim is really on the wire. It never answers. Cleanup is registered before the harness is made, so
+// the harness shuts down before the connection closes.
+func claimSeenConn(t *testing.T, c *Client, seen chan<- struct{}) *websocket.Conn {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			frame, err := readFrame(r.Context(), conn)
+			if err != nil {
+				return
+			}
+			if frame.Type == protocol.WarmClaimFrame {
+				seen <- struct{}{}
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	conn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		srv.Close()
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.currentConn = conn
+	c.mu.Unlock()
+	t.Cleanup(func() { conn.CloseNow() })
+	return conn
+}
+
+// A claim's wait does not sit through its whole window when it can no longer be answered: the supervisor beginning to stop cuts it (the stop
+// owns that end: the process is ended as a planned end and nothing of it is reported), and a connection that is gone cuts it too (the end is
+// an unconfirmed one, logged and counted like a claim that ran out its window). Without the cut a shutdown or a drop sits through the whole
+// window, which with the claim's own longer wait would hold a stopping supervisor to it.
+func TestWarmClaimWaitEndsEarlyOnADropOrAStop(t *testing.T) {
+	for name, cut := range map[string]func(*warmHarness, *websocket.Conn){
+		"the connection dropped": func(h *warmHarness, conn *websocket.Conn) {
+			conn.CloseNow()
+			h.c.mu.Lock()
+			if h.c.currentConn == conn {
+				h.c.currentConn = nil // what the connection's own path does when it ends
+			}
+			h.c.mu.Unlock()
+		},
+		"the supervisor is stopping": func(h *warmHarness, _ *websocket.Conn) {
+			h.c.mu.Lock()
+			h.c.stopping = true
+			h.c.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oldClaim := warmClaimWait
+			warmClaimWait = 2 * time.Second
+			t.Cleanup(func() { warmClaimWait = oldClaim })
+			h := newWarmHarness(t)
+			h.c.warmClaim = nil // the claim goes out on the connection and waits for its real ack
+			seen := make(chan struct{}, 1)
+			conn := claimSeenConn(t, h.c, seen)
+			h.spawn("agt_a")
+			done := make(chan struct{})
+			go func() { defer close(done); h.run("agt_a", nil) }()
+			select {
+			case <-seen:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the claim never went out")
+			}
+			cut(h, conn)
+			select {
+			case <-done:
+			case <-time.After(1500 * time.Millisecond):
+				t.Fatal("the claim's wait did not end early")
+			}
+			if h.idle("agt_a") {
+				t.Fatal("a process whose claim was cut short was kept")
+			}
+			h.c.warmUnkeptMu.Lock()
+			count := len(h.c.warmUnkept)
+			h.c.warmUnkeptMu.Unlock()
+			if name == "the connection dropped" {
+				if count != 1 {
+					t.Fatalf("a dropped connection's cut-short claim end is one unconfirmed end: %d", count)
+				}
+				return
+			}
+			if count != 0 {
+				t.Fatalf("a stop-cut claim's end is the stop's own and counts no unconfirmed end: %d", count)
+			}
+			if len(h.errs) != 0 {
+				t.Fatalf("a stop-cut claim's end reported nothing: %v", h.errs)
+			}
+		})
+	}
+}
+
 // A warm claim that went unanswered on a live connection (its wait ran out, the confirmation did not arrive in time, or the connection dropped
 // meanwhile) ends the process and is only logged, like the same failure with no connection at all. A server that answered and refused the
 // claim is still reported as a warning at once.

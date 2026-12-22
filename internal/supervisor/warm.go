@@ -1322,12 +1322,15 @@ func (c *Client) warmTurnEnded(turn adapter.Turn, exit adapter.ExitInfo) (kept b
 		}
 		if claimErr != nil {
 			// The server confirms a kept process (its cap); one that cannot be asked is ended, which is right: an unconfirmed process would
-			// outlive what the server counts. A claim that went unanswered (no connection, dropped meanwhile, or its wait ran out) is only
-			// logged until the machine has three unconfirmed ends within an hour; a server that answered and refused is a warning at once.
+			// outlive what the server counts. A claim whose answer never came (no connection, dropped meanwhile, or its wait ran out) is only
+			// logged until the machine has three unconfirmed ends within an hour; a server that answered and refused is a warning at once. A
+			// claim the supervisor cut short by beginning to stop is the stop's own planned end below, and reports nothing.
 			kerr := fmt.Errorf("agent %s: its warm process is not kept: %w", entry.agentID, claimErr)
-			if c.warmClaimUnconfirmed(claimErr) {
+			switch {
+			case errors.Is(claimErr, errWarmClaimStopped):
+			case c.warmClaimUnconfirmed(claimErr):
 				c.warmUnkeptEnded(kerr)
-			} else {
+			default:
 				c.degraded("a warm process is not kept", kerr)
 			}
 			reason = "the server did not confirm that it is kept"
@@ -1388,21 +1391,64 @@ func (e *warmEntry) loginHolds() bool {
 	return false
 }
 
-// warmClaimWait is how long the server's answer to a warm claim is waited for.
-var warmClaimWait = 5 * time.Second
+// warmClaimWait is how long the server's answer to a warm claim is waited for. The server answers a claim on the same serial inbound loop that
+// stores a turn's answer frame, and a busy machine answers late but inside this: a healthy process whose claim was answered late is kept, while
+// one the server could not answer at all is still ended at the end of the window.
+var warmClaimWait = 20 * time.Second
+
+// errWarmClaimStopped is why a warm claim's wait ended before its window with nothing decided: the supervisor began stopping while the answer
+// was waited for, and the stop owns the process's end. Nothing of such an end is reported; a stop that lands while a claim waits would
+// otherwise hold a shutdown to the whole window.
+var errWarmClaimStopped = errors.New("the supervisor began stopping while the warm claim's answer was waited for")
+
+// claimCutEvery is how often a waiting warm claim looks at whether it can still be answered (the supervisor is stopping, or the connection is
+// gone) and ends its wait early when it cannot.
+const claimCutEvery = 100 * time.Millisecond
 
 // claimWarm tells the server how many processes (warm and pings) the supervisor has running, counting the one about to be kept, and waits for its
 // answer. It takes no slot lock: the count is the supervisor's own atomics, not a walk of the slots (which a caller holding one slot's lock could not do
-// without waiting for another's).
+// without waiting for another's). The wait ends early when it can no longer be answered at all — the supervisor began stopping, or the connection
+// is gone — so a stop or a drop does not sit out the window; a stop-cut claim reports errWarmClaimStopped, a dropped connection
+// errMachineDisconnected (an unconfirmed end, like one that ran out the window).
 func (c *Client) claimWarm() error {
 	ctx, cancel := context.WithTimeout(context.Background(), warmClaimWait)
 	defer cancel()
+	cut := make(chan struct{})
+	defer close(cut)
+	go func() {
+		tick := time.NewTicker(claimCutEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-cut:
+				return
+			case <-tick.C:
+				c.mu.Lock()
+				stopping, unreachable := c.stopping, c.currentConn == nil
+				c.mu.Unlock()
+				if stopping || unreachable {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	seq := c.warmSeq.Add(1)
 	count := int(c.warmLive.Load()) + c.keepAlivePingsActive()
 	if c.warmClaim != nil {
 		return c.warmClaim(ctx, seq, count)
 	}
-	return c.sendForAck(ctx, protocol.Frame{V: protocol.Version, Type: protocol.WarmClaimFrame, WarmSeq: seq, WarmCount: count})
+	err := c.sendForAck(ctx, protocol.Frame{V: protocol.Version, Type: protocol.WarmClaimFrame, WarmSeq: seq, WarmCount: count}, warmClaimWait)
+	if errors.Is(err, context.Canceled) { // only the cut can cancel this context; the window's own end is a deadline
+		c.mu.Lock()
+		stopping := c.stopping
+		c.mu.Unlock()
+		if stopping {
+			return errWarmClaimStopped
+		}
+		return errMachineDisconnected
+	}
+	return err
 }
 
 // expireWarm is the idle timer: the agent sleeps if nothing took its process in the meantime.

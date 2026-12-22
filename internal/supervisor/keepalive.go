@@ -801,16 +801,18 @@ func (c *Client) keepAliveScopeCall(ctx context.Context, agentID, gen string, on
 		// number, so the server cannot let it overwrite the ping.
 		frame.WarmSeq = c.warmSeq.Add(1)
 	}
-	return c.sendForAck(ctx, frame)
+	return c.sendForAck(ctx, frame, keepAliveScopeWait)
 }
 
-// sendForAck sends a frame that the server answers by its ReqID (a scope, a warm claim) and waits for the answer: an error when it cannot be sent, the
-// server does not answer within keepAliveScopeWait, or the context ends. The caller sets everything but the ReqID.
+// sendForAck sends a frame that the server answers by its ReqID (a scope, a warm claim) and waits for the answer: an error when it cannot be sent,
+// the server does not answer within wait, or the context ends. The caller sets everything but the ReqID, and chooses the wait: the scope's
+// keepAliveScopeWait, or the warm claim's longer warmClaimWait (a claim is answered on the same serial inbound loop that stores a turn's answer
+// frame, and a busy machine answers late but inside it).
 // errUnconfirmed is a request that waited out its answer window: the server may or may not have applied it, so callers that tolerate an
 // unreachable server treat it like a dropped connection rather than a refusal.
 var errUnconfirmed = errors.New("the server did not confirm it")
 
-func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame) error {
+func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame, wait time.Duration) error {
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	id := hex.EncodeToString(nonce[:])
@@ -829,7 +831,7 @@ func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame) error {
 	select {
 	case err := <-acked:
 		return err
-	case <-time.After(keepAliveScopeWait):
+	case <-time.After(wait):
 		return errUnconfirmed
 	case <-ctx.Done():
 		return ctx.Err()
