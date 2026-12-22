@@ -190,6 +190,12 @@ export class MachinesStore {
       const bad = unit === 'percent_used' ? !Number.isInteger(number) || number < 1 || number > 99 : !Number.isFinite(number) || number <= 0;
       if (bad) return 'Enter a used percentage from 1 to 99 or free space in GiB above zero.';
     }
+    if (draft.noticeUnit === draft.refusalUnit) {
+      const notice = Number(draft.noticeValue);
+      const refusal = Number(draft.refusalValue);
+      const stricter = draft.noticeUnit === 'percent_used' ? refusal > notice : refusal < notice;
+      if (!stricter) return 'With the same unit the refusal must be stricter than the notice: a higher used percentage or less free GiB.';
+    }
     return '';
   }
 
