@@ -1,19 +1,24 @@
 import XCTest
 
-/// The tap delivery's decisions, driven through a recorded evaluator: a tap waits for a loaded page, the page's
+/// The tap delivery's decisions, driven through a recorded shell view: a tap waits for a loaded page, the page's
 /// answer decides whether the tap was taken, one attempt runs at a time, a late completion cannot clear a newer
 /// tap, and the shell reloads through a bounded number of terminations before the person must Retry.
 @MainActor
 final class NotificationDeliveryTests: XCTestCase {
-    /// An evaluator that records every script, answers from a queue, and holds an evaluation in flight until the
-    /// test releases it, so a completion can land after the state around it moved on.
-    private final class FakeShell: NotificationDelivery.Evaluator {
+    /// A shell view as the delivery sees it: records every script, answers from a queue, and holds an evaluation
+    /// in flight until the test releases it, so a completion can land after the state around it moved on.
+    private final class FakeShell: NotificationTarget {
         private(set) var scripts: [String] = []
         var answers: [Bool] = []
+        var ready = true
         var gate = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
 
-        func evaluate(_ script: String) async -> Bool {
+        var isReady: Bool { ready }
+        var isKeyWindow: Bool { false }
+        var isVisible: Bool { true }
+        func activateWindow() {}
+        func deliver(_ script: String) async -> Bool {
             scripts.append(script)
             if gate { await withCheckedContinuation { waiters.append($0) } }
             return answers.isEmpty ? false : answers.removeFirst()
@@ -46,7 +51,7 @@ final class NotificationDeliveryTests: XCTestCase {
     func testTerminationQueuesTapUntilRecovery() async {
         let shell = FakeShell()
         let delivery = NotificationDelivery()
-        delivery.evaluator = shell
+        delivery.targets.register(shell)
         // A tap arrives while the page is down: it waits.
         delivery.open(roomRoute(), ready: false)
         XCTAssertEqual(delivery.pendingRoute, roomRoute())
@@ -76,7 +81,7 @@ final class NotificationDeliveryTests: XCTestCase {
     func testFailedEvaluationRetainsRoute() async {
         let shell = FakeShell()
         let delivery = NotificationDelivery()
-        delivery.evaluator = shell
+        delivery.targets.register(shell)
         shell.gate = true
         shell.answers = [false, true] // the first attempt is refused, the retry is taken
         delivery.open(roomRoute(), ready: true)
@@ -93,7 +98,7 @@ final class NotificationDeliveryTests: XCTestCase {
     func testRefusedAttemptLetsANewerTapDeliver() async {
         let shell = FakeShell()
         let delivery = NotificationDelivery()
-        delivery.evaluator = shell
+        delivery.targets.register(shell)
         shell.gate = true
         shell.answers = [false, false] // both attempts are refused
         // The first tap's attempt is in flight, parked at the gate.
@@ -130,7 +135,7 @@ final class NotificationDeliveryTests: XCTestCase {
     func testStaleCompletionCannotClearNewTap() async {
         let shell = FakeShell()
         let delivery = NotificationDelivery()
-        delivery.evaluator = shell
+        delivery.targets.register(shell)
         shell.gate = true
         shell.answers = [true, true]
         // The first tap's attempt is in flight, held at the gate.
@@ -153,7 +158,7 @@ final class NotificationDeliveryTests: XCTestCase {
     func testServerChangeDropsPendingTap() async {
         let shell = FakeShell()
         let delivery = NotificationDelivery()
-        delivery.evaluator = shell
+        delivery.targets.register(shell)
         delivery.open(roomRoute(), ready: false)
         // Another server, or a forgotten one, makes the held tap meaningless: it is dropped, not delivered there.
         delivery.serverChanged()

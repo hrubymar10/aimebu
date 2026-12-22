@@ -1,17 +1,12 @@
 import Foundation
 
 /// A notification tap's life inside the shell, independent of WebKit and SwiftUI so both targets compile and test
-/// it. The tap waits while the page is not ready, is delivered through the page's own hooks once it is, and a
-/// newer tap replaces an older one. The shell (`AppModel`) feeds the page's load events and provides the
-/// evaluator that runs a route's script; the machine decides what happens to the tap at each of those moments.
+/// it. The tap waits while no shell view's page is ready, is delivered through that page's own hooks once one is,
+/// and a newer tap replaces an older one. The shell (`AppModel`) feeds the page's load events; the machine
+/// decides what happens to the tap at each of those moments, and resolves the view to deliver through at
+/// delivery time.
 @MainActor
 final class NotificationDelivery {
-    /// Runs a route's script in the page. The shell wraps `WKWebView.evaluateJavaScript`; the script answers with
-    /// a Boolean saying whether the page took the tap.
-    protocol Evaluator: AnyObject {
-        func evaluate(_ script: String) async -> Bool
-    }
-
     /// What the shell does after the page's web content process ended: reload on its own while recovery is left,
     /// or surface the failure for the person's Retry once it is not.
     enum RecoveryDecision: Equatable {
@@ -24,7 +19,8 @@ final class NotificationDelivery {
     static let recoveryLimit = 2
 
     private(set) var pendingRoute: NotificationRoute?
-    weak var evaluator: (any Evaluator)?
+    /// The live shell views that can take a tap; the view is resolved at delivery time.
+    let targets = NotificationTargets()
     /// One attempt in flight: while an evaluation runs, a newer tap waits for the slot instead of running beside
     /// it and reaching the page twice.
     private(set) var attemptInFlight = false
@@ -67,12 +63,12 @@ final class NotificationDelivery {
     }
 
     private func deliver() {
-        guard !attemptInFlight, let route = pendingRoute, let evaluator else { return }
+        guard !attemptInFlight, let route = pendingRoute, let target = targets.select() else { return }
         attemptInFlight = true
         attemptGeneration += 1
         let generation = attemptGeneration
-        Task { @MainActor [weak self, evaluator] in
-            let accepted = await evaluator.evaluate(route.javaScript)
+        Task { @MainActor [weak self, target] in
+            let accepted = await target.deliver(route.javaScript)
             // A superseded attempt (the page ended, the server changed) leaves the slot and the tap as the
             // bumper left them.
             guard let self, self.attemptGeneration == generation else { return }

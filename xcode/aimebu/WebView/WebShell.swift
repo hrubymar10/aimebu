@@ -55,6 +55,11 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
     private var loadedURL: URL?
     private var loadedToken = -1
     private var downloadedFiles: [ObjectIdentifier: URL] = [:]
+    /// This coordinator's own view, for the delivery target's window and page; the model's `webView` stays the
+    /// slot the shell's menu items evaluate into.
+    private weak var view: WKWebView?
+    /// This view's page finished loading: a tap can reach it. Per view, because macOS shows one shell per window.
+    private(set) var isReady = false
 
     init(model: AppModel) { self.model = model }
 
@@ -76,7 +81,9 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isInspectable = true // every build, Release too; the targets' minimums (macOS 14, iOS 17) are above the API's
+        view = webView
         model.webView = webView
+        model.delivery.targets.register(self)
         load(in: webView)
         return webView
     }
@@ -85,7 +92,10 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "notify")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sound")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "badge")
+        isReady = false
+        view = nil
         if model.webView === webView { model.webView = nil }
+        model.delivery.targets.unregister(self)
     }
 
     func update(_ webView: WKWebView) {
@@ -95,6 +105,7 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
 
     private func load(in webView: WKWebView) {
         guard let base = model.serverURL else { return }
+        isReady = false
         loadedURL = base
         loadedToken = model.reloadToken
         Task { @MainActor in self.model.loadState = .loading } // not inside the view update that called this
@@ -128,6 +139,7 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
     // MARK: Navigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isReady = true
         model.loadState = .loaded
         #if os(macOS)
         (webView as? ShellWebView)?.removeElasticity()
@@ -142,6 +154,7 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
     /// script would run into nothing and the tap would be lost. The current shell invalidates readiness, keeps
     /// the tap and reloads while recovery is left; a superseded shell's callback is ignored.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isReady = false // this view's page is gone even when another shell stays current
         guard model.webView === webView else { return }
         model.webContentTerminated()
     }
@@ -255,5 +268,32 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         #else
         UIApplication.shared.open(url)
         #endif
+    }
+}
+
+/// The coordinator is the notification delivery's target for its own view: its readiness is per view, and its
+/// window and page are resolved together at delivery time, so the window that is fronted is the one whose page
+/// navigates.
+extension WebShellCoordinator: NotificationTarget {
+    var isKeyWindow: Bool { view?.window?.isKeyWindow ?? false }
+
+    var isVisible: Bool {
+        #if os(macOS)
+        view?.window?.isVisible ?? false
+        #else
+        view?.window != nil
+        #endif
+    }
+
+    func activateWindow() {
+        #if os(macOS)
+        view?.window?.makeKeyAndOrderFront(nil)
+        #endif
+    }
+
+    func deliver(_ script: String) async -> Bool {
+        guard let view, isReady else { return false }
+        let result = try? await view.evaluateJavaScript(script)
+        return (result as? Bool) ?? false
     }
 }

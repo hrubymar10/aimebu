@@ -32,7 +32,6 @@ final class AppModel: ObservableObject {
         self.pins = pins
         self.defaults = defaults
         if let text = defaults.string(forKey: Self.serverKey), let url = try? ServerURL.normalize(text) { serverURL = url }
-        delivery.evaluator = self
     }
 
     var host: String? { serverURL.flatMap(ServerURL.pinKey) }
@@ -94,16 +93,6 @@ final class AppModel: ObservableObject {
         if showSettings { showSettings = false; return true }
         guard loadState == .loaded, let webView else { return false }
         let result = try? await webView.evaluateJavaScript("window.aimebuNativeCloseModal ? window.aimebuNativeCloseModal() : false")
-        return (result as? Bool) ?? false
-    }
-}
-
-extension AppModel: NotificationDelivery.Evaluator {
-    /// Runs a route's script in the page; true when the page took the tap (its hook existed and was invoked).
-    /// A missing hook, a page that is gone or a non-Boolean answer counts as not taken.
-    func evaluate(_ script: String) async -> Bool {
-        guard let webView else { return false }
-        let result = try? await webView.evaluateJavaScript(script)
         return (result as? Bool) ?? false
     }
 }
