@@ -24,6 +24,10 @@ export class SwitchStore {
     this.error = signal('');
     this.sending = signal(false);
     this.preview = signal(null);
+    // "Start as a new session": checked keeps nothing (the fresh handoff path), unchecked keeps the native session where
+    // the target allows it. The preview answers keep_possible for the target whatever this is set to, so the checkbox can
+    // always be turned back; changing it re-previews.
+    this.freshSession = signal(false);
     this.agentID = null; this.roomID = ''; this.needsUpdate = false;
     this.opening = 0; this.catalogRequestID = 0; this.selection = 0;
     this.alive = true;
@@ -56,7 +60,7 @@ export class SwitchStore {
     this.catalogRequestID++; // a catalog asked for by an earlier opening is no answer to this one
     batch(() => {
       this.sending.value = false; this.agentName.value = `${agentLabel(agent) || id} · ${harnessName(agent.tool)} · ${agent.model}`;
-      this.catalog.value = []; this.toolIndex.value = -1; this.model.value = ''; this.effort.value = agent.effort_preference || ''; this.override.value = 'Loading available tools…'; this.error.value = ''; this.preview.value = null;
+      this.catalog.value = []; this.toolIndex.value = -1; this.model.value = ''; this.effort.value = agent.effort_preference || ''; this.override.value = 'Loading available tools…'; this.error.value = ''; this.preview.value = null; this.freshSession.value = false;
     });
     this.dialog.showModal();
     try {
@@ -70,7 +74,7 @@ export class SwitchStore {
     const id = this.agentID, machineID = this.machine.id.peek();
     const requestID = this.catalogRequestID = this.catalogRequestID + 1;
     this.selection++;
-    batch(() => { this.catalog.value = []; this.toolIndex.value = -1; this.model.value = ''; this.effort.value = this.agent()?.effort_preference || ''; this.override.value = 'Loading available tools…'; this.preview.value = null; });
+    batch(() => { this.catalog.value = []; this.toolIndex.value = -1; this.model.value = ''; this.effort.value = this.agent()?.effort_preference || ''; this.override.value = 'Loading available tools…'; this.preview.value = null; this.freshSession.value = false; });
     if (!machineID) return;
     try {
       const result = await this.host.source.catalog(machineID);
@@ -106,9 +110,13 @@ export class SwitchStore {
 
   pickEffort(value) { this.selection++; batch(() => { this.effort.value = value; this.preview.value = null; }); }
 
+  // The "Start as a new session" checkbox: flipping it retires the preview, so the confirm step re-previews under the new
+  // plan. The rest of the form keeps its picks.
+  pickFreshSession(value) { this.selection++; batch(() => { this.freshSession.value = value; this.preview.value = null; }); }
+
   params() {
     const selected = this.tool.peek();
-    return { room_id: this.roomID, tool: selected.tool, variant: selected.variant, launcher_id: selected.launcher_id, model: this.model.peek(), effort: this.effort.peek(), machine_id: this.machine.id.peek() };
+    return { room_id: this.roomID, tool: selected.tool, variant: selected.variant, launcher_id: selected.launcher_id, model: this.model.peek(), effort: this.effort.peek(), session_plan: this.freshSession.peek() ? 'fresh' : '', machine_id: this.machine.id.peek() };
   }
 
   async submit() {

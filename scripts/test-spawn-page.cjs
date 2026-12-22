@@ -37,7 +37,7 @@ const stable = (extra = {}) => ({ 'GET /api/projects/p1/machine-folders': { fold
   'GET /api/projects/p1/team-flow': { key: 'custom', rev: 1, review_pending: false, template: { key: 'custom', join_rules: [] } },
   'GET /api/rooms/r1/agent-name': { name: 'nova' }, 'GET /api/spawn-catalog?machine_id=m1': catalog, 'GET /api/spawn-catalog?machine_id=m2': catalog, 'GET /api/projects/p1/role-spawn-defaults/worker/next': { available: false }, 'GET /api/projects/p1/role-spawn-defaults/leader/next': { available: false },
   'GET /api/rooms/r1/agents': [agent('a1', 'ada')], 'GET /api/rooms/r1/members': { humans: [] },
-  'POST /api/agents/a1/switch/preview': { room_id: 'r1', handoff_status: 'available', history_window: 40, handbook_included: false, can_cancel: true, can_retry: true, can_continue: true, target: { tool: 'codex', model: 'gpt-6-mini' } },
+  'POST /api/agents/a1/switch/preview': { room_id: 'r1', handoff_status: 'available', history_window: 40, handbook_included: false, can_cancel: true, can_retry: true, can_continue: true, session_plan: 'keep', session_plan_reason: '', keep_possible: true, keep_blocked_reason: '', target: { tool: 'codex', model: 'gpt-6-mini' } },
   'GET /api/rooms/r2/agent-name': { name: 'luna' }, 'GET /api/rooms/r2/agents': [agent('a9', 'zed', { room_id: 'r2' })], 'GET /api/rooms/r2/members': { humans: [] }, ...extra });
 
 // fetch is held unless a rule answers it: a rule is a body, or { status, body }.
@@ -667,7 +667,7 @@ async function main() {
     await previewSwitch(page);
     assert.match(await page.$eval('.switch-preview', node => node.textContent), /last 40 room messages/i);
     const previewRequest = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview'));
-    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: '', machine_id: 'm1', rev: 7 });
+    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: '', session_plan: '', machine_id: 'm1', rev: 7 });
     await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-sol'; el.dispatchEvent(new Event('change')); });
     assert.equal(await page.$('.switch-preview'), null, 'changing the target retires its preview');
     await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-mini'; el.dispatchEvent(new Event('change')); });
@@ -689,6 +689,54 @@ async function main() {
     assert.equal((await sw()).open, false, 'a change of room closes the dialog');
     await answer(page, held, 200, catalog); await settle(page);
     assert.deepEqual([(await sw()).tool, (await sw()).submit], ['', true], 'the late catalog fills nothing');
+    await page.close();
+  }
+
+  // The Switch dialog's "Start as a new session" checkbox: unchecked keeps the native session where the target allows it
+  // (the sent plan is empty), checking it sends session_plan fresh and retires the preview so the confirm re-previews, and
+  // a target that cannot keep disables the checkbox with the reason as its title — so it can never trap a user.
+  {
+    const page = await mount({ withCard: true, auto: stable({ 'GET /api/rooms/r1/agents': [agent('a1', 'ada', { desired_rev: 7 })] }) });
+    await page.waitForSelector('[data-agent-id=a1]');
+    const box = () => page.evaluate(() => { const el = document.querySelector('#switch-form .switch-fresh input[type=checkbox]'); return { checked: el.checked, disabled: el.disabled, title: el.closest('label').title }; });
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await page.$eval('[data-agent-id=a1] .agent-switch', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#switch-dialog').open);
+    await page.waitForFunction(() => document.querySelector('#switch-form').elements.tool.options.length);
+    await settle(page);
+    assert.deepEqual(await box(), { checked: false, disabled: false, title: '' }, 'the checkbox starts unchecked (keep where possible)');
+    await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-mini'; el.dispatchEvent(new Event('change')); });
+    await previewSwitch(page);
+    const first = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview'));
+    assert.equal((await body(page, first)).session_plan, '', 'the first preview asks to keep where possible');
+    await page.$eval('#switch-form .switch-fresh input[type=checkbox]', node => node.click());
+    assert.equal(await page.$('.switch-preview'), null, 'checking the box retires the preview');
+    await previewSwitch(page);
+    const second = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview' && request.body.session_plan === 'fresh'));
+    assert.notEqual(second, -1, 'the re-preview asks for a fresh session');
+    assert.equal((await box()).checked, true);
+    await page.$eval('#switch-form .switch-fresh input[type=checkbox]', node => node.click());
+    await previewSwitch(page);
+    const third = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview' && request.body.session_plan === ''));
+    assert.notEqual(third, -1, 'unchecking re-previews with the keep plan');
+    assert.equal((await box()).checked, false, 'the checkbox can always be turned back');
+    await page.close();
+  }
+
+  // A target that cannot keep the session disables the checkbox with the preview's reason as its title, and the sent plan
+  // follows the preview's answer (fresh) even though the checkbox reads unchecked.
+  {
+    const page = await mount({ withCard: true, auto: stable({ 'POST /api/agents/a1/switch/preview': { room_id: 'r1', handoff_status: 'available', history_window: 40, handbook_included: false, can_cancel: true, can_retry: true, can_continue: true, session_plan: 'fresh', session_plan_reason: 'the machine\'s supervisor cannot resume a session under another model', keep_possible: false, keep_blocked_reason: 'the machine\'s supervisor cannot resume a session under another model', target: { tool: 'codex', model: 'gpt-6-mini' } } }) });
+    await page.waitForSelector('[data-agent-id=a1]');
+    const box = () => page.evaluate(() => { const el = document.querySelector('#switch-form .switch-fresh input[type=checkbox]'); return { checked: el.checked, disabled: el.disabled, title: el.closest('label').title }; });
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await page.$eval('[data-agent-id=a1] .agent-switch', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#switch-dialog').open);
+    await page.waitForFunction(() => document.querySelector('#switch-form').elements.tool.options.length);
+    await settle(page);
+    await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-mini'; el.dispatchEvent(new Event('change')); });
+    await previewSwitch(page);
+    assert.deepEqual(await box(), { checked: false, disabled: true, title: 'the machine\'s supervisor cannot resume a session under another model' });
     await page.close();
   }
 
@@ -725,7 +773,7 @@ async function main() {
     assert.equal((await effort()).value, 'medium', 'the kept level survives a second model change that offers it');
     await previewSwitch(page);
     const previewRequest = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview'));
-    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: 'medium', machine_id: 'm1', rev: 7 });
+    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: 'medium', session_plan: '', machine_id: 'm1', rev: 7 });
     await page.close();
   }
 

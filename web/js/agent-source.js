@@ -182,7 +182,7 @@ export class HttpAgentSource {
     const epoch = this.epoch;
     const card = await request(`/api/agents/${id}/switch`, {
       method: 'POST', headers: { 'Idempotency-Key': uuid() },
-      body: { room_id: params.room_id, tool: params.tool, variant: params.variant, ...(params.launcher_id ? { launcher_id: params.launcher_id } : {}), model: params.model, effort: params.effort || '', machine_id: params.machine_id, rev: current.desired_rev },
+      body: { room_id: params.room_id, tool: params.tool, variant: params.variant, ...(params.launcher_id ? { launcher_id: params.launcher_id } : {}), model: params.model, effort: params.effort || '', ...(params.session_plan ? { session_plan: params.session_plan } : {}), machine_id: params.machine_id, rev: current.desired_rev },
     });
     if (epoch !== this.epoch) return null;
     this.agents.set(card.id, card); await this.changed(); return this.normalize(card);
@@ -190,7 +190,7 @@ export class HttpAgentSource {
   async switchPreview(id, params) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
-    return request(`/api/agents/${encodeURIComponent(id)}/switch/preview`, { method: 'POST', body: { ...params, rev: current.desired_rev } });
+    return request(`/api/agents/${encodeURIComponent(id)}/switch/preview`, { method: 'POST', body: { ...params, session_plan: params.session_plan || '', rev: current.desired_rev } });
   }
   async switchProgress(id) {
     const epoch = this.epoch;

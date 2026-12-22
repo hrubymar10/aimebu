@@ -166,7 +166,9 @@ export function switchStatusOf(agent, harness, now = Date.now()) {
   const startedAt = Date.parse(handoff?.completed_at || '');
   // Past the window a finished switch has no line left, and the server no longer sends it either: a reload does not bring it back.
   const finished = handoff?.state === 'started' && Number.isFinite(startedAt) && now - startedAt > STARTED_LINE_MS;
-  const phase = handoff?.state === 'failed' ? 'Switch failed' : handoff?.state === 'started' ? 'New session started' : handoff?.state === 'starting' ? 'Starting new session' : handoff?.state === 'stopping' ? 'Stopping old session' : status === 'waiting' ? 'Waiting for current turn' : status === 'pending' || status === 'handing_off' ? 'Handing off' : status === 'ready' ? 'Handoff ready · switching' : status === 'automatic' ? 'Automatic summary · switching' : handoff?.state === 'draining' ? 'Finishing current turn' : '';
+  // A kept switch has no handoff line to show: while it drains and after the new session is confirmed the card says the session was kept,
+  // the wording docs/contract.md pins for the kept and kept_started statuses.
+  const phase = handoff?.state === 'failed' ? 'Switch failed' : status === 'kept' || status === 'kept_started' ? 'Session kept' : handoff?.state === 'started' ? 'New session started' : handoff?.state === 'starting' ? 'Starting new session' : handoff?.state === 'stopping' ? 'Stopping old session' : status === 'waiting' ? 'Waiting for current turn' : status === 'pending' || status === 'handing_off' ? 'Handing off' : status === 'ready' ? 'Handoff ready · switching' : status === 'automatic' ? 'Automatic summary · switching' : handoff?.state === 'draining' ? 'Finishing current turn' : '';
   if (agent.boundary_pending) return { hidden: false, text: 'Folder or machine approval needed · Open Inbox', inbox: true };
   if (finished) return { hidden: true, text: '', inbox: false };
   if (phase) return { hidden: false, text: `${phase}: ${harness(handoff.tool)} · ${handoff.model}${handoff.state === 'failed' && handoff.error ? ` — ${handoff.error}` : ''}`, inbox: false };
