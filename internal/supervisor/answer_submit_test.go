@@ -463,6 +463,13 @@ func TestAnswerSubmitAnswersFromARecordedReceipt(t *testing.T) {
 	// The same candidate submits again (a harness retry over a new connection): the receipt is already recorded.
 	submitAnswer(t, client, conn, "req-2", turnID, candidate)
 	waitAnswerSubmitResult(t, frames, "committed")
+	// The recorded-receipt return path leaves no waiter behind: the map entry is gone once the handler answered.
+	client.answerSubmitMu.Lock()
+	left := len(client.answerSubmitWaiters)
+	client.answerSubmitMu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d answer_submit waiters left after the recorded-receipt submits", left)
+	}
 
 	close(events)
 	close(done)

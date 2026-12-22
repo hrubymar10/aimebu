@@ -74,11 +74,12 @@ func (c *Client) handleAnswerSubmit(ctx context.Context, conn *websocket.Conn, f
 	answer := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: generation,
 		TurnID: frame.TurnID, AnswerRev: answerRev, Digest: digest, Candidate: frame.Candidate, AnswerTool: &answerTool}
 	// The waiter is registered before the answer frame goes out: the read loop receipts an answer the moment it is applied,
-	// and a waiter that only appeared after the send could miss that receipt for good.
+	// and a waiter that only appeared after the send could miss that receipt for good. The cleanup rides the handler's
+	// return, so every early path — a failed send, a receipt read from the journal — leaves no entry behind.
 	waiter := c.registerAnswerSubmitWaiter(frame.ReqID, frame.TurnID, answerRev)
+	defer c.removeAnswerSubmitWaiter(frame.ReqID)
 	if err := c.send(ctx, conn, answer); err != nil {
 		// The answer is journaled, so a reconnect replays it; the failed send is the connection's fault.
-		c.removeAnswerSubmitWaiter(frame.ReqID)
 		c.unsent(err)
 		return answerSubmitResult(frame, "error", digest, "the answer could not be sent")
 	}

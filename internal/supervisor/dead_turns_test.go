@@ -393,8 +393,17 @@ func TestSettleOfAnAnsweredTurnPushesItsExitToALiveConnection(t *testing.T) {
 		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
 	})
 	c := NewClient("machine", "key", peer.server.URL, journal, adapter.NewFake())
+	// OnReady fires after the client has assigned currentConn, so settling before it could push the exit to no
+	// connection at all and time the test out.
+	ready := make(chan struct{})
+	c.OnReady = func() { close(ready) }
 	runClient(t, c, false)
 	waitHello(t, peer)
+	select {
+	case <-ready:
+	case <-time.After(waitGuard):
+		t.Fatal("the client never became ready on its connection")
+	}
 	turns, err := journal.RunningTurnProcesses(context.Background())
 	if err != nil || len(turns) != 1 || turns[0].TurnID != "turn-answered-dead" {
 		t.Fatalf("the answered turn is not the one held: %+v %v", turns, err)
