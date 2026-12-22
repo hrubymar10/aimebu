@@ -194,6 +194,7 @@ func TestMachineReadLoopAnswersPingWhileWarmWriteIsSlow(t *testing.T) {
 func TestMachineInboundQueueKeepsSocketOpenThroughThousandFrames(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, controlFrames: 8, machineFrames: 256, perAgentFrames: 8, maxAgentLanes: 8, maxFrames: 512}
 	conn, _ := dialInstance(t, f, "queued-frames", f.srv.Version, nil, nil)
 	entered := make(chan struct{})
 	var enteredOnce sync.Once
@@ -215,7 +216,7 @@ func TestMachineInboundQueueKeepsSocketOpenThroughThousandFrames(t *testing.T) {
 	case <-time.After(machineWaitGuard):
 		t.Fatal("warm write did not begin")
 	}
-	for range 1000 {
+	for range 200 {
 		writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
 	}
 	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ping})
@@ -235,25 +236,25 @@ func TestMachineInboundQueueKeepsSocketOpenThroughThousandFrames(t *testing.T) {
 			active := f.srv.machines[f.machineID]
 			f.srv.machineMu.Unlock()
 			if active == nil || connectionClosed(active) || !active.inboundPressureLogged.Load() {
-				t.Fatal("the 1000-frame queue closed or did not report pressure")
+				t.Fatal("the burst closed the socket or did not report pressure once")
 			}
 			return
 		}
 	}
 }
 
-func TestMachineInboundQueueClosesAtHardFrameCap(t *testing.T) {
+func TestMachineInboundQueuePausesAndDrainsAtHardFrameCap(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
-	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, maxFrames: 8}
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, controlFrames: 4, machineFrames: 4, perAgentFrames: 4, maxAgentLanes: 4, maxFrames: 16}
 	conn, _ := dialInstance(t, f, "hard-cap", f.srv.Version, nil, nil)
-	f.srv.machineMu.Lock()
-	active := f.srv.machines[f.machineID]
-	f.srv.machineMu.Unlock()
+	active := activeMachineConn(t, f)
 	entered := make(chan struct{})
 	var enteredOnce sync.Once
 	release := make(chan struct{})
-	defer close(release)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
 	f.srv.saveWarmSeen = func(ctx context.Context, _, _ string) error {
 		enteredOnce.Do(func() { close(entered) })
 		select {
@@ -270,73 +271,176 @@ func TestMachineInboundQueueClosesAtHardFrameCap(t *testing.T) {
 	case <-time.After(machineWaitGuard):
 		t.Fatal("warm write did not begin")
 	}
-	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-	for range 9 {
-		ctx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
-		err := conn.Write(ctx, websocket.MessageText, raw)
-		cancel()
-		if err != nil {
-			break
+	var mu sync.Mutex
+	var admittedOrder []string
+	f.srv.machineFrameHook = func(frame protocol.Frame) {
+		if frame.Type == protocol.CommandReport {
+			mu.Lock()
+			admittedOrder = append(admittedOrder, frame.ReqID)
+			mu.Unlock()
 		}
 	}
+	for i := range 8 {
+		writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, ReqID: fmt.Sprintf("r%d", i)})
+	}
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ping})
+	deadline := time.Now().Add(machineWaitGuard)
+	for {
+		active.inbound.mu.Lock()
+		paused := active.readerPaused.Load()
+		queued := active.inbound.machineFrames
+		active.inbound.mu.Unlock()
+		if paused && queued == 4 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reader did not pause at machine cap: paused=%t queued=%d closed=%t cause=%q", paused, queued, connectionClosed(active), active.disconnectCause())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if connectionClosed(active) || active.disconnectCause() != "" {
+		t.Fatalf("backpressure stopped the connection: closed=%t cause=%q", connectionClosed(active), active.disconnectCause())
+	}
+	if !active.inboundPressureLogged.Load() {
+		t.Fatal("pressure was not reported once at the warning threshold")
+	}
+	unblock()
 	readCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
 	defer cancel()
 	for {
 		_, raw, err := conn.Read(readCtx)
 		if err != nil {
-			if strings.Contains(err.Error(), "context deadline exceeded") {
-				t.Fatalf("socket stayed open after the hard frame cap: %v", err)
-			}
-			break
+			t.Fatalf("reading trailing pong: %v", err)
 		}
 		var frame protocol.Frame
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if cause := active.disconnectCause(); !strings.Contains(cause, "handler queue full: depth=8 capacity=8") {
-		t.Fatalf("hard-cap disconnect cause: %q", cause)
-	}
-}
-
-func TestMachineInboundQueueClosesAtByteBudget(t *testing.T) {
-	f := newFixture(t)
-	f.seed()
-	f.srv.machineInboundLimits = machineInboundLimits{maxBytes: 1}
-	conn, _ := dialInstance(t, f, "byte-cap", f.srv.Version, nil, nil)
-	f.srv.machineMu.Lock()
-	active := f.srv.machines[f.machineID]
-	f.srv.machineMu.Unlock()
-	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
-	_ = conn.Write(writeCtx, websocket.MessageText, raw)
-	cancel()
-	readCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
-	defer cancel()
-	for {
-		if _, _, err := conn.Read(readCtx); err != nil {
+		if frame.Type == protocol.Pong {
 			break
 		}
 	}
-	if cause := active.disconnectCause(); !strings.Contains(cause, "handler queue byte budget exceeded") {
-		t.Fatalf("byte-budget disconnect cause: %q", cause)
+	deadline = time.Now().Add(machineWaitGuard)
+	for {
+		mu.Lock()
+		n := len(admittedOrder)
+		mu.Unlock()
+		active.inbound.mu.Lock()
+		queued := active.inbound.machineFrames
+		active.inbound.mu.Unlock()
+		if n == 8 && queued == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("drained frames=%d queued=%d", n, queued)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	for i, id := range admittedOrder {
+		if id != fmt.Sprintf("r%d", i) {
+			t.Fatalf("machine lane order = %v", admittedOrder)
+		}
+	}
+	if connectionClosed(active) || strings.Contains(active.disconnectCause(), "handler queue") {
+		t.Fatalf("connection stopped instead of pausing: cause=%q", active.disconnectCause())
 	}
 }
 
-// A queue-full stop of a real supervisor connection logs one line with the machine, its journal and the cause, so a connection the server
-// closed shows its reason in the server log instead of ending silently. Not parallel: it swaps the process-wide log output.
+func TestMachineInboundByteBudgetClampsAndPartitions(t *testing.T) {
+	clamped := machineInboundLimits{maxBytes: 1}.withDefaults()
+	if clamped.maxBytes < 12<<20 || clamped.controlBytes < 4<<20 || clamped.machineBytes < 4<<20 || clamped.agentBytes < 4<<20 {
+		t.Fatalf("maxBytes clamp/partition: %+v", clamped)
+	}
+	f := newFixture(t)
+	f.seed()
+	f.srv.machineInboundLimits = machineInboundLimits{maxBytes: 1}
+	conn, _ := dialInstance(t, f, "byte-clamp", f.srv.Version, nil, nil)
+	active := activeMachineConn(t, f)
+	seen := make(chan struct{}, 1)
+	var once sync.Once
+	f.srv.machineFrameHook = func(frame protocol.Frame) {
+		if frame.Type == protocol.CommandReport {
+			once.Do(func() { close(seen) })
+		}
+	}
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, ReqID: strings.Repeat("x", 3<<20)})
+	select {
+	case <-seen:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("near-4 MiB frame was not admitted under the clamp")
+	}
+	if connectionClosed(active) || active.disconnectCause() != "" {
+		t.Fatalf("clamp test connection closed: %q", active.disconnectCause())
+	}
+
+	// With a 12 MiB connection budget the agent class has 4 MiB: a second ~3 MiB frame pauses the reader rather than stopping it.
+	f2 := newFixture(t)
+	agent, turn, _, _ := f2.execution(t)
+	f2.srv.machineInboundLimits = machineInboundLimits{maxBytes: 12 << 20}
+	conn2, _ := dialInstance(t, f2, "byte-agent-class", f2.srv.Version, nil, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	active2 := activeMachineConn(t, f2)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var enteredOnce sync.Once
+	f2.srv.machineFrameHook = func(frame protocol.Frame) {
+		if frame.Type == protocol.Activity && frame.SourceEventID == "big-1" {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+	}
+	big := strings.Repeat("y", 3<<20)
+	writeCommandFrame(t, conn2, protocol.Frame{V: protocol.Version, Type: protocol.Activity, AgentID: agent.ID, Generation: 0, TurnID: turn.ID, SourceEventID: "big-1", Summary: big})
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("first big activity did not start")
+	}
+	writeCommandFrame(t, conn2, protocol.Frame{V: protocol.Version, Type: protocol.Activity, AgentID: agent.ID, Generation: 0, TurnID: turn.ID, SourceEventID: "big-2", Summary: big})
+	deadline := time.Now().Add(machineWaitGuard)
+	for !active2.readerPaused.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("second big activity did not pause the reader at the agent byte class")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if connectionClosed(active2) || active2.disconnectCause() != "" {
+		t.Fatalf("byte-class backpressure stopped the connection: %q", active2.disconnectCause())
+	}
+	unblock()
+	deadline = time.Now().Add(machineWaitGuard)
+	for {
+		ids := eventSourceIDs(t, f2, turn.ID, "supervisor_activity")
+		if len(ids) == 2 && ids[0] == "big-1" && ids[1] == "big-2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("big activities were not both recorded: %v", ids)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if connectionClosed(active2) || active2.disconnectCause() != "" {
+		t.Fatalf("connection did not survive byte-class backpressure: %q", active2.disconnectCause())
+	}
+}
+
 func TestMachineQueueFullStopLogsCause(t *testing.T) {
 	var logs lockedBuffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	f := newFixture(t)
 	f.seed()
-	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, maxFrames: 8}
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 2, controlFrames: 4, machineFrames: 4, perAgentFrames: 2, maxAgentLanes: 2, maxFrames: 8}
 	conn, _ := dialInstance(t, f, "stop-cause-log", f.srv.Version, nil, nil)
+	active := activeMachineConn(t, f)
 	entered := make(chan struct{})
 	var enteredOnce sync.Once
 	release := make(chan struct{})
-	defer close(release)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
 	f.srv.saveWarmSeen = func(ctx context.Context, _, _ string) error {
 		enteredOnce.Do(func() { close(entered) })
 		select {
@@ -353,31 +457,30 @@ func TestMachineQueueFullStopLogsCause(t *testing.T) {
 	case <-time.After(machineWaitGuard):
 		t.Fatal("warm write did not begin")
 	}
-	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-	for range 9 {
-		ctx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
-		err := conn.Write(ctx, websocket.MessageText, raw)
-		cancel()
-		if err != nil {
-			break
+	for range 8 {
+		writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+	}
+	deadline := time.Now().Add(machineWaitGuard)
+	for !active.readerPaused.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("reader did not pause instead of stopping on a full inbound lane")
 		}
+		time.Sleep(2 * time.Millisecond)
 	}
-	readCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
-	defer cancel()
-	for {
-		if _, _, err := conn.Read(readCtx); err != nil {
-			if strings.Contains(err.Error(), "context deadline exceeded") {
-				t.Fatalf("socket stayed open after the handler queue filled: %v", err)
-			}
-			break
-		}
+	if connectionClosed(active) {
+		t.Fatalf("inbound pressure closed the socket: %q", active.disconnectCause())
 	}
-	want := "machine " + f.machineID + ": connection stopped: journal=stop-cause-log cause=handler queue full: depth=8 capacity=8"
-	if got := strings.Count(logs.String(), want); got != 1 {
-		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	if !strings.Contains(logs.String(), "handler queue pressure") {
+		t.Fatalf("pressure line missing once: %s", logs.String())
 	}
+	if strings.Count(logs.String(), "handler queue pressure") != 1 {
+		t.Fatalf("pressure line repeated: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "connection stopped: journal=stop-cause-log cause=handler queue") {
+		t.Fatalf("unexpected inbound queue-full stop line: %s", logs.String())
+	}
+	unblock()
 }
-
 func TestMachineWriterQueueReportsPressureAndCloseCause(t *testing.T) {
 	c := &machineConn{id: "machine", sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{})}
 	for range 6 {
@@ -410,32 +513,6 @@ func activeMachineConn(t *testing.T, f *fixture) *machineConn {
 		t.Fatal("machine has no active connection")
 	}
 	return active
-}
-
-// fillInboundQueueUntilStop writes raw frames until the reader stops the connection with cause.
-func fillInboundQueueUntilStop(t *testing.T, conn *websocket.Conn, active *machineConn, raw []byte, cause string) {
-	t.Helper()
-	stopped := func() bool {
-		return connectionClosed(active) && strings.Contains(active.disconnectCause(), cause)
-	}
-	for range 16 {
-		if stopped() {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		err := conn.Write(ctx, websocket.MessageText, raw)
-		cancel()
-		if err != nil {
-			break
-		}
-	}
-	deadline := time.Now().Add(machineWaitGuard)
-	for !stopped() {
-		if time.Now().After(deadline) {
-			t.Fatalf("connection was not stopped with cause %q: closed=%t cause=%q", cause, connectionClosed(active), active.disconnectCause())
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
 }
 
 // growMachineLog captures the process-wide log output for one sequential test.
@@ -474,7 +551,6 @@ func TestAnswerDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	logs := captureMachineLog(t)
 	f := newFixture(t)
 	agent, turn, _, _ := f.execution(t)
-	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 1, maxFrames: 2}
 	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	active := activeMachineConn(t, f)
@@ -483,24 +559,31 @@ func TestAnswerDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	digest := hex.EncodeToString(sum[:])
 	answerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agent.ID, Generation: 0,
 		TurnID: turn.ID, AnswerRev: 0, Digest: digest, Candidate: candidate})
-	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-
-	f.srv.maintenanceMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			f.srv.maintenanceMu.Unlock()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var enteredOnce sync.Once
+	f.srv.machineFrameHook = func(frame protocol.Frame) {
+		if frame.Type == protocol.Answer {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
 		}
-	}()
+	}
 	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
 	err = conn.Write(writeCtx, websocket.MessageText, answerRaw)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
-	f.srv.maintenanceMu.Unlock()
-	locked = false
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("answer did not start")
+	}
+	active.stopWithCause("test connection stopped")
+	unblock()
 
 	deadline := time.Now().Add(machineWaitGuard)
 	var receipt store.AnswerReceipt
@@ -584,30 +667,36 @@ func TestProcessDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	logs := captureMachineLog(t)
 	f := newFixture(t)
 	agent, turn, _, _ := f.execution(t)
-	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 1, maxFrames: 2}
 	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	active := activeMachineConn(t, f)
 	processRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: agent.ID, Generation: turn.Generation,
 		TurnID: turn.ID, Exit: &adapter.ExitInfo{ExitCode: 0, TerminalEvent: true}})
-	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-
-	f.srv.maintenanceMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			f.srv.maintenanceMu.Unlock()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var enteredOnce sync.Once
+	f.srv.machineFrameHook = func(frame protocol.Frame) {
+		if frame.Type == protocol.Process {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
 		}
-	}()
+	}
 	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
 	err = conn.Write(writeCtx, websocket.MessageText, processRaw)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
-	f.srv.maintenanceMu.Unlock()
-	locked = false
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("process frame did not start")
+	}
+	active.stopWithCause("test connection stopped")
+	unblock()
 
 	deadline := time.Now().Add(machineWaitGuard)
 	for {
@@ -654,7 +743,6 @@ func TestCommandEndedDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	agent, key := f.createToolAgent(t, "role_worker_default")
-	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 1, maxFrames: 2}
 	conn := f.dialCommandMachine(t, nil, nil)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	active := activeMachineConn(t, f)
@@ -665,24 +753,31 @@ func TestCommandEndedDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	}
 	ended := commandEndedFrame(run, run.Generation, 0)
 	endedRaw, _ := json.Marshal(ended)
-	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-
-	f.srv.maintenanceMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			f.srv.maintenanceMu.Unlock()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var enteredOnce sync.Once
+	f.srv.machineFrameHook = func(frame protocol.Frame) {
+		if frame.Type == protocol.CommandEnded {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
 		}
-	}()
+	}
 	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
 	err = conn.Write(writeCtx, websocket.MessageText, endedRaw)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
-	f.srv.maintenanceMu.Unlock()
-	locked = false
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("command_ended frame did not start")
+	}
+	active.stopWithCause("test connection stopped")
+	unblock()
 
 	deadline := time.Now().Add(machineWaitGuard)
 	for {
@@ -715,7 +810,7 @@ func TestCommandEndedDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	}
 }
 
-// Each queue-full stop that ends a machine connection is reported as a warning through its own fixed cause, without counts or ids.
+// The fixed writer queue-full stop and warning remain; inbound backpressure raises no queue-full warning.
 // Not parallel: the reporter is process-wide.
 func TestQueueFullStopsReportWarningWithFixedCause(t *testing.T) {
 	telemetry.ResetCaptured()
@@ -726,57 +821,57 @@ func TestQueueFullStopsReportWarningWithFixedCause(t *testing.T) {
 	}
 	t.Cleanup(tel.Close)
 
-	// Handler queue full.
 	f := newFixture(t)
-	agent, turn, _, _ := f.execution(t)
-	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, maxFrames: 8}
-	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	f.seed()
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 2, controlFrames: 4, machineFrames: 4, perAgentFrames: 2, maxAgentLanes: 2, maxFrames: 8}
+	conn, _ := dialInstance(t, f, "pressure-no-warning", f.srv.Version, nil, nil)
 	active := activeMachineConn(t, f)
-	activityRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Activity, AgentID: agent.ID, Generation: 0, TurnID: turn.ID, Summary: "working"})
-	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-	f.srv.maintenanceMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			f.srv.maintenanceMu.Unlock()
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.srv.saveWarmSeen = func(ctx context.Context, _, _ string) error {
+		enteredOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-	}()
-	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
-	err = conn.Write(writeCtx, websocket.MessageText, activityRaw)
-	cancel()
-	if err != nil {
-		t.Fatal(err)
 	}
-	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
-	f.srv.maintenanceMu.Unlock()
-	locked = false
-	conn.Close(websocket.StatusNormalClosure, "")
-
-	// Handler queue byte budget exceeded.
-	f2 := newFixture(t)
-	f2.seed()
-	f2.srv.machineInboundLimits = machineInboundLimits{maxBytes: 1}
-	conn2, _ := dialInstance(t, f2, "byte-budget-report", f2.srv.Version, nil, nil)
-	active2 := activeMachineConn(t, f2)
-	raw2, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
-	writeCtx2, cancel2 := context.WithTimeout(t.Context(), machineWaitGuard)
-	_ = conn2.Write(writeCtx2, websocket.MessageText, raw2)
-	cancel2()
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
+		Warm: &protocol.WarmReport{Seq: 1, Processes: 1}})
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("warm write did not begin")
+	}
+	for range 8 {
+		writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+	}
 	deadline := time.Now().Add(machineWaitGuard)
-	for !(connectionClosed(active2) && strings.Contains(active2.disconnectCause(), "handler queue byte budget exceeded")) {
+	for !active.readerPaused.Load() {
 		if time.Now().After(deadline) {
-			t.Fatalf("byte-budget connection was not stopped: closed=%t cause=%q", connectionClosed(active2), active2.disconnectCause())
+			t.Fatal("reader did not pause")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-
-	// Writer queue full.
-	c := &machineConn{id: "machine-writer-report", sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{})}
-	for range 9 {
-		err = c.send(protocol.Frame{Type: protocol.Ping})
+	if connectionClosed(active) {
+		t.Fatalf("inbound pressure stopped the connection: %q", active.disconnectCause())
 	}
+	unblock()
+
+	// Writer queue full, with a controlled undrained queue and a bounded wait.
+	c := &machineConn{id: "machine-writer-report", sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{}), writerQueueWait: 100 * time.Millisecond}
+	c.sendQueue <- protocol.Frame{Type: protocol.Ping}
+	err = c.send(protocol.Frame{Type: protocol.Ping})
 	if !errors.Is(err, ErrSlowMachine) {
 		t.Fatalf("full writer queue: %v", err)
+	}
+	if !strings.HasPrefix(c.disconnectCause(), "writer queue full: depth=1 capacity=1 frame=ping") {
+		t.Fatalf("writer queue cause = %q", c.disconnectCause())
 	}
 
 	telemetry.Current().Flush(time.Second)
@@ -786,20 +881,25 @@ func TestQueueFullStopsReportWarningWithFixedCause(t *testing.T) {
 	for _, phrase := range []string{
 		"handler queue full: the machine connection was stopped",
 		"handler queue byte budget exceeded: the machine connection was stopped",
-		"writer queue full: the machine connection was stopped",
 	} {
-		var found []*sentry.Event
 		for _, event := range events {
 			if len(event.Exception) > 0 && event.Exception[0].Value == phrase {
-				found = append(found, event)
+				t.Fatalf("inbound backpressure raised a queue-full warning %q", phrase)
 			}
 		}
-		if len(found) != 1 || found[0].Level != sentry.LevelWarning || found[0].Tags["area"] != "machine" {
-			t.Fatalf("a queue-full stop must report one machine warning under %q, got %+v", phrase, found)
+	}
+	phrase := "writer queue full: the machine connection was stopped"
+	var found []*sentry.Event
+	for _, event := range events {
+		if len(event.Exception) > 0 && event.Exception[0].Value == phrase {
+			found = append(found, event)
 		}
-		if strings.ContainsAny(found[0].Exception[0].Value, "0123456789") || len(found[0].Fingerprint) == 0 || strings.ContainsAny(found[0].Fingerprint[0], "0123456789") {
-			t.Fatalf("a queue-full warning carries digits: value=%q fingerprint=%v", found[0].Exception[0].Value, found[0].Fingerprint)
-		}
+	}
+	if len(found) != 1 || found[0].Level != sentry.LevelWarning || found[0].Tags["area"] != "machine" {
+		t.Fatalf("writer queue-full stop must report one machine warning under %q, got %+v", phrase, found)
+	}
+	if strings.ContainsAny(found[0].Exception[0].Value, "0123456789") || len(found[0].Fingerprint) == 0 || strings.ContainsAny(found[0].Fingerprint[0], "0123456789") {
+		t.Fatalf("writer queue-full warning carries digits: value=%q fingerprint=%v", found[0].Exception[0].Value, found[0].Fingerprint)
 	}
 }
 
@@ -1721,18 +1821,19 @@ func TestSlowMachineQueueDoesNotBlockHTTP(t *testing.T) {
 	payload := strings.Repeat("x", 1<<20)
 	started := time.Now()
 	slow := false
+	var sendErr error
 	for i := 0; i < 1000; i++ {
 		err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.Ping, Message: payload})
-		if errors.Is(err, ErrSlowMachine) {
-			slow = true
-			break
-		}
 		if err != nil {
+			sendErr = err
+			// The bounded wait can lose the race to the writer's own write timeout, which
+			// stops the connection with its own cause; either way the slow machine is gone.
+			slow = errors.Is(err, ErrSlowMachine) || errors.Is(err, ErrMachineUnavailable)
 			break
 		}
 	}
-	if !slow {
-		t.Fatal("slow machine was not disconnected when its queue filled")
+	if !slow || !connectionClosed(c) {
+		t.Fatalf("slow machine was not disconnected when its queue filled: send=%v cause=%q", sendErr, c.disconnectCause())
 	}
 	if elapsed := time.Since(started); elapsed > machineWaitGuard {
 		t.Fatalf("enqueue blocked for %s", elapsed)

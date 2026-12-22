@@ -34,9 +34,21 @@ func (s *Server) requestLauncher(ctx context.Context, conn *machineConn, kind st
 	reqID := fmt.Sprintf("launcher-%d", time.Now().UnixNano())
 	result := make(chan protocol.Frame, 1)
 	conn.harnessMu.Lock()
+	if conn.launcherPending == nil {
+		conn.launcherPending = make(map[string]chan protocol.Frame)
+	}
+	if conn.launcherPendingKind == nil {
+		conn.launcherPendingKind = make(map[string]string)
+	}
 	conn.launcherPending[reqID] = result
+	conn.launcherPendingKind[reqID] = kind
 	conn.harnessMu.Unlock()
-	defer func() { conn.harnessMu.Lock(); delete(conn.launcherPending, reqID); conn.harnessMu.Unlock() }()
+	defer func() {
+		conn.harnessMu.Lock()
+		delete(conn.launcherPending, reqID)
+		delete(conn.launcherPendingKind, reqID)
+		conn.harnessMu.Unlock()
+	}()
 	if err := conn.send(protocol.Frame{V: protocol.Version, Type: kind, ReqID: reqID, LauncherDefinition: &definition}); err != nil {
 		return protocol.Frame{}, err
 	}
@@ -289,19 +301,6 @@ func (s *Server) machineLauncher(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 503, "machine_unavailable", "launcher saved; supervisor could not apply it: "+answer.Message)
 		return
 	}
-	conn.harnessMu.Lock()
-	updated := false
-	for i := range conn.launchers {
-		if conn.launchers[i].ID == item.ID {
-			conn.launchers[i] = *answer.Launcher
-			updated = true
-			break
-		}
-	}
-	if !updated {
-		conn.launchers = append(conn.launchers, *answer.Launcher)
-	}
-	conn.harnessMu.Unlock()
 	writeJSON(w, 200, map[string]any{"config": item, "observed": answer.Launcher})
 }
 

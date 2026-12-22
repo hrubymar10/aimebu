@@ -3749,6 +3749,72 @@ CLI takes that same lock before opening the database to snapshot it.
   spelling that resolves inside them starts and translates exactly as its
   resolved path would.
 
+- Inbound dispatch and ordering: the server reads the machine WebSocket in
+  arrival order and dispatches each frame to one of four classes. `ping`,
+  `pong`, and the result frames that answer a server request
+  (`detect_result`, `path_result`, `directory_list_result`,
+  `session_scan_result`, `worktree_result`, `agent_log_result`,
+  `agent_log_usage_result`, `retire_warm_result`, `command_cancel_result`,
+  `command_log_result`, `turn_interrupt_result`, `attachment_save_result`,
+  `attachment_put_result`, `answer_submit_result`) are delivered in the reader when read.
+  `warm_claim` and `keep_alive_scope` form one bounded, ordered control queue,
+  applied one at a time in arrival order. `command_report`, `command_started`,
+  `command_ended`, `command_stalled`, `harness_status`, `harness_result`,
+  `launcher_status`, `launcher_result`, `disk_watch`, `worktree_guard` and
+  `warm_state` form one bounded, ordered machine queue, applied one at a time
+  in arrival order; `command_started` is applied before its waiter receives
+  the result; `harness_result` applies its connection snapshot before waking
+  its waiter, and `launcher_result` applies its connection snapshot before
+  waking its waiter only for a `LauncherSet` result (`LauncherValidate` wakes
+  its waiter without mutating the snapshot), so results stay ordered with
+  `harness_status` and `launcher_status`. Agent-scoped frames (`spawn_result`,
+  `ack`, `activity`, `usage`, `compaction`, `native_session_started`, `answer`,
+  `process`, `warm_process_ended`, `background_job_ended`, `keep_alive`, whose
+  agent is carried in `keep_alive.agent_id`) form one bounded FIFO per agent,
+  applied one at a time in arrival order. Any other type takes the existing
+  authorisation and unknown-agent-frame error path on the agent lane named by
+  its `agent_id`, or on the machine lane when it names none; it is never
+  silently ignored.
+
+  For frames already read and admitted to a lane, the classes may be applied
+  concurrently: a frame admitted to the control lane is not queued behind
+  machine or agent frames, and another agent's admitted frame does not queue
+  behind this agent's handler; the shared durable store or outbound writer can
+  still delay any acknowledgement. When a lane, a class budget or the
+  connection budget is full, the reader has already read the trigger frame,
+  holds that one unadmitted frame in memory and reads no further frames; only
+  frames not yet read (including later control frames) remain in the socket
+  until the reader resumes and admits the trigger frame, and admission budgets
+  reserve capacity for control and machine frames separately from the agent
+  class. Later frames in another lane can be applied and answered while an
+  earlier control save is still waiting for the shared durable store or the
+  outbound writer; no wall-clock latency is promised across lanes.
+
+  A reader paused for backpressure does not end the connection through
+  either side's heartbeat or a read deadline: the machine socket has no read
+  deadline, the server suspends its last-seen age check while the reader is
+  paused and measures liveness from the resumed read, and the supervisor has
+  no pong deadline. A supervisor write that fails or times out can still
+  disconnect and reconnect.
+
+  A `warm_claim` is acknowledged only after its count is saved (or, for the
+  same connection and a nonzero `WarmSeq`, when a newer sequence is already
+  saved); a `keep_alive_scope` `on` applies its scope only when its warm
+  count is saved or already superseded on that connection; and a `warm_state`
+  whose nonzero `Seq` is not newer than the highest saved for that connection
+  is ignored in full (count, stored snapshot, warm-working notification and
+  retiring drop). A zero sequence keeps the earlier unsequenced behaviour,
+  and a replacement connection starts its sequence watermark at zero even
+  when the stored snapshot was inherited.
+
+  A successful answer receipt is enqueued after its answer commits, when the
+  connection is still available, and before that agent's next queued frame is
+  taken; a conflict receipt from the same lane is enqueued before that lane
+  takes its next frame too. If the connection is gone no receipt is enqueued
+  and the journal replays the answer. The connection's single outbound writer
+  preserves enqueue order, so responses can be delayed by a slow writer but
+  are not reordered.
+
 ### 4.2 Agent channel frames (bound to agent_id + generation)
 - M→S `spawn_result{v, req_id, agent_id, generation, result:"ok"|"error",
   message?}`

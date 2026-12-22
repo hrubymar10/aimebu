@@ -747,7 +747,7 @@ func TestWarmCountsApplyInTheOrderOfTheirNumbers(t *testing.T) {
 	}
 	// A count from a connection that is no longer the machine's is ignored.
 	stale := &machineConn{id: machine.id, sendQueue: make(chan protocol.Frame, 2), done: make(chan struct{})}
-	if f.srv.applyWarmCount(stale, 1000, 5, false) || held() != 0 {
+	if f.srv.applyWarmCount(stale, 1000, 5, false) != warmNotCurrent || held() != 0 {
 		t.Fatal("a stale connection's count was applied")
 	}
 }

@@ -1206,9 +1206,19 @@ Live process goroutines send through the current machine socket after reconnect.
 A failed socket write closes that connection and clears the current socket pointer.
 The aimebu-supervisor logs each socket disconnect and reconnect with the cause
 and elapsed connection or outage time.
-The aimebu-server warns when 256 machine frames wait behind a handler. It
-closes the socket only when 4096 frames or about 32 MiB of frame bytes wait,
-so ordinary bursts during a slow database write can finish without a reconnect.
+The aimebu-server dispatches already-read machine frames to bounded lanes: one
+ordered control lane for `warm_claim` and `keep_alive_scope`, one ordered machine
+lane for command and machine reports, and one bounded FIFO per agent; `ping`,
+`pong` and most request results answer in the reader, while `harness_result`
+and `launcher_result` stay on the machine lane with the status snapshots they
+update. It warns at 256 admitted frames per connection, counting active
+handlers. When a lane, its frame/byte class budget or the connection budget is
+full, the reader pauses instead of closing the socket, and later frames
+(including control frames) wait in the socket until it resumes; a pause does not
+end the connection through a heartbeat or read deadline. It still stops a
+connection whose outbound writer queue stays full past `WriteTimeout` (5 s by
+default), and a slow database write or shared writer can still delay a control
+acknowledgement.
 The supervisor replays each unacknowledged process exit and unreceipted answer
 after `hello`, so a disconnect cannot strand those frames or rerun the tool.
 A replayed answer to a cross-project agent chat checks the people behind the
@@ -1410,7 +1420,8 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   supervisor's `warm_state` report carries (`unconfirmed_ping_ends`; the machine's card in Settings → Agents → Machines
   shows it once it is above 0).
 - **A lift that was not answered is owed.** The scope lift a ping sends after its process is confirmed gone is retried like a real turn's lift is
-  (three tries, a wait between them): the server answers the machine connection's frames in order, so a lift can wait behind a slow frame. A lift
+  (three tries, a wait between them): the server applies `warm_claim` and `keep_alive_scope` on their own ordered control lane, not behind queued
+  agent or machine frames, though a full admission budget, the single database writer or the outbound writer can still delay an ack. A lift
   that still gets no ack (the connection dropped) is remembered per agent (with the ping it is for) and sent again, waiting for the ack, on
   reconnect and before a real turn's process is started, so a real turn's toolbox is never refused for a ping. A ping whose scope-on gets no ack
   owes a lift too (the server may have applied it), so the next real turn is not refused for the scope's lease. A real turn whose owed lift still

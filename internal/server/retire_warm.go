@@ -156,16 +156,27 @@ func (s *Server) noteWarmSeen(machineID string, count int) {
 	}
 }
 
+// warmApplyResult tells the caller what applyWarmCount did with an ordered count. Only warmApplied and warmStale are answers the
+// supervisor may be told it holds; warmNotCurrent and warmSaveFailed mean it must not be told (the supervisor then ends the process).
+type warmApplyResult int
+
+const (
+	warmSaveFailed warmApplyResult = iota
+	warmNotCurrent
+	warmApplied
+	warmStale
+)
+
 // applyWarmCount applies a count the supervisor gave with its counter value, under the lock that also writes the database, so the saved value is the
 // newest one whatever the order the frames are handled in. A count from a connection that is no longer the machine's is ignored; so is one older than
-// what this connection already gave (a supervisor that restarts starts its counter again, but it does so on a new connection). It says whether the
-// count (or a newer one) is held AND saved: false means the caller must not tell the supervisor it has it (the supervisor then ends the process), and
-// the count in memory is not moved ahead of the saved one.
-func (s *Server) applyWarmCount(c *machineConn, seq uint64, count int, raiseOnly bool) bool {
+// what this connection already gave (a supervisor that restarts starts its counter again, but it does so on a new connection). warmApplied says the
+// count is held and saved; warmStale says a newer number is already held; warmNotCurrent and warmSaveFailed mean the caller must not tell the
+// supervisor it has it, and the count in memory is not moved ahead of the saved one.
+func (s *Server) applyWarmCount(c *machineConn, seq uint64, count int, raiseOnly bool) warmApplyResult {
 	s.warmSeenMu.Lock()
 	defer s.warmSeenMu.Unlock()
 	if current, err := s.machineForOwner(c.id, c.journalID); err != nil || current != c {
-		return false
+		return warmNotCurrent
 	}
 	if s.warmByInstance == nil {
 		s.warmByInstance = make(map[string]map[string]warmSeenEntry)
@@ -175,7 +186,7 @@ func (s *Server) applyWarmCount(c *machineConn, seq uint64, count int, raiseOnly
 	}
 	held := s.warmByInstance[c.id][c.journalID]
 	if held.conn == c && seq != 0 && seq <= held.seq {
-		return true // a newer number is already held
+		return warmStale // a newer number is already held
 	}
 	if raiseOnly && held.count > count {
 		count = held.count
@@ -189,10 +200,32 @@ func (s *Server) applyWarmCount(c *machineConn, seq uint64, count int, raiseOnly
 	if err := s.setWarmSeenLocked(c.id, warmSeenEntry{count: sum, conn: c, seq: seq}); err != nil {
 		log.Printf("machine %s: its last warm report was not saved: %v", c.id, err)
 		telemetry.ReportError(context.Background(), "machine", fmt.Errorf("its last warm report was not saved: %w", err))
-		return false
+		return warmSaveFailed
 	}
 	s.warmByInstance[c.id][c.journalID] = warmSeenEntry{count: count, conn: c, seq: seq}
-	return true
+	return warmApplied
+}
+
+// handleWarmState applies an ordered warm_state report: the count is saved first, and only then does the connection's snapshot move,
+// so a count that could not be saved leaves the snapshot alone.
+func (s *Server) handleWarmState(ctx context.Context, c *machineConn, frame protocol.Frame) {
+	if frame.Warm == nil {
+		return
+	}
+	c.warmApplyMu.Lock()
+	result := s.applyWarmCount(c, frame.Warm.Seq, max(len(frame.Warm.Agents), frame.Warm.Processes)+frame.Warm.PingsActive, false)
+	var previous *protocol.WarmReport
+	if result == warmApplied {
+		c.warmMu.Lock()
+		previous = c.warm
+		c.warm = frame.Warm
+		c.warmMu.Unlock()
+	}
+	c.warmApplyMu.Unlock()
+	if result == warmApplied {
+		s.notifyWarmWorking(ctx, c, previous, frame.Warm)
+		s.dropClosedRetiringAfterWarm(c)
+	}
 }
 
 // setWarmSeenLocked saves a machine's count (when it changed, or none is held yet) and only then holds it in memory, so memory is never ahead of what a
@@ -272,7 +305,10 @@ func (s *Server) handleBackgroundJobEnded(ctx context.Context, c *machineConn, f
 
 // handleWarmClaim applies a warm claim and answers it: the supervisor keeps the process only once it has the answer.
 func (s *Server) handleWarmClaim(c *machineConn, frame protocol.Frame) {
-	if s.applyWarmCount(c, frame.WarmSeq, frame.WarmCount, false) {
+	c.warmApplyMu.Lock()
+	result := s.applyWarmCount(c, frame.WarmSeq, frame.WarmCount, false)
+	c.warmApplyMu.Unlock()
+	if result == warmApplied || result == warmStale {
 		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.WarmClaimAckFrame, ReqID: frame.ReqID})
 	}
 }

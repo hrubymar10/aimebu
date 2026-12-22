@@ -125,19 +125,6 @@ func (s *Server) machineHarness(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	conn.harnessMu.Lock()
-	for i := range conn.harnesses {
-		if conn.harnesses[i].Tool == tool && conn.harnesses[i].Variant == variant {
-			conn.harnesses[i] = *answer.Harness
-			break
-		}
-	}
-	rows := append([]protocol.HarnessRow(nil), conn.harnesses...)
-	conn.harnessMu.Unlock()
-	if err := s.Store.RecordMachineHarnesses(r.Context(), id, rows); err != nil {
-		fail(w, err)
-		return
-	}
 	writeJSON(w, 200, answer.Harness)
 }
 

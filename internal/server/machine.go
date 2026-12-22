@@ -131,6 +131,12 @@ type machineConn struct {
 	lastSeenStaleWarned          bool      // the run's one threshold warning went out
 	inboundQueuedBytes           atomic.Int64
 	inboundPressureLogged        atomic.Bool
+	inbound                      *machineInbound
+	warmApplyMu                  sync.Mutex
+	readerPaused                 atomic.Bool
+	writerQueueWait              time.Duration
+	writerQueueFullWarned        atomic.Bool
+	launcherPendingKind          map[string]string // guarded by harnessMu
 }
 
 // noteSeenFlushFailed records a failed save of last_seen and answers whether the run has now lasted threshold: true
@@ -181,22 +187,75 @@ type machineOutage struct {
 }
 
 type machineInboundLimits struct {
-	warnFrames int
-	maxFrames  int
-	maxBytes   int64
+	warnFrames     int
+	maxFrames      int
+	maxBytes       int64
+	controlFrames  int
+	machineFrames  int
+	perAgentFrames int
+	maxAgentLanes  int
+	controlBytes   int64
+	machineBytes   int64
+	agentBytes     int64
 }
 
 func (l machineInboundLimits) withDefaults() machineInboundLimits {
 	if l.warnFrames <= 0 {
 		l.warnFrames = 256
 	}
+	if l.controlFrames <= 0 {
+		l.controlFrames = 64
+	}
+	if l.machineFrames <= 0 {
+		l.machineFrames = 256
+	}
+	if l.perAgentFrames <= 0 {
+		l.perAgentFrames = 256
+	}
+	if l.maxAgentLanes <= 0 {
+		l.maxAgentLanes = 64
+	}
 	if l.maxFrames <= 0 {
 		l.maxFrames = 4096
+	}
+	if minimum := l.controlFrames + l.machineFrames + l.perAgentFrames; l.maxFrames < minimum {
+		l.maxFrames = minimum
 	}
 	if l.maxBytes <= 0 {
 		l.maxBytes = 32 << 20
 	}
+	if minimum := int64(3 * protocol.MaxMachineFrameBytes); l.maxBytes < minimum {
+		l.maxBytes = minimum
+	}
+	minimumClass := int64(protocol.MaxMachineFrameBytes)
+	quarter := l.maxBytes / 4
+	if quarter < minimumClass {
+		quarter = minimumClass
+	}
+	if l.controlBytes <= 0 {
+		l.controlBytes = quarter
+	}
+	if l.machineBytes <= 0 {
+		l.machineBytes = quarter
+	}
+	if l.controlBytes < minimumClass {
+		l.controlBytes = minimumClass
+	}
+	if l.machineBytes < minimumClass {
+		l.machineBytes = minimumClass
+	}
+	if l.agentBytes <= 0 {
+		l.agentBytes = l.maxBytes - l.controlBytes - l.machineBytes
+	}
+	if l.agentBytes < minimumClass {
+		l.agentBytes = minimumClass
+	}
 	return l
+}
+
+// agentClassFrames is the connection-wide frame budget shared by all agent lanes.
+func (l machineInboundLimits) agentClassFrames() int {
+	return l.maxFrames - l.controlFrames - l.machineFrames
 }
 
 func (c *machineConn) stop() { c.stopWithCause("connection closed") }
@@ -207,8 +266,10 @@ func (c *machineConn) recordStopCause(cause string) {
 	}
 	c.stopCauseMu.Unlock()
 }
-func (c *machineConn) stopWithCause(cause string) {
+func (c *machineConn) stopWithCause(cause string) bool {
+	won := false
 	c.stopOnce.Do(func() {
+		won = true
 		c.recordStopCause(cause)
 		// One line per connection, at the stop itself: the machine, its journal and the first recorded cause (a read
 		// error recorded before a queue-full stop keeps the read error), so a connection the server stopped shows its
@@ -220,6 +281,7 @@ func (c *machineConn) stopWithCause(cause string) {
 			_ = c.conn.CloseNow()
 		}
 	})
+	return won
 }
 func (c *machineConn) disconnectCause() string {
 	c.stopCauseMu.Lock()
@@ -232,21 +294,67 @@ func (c *machineConn) send(frame protocol.Frame) error {
 		return ErrMachineUnavailable
 	default:
 	}
-	select {
-	case c.sendQueue <- frame:
+	noteNearFull := func() {
 		if depth := len(c.sendQueue); depth >= cap(c.sendQueue)*3/4 && c.queueNearFullLogged.CompareAndSwap(false, true) {
 			log.Printf("machine %s: writer queue near full: depth=%d capacity=%d frame=%s", c.id, depth, cap(c.sendQueue), frame.Type)
 		}
+	}
+	select {
+	case c.sendQueue <- frame:
+		noteNearFull()
 		return nil
 	case <-c.done:
 		return ErrMachineUnavailable
 	default:
-		// No connection context is in scope here; context.Background() is always live, so reportCause's cancelled-context
-		// early return cannot swallow the warning.
-		telemetry.WarnCause(context.Background(), "machine", "writer queue full: the machine connection was stopped")
-		c.stopWithCause(fmt.Sprintf("writer queue full: depth=%d capacity=%d frame=%s", len(c.sendQueue), cap(c.sendQueue), frame.Type))
+	}
+	if c.writerQueueWait <= 0 {
+		if !c.stopWriterQueueFull(frame.Type) {
+			return ErrMachineUnavailable
+		}
 		return ErrSlowMachine
 	}
+	timer := time.NewTimer(c.writerQueueWait)
+	defer timer.Stop()
+	select {
+	case c.sendQueue <- frame:
+		noteNearFull()
+		return nil
+	case <-c.done:
+		return ErrMachineUnavailable
+	case <-timer.C:
+		select {
+		case <-c.done:
+			return ErrMachineUnavailable
+		default:
+		}
+		if !c.stopWriterQueueFull(frame.Type) {
+			return ErrMachineUnavailable
+		}
+		return ErrSlowMachine
+	}
+}
+
+// stopWriterQueueFull stops a connection whose outbound writer queue stayed full past its bounded wait, reporting the
+// fixed warning once for the winning stop. It answers whether the stop is (or was) a writer queue-full stop.
+func (c *machineConn) stopWriterQueueFull(frameType string) bool {
+	depth, capacity := len(c.sendQueue), cap(c.sendQueue)
+	cause := fmt.Sprintf("writer queue full: depth=%d capacity=%d frame=%s", depth, capacity, frameType)
+	if c.stopWithCause(cause) {
+		if c.writerQueueFullWarned.CompareAndSwap(false, true) {
+			// No connection context is in scope here; context.Background() is always live, so reportCause's cancelled-context
+			// early return cannot swallow the warning.
+			telemetry.WarnCause(context.Background(), "machine", "writer queue full: the machine connection was stopped")
+		}
+		return true
+	}
+	return strings.HasPrefix(c.disconnectCause(), "writer queue full:")
+}
+
+func (s *Server) machineWriterQueueWait() time.Duration {
+	if s.WriteTimeout > 0 {
+		return s.WriteTimeout
+	}
+	return 5 * time.Second
 }
 
 // sendControl queues a desired revision only once on this connection. A
@@ -612,10 +720,13 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsWorktreeCleanupGuard: hello.SupportsWorktreeCleanupGuard, supportsWorktreeScratch: hello.SupportsWorktreeScratch, supportsWorktreeEnsureGuard: hello.SupportsWorktreeEnsureGuard, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsAgentLogTurn: hello.SupportsAgentLogTurn, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsToolProgress: hello.SupportsToolProgress, progressEpoch: progressEpoch, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsAnswerSubmit: hello.SupportsAnswerSubmit, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
+	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), writerQueueWait: s.machineWriterQueueWait(), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsWorktreeCleanupGuard: hello.SupportsWorktreeCleanupGuard, supportsWorktreeScratch: hello.SupportsWorktreeScratch, supportsWorktreeEnsureGuard: hello.SupportsWorktreeEnsureGuard, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsAgentLogTurn: hello.SupportsAgentLogTurn, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsToolProgress: hello.SupportsToolProgress, progressEpoch: progressEpoch, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsAnswerSubmit: hello.SupportsAnswerSubmit, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), launcherPendingKind: make(map[string]string), pathPending: make(map[string]chan protocol.Frame)}
 	c.keys = make(map[string]bool, len(hello.HeldKeys))
 	c.quietWindowValue = hello.QuietWindowValue
 	c.quietZoneValue = hello.QuietZoneValue
+	// Built before the connection becomes visible to dispatch, so the reader is
+	// never assigned after another goroutine can hold the connection.
+	c.inbound = newMachineInbound(s, c, s.machineInboundLimits.withDefaults())
 	for _, id := range hello.HeldKeys {
 		c.keys[id] = true
 	}
@@ -809,258 +920,342 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	<-readDone
 }
 
-// startMachineReader starts the ordered inbound handler and reads frames from the connection. It runs before the rest of the
+type inboundClass int
+
+const (
+	inboundClassInline inboundClass = iota
+	inboundClassControl
+	inboundClassMachine
+	inboundClassAgent
+	inboundClassFallback
+)
+
+type inboundItem struct {
+	frame    protocol.Frame
+	bytes    int
+	class    inboundClass // resolved target: control, machine or agent
+	agentKey string
+	lane     *agentLane
+}
+
+type agentLane struct {
+	key      string
+	queue    []*inboundItem
+	notify   chan struct{}
+	reserved int
+}
+
+type machineInbound struct {
+	s             *Server
+	c             *machineConn
+	limits        machineInboundLimits
+	mu            sync.Mutex
+	closed        bool
+	closedCh      chan struct{}
+	closeOnce     sync.Once
+	controlQueue  []*inboundItem
+	machineQueue  []*inboundItem
+	controlNotify chan struct{}
+	machineNotify chan struct{}
+	agents        map[string]*agentLane
+	totalFrames   int
+	totalBytes    int64
+	controlFrames int
+	controlBytes  int64
+	machineFrames int
+	machineBytes  int64
+	agentFrames   int
+	agentBytes    int64
+	wake          chan struct{}
+	wg            sync.WaitGroup
+}
+
+func newMachineInbound(s *Server, c *machineConn, limits machineInboundLimits) *machineInbound {
+	return &machineInbound{
+		s:             s,
+		c:             c,
+		limits:        limits,
+		closedCh:      make(chan struct{}),
+		controlNotify: make(chan struct{}, 1),
+		machineNotify: make(chan struct{}, 1),
+		agents:        make(map[string]*agentLane),
+		wake:          make(chan struct{}, 1),
+	}
+}
+
+func (in *machineInbound) start(ctx context.Context) {
+	in.wg.Add(2)
+	telemetry.Go(ctx, func() { defer in.wg.Done(); in.controlWorker(ctx) })
+	telemetry.Go(ctx, func() { defer in.wg.Done(); in.machineWorker(ctx) })
+}
+
+func signalInbound(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (in *machineInbound) wakeLocked() { signalInbound(in.wake) }
+
+func (in *machineInbound) close() {
+	in.mu.Lock()
+	if in.closed {
+		in.mu.Unlock()
+		return
+	}
+	in.closed = true
+	signalInbound(in.controlNotify)
+	signalInbound(in.machineNotify)
+	for _, lane := range in.agents {
+		signalInbound(lane.notify)
+	}
+	in.wakeLocked()
+	in.mu.Unlock()
+	in.closeOnce.Do(func() { close(in.closedCh) })
+}
+
+func classifyInboundFrame(frame protocol.Frame) inboundClass {
+	switch frame.Type {
+	case protocol.Ping, protocol.Pong, protocol.DetectResult, protocol.PathResult,
+		protocol.DirectoryListResult, protocol.SessionScanResult, protocol.WorktreeResult,
+		protocol.AgentLogResult, protocol.AgentLogUsageResult, protocol.RetireWarmResult,
+		protocol.CommandCancelResult, protocol.CommandLogResult, protocol.TurnInterruptResult,
+		protocol.AttachmentSaveResult, protocol.AttachmentPutResult, protocol.AnswerSubmitResult:
+		return inboundClassInline
+	case protocol.WarmClaimFrame, protocol.KeepAliveScopeFrame:
+		return inboundClassControl
+	case protocol.CommandReport, protocol.CommandStarted, protocol.CommandEnded, protocol.CommandStalled,
+		protocol.HarnessStatus, protocol.HarnessResult, protocol.LauncherStatus, protocol.LauncherResult,
+		protocol.DiskWatch, protocol.WorktreeGuard, protocol.WarmStateFrame:
+		return inboundClassMachine
+	case protocol.SpawnResult, protocol.Ack, protocol.Activity, protocol.Usage, protocol.Compaction,
+		protocol.NativeSessionStarted, protocol.Answer, protocol.Process, protocol.WarmEndedFrame,
+		protocol.BackgroundJobEndedFrame, protocol.KeepAliveFrame:
+		return inboundClassAgent
+	default:
+		return inboundClassFallback
+	}
+}
+
+func inboundAgentKey(frame protocol.Frame) string {
+	if frame.Type == protocol.KeepAliveFrame {
+		if frame.KeepAlive == nil {
+			return ""
+		}
+		return frame.KeepAlive.AgentID
+	}
+	return frame.AgentID
+}
+
+func (in *machineInbound) canAdmitLocked(item *inboundItem) bool {
+	l := in.limits
+	bytes := int64(item.bytes)
+	if in.totalFrames+1 > l.maxFrames || in.totalBytes+bytes > l.maxBytes {
+		return false
+	}
+	switch item.class {
+	case inboundClassControl:
+		return in.controlFrames+1 <= l.controlFrames && in.controlBytes+bytes <= l.controlBytes
+	case inboundClassMachine:
+		return in.machineFrames+1 <= l.machineFrames && in.machineBytes+bytes <= l.machineBytes
+	case inboundClassAgent:
+		if in.agentFrames+1 > l.agentClassFrames() || in.agentBytes+bytes > l.agentBytes {
+			return false
+		}
+		if lane := in.agents[item.agentKey]; lane != nil {
+			return lane.reserved+1 <= l.perAgentFrames
+		}
+		return len(in.agents) < l.maxAgentLanes && l.perAgentFrames >= 1
+	}
+	return false
+}
+
+func (in *machineInbound) reserveAndEnqueueLocked(ctx context.Context, item *inboundItem) {
+	bytes := int64(item.bytes)
+	in.totalFrames++
+	in.totalBytes += bytes
+	laneName := ""
+	switch item.class {
+	case inboundClassControl:
+		in.controlFrames++
+		in.controlBytes += bytes
+		in.controlQueue = append(in.controlQueue, item)
+		signalInbound(in.controlNotify)
+		laneName = "control"
+	case inboundClassMachine:
+		in.machineFrames++
+		in.machineBytes += bytes
+		in.machineQueue = append(in.machineQueue, item)
+		signalInbound(in.machineNotify)
+		laneName = "machine"
+	case inboundClassAgent:
+		in.agentFrames++
+		in.agentBytes += bytes
+		lane := in.agents[item.agentKey]
+		if lane == nil {
+			lane = &agentLane{key: item.agentKey, notify: make(chan struct{}, 1)}
+			in.agents[item.agentKey] = lane
+			in.wg.Add(1)
+			telemetry.Go(ctx, func() { defer in.wg.Done(); in.agentWorker(ctx, lane) })
+		}
+		lane.reserved++
+		item.lane = lane
+		lane.queue = append(lane.queue, item)
+		signalInbound(lane.notify)
+		laneName = "agent:" + item.agentKey
+	}
+	in.c.inboundQueuedBytes.Store(in.totalBytes)
+	if in.totalFrames >= in.limits.warnFrames && in.c.inboundPressureLogged.CompareAndSwap(false, true) {
+		log.Printf("machine %s: handler queue pressure: lane=%s depth=%d capacity=%d queued_bytes=%d capacity_bytes=%d", in.c.id, laneName, in.totalFrames, in.limits.maxFrames, in.totalBytes, in.limits.maxBytes)
+	}
+}
+
+func (in *machineInbound) admit(ctx context.Context, item *inboundItem) bool {
+	paused := false
+	for {
+		in.mu.Lock()
+		if in.closed {
+			in.mu.Unlock()
+			return false
+		}
+		if in.canAdmitLocked(item) {
+			in.reserveAndEnqueueLocked(ctx, item)
+			in.mu.Unlock()
+			if paused {
+				in.c.lastSeen.Store(time.Now().UnixNano())
+				in.c.readerPaused.Store(false)
+			}
+			return true
+		}
+		if !paused {
+			in.c.readerPaused.Store(true)
+			paused = true
+		}
+		in.mu.Unlock()
+		select {
+		case <-in.wake:
+		case <-in.c.done:
+			in.c.lastSeen.Store(time.Now().UnixNano())
+			in.c.readerPaused.Store(false)
+			return false
+		case <-ctx.Done():
+			in.c.lastSeen.Store(time.Now().UnixNano())
+			in.c.readerPaused.Store(false)
+			return false
+		}
+	}
+}
+
+func (in *machineInbound) release(item *inboundItem) {
+	bytes := int64(item.bytes)
+	in.mu.Lock()
+	in.totalFrames--
+	in.totalBytes -= bytes
+	switch item.class {
+	case inboundClassControl:
+		in.controlFrames--
+		in.controlBytes -= bytes
+	case inboundClassMachine:
+		in.machineFrames--
+		in.machineBytes -= bytes
+	case inboundClassAgent:
+		in.agentFrames--
+		in.agentBytes -= bytes
+		if item.lane != nil {
+			item.lane.reserved--
+		}
+	}
+	in.c.inboundQueuedBytes.Store(in.totalBytes)
+	in.wakeLocked()
+	in.mu.Unlock()
+}
+
+func (in *machineInbound) runItem(ctx context.Context, item *inboundItem) {
+	defer in.release(item)
+	in.s.runMachineFrame(ctx, in.c, item.frame, item.bytes)
+}
+
+func (in *machineInbound) controlWorker(ctx context.Context) {
+	for {
+		in.mu.Lock()
+		if len(in.controlQueue) > 0 {
+			item := in.controlQueue[0]
+			in.controlQueue = in.controlQueue[1:]
+			in.mu.Unlock()
+			in.runItem(ctx, item)
+			continue
+		}
+		if in.closed {
+			in.mu.Unlock()
+			return
+		}
+		in.mu.Unlock()
+		<-in.controlNotify
+	}
+}
+
+func (in *machineInbound) machineWorker(ctx context.Context) {
+	for {
+		in.mu.Lock()
+		if len(in.machineQueue) > 0 {
+			item := in.machineQueue[0]
+			in.machineQueue = in.machineQueue[1:]
+			in.mu.Unlock()
+			in.runItem(ctx, item)
+			continue
+		}
+		if in.closed {
+			in.mu.Unlock()
+			return
+		}
+		in.mu.Unlock()
+		<-in.machineNotify
+	}
+}
+
+func (in *machineInbound) agentWorker(ctx context.Context, lane *agentLane) {
+	for {
+		in.mu.Lock()
+		if len(lane.queue) == 0 {
+			if in.agents[lane.key] == lane {
+				delete(in.agents, lane.key)
+			}
+			in.wakeLocked()
+			in.mu.Unlock()
+			return
+		}
+		item := lane.queue[0]
+		lane.queue = lane.queue[1:]
+		in.mu.Unlock()
+		in.runItem(ctx, item)
+	}
+}
+
+// startMachineReader starts the classified inbound dispatcher and reads frames from the connection. It runs before the rest of the
 // handshake settles, so heartbeats are answered even while a held store write delays pending spawns.
 func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machineID string, conn *websocket.Conn) <-chan struct{} {
-	type inboundFrame struct {
-		frame protocol.Frame
-		bytes int
+	in := c.inbound
+	if in == nil {
+		in = newMachineInbound(s, c, s.machineInboundLimits.withDefaults())
+		c.inbound = in
 	}
-	limits := s.machineInboundLimits.withDefaults()
-	inbound := make(chan inboundFrame, limits.maxFrames)
 	c.workers.Add(1)
+	c.workers.Add(1)
+	in.start(ctx)
 	telemetry.Go(ctx, func() {
 		defer c.workers.Done()
-		for item := range inbound {
-			c.inboundQueuedBytes.Add(-int64(item.bytes))
-			frame, frameBytes := item.frame, item.bytes
-			func() {
-				started := s.frameNow()
-				// An answer's slow-frame line carries the sub-phases of its handling; the recorder is the seam the deterministic test drives.
-				var timing *answerFrameTiming
-				if frame.Type == protocol.Answer {
-					timing = newAnswerFrameTiming(s.frameNow)
-				}
-				defer func() {
-					now := s.frameNow()
-					if elapsed := now.Sub(started); elapsed > time.Second {
-						if timing != nil {
-							log.Printf("machine %s: slow frame type=%s size=%d handling=%s%s parsed=%d committed=%d", c.id, frame.Type, frameBytes,
-								elapsed.Round(time.Millisecond), timing.phaseLine(elapsed), timing.parsed, timing.committed)
-						} else {
-							log.Printf("machine %s: slow frame type=%s size=%d handling=%s", c.id, frame.Type, frameBytes, elapsed.Round(time.Millisecond))
-						}
-					}
-				}()
-				if frame.V != protocol.Version {
-					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
-					return
-				}
-				if frame.Type == protocol.CommandReport {
-					// Only a supervisor that said so in hello is swept by its reports; an unannounced one is ignored, so no build is ever swept by surprise.
-					if c.supportsCommandReport {
-						c.commandReport.Store(newCommandReportSnapshot(frame, time.Now()))
-					}
-					return
-				}
-				if frame.Type == protocol.HarnessStatus {
-					if len(frame.Harnesses) > 0 {
-						c.harnessMu.Lock()
-						c.harnesses = frame.Harnesses
-						c.harnessMu.Unlock()
-						if s.activeConnection(c) {
-							if err := s.Store.RecordMachineHarnesses(ctx, machineID, frame.Harnesses); err != nil {
-								telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's harnesses: %w", err))
-							}
-						}
-					}
-					if len(frame.Capabilities) > 0 {
-						c.harnessMu.Lock()
-						c.capabilities = frame.Capabilities
-						c.harnessMu.Unlock()
-						if s.activeConnection(c) {
-							if err := s.Store.RecordMachineCapabilities(ctx, machineID, frame.Capabilities); err != nil {
-								telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's capabilities: %w", err))
-							}
-						}
-					}
-					return
-				}
-				if frame.Type == protocol.HarnessResult {
-					c.harnessMu.Lock()
-					waiter := c.harnessPending[frame.ReqID]
-					c.harnessMu.Unlock()
-					if waiter != nil {
-						select {
-						case waiter <- frame:
-						default:
-						}
-					}
-					return
-				}
-				if frame.Type == protocol.LauncherStatus {
-					c.harnessMu.Lock()
-					c.launchers = frame.Launchers
-					if len(frame.Capabilities) > 0 {
-						c.capabilities = frame.Capabilities
-					}
-					c.harnessMu.Unlock()
-					if s.activeConnection(c) && len(frame.Capabilities) > 0 {
-						_ = s.Store.RecordMachineCapabilities(ctx, machineID, frame.Capabilities)
-					}
-					return
-				}
-				if frame.Type == protocol.KeepAliveScopeFrame {
-					s.handleKeepAliveScope(c, frame, func(agentID string) bool {
-						agent, err := s.Store.AgentRuntimeByID(ctx, agentID)
-						return err == nil && agent.MachineID == c.id
-					})
-					return
-				}
-				if frame.Type == protocol.KeepAliveFrame {
-					if frame.KeepAlive != nil && frame.KeepAlive.AgentID != "" {
-						c.warmMu.Lock()
-						if c.pings == nil {
-							c.pings = map[string]protocol.KeepAliveReport{}
-						}
-						c.pings[frame.KeepAlive.AgentID] = *frame.KeepAlive
-						c.warmMu.Unlock()
-						s.recordKeepAliveUsage(ctx, c, *frame.KeepAlive)
-					}
-					return
-				}
-				if frame.Type == protocol.WarmClaimFrame {
-					s.handleWarmClaim(c, frame)
-					return
-				}
-				if frame.Type == protocol.WarmEndedFrame {
-					s.handleWarmEnded(ctx, c, frame)
-					return
-				}
-				if frame.Type == protocol.BackgroundJobEndedFrame {
-					s.handleBackgroundJobEnded(ctx, c, frame)
-					return
-				}
-				if frame.Type == protocol.DiskWatch {
-					if c.supportsDiskWatch {
-						s.applyDiskWatchFrame(ctx, c, frame)
-					}
-					return
-				}
-				if frame.Type == protocol.WarmStateFrame {
-					if frame.Warm != nil {
-						c.warmMu.Lock()
-						previous := c.warm
-						c.warm = frame.Warm
-						c.warmMu.Unlock()
-						s.applyWarmCount(c, frame.Warm.Seq, max(len(frame.Warm.Agents), frame.Warm.Processes)+frame.Warm.PingsActive, false)
-						s.notifyWarmWorking(ctx, c, previous, frame.Warm)
-						s.dropClosedRetiringAfterWarm(c)
-					}
-					return
-				}
-				if frame.Type == protocol.LauncherResult || frame.Type == protocol.DetectResult {
-					c.harnessMu.Lock()
-					waiter := c.launcherPending[frame.ReqID]
-					c.harnessMu.Unlock()
-					if waiter != nil {
-						select {
-						case waiter <- frame:
-						default:
-						}
-					}
-					return
-				}
-				if frame.Type == protocol.WorktreeGuard {
-					allowed := frame.WorktreeAllowedRoom
-					if allowed == "" {
-						// A supervisor that predates worktree_allowed_room asks with room_id alone, so it reads room_id as the
-						// allowed room — the same room for every operation today — and the guard answers as it always has.
-						allowed = frame.RoomID
-					}
-					inUse, owned, guardErr := s.Store.WorktreeGuard(ctx, c.id, frame.WorktreeTarget, allowed)
-					result := protocol.Frame{V: protocol.Version, Type: protocol.WorktreeGuardResult, ReqID: frame.ReqID,
-						WorktreeInUse: inUse, WorktreeOwned: owned}
-					if guardErr != nil {
-						result.Code, result.Message = "worktree_failed", guardErr.Error()
-					}
-					_ = c.send(result)
-					return
-				}
-				if frame.Type == protocol.CommandStarted {
-					// Recorded before the waiting call (if any) sees it, so a late start or a refusal is never lost.
-					s.applyCommandStarted(ctx, c, frame)
-				}
-				if frame.Type == protocol.CommandEnded {
-					// Authorized by the job it reports on, not the agent's generation: a command outlives a context clear or a harness switch.
-					if err := s.handleCommandEnd(ctx, c, frame); err != nil {
-						// Suppresses a send failure on an already-stopped connection (ErrMachineUnavailable from machineConn.send),
-						// not a store error: the end was recorded, only its ack could not be queued.
-						if connectionClosed(c) && errors.Is(err, ErrMachineUnavailable) {
-							log.Printf("machine %s: reply to %s frame not sent, connection stopped: agent=%s job=%s", c.id, frame.Type, frame.AgentID, frame.JobID)
-							return
-						}
-						code := "invalid_request"
-						if errors.Is(err, store.ErrForbidden) {
-							code = "forbidden"
-						} else {
-							telemetry.ReportError(ctx, "machine", fmt.Errorf("command end failed: %w", err))
-						}
-						_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
-					}
-					return
-				}
-				if frame.Type == protocol.CommandStalled {
-					// A stall report changes no state and is never acknowledged: an ack level an older supervisor does not know would end its
-					// connection, and the report's own once-per-episode rule bounds it.
-					if err := s.handleCommandStalled(ctx, c, frame); err != nil {
-						code := "invalid_request"
-						if errors.Is(err, store.ErrForbidden) {
-							code = "forbidden"
-						} else {
-							telemetry.ReportError(ctx, "machine", fmt.Errorf("command stall failed: %w", err))
-						}
-						_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
-					}
-					return
-				}
-				if frame.Type == protocol.PathResult || frame.Type == protocol.DirectoryListResult || frame.Type == protocol.SessionScanResult || frame.Type == protocol.WorktreeResult || frame.Type == protocol.AgentLogResult || frame.Type == protocol.AgentLogUsageResult || frame.Type == protocol.RetireWarmResult || frame.Type == protocol.CommandStarted || frame.Type == protocol.CommandCancelResult || frame.Type == protocol.CommandLogResult || frame.Type == protocol.TurnInterruptResult || frame.Type == protocol.AttachmentSaveResult || frame.Type == protocol.AttachmentPutResult || frame.Type == protocol.AnswerSubmitResult {
-					c.harnessMu.Lock()
-					waiter := c.pathPending[frame.ReqID]
-					c.harnessMu.Unlock()
-					if waiter != nil {
-						select {
-						case waiter <- frame:
-						default:
-						}
-					}
-					return
-				}
-				if code, expected := s.authorizeAgentFrame(ctx, c, frame); code != "" {
-					log.Printf("machine %s: agent frame rejected: type=%s agent_id=%s code=%s", c.id, frame.Type, frame.AgentID, code)
-					if !expected {
-						telemetry.ReportWarning(ctx, "machine", fmt.Errorf("agent frame rejected: type=%s code=%s", frame.Type, code))
-					}
-					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: "agent frame rejected"})
-					return
-				}
-				if err := s.handleAgentFrame(ctx, c, frame, timing); err != nil {
-					// Suppresses a send failure on an already-stopped connection (ErrMachineUnavailable from machineConn.send),
-					// not a store error: the frame was handled, only its reply (receipt or ack) could not be queued.
-					if connectionClosed(c) && errors.Is(err, ErrMachineUnavailable) {
-						log.Printf("machine %s: reply to %s frame not sent, connection stopped: agent=%s turn=%s", c.id, frame.Type, frame.AgentID, frame.TurnID)
-						return
-					}
-					code, report := agentFrameError(err)
-					if report {
-						// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
-						telemetry.ReportError(ctx, "machine", fmt.Errorf("agent frame %s failed: %w", frame.Type, err))
-					}
-					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: err.Error()})
-				}
-			}()
-		}
+		<-in.closedCh
+		in.wg.Wait()
 	})
 	readDone := make(chan struct{})
-	c.workers.Add(1)
 	telemetry.Go(ctx, func() {
 		defer c.workers.Done()
 		defer close(readDone)
-		defer close(inbound)
+		defer in.close()
 		for {
 			frame, frameBytes, err := readMachineFrameSized(ctx, conn)
 			if err != nil {
-				// Drain frames already accepted by the ordered handler before cleanup.
 				c.recordStopCause("read error: " + err.Error())
 				return
 			}
@@ -1074,39 +1269,307 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
 				continue
 			}
-			if frame.Type == protocol.Ping {
-				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: machineID})
+			class := classifyInboundFrame(frame)
+			if class == inboundClassInline {
+				s.runMachineFrame(ctx, c, frame, frameBytes)
 				continue
 			}
-			// Heartbeats update memory here and never wait for the writer; machineSeenFlusher persists that activity.
-			if frame.Type == protocol.Pong {
-				continue
-			}
-			item := inboundFrame{frame: frame, bytes: frameBytes}
-			queuedBytes := c.inboundQueuedBytes.Add(int64(frameBytes))
-			if queuedBytes > limits.maxBytes {
-				c.inboundQueuedBytes.Add(-int64(frameBytes))
-				telemetry.WarnCause(ctx, "machine", "handler queue byte budget exceeded: the machine connection was stopped")
-				c.stopWithCause(fmt.Sprintf("handler queue byte budget exceeded: queued_bytes=%d capacity_bytes=%d frame=%s size=%d", queuedBytes, limits.maxBytes, frame.Type, frameBytes))
-				return
-			}
-			select {
-			case inbound <- item:
-				if depth := len(inbound); depth >= limits.warnFrames && c.inboundPressureLogged.CompareAndSwap(false, true) {
-					log.Printf("machine %s: handler queue pressure: depth=%d capacity=%d queued_bytes=%d capacity_bytes=%d", machineID, depth, cap(inbound), c.inboundQueuedBytes.Load(), limits.maxBytes)
+			item := &inboundItem{frame: frame, bytes: frameBytes}
+			switch class {
+			case inboundClassControl:
+				item.class = inboundClassControl
+			case inboundClassMachine:
+				item.class = inboundClassMachine
+			case inboundClassAgent:
+				item.class = inboundClassAgent
+				item.agentKey = inboundAgentKey(frame)
+			default: // fallback: unknown types take the standing authorisation/error path on the agent lane, or the machine lane when unnamed
+				if frame.AgentID == "" {
+					item.class = inboundClassMachine
+				} else {
+					item.class = inboundClassAgent
+					item.agentKey = frame.AgentID
 				}
-			case <-c.done:
-				c.inboundQueuedBytes.Add(-int64(frameBytes))
-				return
-			default:
-				c.inboundQueuedBytes.Add(-int64(frameBytes))
-				telemetry.WarnCause(ctx, "machine", "handler queue full: the machine connection was stopped")
-				c.stopWithCause(fmt.Sprintf("handler queue full: depth=%d capacity=%d frame=%s", len(inbound), cap(inbound), frame.Type))
+			}
+			if !in.admit(ctx, item) {
 				return
 			}
 		}
 	})
 	return readDone
+}
+
+func deliverPathPending(c *machineConn, frame protocol.Frame) {
+	c.harnessMu.Lock()
+	waiter := c.pathPending[frame.ReqID]
+	c.harnessMu.Unlock()
+	if waiter != nil {
+		select {
+		case waiter <- frame:
+		default:
+		}
+	}
+}
+
+func deliverLauncherPending(c *machineConn, frame protocol.Frame) {
+	c.harnessMu.Lock()
+	waiter := c.launcherPending[frame.ReqID]
+	c.harnessMu.Unlock()
+	if waiter != nil {
+		select {
+		case waiter <- frame:
+		default:
+		}
+	}
+}
+
+func (s *Server) runMachineFrame(ctx context.Context, c *machineConn, frame protocol.Frame, frameBytes int) {
+	started := s.frameNow()
+	// An answer's slow-frame line carries the sub-phases of its handling; the recorder is the seam the deterministic test drives.
+	var timing *answerFrameTiming
+	if frame.Type == protocol.Answer {
+		timing = newAnswerFrameTiming(s.frameNow)
+	}
+	defer func() {
+		now := s.frameNow()
+		if elapsed := now.Sub(started); elapsed > time.Second {
+			if timing != nil {
+				log.Printf("machine %s: slow frame type=%s size=%d handling=%s%s parsed=%d committed=%d", c.id, frame.Type, frameBytes,
+					elapsed.Round(time.Millisecond), timing.phaseLine(elapsed), timing.parsed, timing.committed)
+			} else {
+				log.Printf("machine %s: slow frame type=%s size=%d handling=%s", c.id, frame.Type, frameBytes, elapsed.Round(time.Millisecond))
+			}
+		}
+	}()
+	if s.machineFrameHook != nil {
+		s.machineFrameHook(frame)
+	}
+	if frame.V != protocol.Version {
+		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
+		return
+	}
+	switch frame.Type {
+	case protocol.CommandReport:
+		// Only a supervisor that said so in hello is swept by its reports; an unannounced one is ignored, so no build is ever swept by surprise.
+		if c.supportsCommandReport {
+			c.commandReport.Store(newCommandReportSnapshot(frame, time.Now()))
+		}
+		return
+	case protocol.HarnessStatus:
+		if len(frame.Harnesses) > 0 {
+			c.harnessMu.Lock()
+			c.harnesses = frame.Harnesses
+			c.harnessMu.Unlock()
+			if s.activeConnection(c) {
+				if err := s.Store.RecordMachineHarnesses(ctx, c.id, frame.Harnesses); err != nil {
+					telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's harnesses: %w", err))
+				}
+			}
+		}
+		if len(frame.Capabilities) > 0 {
+			c.harnessMu.Lock()
+			c.capabilities = frame.Capabilities
+			c.harnessMu.Unlock()
+			if s.activeConnection(c) {
+				if err := s.Store.RecordMachineCapabilities(ctx, c.id, frame.Capabilities); err != nil {
+					telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's capabilities: %w", err))
+				}
+			}
+		}
+		return
+	case protocol.HarnessResult:
+		s.handleHarnessResult(ctx, c, frame)
+		return
+	case protocol.LauncherStatus:
+		c.harnessMu.Lock()
+		c.launchers = frame.Launchers
+		if len(frame.Capabilities) > 0 {
+			c.capabilities = frame.Capabilities
+		}
+		c.harnessMu.Unlock()
+		if s.activeConnection(c) && len(frame.Capabilities) > 0 {
+			_ = s.Store.RecordMachineCapabilities(ctx, c.id, frame.Capabilities)
+		}
+		return
+	case protocol.LauncherResult:
+		s.handleLauncherResult(c, frame)
+		return
+	case protocol.DetectResult:
+		deliverLauncherPending(c, frame)
+		return
+	case protocol.KeepAliveScopeFrame:
+		s.handleKeepAliveScope(c, frame, func(agentID string) bool {
+			agent, err := s.Store.AgentRuntimeByID(ctx, agentID)
+			return err == nil && agent.MachineID == c.id
+		})
+		return
+	case protocol.KeepAliveFrame:
+		if frame.KeepAlive != nil && frame.KeepAlive.AgentID != "" {
+			c.warmMu.Lock()
+			if c.pings == nil {
+				c.pings = map[string]protocol.KeepAliveReport{}
+			}
+			c.pings[frame.KeepAlive.AgentID] = *frame.KeepAlive
+			c.warmMu.Unlock()
+			s.recordKeepAliveUsage(ctx, c, *frame.KeepAlive)
+		}
+		return
+	case protocol.WarmClaimFrame:
+		s.handleWarmClaim(c, frame)
+		return
+	case protocol.WarmStateFrame:
+		s.handleWarmState(ctx, c, frame)
+		return
+	case protocol.WarmEndedFrame:
+		s.handleWarmEnded(ctx, c, frame)
+		return
+	case protocol.BackgroundJobEndedFrame:
+		s.handleBackgroundJobEnded(ctx, c, frame)
+		return
+	case protocol.DiskWatch:
+		if c.supportsDiskWatch {
+			s.applyDiskWatchFrame(ctx, c, frame)
+		}
+		return
+	case protocol.WorktreeGuard:
+		allowed := frame.WorktreeAllowedRoom
+		if allowed == "" {
+			// A supervisor that predates worktree_allowed_room asks with room_id alone, so it reads room_id as the
+			// allowed room — the same room for every operation today — and the guard answers as it always has.
+			allowed = frame.RoomID
+		}
+		inUse, owned, guardErr := s.Store.WorktreeGuard(ctx, c.id, frame.WorktreeTarget, allowed)
+		result := protocol.Frame{V: protocol.Version, Type: protocol.WorktreeGuardResult, ReqID: frame.ReqID,
+			WorktreeInUse: inUse, WorktreeOwned: owned}
+		if guardErr != nil {
+			result.Code, result.Message = "worktree_failed", guardErr.Error()
+		}
+		_ = c.send(result)
+		return
+	case protocol.CommandStarted:
+		// Recorded before the waiting call (if any) sees it, so a late start or a refusal is never lost.
+		s.applyCommandStarted(ctx, c, frame)
+		deliverPathPending(c, frame)
+		return
+	case protocol.CommandEnded:
+		// Authorized by the job it reports on, not the agent's generation: a command outlives a context clear or a harness switch.
+		if err := s.handleCommandEnd(ctx, c, frame); err != nil {
+			// Suppresses a send failure on an already-stopped connection (ErrMachineUnavailable from machineConn.send),
+			// not a store error: the end was recorded, only its ack could not be queued.
+			if connectionClosed(c) && errors.Is(err, ErrMachineUnavailable) {
+				log.Printf("machine %s: reply to %s frame not sent, connection stopped: agent=%s job=%s", c.id, frame.Type, frame.AgentID, frame.JobID)
+				return
+			}
+			code := "invalid_request"
+			if errors.Is(err, store.ErrForbidden) {
+				code = "forbidden"
+			} else {
+				telemetry.ReportError(ctx, "machine", fmt.Errorf("command end failed: %w", err))
+			}
+			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
+		}
+		return
+	case protocol.CommandStalled:
+		// A stall report changes no state and is never acknowledged: an ack level an older supervisor does not know would end its
+		// connection, and the report's own once-per-episode rule bounds it.
+		if err := s.handleCommandStalled(ctx, c, frame); err != nil {
+			code := "invalid_request"
+			if errors.Is(err, store.ErrForbidden) {
+				code = "forbidden"
+			} else {
+				telemetry.ReportError(ctx, "machine", fmt.Errorf("command stall failed: %w", err))
+			}
+			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
+		}
+		return
+	case protocol.Ping:
+		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: c.id})
+		return
+	case protocol.Pong:
+		return
+	case protocol.PathResult, protocol.DirectoryListResult, protocol.SessionScanResult, protocol.WorktreeResult,
+		protocol.AgentLogResult, protocol.AgentLogUsageResult, protocol.RetireWarmResult, protocol.CommandCancelResult,
+		protocol.CommandLogResult, protocol.TurnInterruptResult, protocol.AttachmentSaveResult, protocol.AttachmentPutResult,
+		protocol.AnswerSubmitResult:
+		deliverPathPending(c, frame)
+		return
+	}
+	if code, expected := s.authorizeAgentFrame(ctx, c, frame); code != "" {
+		log.Printf("machine %s: agent frame rejected: type=%s agent_id=%s code=%s", c.id, frame.Type, frame.AgentID, code)
+		if !expected {
+			telemetry.ReportWarning(ctx, "machine", fmt.Errorf("agent frame rejected: type=%s code=%s", frame.Type, code))
+		}
+		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: "agent frame rejected"})
+		return
+	}
+	if err := s.handleAgentFrame(ctx, c, frame, timing); err != nil {
+		// Suppresses a send failure on an already-stopped connection (ErrMachineUnavailable from machineConn.send),
+		// not a store error: the frame was handled, only its reply (receipt or ack) could not be queued.
+		if connectionClosed(c) && errors.Is(err, ErrMachineUnavailable) {
+			log.Printf("machine %s: reply to %s frame not sent, connection stopped: agent=%s turn=%s", c.id, frame.Type, frame.AgentID, frame.TurnID)
+			return
+		}
+		code, report := agentFrameError(err)
+		if report {
+			// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
+			telemetry.ReportError(ctx, "machine", fmt.Errorf("agent frame %s failed: %w", frame.Type, err))
+		}
+		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: err.Error()})
+	}
+}
+
+func (s *Server) handleHarnessResult(ctx context.Context, c *machineConn, frame protocol.Frame) {
+	c.harnessMu.Lock()
+	waiter := c.harnessPending[frame.ReqID]
+	apply := frame.Code == "" && frame.Harness != nil
+	var rows []protocol.HarnessRow
+	if apply {
+		for i := range c.harnesses {
+			if c.harnesses[i].Tool == frame.Harness.Tool && c.harnesses[i].Variant == frame.Harness.Variant {
+				c.harnesses[i] = *frame.Harness
+				break
+			}
+		}
+		rows = append([]protocol.HarnessRow(nil), c.harnesses...)
+	}
+	c.harnessMu.Unlock()
+	if apply && s.activeConnection(c) {
+		if err := s.Store.RecordMachineHarnesses(ctx, c.id, rows); err != nil {
+			telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's harnesses: %w", err))
+		}
+	}
+	if waiter != nil {
+		select {
+		case waiter <- frame:
+		default:
+		}
+	}
+}
+
+func (s *Server) handleLauncherResult(c *machineConn, frame protocol.Frame) {
+	c.harnessMu.Lock()
+	waiter := c.launcherPending[frame.ReqID]
+	kind := c.launcherPendingKind[frame.ReqID]
+	if kind == protocol.LauncherSet && frame.Code == "" && frame.Launcher != nil {
+		updated := false
+		for i := range c.launchers {
+			if c.launchers[i].ID == frame.Launcher.ID {
+				c.launchers[i] = *frame.Launcher
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			c.launchers = append(c.launchers, *frame.Launcher)
+		}
+	}
+	c.harnessMu.Unlock()
+	if waiter != nil {
+		select {
+		case waiter <- frame:
+		default:
+		}
+	}
 }
 
 func readMachineFrame(ctx context.Context, conn *websocket.Conn) (protocol.Frame, error) {
@@ -1256,7 +1719,11 @@ func (s *Server) machinePinger(ctx context.Context, c *machineConn) {
 					return
 				}
 			}
-			if time.Since(time.Unix(0, c.lastSeen.Load())) > 60*time.Second {
+			deadAfter := s.machineDeadAfter
+			if deadAfter <= 0 {
+				deadAfter = 60 * time.Second
+			}
+			if !c.readerPaused.Load() && time.Since(time.Unix(0, c.lastSeen.Load())) > deadAfter {
 				c.stop()
 				return
 			}
@@ -1498,7 +1965,11 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 			log.Printf("machine %s: empty answer: agent=%s turn=%s mode=%s exit_code=%s stderr_tail=%q", c.id, frame.AgentID, frame.TurnID, mode, exitCode, stderrTail)
 		}
 		phases.Mark(store.PhasePre)
-		receipt, err := s.Store.ApplyAnswer(ctx, input)
+		applyAnswer := s.applyAnswer
+		if applyAnswer == nil {
+			applyAnswer = s.Store.ApplyAnswer
+		}
+		receipt, err := applyAnswer(ctx, input)
 		if timing != nil {
 			timing.committed = len(receipt.MessageIDs)
 		}

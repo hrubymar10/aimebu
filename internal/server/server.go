@@ -31,6 +31,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2"
 	"github.com/hrubymar10/aimebu/v2/internal/auth"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/quota"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/switcher"
@@ -59,6 +60,12 @@ type Server struct {
 	// answerSubmitWait is how long the answer-submit endpoint waits for the owning supervisor's answer_submit_result; tests
 	// shorten it, zero uses two minutes.
 	answerSubmitWait time.Duration
+	// applyAnswer is the seam the answer timing test replaces to widen the parsed/committed phase boundary; nil uses Store.ApplyAnswer.
+	applyAnswer func(context.Context, store.AnswerInput) (store.AnswerReceipt, error)
+	// machineFrameHook, when set by a test, runs at the start of runMachineFrame before the frame branch and authorisation.
+	machineFrameHook func(protocol.Frame)
+	// machineDeadAfter is how long a machine may stay silent before its connection is stopped; zero uses 60 seconds.
+	machineDeadAfter time.Duration
 	localOnce        sync.Once // localHandler: the handler the agent MCP endpoint reuses
 	localMux         http.Handler
 	localBuilds      atomic.Int64 // how many times localHandler built it (a test reads it)

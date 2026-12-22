@@ -49,9 +49,21 @@ func (s *Server) requestDetect(ctx context.Context, conn *machineConn, request p
 	reqID := fmt.Sprintf("detect-%d", time.Now().UnixNano())
 	result := make(chan protocol.Frame, 1)
 	conn.harnessMu.Lock()
+	if conn.launcherPending == nil {
+		conn.launcherPending = make(map[string]chan protocol.Frame)
+	}
+	if conn.launcherPendingKind == nil {
+		conn.launcherPendingKind = make(map[string]string)
+	}
 	conn.launcherPending[reqID] = result
+	conn.launcherPendingKind[reqID] = protocol.DetectResult
 	conn.harnessMu.Unlock()
-	defer func() { conn.harnessMu.Lock(); delete(conn.launcherPending, reqID); conn.harnessMu.Unlock() }()
+	defer func() {
+		conn.harnessMu.Lock()
+		delete(conn.launcherPending, reqID)
+		delete(conn.launcherPendingKind, reqID)
+		conn.harnessMu.Unlock()
+	}()
 	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.Detect, ReqID: reqID, Detect: &request}); err != nil {
 		return protocol.Frame{}, err
 	}

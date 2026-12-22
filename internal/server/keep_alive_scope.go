@@ -63,12 +63,19 @@ func (s *Server) handleKeepAliveScope(c *machineConn, frame protocol.Frame, runs
 			// A ping is about to run on this machine: whatever its last report said, it has something running now (the next report says exactly what).
 			// The frame's counter value comes after the ping is in the supervisor's count, so no earlier report can overwrite this. If the count cannot
 			// be saved the ping is not answered, so it does not run: the server's knowledge must never be behind a running process.
-			if !s.applyWarmCount(c, frame.WarmSeq, 1, true) {
+			c.warmApplyMu.Lock()
+			result := s.applyWarmCount(c, frame.WarmSeq, 1, true)
+			if result == warmApplied || result == warmStale {
+				s.scopeKeepAlive(frame.AgentID, c.id, frame.ScopeGen, true)
+			}
+			c.warmApplyMu.Unlock()
+			if result != warmApplied && result != warmStale {
 				log.Printf("keep_alive_scope not applied: agent=%s machine=%s scope_on=%t gen=%s reason=the warm count could not be saved", frame.AgentID, c.id, frame.ScopeOn, frame.ScopeGen)
 				return
 			}
+		} else {
+			s.scopeKeepAlive(frame.AgentID, c.id, frame.ScopeGen, false)
 		}
-		s.scopeKeepAlive(frame.AgentID, c.id, frame.ScopeGen, frame.ScopeOn)
 		// The scope is applied, but a send that fails here leaves the supervisor waiting for an ack that never comes: it treats the ping as unstarted
 		// or the lift as unconfirmed, and retries or requeues. Log the failed send, so the server log says why a confirmation never arrived.
 		if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID}); err != nil {
