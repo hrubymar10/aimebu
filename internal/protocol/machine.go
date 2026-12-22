@@ -405,7 +405,9 @@ type Frame struct {
 	// KeepAliveSettings, on a delivery: see Delivery.KeepAliveSettings.
 	KeepAliveSettings *KeepAliveSettings `json:"keep_alive,omitempty"`
 	// ToolCatalogRev, on a delivery: see Delivery.ToolCatalogRev.
-	ToolCatalogRev  string   `json:"tool_catalog_rev,omitempty"`
+	ToolCatalogRev string `json:"tool_catalog_rev,omitempty"`
+	// ProjectSlug, on a delivery: see Delivery.ProjectSlug.
+	ProjectSlug     string   `json:"project_slug,omitempty"`
 	CheckoutPath    string   `json:"checkout_path,omitempty"`
 	CanonicalPath   string   `json:"canonical_path,omitempty"`
 	DirectoryNames  []string `json:"directory_names,omitempty"`
@@ -748,14 +750,14 @@ type CapabilityReport struct {
 
 func DeliverFrame(d Delivery) Frame {
 	agent := d.Agent
-	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev}
+	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
 }
 func (f Frame) Delivery() Delivery {
 	agent := adapter.AgentSpec{}
 	if f.Agent != nil {
 		agent = *f.Agent
 	}
-	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev}
+	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
 }
 
 type HelloAgent struct {
@@ -834,6 +836,9 @@ type Delivery struct {
 	// whose hello advertised supports_tool_catalog_rev gets it. A warm process started under another revision holds an out-of-date tools/list
 	// and is replaced, with its session resumed, before this turn runs.
 	ToolCatalogRev string `json:"tool_catalog_rev,omitempty"`
+	// ProjectSlug is the agent's project name, for the supervisor's turn-failure log lines, which name the project as well as the agent and
+	// turn. An older server sends none; the supervisor omits the suffix for a delivery without it.
+	ProjectSlug string `json:"project_slug,omitempty"`
 }
 
 // KeepAliveSettings says when an idle agent's prompt cache is kept warm with a ping: every IntervalSeconds after its last turn (0 is off), until

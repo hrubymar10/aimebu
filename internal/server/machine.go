@@ -1647,6 +1647,7 @@ func (s *Server) Dispatch(ctx context.Context, delivery protocol.Delivery) error
 		return errDockerOnly
 	}
 	delivery.Agent.RoleKey = agent.RoleKey
+	delivery.ProjectSlug = agent.ProjectSlug
 	delivery.DockerOnly, err = s.dockerOnly(ctx)
 	if err != nil {
 		return err

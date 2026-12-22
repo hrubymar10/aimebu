@@ -11,6 +11,7 @@ import (
 type AgentRuntime struct {
 	ID            string
 	ProjectID     string
+	ProjectSlug   string
 	MachineID     string
 	Generation    int
 	Desired       string
@@ -33,7 +34,7 @@ func (s *Store) AgentRuntimeByID(ctx context.Context, id string) (AgentRuntime, 
 	}
 	var agent AgentRuntime
 	var revoked sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.project_id,a.machine_id,a.generation,a.desired,a.desired_rev,a.observed,a.recovery_block,a.revoked_at,a.tool,a.variant,COALESCE(a.launcher_id,''),r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, id).Scan(&agent.ID, &agent.ProjectID, &agent.MachineID, &agent.Generation, &agent.Desired, &agent.DesiredRev, &agent.Observed, &agent.RecoveryBlock, &revoked, &agent.Tool, &agent.Variant, &agent.LauncherID, &agent.RoleKey)
+	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.project_id,p.name,a.machine_id,a.generation,a.desired,a.desired_rev,a.observed,a.recovery_block,a.revoked_at,a.tool,a.variant,COALESCE(a.launcher_id,''),r.role_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, id).Scan(&agent.ID, &agent.ProjectID, &agent.ProjectSlug, &agent.MachineID, &agent.Generation, &agent.Desired, &agent.DesiredRev, &agent.Observed, &agent.RecoveryBlock, &revoked, &agent.Tool, &agent.Variant, &agent.LauncherID, &agent.RoleKey)
 	agent.Revoked = revoked.Valid
 	return agent, err
 }

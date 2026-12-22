@@ -3403,6 +3403,7 @@ CLI takes that same lock before opening the database to snapshot it.
   a branch in every checkout but its own, a worker's linked worktree included.
   When the field is absent, the supervisor also treats a role key `reviewer` or
   one ending in `-reviewer` as a reviewer, which covers an older server.
+- S→M `deliver` may carry `project_slug` (the agent's project name): the supervisor's turn-failure log lines name the project as well as the agent and turn. An older supervisor ignores the field; no capability flag.
 - S→M `deliver` carries `compact_session` (a bool, omitted when false) for a turn that continues a Pi agent whose previous turn the provider refused with `429 uncached_tokens_limit` (it declined a prompt that would re-read too many uncached tokens within its window): the supervisor runs the adapter's explicit `Compact` operation on the agent's native session before starting the turn and reports the result as a `compaction` frame for the turn; a compact that fails is logged and the turn starts anyway, and an older supervisor ignores the field and starts the turn without compacting. An OpenCode agent refused the same way is continued in a fresh native session with a handoff note, as after a context overflow, and its deliver does not carry the field. A second such refusal for the same agent within 15 minutes is recorded as a provider limit that resets 15 minutes later.
 - `supports_compact_request=true` in M→S `hello` says the supervisor recognizes `compact_request_id` on `deliver` and reports its compaction result. S→M `deliver` may carry `compact_request_id` for a queued manual compaction; it and `compact_session` run the same explicit `Compact` operation before the turn starts, and the `compaction` frame settles the named request. A manual compaction is refused with 409 `compact_unsupported` when the agent's supervisor does not advertise `supports_compact_request`, and a pending request that reaches such a supervisor is settled `failed` while the turn is delivered without it. A compaction that fails is logged and the turn starts anyway; the request is settled `failed` with the error and never marked done without a recorded compaction result.
 - S→M `deliver` carries `providers[{id,models[{id,name}]}]` for an OpenCode agent whose model id
@@ -3797,7 +3798,7 @@ CLI takes that same lock before opening the database to snapshot it.
   knowledge?:{project_memory_enabled, project_memory[], user_profiles[],
   agent_shared_notes[], task_notes[]},
   control_changes?, recovery_evidence?, correction_error?}, desired_rev,
-  allowed_tools?, agent:{id, tool, variant, model, provider},
+  project_slug?, allowed_tools?, agent:{id, tool, variant, model, provider},
   native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In a flow with a dispatcher, the leader's role body names each live routing room's title and ID (one line per open routing room). `quiet_hours` is present only when a
   saved row of the agent's machine is active at the dispatch instant:
   `{active:true, schedule, until, core_limit}`, evaluated from the machine's

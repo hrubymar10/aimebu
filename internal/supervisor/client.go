@@ -1102,7 +1102,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 				go func() {
 					defer telemetry.Recover(ctx)
 					if err := c.handleDeliver(ctx, conn, delivery); err != nil {
-						c.report("a delivery could not be handled", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
+						c.report("a delivery could not be handled", fmt.Errorf("%s: %w", turnLabel(delivery), err))
 						_ = conn.CloseNow() // what returning the error would have done: the loop ends and the connection is made again
 					}
 				}()
@@ -1650,7 +1650,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	var sink *agentlog.Turn
 	if c.AgentLogs != nil {
 		if opened, err := c.AgentLogs.OpenTurn(delivery.AgentID, delivery.TurnID, delivery.Generation, string(delivery.Mode)); err != nil {
-			c.report("a turn output log could not be written", fmt.Errorf("agent %s turn %s: output log: %w", delivery.AgentID, delivery.TurnID, err))
+			c.report("a turn output log could not be written", fmt.Errorf("%s: output log: %w", turnLabel(delivery), err))
 		} else {
 			sink = opened
 			spec.StderrSink = sink
@@ -1673,7 +1673,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	// compaction path. A failed compact is reported and the turn still starts.
 	if delivery.CompactRequestID != "" || spec.CompactSession {
 		if err := c.compactBeforeTurn(ctx, delivery, spec); err != nil {
-			c.report("session compaction before a turn could not be recorded", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
+			c.report("session compaction before a turn could not be recorded", fmt.Errorf("%s: %w", turnLabel(delivery), err))
 		}
 	}
 	turn, err := c.startTurnRetried(ctx, delivery, spec, sinkWriter, cred)
@@ -1759,9 +1759,9 @@ func (c *Client) compactBeforeTurn(ctx context.Context, delivery protocol.Delive
 			// (the fresh-session overflow continuation, whose evidence this error carries), not a defect: the local
 			// log keeps the agent- and turn-scoped error and telemetry gets nothing, for the automatic pre-turn
 			// recovery and for an explicit request alike.
-			c.expected(fmt.Errorf("session compaction before a turn failed: agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+			c.expected(fmt.Errorf("session compaction before a turn failed: %s: %w", turnLabel(delivery), compactErr))
 		} else {
-			c.report("session compaction before a turn failed", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+			c.report("session compaction before a turn failed", fmt.Errorf("%s: %w", turnLabel(delivery), compactErr))
 		}
 		if !manual {
 			return nil // automatic 429 recovery reports the error and starts the turn without a compaction frame
@@ -1800,11 +1800,11 @@ func (c *Client) reportStartFailureWithResource(ctx context.Context, conn *webso
 	// Compute the exit once, after the Docker-down mark, so reporting classifies the same ResourceNeverStarted and
 	// sanitized evidence the journaled and sent exit carries, while the settlement order stays unchanged.
 	exit := startFailureExit(startErr, launchedByHarness)
-	reportErr := fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr)
+	reportErr := fmt.Errorf("%s: harness failed to start: %w", turnLabel(delivery), startErr)
 	if errors.Is(startErr, adapter.ErrSessionUncompactable) {
 		// A stored session with nothing left to compact is an overflow outcome, not a failed start: the local log
 		// keeps the agent- and turn-scoped error without the failed-start prefix the exit evidence also drops.
-		reportErr = fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, startErr)
+		reportErr = fmt.Errorf("%s: %w", turnLabel(delivery), startErr)
 	}
 	c.reportStartFailureCategory(startFailureCategory(startErr, exit), reportErr)
 	c.forgetTurnInterrupt(delivery.AgentID, delivery.TurnID) // an interrupt that came while it was starting has nothing left to cut
@@ -2106,7 +2106,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	var journalErr error
 	abandon := func(err error) {
 		journalErr = err
-		c.report("journal write failed; killing harness", fmt.Errorf("agent %s turn %s: journal write failed; killing harness: %w", delivery.AgentID, delivery.TurnID, err))
+		c.report("journal write failed; killing harness", fmt.Errorf("%s: journal write failed; killing harness: %w", turnLabel(delivery), err))
 		if killer, ok := turn.(interface{ Kill() error }); ok {
 			_ = killer.Kill()
 		} else {
@@ -2240,9 +2240,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				// nothing goes to Sentry; an idle stall is still a degraded state and goes out as a warning.
 				if stall == turnStallMax {
 					reason := stall.describe(limits)
-					c.expected(fmt.Errorf("agent %s turn %s %s; killing harness", delivery.AgentID, delivery.TurnID, reason))
+					c.expected(fmt.Errorf("%s %s; killing harness", turnLabel(delivery), reason))
 				} else {
-					c.degraded("a turn stalled; killing harness", fmt.Errorf("agent %s turn %s stalled: %s; killing harness", delivery.AgentID, delivery.TurnID, stall.describe(limits)))
+					c.degraded("a turn stalled; killing harness", fmt.Errorf("%s stalled: %s; killing harness", turnLabel(delivery), stall.describe(limits)))
 				}
 				if killer, ok := turn.(interface{ Kill() error }); ok {
 					_ = killer.Kill()
@@ -2267,7 +2267,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		var err error
 		exit, err = turn.Wait()
 		if err != nil {
-			c.report("waiting for a turn failed", err)
+			c.report("waiting for a turn failed", fmt.Errorf("%s: %w", turnLabel(delivery), err))
 		}
 		if restart == nil || worked || held != nil || stall != "" || journalErr != nil || !containerBeingReplaced(exit) {
 			break
@@ -2840,6 +2840,16 @@ func (c *Client) agentStopped(agentID string) bool {
 	defer c.mu.Unlock()
 	item, ok := c.desired[agentID]
 	return !ok || item.Desired != "active"
+}
+
+// turnLabel formats the agent and turn a delivery's failure lines name, with the delivery's project in brackets when the
+// server sent one (Delivery.ProjectSlug): "agent <id> turn <id> (project <slug>)". A delivery without a slug — an older
+// server's — keeps the plain form, so a legacy line looks exactly as it did.
+func turnLabel(delivery protocol.Delivery) string {
+	if delivery.ProjectSlug == "" {
+		return fmt.Sprintf("agent %s turn %s", delivery.AgentID, delivery.TurnID)
+	}
+	return fmt.Sprintf("agent %s turn %s (project %s)", delivery.AgentID, delivery.TurnID, delivery.ProjectSlug)
 }
 
 // report says what went wrong: to the local log (OnError), with the whole error, and, while telemetry is on, to Sentry, once per cause, with `cause` alone: a fixed
