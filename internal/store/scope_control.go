@@ -276,6 +276,10 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 	if current == "stopped" && action == "pause" {
 		return ScopeControl{}, ErrInvalidTransition
 	}
+	// The gate below moves only when the control applied something. A stop whose every unstopped agent was refused by the
+	// bulk stop's open-command guard leaves the gate untouched, so the retry after the commands end goes through like a
+	// first stop and also covers agents that arrive in the scope meanwhile; a stop refused for a reason waiting cannot fix
+	// (a lost execution) keeps the base behavior and moves the gate, its failure row carrying the retry.
 	changed := current != target
 	refusedResume, resumedResume := false, false
 	var rows *sql.Rows
@@ -309,6 +313,7 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 	if err != nil {
 		return ScopeControl{}, err
 	}
+	stopTransitioned, stopGuardRefused, stopHardRefused := 0, 0, 0
 	for _, a := range agents {
 		if current == target && action != "resume" {
 			var failed bool
@@ -445,6 +450,7 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 					if err := tx.recordScopeFailure(kind, id, a.id, action, message); err != nil {
 						return ScopeControl{}, err
 					}
+					stopGuardRefused++
 					continue
 				}
 			}
@@ -457,10 +463,12 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 					if err := tx.recordScopeFailure(kind, id, a.id, action, message); err != nil {
 						return ScopeControl{}, err
 					}
+					stopHardRefused++
 					continue
 				}
 				out.Results = append(out.Results, ScopeAgentResult{Agent: &updated})
 				newRev = updated.DesiredRev
+				stopTransitioned++
 			}
 			if _, err := tx.Exec(`INSERT INTO scope_control_agent(scope_kind,scope_id,agent_id,restore_desired,bulk_desired,bulk_rev,hold_desired)
 				VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope_kind,scope_id,agent_id) DO UPDATE SET hold_desired=excluded.hold_desired`, kind, id, a.id, base, newDesired, newRev, hold); err != nil {
@@ -487,6 +495,9 @@ func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, all
 		if _, err := tx.Exec(`DELETE FROM scope_control_failure WHERE scope_kind=? AND scope_id=? AND action!='resume'`, kind, id); err != nil {
 			return ScopeControl{}, err
 		}
+	} else if action == "stop" && stopTransitioned == 0 && stopGuardRefused > 0 && stopHardRefused == 0 {
+		// Every unstopped agent was refused by the open-command guard and nothing else applied: the scope stays as it is.
+		changed = false
 	}
 	out.Failures, err = tx.scopeFailures(kind, id)
 	if err != nil {
