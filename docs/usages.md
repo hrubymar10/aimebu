@@ -28,8 +28,8 @@ Thresholds set by the owner (the limit a hold is measured against) stay whole.
 
 Settings → Server → Usage shows what every project's turns spent on the whole
 instance, over the same ranges as a project's usage view (`today` is the
-server's local day, from local midnight up to the next local midnight
-(exclusive); `7d` is the last 168 hours up to now; `all` everything). It is the
+server's local day, from local midnight up to now (exclusive); `7d` is the
+last 168 hours up to now; `all` everything). It is the
 owner's and the global admins' view; anyone else gets no tab and a 403 from
 `GET /api/usage`. The totals and the `cost_coverage` and `partial` wording are
 the ones the room and project usage views use (each turn is counted once,

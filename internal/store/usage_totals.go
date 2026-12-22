@@ -78,13 +78,13 @@ type UsageInstanceTotals struct {
 // UsageRanges are the ranges a client may ask for.
 var UsageRanges = map[string]bool{"today": true, "7d": true, "all": true}
 
-// usageBounds returns the half-open time window of a range: today runs from local midnight up to the next local midnight,
+// usageBounds returns the half-open time window of a range: today runs from local midnight up to now,
 // and 7d is the last 168 hours up to now. "all" has no bounds. The caller applies them as created_at>=since and created_at<until.
 func usageBounds(rng string, now time.Time) (since, until string) {
 	switch rng {
 	case "today":
-		start, end, _ := localUsageDay(now)
-		return start.UTC().Format(timestampLayout), end.UTC().Format(timestampLayout)
+		start, _, _ := localUsageDay(now)
+		return start.UTC().Format(timestampLayout), now.UTC().Format(timestampLayout)
 	case "7d":
 		return now.UTC().Add(-7 * 24 * time.Hour).Format(timestampLayout), now.UTC().Format(timestampLayout)
 	}
