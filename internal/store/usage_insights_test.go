@@ -528,6 +528,37 @@ func TestUsageInsightsCountsATokenlessTurnOnce(t *testing.T) {
 	}
 }
 
+// A quota reading sampled at the insights range end belongs to the next range: only the reading at the range start counts.
+func TestUsageInsightsQuotaRangeExcludesTheEndInstant(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	for _, sample := range []struct {
+		at     string
+		weekly int
+	}{
+		{"2026-05-16T20:00:00Z", 40},
+		{"2026-06-15T20:00:00Z", 91},
+	} {
+		document := fmt.Sprintf(`{"at":%q,"tool":"claude","action":"switch","profiles":{"beta":{"status":"ok","session":20,"weekly":%d}}}`, sample.at, sample.weekly)
+		if _, err := s.db.Exec(`INSERT INTO quota_switcher_decision(tool,at,decision_json) VALUES ('claude',?,?)`, sample.at, document); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := s.UsageInsights(context.Background(), UsageInsightsOptions{Range: "30d", TZ: "UTC", Accounts: true, Now: time.Date(2026, 6, 15, 20, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Quota.Samples != 1 {
+		t.Fatalf("quota samples: %d, want 1 (only the reading at the range start, not one at the range end)", out.Quota.Samples)
+	}
+	if len(out.Quota.Windows) != 1 || out.Quota.Windows[0].Start != "2026-05-16T20:00:00.000000000Z" {
+		t.Fatalf("quota windows: %+v, want one starting at the range start", out.Quota.Windows)
+	}
+	if len(out.Quota.WeeklyPeak) != 1 || out.Quota.WeeklyPeak[0].Percent != 40 || out.Quota.WeeklyPeak[0].Observed != "2026-05-16T20:00:00.000000000Z" {
+		t.Fatalf("weekly peaks: %+v, want the reading at the range start", out.Quota.WeeklyPeak)
+	}
+}
+
 // quotaInsightsAt reads the Insights quota section over one switch decision journaled at sampled, in the given zone.
 func quotaInsightsAt(t *testing.T, tz string, sampled string, weekly float64) UsageInsights {
 	t.Helper()
