@@ -413,3 +413,72 @@ func TestSwitcherRemoveFailureLogsItsClass(t *testing.T) {
 		}
 	}
 }
+
+// The affected-agents list carries only the agents of the projects the viewer is a member of; the host agents of the viewer's
+// other projects are counted only, so a viewer never learns an agent of a project it cannot see.
+func TestSwitcherImpactCountsOnlyTheAgentsOfHiddenProjects(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("CODEX_HOME", filepath.Join(root, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, ".claude"))
+	t.Setenv("AIMEBU_CONFIG_DIR", filepath.Join(root, ".aimebu2"))
+	f := newFixture(t)
+	m, err := switcher.New(filepath.Join(root, ".aimebu2", "switcher"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetHomeDir(root)
+	f.srv.Switcher = m
+	f.seed()
+	resp := f.request(http.MethodPost, "/api/projects", map[string]string{"name": "hidden", "folder": f.t.TempDir()}, true)
+	if resp.StatusCode != 201 {
+		t.Fatalf("second project: %d", resp.StatusCode)
+	}
+	var second struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&second); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_switch_a',?,?,'/tmp/switch-a')`, f.project.ID, f.machineID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_switch_b',?,?,'/tmp/switch-b')`, second.ID, f.machineID); err != nil {
+			return err
+		}
+		if _, err := tx.CreateAgent(store.Agent{Slug: "visible", ProjectID: f.project.ID, RoleID: "role_worker_default", Tool: "codex", Variant: "test", Model: "test", Provider: "test", MachineID: f.machineID, CheckoutID: "chk_switch_a", KeyHash: "pending", CreatedBy: "test"}); err != nil {
+			return err
+		}
+		_, err := tx.CreateAgent(store.Agent{Slug: "concealed", ProjectID: second.ID, RoleID: "role_worker_default", Tool: "codex", Variant: "test", Model: "test", Provider: "test", MachineID: f.machineID, CheckoutID: "chk_switch_b", KeyHash: "pending", CreatedBy: "test"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The creator of a project joins it as its owner, so the owner leaves the second one here.
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`DELETE FROM membership WHERE project_id=? AND user_id=(SELECT id FROM user WHERE login='owner')`, second.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.request(http.MethodGet, "/api/switcher", nil, false)
+	var status struct {
+		Affected map[string][]store.SwitcherAgent `json:"affected_agents"`
+		Hidden   map[string]store.SwitcherHidden  `json:"affected_hidden"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(status.Affected["codex"]) != 1 {
+		t.Fatalf("impact=%+v hidden=%+v status=%d", status.Affected, status.Hidden, resp.StatusCode)
+	}
+	if got := status.Affected["codex"][0]; got.Slug != "visible" || got.Project == nil || got.Project.ID != f.project.ID || got.Project.Name == "" {
+		t.Fatalf("the listed agent carries its project: %+v", got)
+	}
+	if status.Hidden["codex"] != (store.SwitcherHidden{Agents: 1, Projects: 1}) {
+		t.Fatalf("the hidden project's agent is counted only: %+v", status.Hidden)
+	}
+}

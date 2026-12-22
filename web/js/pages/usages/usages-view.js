@@ -5,7 +5,8 @@ import { creditsText, percent, windowLabel, paceExplanation, sparkGeometry, dail
 import { mergeAlerts, staleAge } from '../../usage-alerts.js';
 import { expiryBadge } from '../../usage-expiry.js';
 import { maskEmail, maskName, maskNames, usagePrivacy, toggleUsagePrivacy } from '../../usage-privacy.js';
-import { toolOf, isSwitchable, sortProviders, providerConfigured, canEnable, movedOrder, profileKey, profileStatusLine, staleReason, switchView, affectedText } from './model.js';
+import { toolOf, isSwitchable, sortProviders, providerConfigured, canEnable, movedOrder, profileKey, profileStatusLine, staleReason, switchView, affectedText, affectedGroups, affectedAgentLabel, countWord } from './model.js';
+import { currentProjectID } from './context.js';
 import { CopilotSetup, MistralSetup, OllamaSetup } from './provider-setup.js';
 import { profileActions } from './profile-actions.js';
 import { absoluteTime, formatClock } from '../../time.js';
@@ -94,6 +95,7 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
 function Tile({ store, provider, profiles, order, providers, state, usedDisplay, refreshSec, tokens, revision, readOnly, alerts }) {
   const key = provider.provider_name, tool = toolOf(key);
   const [manage, setManage] = useState(false);
+  const [affectedOpen, setAffectedOpen] = useState(false);
   const refocus = useRef(null);
   // A reorder redraws the list and carries the pressed button with its tile; a browser that cannot move a focused node drops focus. Put it back.
   useLayoutEffect(() => {
@@ -135,7 +137,16 @@ function Tile({ store, provider, profiles, order, providers, state, usedDisplay,
         ${switchable && state.enabled && html`<${IconButton} name="person-plus" label="Add profile" className="usages-b-add" onClick=${() => profileAction('Add profile', 'add')} />
         <${IconButton} name="copy" label="Import current login" className="usages-b-import" onClick=${() => profileAction('Import current login', 'import')} />`}
       </div>
-      ${switchable && state.enabled && html`<p class="usage-affected">${affectedText(affected)}</p>`}
+      ${switchable && state.enabled && html`<div class="usage-affected">
+        <div class="usage-affected-summary">
+          <p>${affectedText(affected, (state.affected_hidden || {})[tool])}</p>
+          ${(affected.length > 0 || ((state.affected_hidden || {})[tool]?.agents || 0) > 0) && html`<${IconButton} name="chevron-right" label=${affectedOpen ? 'Hide affected agents' : 'Show affected agents'} className="usage-affected-toggle" aria-expanded=${String(affectedOpen)} onClick=${() => setAffectedOpen(!affectedOpen)} />`}
+        </div>
+        ${affectedOpen && html`<ul class="usage-affected-groups">
+          ${affectedGroups(affected, currentProjectID.value).map(group => html`<li key=${group.id || 'unnamed'}><strong>${group.name}</strong> ${group.agents.map(affectedAgentLabel).join(', ')}</li>`)}
+          ${((state.affected_hidden || {})[tool]?.agents || 0) > 0 && html`<li><strong>Not visible to you</strong> ${countWord((state.affected_hidden || {})[tool].agents, 'agent')} in ${countWord((state.affected_hidden || {})[tool].projects, 'project')}</li>`}
+        </ul>`}
+      </div>`}
       ${key === 'github-copilot' && html`<div class="usage-provider-actions"><${CopilotSetup} store=${store} provider=${provider} key=${`copilot-${revision}`} /></div>`}
       ${key === 'mistral' && html`<div class="usage-provider-actions"><${MistralSetup} store=${store} provider=${provider} key=${`mistral-${revision}`} /></div>`}
       ${key === 'ollama-cloud' && html`<div class="usage-provider-actions"><${OllamaSetup} store=${store} provider=${provider} configured=${configured} key=${`ollama-${revision}`} /></div>`}

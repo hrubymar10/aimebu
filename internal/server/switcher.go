@@ -32,12 +32,12 @@ func switcherError(w http.ResponseWriter, err error) {
 	apiError(w, status, "switcher_error", err.Error())
 }
 
-func (s *Server) switcherImpact(r *http.Request, tool string) ([]store.SwitcherAgent, error) {
+func (s *Server) switcherImpact(r *http.Request, tool string) ([]store.SwitcherAgent, store.SwitcherHidden, error) {
 	host, err := s.Store.HostMachine(r.Context())
 	if err != nil {
-		return nil, err
+		return nil, store.SwitcherHidden{}, err
 	}
-	return s.Store.SwitcherAgents(r.Context(), host.ID, tool)
+	return s.Store.SwitcherAgents(r.Context(), host.ID, tool, userID(r))
 }
 
 func (s *Server) switcherStatus(w http.ResponseWriter, r *http.Request) {
@@ -65,14 +65,15 @@ func (s *Server) switcherStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	affected := map[string][]store.SwitcherAgent{}
+	hidden := map[string]store.SwitcherHidden{}
 	for _, tool := range switcher.Tools() {
-		affected[tool], err = s.switcherImpact(r, tool)
+		affected[tool], hidden[tool], err = s.switcherImpact(r, tool)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 	}
-	writeJSON(w, 200, map[string]any{"enabled": enabled, "owner": owner, "profiles": profiles, "eligibility": eligibility, "affected_agents": affected})
+	writeJSON(w, 200, map[string]any{"enabled": enabled, "owner": owner, "profiles": profiles, "eligibility": eligibility, "affected_agents": affected, "affected_hidden": hidden})
 }
 
 func (s *Server) switcherEnabled(w http.ResponseWriter, r *http.Request) {

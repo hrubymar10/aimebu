@@ -6,7 +6,31 @@ export const sortProviders = list => [...(list || [])].sort((a, b) => (a.order_n
 export const providerStatus = provider => (!provider.available ? 'Unavailable' : provider.enabled ? 'Enabled' : 'Not configured');
 export const profileKey = (provider, profile) => `${provider}/${profile.profile_name || 'local'}`;
 
-export const affectedText = affected => (affected.length ? `Switch affects: ${affected.map(agent => `${agent.id}${agent.running ? ' (running)' : ''}`).join(', ')}` : 'No agents use this tool');
+// The affected-agents card. Collapsed, one sentence with the counts (the agents of the projects the viewer may not see are counted there
+// too, through the server's hidden tally); expanded, the agents one per line as `slug@project`, grouped by project, the current project first.
+export const countWord = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+export function affectedTotals(affected, hidden = {}) {
+  const projects = new Set();
+  for (const agent of affected) projects.add(agent.project?.id || '');
+  return { agents: affected.length + (hidden.agents || 0), projects: projects.size + (hidden.projects || 0) };
+}
+export const affectedText = (affected, hidden = {}) => {
+  if (!affected.length && !(hidden.agents > 0)) return 'No agents use this tool';
+  const { agents, projects } = affectedTotals(affected, hidden);
+  return `Switch affects ${countWord(agents, 'agent')} in ${countWord(projects, 'project')}`;
+};
+export const affectedAgentLabel = agent => `${agent.slug || agent.name}@${agent.project?.name?.trim() || 'Unnamed project'}${agent.running ? ' (running)' : ''}`;
+export function affectedGroups(affected, currentProjectID = '') {
+  const groups = new Map();
+  for (const agent of affected) {
+    const id = agent.project?.id || '';
+    const name = agent.project?.name?.trim() || 'Unnamed project';
+    if (!groups.has(id)) groups.set(id, { id, name, agents: [] });
+    groups.get(id).agents.push(agent);
+  }
+  const rank = group => (group.id && group.id === currentProjectID ? 0 : 1);
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
 export function impactGroups(affected) {
   if (!affected.length) return [];
   const groups = new Map();

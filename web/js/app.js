@@ -23,6 +23,7 @@ import { UsagesPopover } from './usages-popover.js';
 import { TopbarMenu } from './pages/topbar/page.js';
 import { BrandVersion } from './pages/topbar/brand.js';
 import { createUsagesSource } from './usages-source.js';
+import { currentProjectID } from './pages/usages/context.js';
 import { LazyKnowledge, LazyHandbook, LazyHealth, LazyOnboarding, LazyPoolGaps, prefetchWhenIdle } from './lazy-panels.js';
 import { onChunkFailure, endLazySession, reportChunkFailure } from './lazy.js';
 import { Signin } from './pages/signin/page.js';
@@ -82,6 +83,7 @@ const signin = new Signin({
   onError: error => console.error('sign-in page:', error),
 });
 const chat = new Chat(async room => {
+  currentProjectID.value = room?.project_id || ''; // the switch-affected card sorts the project the person has open first
   const generation = sessionGeneration;
   await sidebar.refreshProject(room.project_id);
   if (generation !== sessionGeneration || chat.room?.id !== room.id) return;
