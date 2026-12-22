@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -185,6 +187,36 @@ func TestUsageInboxRespectsDMMemberAndOwnerVisibility(t *testing.T) {
 		items, err := s.InboxForUser(ctx, check.user)
 		if err != nil || len(items) != check.want {
 			t.Fatalf("%s inbox=%+v err=%v", check.user, items, err)
+		}
+	}
+}
+
+func TestLocalUsageDayAcrossSkippedMidnight(t *testing.T) {
+	if os.Getenv("AIMEBU_LOCAL_USAGE_DAY_CHILD") == "1" {
+		location, err := time.LoadLocation(os.Getenv("TZ"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Local.String() != location.String() {
+			t.Fatalf("time.Local=%q want %q", time.Local.String(), location.String())
+		}
+		now := time.Date(2026, time.March, 29, 0, 30, 0, 0, location)
+		wantStart, wantEnd := "2026-03-29T00:00:00+01:00", "2026-03-30T00:00:00+02:00"
+		if location.String() == "America/Havana" {
+			now = time.Date(2026, time.March, 8, 1, 0, 0, 0, location)
+			wantStart, wantEnd = "2026-03-08T01:00:00-04:00", "2026-03-09T00:00:00-04:00"
+		}
+		start, end, tz := localUsageDay(now)
+		if tz != location.String() || start.Format(time.RFC3339) != wantStart || end.Format(time.RFC3339) != wantEnd {
+			t.Fatalf("local day=%s to %s tz=%s, want %s to %s tz=%s", start.Format(time.RFC3339), end.Format(time.RFC3339), tz, wantStart, wantEnd, location.String())
+		}
+		return
+	}
+	for _, zone := range []string{"America/Havana", "Europe/Prague"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestLocalUsageDayAcrossSkippedMidnight$")
+		cmd.Env = append(os.Environ(), "TZ="+zone, "AIMEBU_LOCAL_USAGE_DAY_CHILD=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", zone, err, out)
 		}
 	}
 }
