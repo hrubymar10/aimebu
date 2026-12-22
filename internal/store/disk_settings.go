@@ -369,21 +369,30 @@ func migrateFixedDiskDefaults(ctx context.Context, tx *sql.Tx) error {
 	// Legacy keys are gone once 203 has run, but a database that reaches this
 	// migration with them still keeps its customized levels: map them the way
 	// 203 did before deciding anything.
+	legacyNoticeCustomized, legacyRefusalCustomized := false, false
 	if !noticeStored {
 		if n, ok := legacyDiskInt(ctx, tx, legacyDiskNoticeUsedPercentKey, legacyMinDiskUsedPercent, legacyMaxDiskUsedPercent); ok && n != int(freespace.DefaultNoticeThreshold().Value) {
 			notice = freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: float64(n)}
+			legacyNoticeCustomized = true
 		} else if b, ok := legacyDiskBytes(ctx, tx, legacyDiskNoticeFreeBytesKey, legacyMinDiskFreeBytes, legacyMaxDiskFreeBytes); ok && b != int64(10)<<30 {
 			notice = freespace.Threshold{Unit: freespace.UnitGiBFree, Value: float64(b) / float64(freespace.GiB)}
+			legacyNoticeCustomized = true
 		}
 	}
 	if !refusalStored {
 		if b, ok := legacyDiskBytes(ctx, tx, legacyDiskRefusalFreeBytesKey, legacyMinDiskFreeBytes, legacyMaxDiskFreeBytes); ok && b != int64(3)<<30 {
 			refusal = freespace.Threshold{Unit: freespace.UnitGiBFree, Value: float64(b) / float64(freespace.GiB)}
+			legacyRefusalCustomized = true
 		} else if n, ok := legacyDiskInt(ctx, tx, legacyDiskRefusalUsedPercentKey, legacyMinDiskUsedPercent, legacyMaxDiskUsedPercent); ok && n != 95 {
 			refusal = freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: float64(n)}
+			legacyRefusalCustomized = true
 		}
 	}
-	customized := !diskThresholdsAreDefault(DiskSettings{Notice: notice, Refusal: refusal}) && validDiskThresholdPair(notice, refusal)
+	// A half-written pair (one threshold stored, the other absent) reads as the
+	// defaults, so it must not become overrides either: carry a pair only when
+	// both sides actually come from storage, the keys or the legacy scalars.
+	customized := !diskThresholdsAreDefault(DiskSettings{Notice: notice, Refusal: refusal}) && validDiskThresholdPair(notice, refusal) &&
+		(noticeStored || legacyNoticeCustomized) && (refusalStored || legacyRefusalCustomized)
 	for _, key := range []string{
 		DiskNoticeUnitKey, DiskNoticeValueKey, DiskRefusalUnitKey, DiskRefusalValueKey,
 		legacyDiskNoticeUsedPercentKey, legacyDiskNoticeFreeBytesKey,
