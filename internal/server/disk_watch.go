@@ -170,17 +170,28 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, response{DiskSettings: current, Overrides: overrides})
 		return
 	}
-	var req struct {
-		Notice    *freespace.Threshold  `json:"notice"`
-		Refusal   *freespace.Threshold  `json:"refusal"`
-		Overrides *[]store.DiskOverride `json:"overrides"`
-	}
-	if !readJSON(w, r, &req) {
+	var raw map[string]json.RawMessage
+	if !readJSON(w, r, &raw) {
 		return
 	}
-	if req.Notice != nil || req.Refusal != nil {
+	// A key present with a JSON null must be refused like a value: a nil
+	// pointer field would silently accept {"notice":null} as "absent".
+	if _, ok := raw["notice"]; ok {
 		apiError(w, 400, "invalid_request", "the disk defaults are fixed at notice 85% used and refusal 3 GiB free and can no longer be changed; set a per-volume override instead")
 		return
+	}
+	if _, ok := raw["refusal"]; ok {
+		apiError(w, 400, "invalid_request", "the disk defaults are fixed at notice 85% used and refusal 3 GiB free and can no longer be changed; set a per-volume override instead")
+		return
+	}
+	var req struct {
+		Overrides *[]store.DiskOverride `json:"overrides"`
+	}
+	if value, ok := raw["overrides"]; ok {
+		if err := json.Unmarshal(value, &req.Overrides); err != nil {
+			apiError(w, 400, "invalid_request", "overrides must be a list of {machine_id, volume, notice, refusal}")
+			return
+		}
 	}
 	if req.Overrides == nil {
 		apiError(w, 400, "invalid_request", "overrides is required")

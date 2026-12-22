@@ -275,8 +275,11 @@ func seedKnownVolumes(t *testing.T, db *sql.DB) {
 			t.Fatal(err)
 		}
 	}
+	// The /Volumes/Tuned override deliberately differs from any global pair the
+	// migration tests seed, so a surviving row proves the NOT EXISTS guard kept
+	// the stored override instead of overwriting it with the converted pair.
 	if _, err := db.Exec(`INSERT INTO machine_disk_threshold(machine_id,volume,notice_unit,notice_value,refusal_unit,refusal_value,updated_at)
-		VALUES ('mch_mig','/Volumes/Tuned','percent_used','70','percent_used','90','now')`); err != nil {
+		VALUES ('mch_mig','/Volumes/Tuned','percent_used','60','gib_free','5','now')`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -325,7 +328,7 @@ func TestMigration225MovesCustomDefaultsIntoOverrides(t *testing.T) {
 	}
 	want := []row{
 		{"mch_mig", "/Volumes/Free", "percent_used", "70", "percent_used", "90"},
-		{"mch_mig", "/Volumes/Tuned", "percent_used", "70", "percent_used", "90"},
+		{"mch_mig", "/Volumes/Tuned", "percent_used", "60", "gib_free", "5"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("overrides after migration = %+v, want %+v", got, want)
@@ -398,6 +401,61 @@ func TestMigration225DropsAnInvalidPairWithoutOverrides(t *testing.T) {
 	rows := 0
 	if err := db.QueryRow(`SELECT COUNT(*) FROM machine_disk_threshold`).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("override rows=%d err=%v, want only the pre-existing one", rows, err)
+	}
+}
+
+func TestMigration225HalfPairIsDropped(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-half.sqlite"), 224)
+	defer db.Close()
+	seedKnownVolumes(t, db)
+	for key, value := range map[string]string{
+		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "75",
+	} {
+		if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,?)`, key, value, "now"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 225); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM global_setting WHERE key LIKE 'disk.%'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("global disk keys left=%d err=%v, want none", left, err)
+	}
+	rows := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM machine_disk_threshold`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("override rows=%d err=%v, want only the pre-existing one", rows, err)
+	}
+}
+
+func TestMigration225CustomisedPairWithoutVolumesInsertsNothing(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-novolumes.sqlite"), 224)
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_mig','Box','hash',1,0,'now')`); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "70",
+		DiskRefusalUnitKey: "percent_used", DiskRefusalValueKey: "90",
+	} {
+		if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,?)`, key, value, "now"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 225); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM global_setting WHERE key LIKE 'disk.%'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("global disk keys left=%d err=%v, want none", left, err)
+	}
+	rows := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM machine_disk_threshold`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("override rows=%d err=%v, want none with no machine_disk_volume rows", rows, err)
 	}
 }
 

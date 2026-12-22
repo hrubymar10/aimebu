@@ -619,6 +619,16 @@ async function main() {
       assert.equal(errorRow[0], '/Volumes/Ext', 'the error sits on the row it belongs to');
       assert.equal(errorRow[1], 'alert');
       assert.match(errorRow[2], /1 to 99/);
+      // The same-unit ordering rule shows inline too: with both units on % used a
+      // refusal softer than the notice is refused, matching the server check.
+      await page.$eval('.machine-disk-override-notice-value', el => { el.value = '50'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-disk-cell[data-volume="/Volumes/Ext"] .machine-disk-override-refusal-unit', el => { el.value = 'percent_used'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.$eval('.machine-disk-cell[data-volume="/Volumes/Ext"] .machine-disk-override-refusal-value', el => { el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => {
+        const row = document.querySelector('.machine-disk-override-error');
+        return row && row.textContent.includes('stricter');
+      }, undefined, 'a refusal softer than the notice shows the ordering error inline');
+      assert.equal(await page.$eval('.machine-disk-override-error', el => el.dataset.volume), '/Volumes/Ext', 'the ordering error sits on its row too');
       // Fix the value, then reset the row with the icon: it goes back to the defaults and Save turns off again.
       await page.$eval('.machine-disk-override-notice-value', el => { el.value = '60'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await page.$eval('.machine-disk-override-refusal-value', el => { el.value = '75'; el.dispatchEvent(new Event('input', { bubbles: true })); });
