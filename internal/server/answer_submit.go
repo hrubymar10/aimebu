@@ -178,6 +178,12 @@ func (s *Server) resolveAnswerSubmit(w http.ResponseWriter, r *http.Request, tur
 	}
 	storedDigest, resultJSON, err := s.Store.ReceiptByTurn(r.Context(), turn, rev)
 	if err != nil {
+		// A conflict report with no receipt row still means a different durable candidate won: answer the conflict the
+		// harness expects instead of masking it as a failed submit.
+		if errors.Is(err, sql.ErrNoRows) && frame.Result == "conflict" {
+			apiError(w, http.StatusConflict, "answer_conflict", "a different answer is already recorded for this turn: the first durable candidate wins")
+			return
+		}
 		log.Printf("answer submit: no receipt to verify: turn=%s rev=%d result=%q: %v", turn, rev, frame.Result, err)
 		apiError(w, http.StatusBadGateway, "answer_submit_failed", "the submitted answer left no verifiable receipt")
 		return

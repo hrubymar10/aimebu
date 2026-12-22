@@ -486,3 +486,54 @@ func TestAnswerSubmitConflictOnTheStoredDigestIsTheDurableAnswer(t *testing.T) {
 		t.Fatalf("receipt digest %q, want the submitted candidate's", digest)
 	}
 }
+
+// installAnswerMachineConflictingWithoutJournaling is a stand-in supervisor that reports conflict for every
+// answer_submit without applying the candidate: no answer frame, no receipt — the state of a conflict report that
+// outruns the first candidate's receipt (parallel submits, or the second result racing the first answer frame).
+func installAnswerMachineConflictingWithoutJournaling(t *testing.T, f *fixture) chan protocol.Frame {
+	t.Helper()
+	const owner = "jrnl_answer"
+	machine := &machineConn{id: f.machineID, journalID: owner, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}, supportsAnswerSubmit: true}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	frames := make(chan protocol.Frame, 8)
+	go func() {
+		for {
+			select {
+			case frame := <-machine.sendQueue:
+				frames <- frame
+				if frame.Type != protocol.AnswerSubmit {
+					continue
+				}
+				machine.harnessMu.Lock()
+				waiter := machine.pathPending[frame.ReqID]
+				machine.harnessMu.Unlock()
+				if waiter != nil {
+					waiter <- protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmitResult, ReqID: frame.ReqID,
+						TurnID: frame.TurnID, Result: "conflict", Digest: frame.Digest}
+				}
+			case <-machine.done:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(machine.done) })
+	return frames
+}
+
+// TestAnswerSubmitConflictWithoutAReceiptIsAConflict submits against a supervisor that reports conflict while no receipt
+// exists yet for the revision: the endpoint answers 409 answer_conflict, not a 502 that masks the conflict, and the tool
+// sees the conflict message.
+func TestAnswerSubmitConflictWithoutAReceiptIsAConflict(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	installAnswerMachineConflictingWithoutJournaling(t, f)
+	status, _, body := postAgentAnswer(t, f, key, turn.ID, candidateFor(f.room.ID))
+	if status != http.StatusConflict || !strings.Contains(body, "answer_conflict") {
+		t.Fatalf("a conflict report with no receipt answered HTTP %d %q, want 409 answer_conflict", status, body)
+	}
+	if _, _, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0); err == nil {
+		t.Fatal("a conflict report with no journaling left a durable receipt")
+	}
+}
