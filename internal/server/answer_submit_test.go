@@ -13,6 +13,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -189,8 +190,8 @@ func TestAnswerSubmitConflictFirstCandidateWins(t *testing.T) {
 	}
 	other := answerOtherCandidateFor(f.room.ID)
 	text := mcpSubmitAnswer(t, f, key, turn.ID, other)
-	if !strings.Contains(text, "conflict") {
-		t.Fatalf("second candidate answered %q, want a conflict", text)
+	if !strings.Contains(text, "already recorded") || strings.Contains(text, "HTTP") {
+		t.Fatalf("second candidate answered %q, want the conflict message, not a leaked error body", text)
 	}
 	digest, _, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0)
 	if err != nil || digest != answerDigest(candidate) {
@@ -259,9 +260,7 @@ func TestAnswerSubmitPendingReplyEndsWithTheConnection(t *testing.T) {
 	t.Parallel()
 	f, _, turn, key := answerSubmitFixture(t)
 	candidate := candidateFor(f.room.ID)
-	oldWait := answerSubmitWait
-	answerSubmitWait = 300 * time.Millisecond
-	t.Cleanup(func() { answerSubmitWait = oldWait })
+	f.srv.answerSubmitWait = 300 * time.Millisecond
 	machine, frames, closeMachine := installAnswerMachine(t, f, true, false)
 	_ = machine
 	done := make(chan string, 1)
@@ -359,4 +358,131 @@ func TestAnswerSubmitRefusesAStaleGenerationTurn(t *testing.T) {
 		t.Fatalf("%d frames reached the machine, want none for a stale-generation turn", len(frames))
 	}
 	_ = machine
+	// The refusal answers nothing: the turn keeps running under its own generation.
+	var exec string
+	if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT exec FROM turn WHERE id=?`, turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "running" {
+		t.Fatalf("a refused stale-generation submit left the turn %q, want running", exec)
+	}
+}
+
+// postAgentAnswer posts a raw candidate to the turn's answer endpoint the way the tool does, and returns the status,
+// the Retry-After header and the body.
+func postAgentAnswer(t *testing.T, f *fixture, key, turnID, candidate string) (int, string, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/turns/"+turnID+"/answer", strings.NewReader(candidate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Retry-After"), string(raw)
+}
+
+// TestAnswerSubmitRefusesAnOversizedFrame submits a candidate within the 2 MiB body bound whose encoded frame passes
+// the machine read limit (backslashes double under JSON escaping): the endpoint refuses it with answer_too_large and
+// nothing reaches the machine connection, which an oversized frame would have torn down.
+func TestAnswerSubmitRefusesAnOversizedFrame(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	_, frames, _ := installAnswerMachine(t, f, true, true)
+	candidate := strings.Repeat("\\", answer.MaxAnswerBytes-1)
+	status, _, body := postAgentAnswer(t, f, key, turn.ID, candidate)
+	if status != http.StatusRequestEntityTooLarge || !strings.Contains(body, "answer_too_large") {
+		t.Fatalf("an oversized frame submit answered HTTP %d %q, want 413 answer_too_large", status, body)
+	}
+	if len(frames) != 0 {
+		t.Fatalf("%d frames reached the machine for an oversized frame", len(frames))
+	}
+	if _, _, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0); err == nil {
+		t.Fatal("an oversized frame submit left a durable receipt")
+	}
+}
+
+// TestAnswerSubmitWithoutASupervisorConnectionIsUnavailable submits while the turn's supervisor is not connected at
+// all: the endpoint answers 503 with Retry-After — nothing was sent, so the tool may submit again — and only a
+// connected supervisor without supports_answer_submit keeps the unrouted answer.
+func TestAnswerSubmitWithoutASupervisorConnectionIsUnavailable(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	status, retryAfter, body := postAgentAnswer(t, f, key, turn.ID, candidateFor(f.room.ID))
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, "answer_submit_unavailable") {
+		t.Fatalf("a submit with no supervisor connection answered HTTP %d %q, want 503 answer_submit_unavailable", status, body)
+	}
+	if retryAfter == "" {
+		t.Fatal("a 503 for a missing supervisor connection carries no Retry-After")
+	}
+}
+
+// installAnswerMachineReporting is installAnswerMachine whose stand-in answers every answer_submit with the given
+// result, whatever the receipt its own answer application produced.
+func installAnswerMachineReporting(t *testing.T, f *fixture, result string) chan protocol.Frame {
+	t.Helper()
+	const owner = "jrnl_answer"
+	machine := &machineConn{id: f.machineID, journalID: owner, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}, supportsAnswerSubmit: true}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	frames := make(chan protocol.Frame, 8)
+	truth := true
+	go func() {
+		for {
+			select {
+			case frame := <-machine.sendQueue:
+				frames <- frame
+				if frame.Type != protocol.AnswerSubmit {
+					continue
+				}
+				applied := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: frame.Generation,
+					TurnID: frame.TurnID, AnswerRev: 0, Digest: frame.Digest, Candidate: frame.Candidate, AnswerTool: &truth}
+				if err := f.srv.handleAgentFrame(context.Background(), machine, applied, nil); err != nil {
+					t.Errorf("apply the submitted answer: %v", err)
+					return
+				}
+				machine.harnessMu.Lock()
+				waiter := machine.pathPending[frame.ReqID]
+				machine.harnessMu.Unlock()
+				if waiter != nil {
+					waiter <- protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmitResult, ReqID: frame.ReqID,
+						TurnID: frame.TurnID, Result: result, Digest: frame.Digest}
+				}
+			case <-machine.done:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(machine.done) })
+	return frames
+}
+
+// TestAnswerSubmitConflictOnTheStoredDigestIsTheDurableAnswer submits the digest the server's own receipt already
+// records while the supervisor reports a conflict: the submitted candidate is the durable answer, so the tool sees the
+// accepted text, never a conflict against itself.
+func TestAnswerSubmitConflictOnTheStoredDigestIsTheDurableAnswer(t *testing.T) {
+	t.Parallel()
+	f, _, turn, key := answerSubmitFixture(t)
+	installAnswerMachineReporting(t, f, "conflict")
+	text := mcpSubmitAnswer(t, f, key, turn.ID, candidateFor(f.room.ID))
+	if text != answerSubmitAcceptedText() {
+		t.Fatalf("a conflict report on the stored digest answered %q, want the durable answer's success", text)
+	}
+	digest, resultJSON, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0)
+	if err != nil {
+		t.Fatalf("the submitted answer left no durable receipt: %v", err)
+	}
+	var receipt store.AnswerReceipt
+	if err := json.Unmarshal([]byte(resultJSON), &receipt); err != nil || receipt.Result != "committed" {
+		t.Fatalf("receipt %s %v", resultJSON, err)
+	}
+	if digest != answerDigest(candidateFor(f.room.ID)) {
+		t.Fatalf("receipt digest %q, want the submitted candidate's", digest)
+	}
 }

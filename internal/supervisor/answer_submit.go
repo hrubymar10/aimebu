@@ -25,6 +25,7 @@ var answerSubmitReceiptWait = 2 * time.Minute
 
 // answerSubmitWaiter is one pending answer_submit: the receipt channel the server's receipt case feeds.
 type answerSubmitWaiter struct {
+	reqID     string
 	turnID    string
 	answerRev int
 	receipts  chan protocol.ReceiptBody
@@ -72,30 +73,56 @@ func (c *Client) handleAnswerSubmit(ctx context.Context, conn *websocket.Conn, f
 	c.signalAnswerAccepted(frame.AgentID, frame.TurnID)
 	answer := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: generation,
 		TurnID: frame.TurnID, AnswerRev: answerRev, Digest: digest, Candidate: frame.Candidate, AnswerTool: &answerTool}
+	// The waiter is registered before the answer frame goes out: the read loop receipts an answer the moment it is applied,
+	// and a waiter that only appeared after the send could miss that receipt for good.
+	waiter := c.registerAnswerSubmitWaiter(frame.ReqID, frame.TurnID, answerRev)
 	if err := c.send(ctx, conn, answer); err != nil {
 		// The answer is journaled, so a reconnect replays it; the failed send is the connection's fault.
+		c.removeAnswerSubmitWaiter(frame.ReqID)
 		c.unsent(err)
 		return answerSubmitResult(frame, "error", digest, "the answer could not be sent")
 	}
-	receipt, ok := c.waitAnswerSubmitReceipt(ctx, frame.ReqID, frame.TurnID, answerRev)
+	// A receipt recorded before this submit's waiter existed — an earlier connection settled the same durable answer —
+	// answers the submit from the journal; no wire receipt comes for it again.
+	if receipt, ok, err := c.Journal.AnswerReceipt(ctx, frame.TurnID, answerRev); err != nil {
+		c.report("an answer submit could not read its recorded receipt", err)
+	} else if ok {
+		return answerSubmitResult(frame, receipt.Result, digest, "")
+	}
+	receipt, ok := c.waitAnswerSubmitReceipt(ctx, waiter)
 	if !ok {
 		return answerSubmitResult(frame, "error", digest, "the server's receipt for the answer never arrived")
 	}
 	return answerSubmitResult(frame, receipt.Result, digest, "")
 }
 
-// waitAnswerSubmitReceipt registers the pending submit and waits for the receipt case to feed it.
-func (c *Client) waitAnswerSubmitReceipt(ctx context.Context, reqID, turnID string, answerRev int) (protocol.ReceiptBody, bool) {
-	waiter := &answerSubmitWaiter{turnID: turnID, answerRev: answerRev, receipts: make(chan protocol.ReceiptBody, 1)}
+// registerAnswerSubmitWaiter records the pending submit's receipt channel under answerSubmitMu, before the submit's
+// answer frame is sent.
+func (c *Client) registerAnswerSubmitWaiter(reqID, turnID string, answerRev int) *answerSubmitWaiter {
+	waiter := &answerSubmitWaiter{reqID: reqID, turnID: turnID, answerRev: answerRev, receipts: make(chan protocol.ReceiptBody, 1)}
 	c.answerSubmitMu.Lock()
 	if c.answerSubmitWaiters == nil {
 		c.answerSubmitWaiters = make(map[string]*answerSubmitWaiter)
 	}
 	c.answerSubmitWaiters[reqID] = waiter
 	c.answerSubmitMu.Unlock()
+	return waiter
+}
+
+// removeAnswerSubmitWaiter drops a registered submit whose answer will not wait for the receipt after all.
+func (c *Client) removeAnswerSubmitWaiter(reqID string) {
+	c.answerSubmitMu.Lock()
+	delete(c.answerSubmitWaiters, reqID)
+	c.answerSubmitMu.Unlock()
+}
+
+// waitAnswerSubmitReceipt waits for the receipt case to feed the submit's registered waiter.
+func (c *Client) waitAnswerSubmitReceipt(ctx context.Context, waiter *answerSubmitWaiter) (protocol.ReceiptBody, bool) {
 	defer func() {
 		c.answerSubmitMu.Lock()
-		delete(c.answerSubmitWaiters, reqID)
+		if c.answerSubmitWaiters[waiter.reqID] == waiter {
+			delete(c.answerSubmitWaiters, waiter.reqID)
+		}
 		c.answerSubmitMu.Unlock()
 	}()
 	timer := time.NewTimer(answerSubmitReceiptWait)

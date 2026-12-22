@@ -867,6 +867,22 @@ func (j *Journal) RecordReceipt(ctx context.Context, receipt protocol.ReceiptBod
 	return tx.Commit()
 }
 
+// AnswerReceipt reads the receipt recorded for one answer revision; ok is false while the answer has none yet. A submit
+// whose answer revision was already settled on an earlier connection answers from this record instead of waiting for a
+// wire receipt that never comes again.
+func (j *Journal) AnswerReceipt(ctx context.Context, turnID string, answerRev int) (receipt protocol.ReceiptBody, ok bool, err error) {
+	var details []byte
+	err = j.db.QueryRowContext(ctx, `SELECT digest,result,details FROM receipt WHERE turn_id=? AND answer_rev=?`, turnID, answerRev).Scan(&receipt.Digest, &receipt.Result, &details)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.ReceiptBody{}, false, nil
+	}
+	if err != nil {
+		return protocol.ReceiptBody{}, false, err
+	}
+	receipt.TurnID, receipt.AnswerRev, receipt.Details = turnID, answerRev, json.RawMessage(details)
+	return receipt, true, nil
+}
+
 // OpenTurns lists the hello inventory: running turns, exits the server has
 // not acknowledged, and answered turns still awaiting a terminal receipt. An
 // acknowledged exit without an answer is settled: the server only resends

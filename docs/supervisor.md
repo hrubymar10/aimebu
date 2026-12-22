@@ -1793,7 +1793,7 @@ durations, `0` disables a deadline, and an invalid value fails startup. The
 deadlines apply to the local and remote supervisors alike and stop
 counting once the final answer has been received. Once that answer has
 arrived — from the harness's stdout, or from the answer-submit endpoint
-`POST /api/agent/turns/<id>/answer` (commit 2) — a further deadline takes
+`POST /api/agent/turns/<id>/answer` — a further deadline takes
 over: the answer-stop grace (60 seconds) bounds how long the harness may
 still take to end after its work is done, and at the deadline the supervisor
 ends the turn itself as answered (terminal, exit code 0, no cancel intent,
@@ -1921,7 +1921,10 @@ result sent only once the server's receipt for that revision has arrived. The to
 the settled results (`committed`, `held`, `correction_requested`, `superseded`) succeed, a different second
 candidate is a conflict and fails the call (the first durable candidate wins), and the same digest replays
 idempotently. A supervisor without the flag is not routed: the endpoint answers unrouted and the tool succeeds
-at once as it does today, with the answer travelling on stdout.
+at once as it does today, with the answer travelling on stdout. A turn whose supervisor is not connected at all
+is a different case: nothing was sent and nothing recorded, so the endpoint answers 503 with `Retry-After`, the
+tool retries within a short bound and then fails the call — the harness may submit the same candidate again once
+the supervisor is back.
 
 The server can also ask a supervisor to **save an attachment** into an agent's workspace. A
 supervisor that announces `supports_attachment_save` in `hello` takes an `attachment_save`

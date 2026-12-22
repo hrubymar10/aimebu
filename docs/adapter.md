@@ -106,7 +106,9 @@ to the turn's answer endpoint and the tool answers from the supervisor's verifie
 the settled results (`committed`, `held`, `correction_requested`, `superseded`) succeed,
 a conflict (a different candidate is already durably recorded) fails the call, and an
 unrouted supervisor (without the flag) answers as it does today, succeeding at once with
-the answer travelling on stdout.
+the answer travelling on stdout. A supervisor that is not connected at all is not that
+fallback: the endpoint answers 503 with `Retry-After` and the tool retries within a short
+bound before it fails the call, so a later submit of the same candidate can settle it.
 An OpenCode worker told "End the turn now." can keep calling the tool every few seconds
 until the turn limit (the beta.3 self-test's opencode worker mia3 resubmitted at about
 one call per 5 s to the 1h30m limit, exit 143), so waiting for OpenCode to stop is not

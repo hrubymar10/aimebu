@@ -18,12 +18,6 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
-// answerSubmitWait bounds how long the answer-submit endpoint waits for the owning supervisor's answer_submit_result,
-// which arrives once the server's own receipt for the candidate has been recorded. A supervisor that journals the answer
-// and sends the answer frame answers well within it; the bound exists so a silent or dying supervisor cannot hold the
-// harness's tool call open for good.
-var answerSubmitWait = 2 * time.Minute
-
 // answerSettledResults are the receipt results under which the submitted candidate stands durably: it was committed, or
 // it is held (for its target or a requested correction) and a later step delivers it. The tool's success text is written
 // for these and only these — never for a frame that was merely sent.
@@ -93,7 +87,14 @@ func (s *Server) agentTurnAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn, err := s.machineForOwner(agentRuntime.MachineID, journalID)
-	if err != nil || !conn.supportsAnswerSubmit {
+	if err != nil {
+		// The turn's supervisor is not connected: nothing was sent and nothing is recorded, so the tool may submit
+		// again once the supervisor is back.
+		w.Header().Set("Retry-After", "1")
+		apiError(w, http.StatusServiceUnavailable, "answer_submit_unavailable", "the turn's supervisor is not connected")
+		return
+	}
+	if !conn.supportsAnswerSubmit {
 		// No routed path: the tool answers as it does today and the answer travels on stdout.
 		writeJSON(w, http.StatusOK, map[string]any{"routed": false})
 		return
@@ -118,6 +119,20 @@ func (s *Server) agentTurnAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reqID := hex.EncodeToString(nonce[:])
+	frame := protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmit, ReqID: reqID, AgentID: caller.ID,
+		Generation: turnGeneration, TurnID: turn, Digest: digest, Candidate: string(candidate)}
+	// A candidate within the body bound can still encode past the machine frame limit (JSON escaping alone can grow it
+	// beyond it), and a supervisor dropping the connection over an oversized frame would kill the turn's whole path:
+	// refuse here, before anything is sent.
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if len(encoded) > protocol.MaxMachineFrameBytes {
+		apiError(w, http.StatusRequestEntityTooLarge, "answer_too_large", "the answer does not fit a machine frame")
+		return
+	}
 	channel := make(chan protocol.Frame, 1)
 	conn.harnessMu.Lock()
 	if conn.pathPending == nil {
@@ -126,12 +141,17 @@ func (s *Server) agentTurnAnswer(w http.ResponseWriter, r *http.Request) {
 	conn.pathPending[reqID] = channel
 	conn.harnessMu.Unlock()
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, reqID); conn.harnessMu.Unlock() }()
-	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmit, ReqID: reqID, AgentID: caller.ID,
-		Generation: turnGeneration, TurnID: turn, Digest: digest, Candidate: string(candidate)}); err != nil {
+	if err := conn.send(frame); err != nil {
 		apiError(w, http.StatusServiceUnavailable, "answer_submit_unavailable", "the turn's supervisor is not connected")
 		return
 	}
-	timer := time.NewTimer(answerSubmitWait)
+	// The bound exists so a silent or dying supervisor cannot hold the harness's tool call open for good; tests shorten
+	// the field, zero keeps the two-minute default.
+	wait := s.answerSubmitWait
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case frame := <-channel:
@@ -165,6 +185,12 @@ func (s *Server) resolveAnswerSubmit(w http.ResponseWriter, r *http.Request, tur
 	var receipt store.AnswerReceipt
 	if err := json.Unmarshal([]byte(resultJSON), &receipt); err != nil {
 		apiError(w, http.StatusBadGateway, "answer_submit_failed", "the submitted answer's receipt is unreadable")
+		return
+	}
+	if storedDigest == frame.Digest && answerSettledResults[receipt.Result] {
+		// The stored digest is the submitted one: the candidate stands durably whatever the supervisor reported, a stale
+		// conflict report included — the same digest replays idempotently, it never conflicts with itself.
+		writeJSON(w, http.StatusOK, map[string]any{"routed": true, "result": receipt.Result})
 		return
 	}
 	if frame.Result == "conflict" {

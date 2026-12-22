@@ -383,35 +383,65 @@ const AnswerAccepted = "Answer accepted. End the turn now."
 
 // submitAnswerToEndpoint posts the candidate to the turn's answer endpoint and turns the response into the tool result:
 // the accepted text only for a routed, settled answer, a conflict for a second different candidate, and today's accepted
-// text when the server says the connection was not routed (an old supervisor, or none at all at that moment).
+// text when the server says the connection was not routed (an old supervisor). A 503 that says the turn's supervisor is
+// not connected sent nothing and recorded nothing, so the submit retries within a short bound, honouring Retry-After.
 func (s Server) submitAnswerToEndpoint(ctx context.Context, raw json.RawMessage) any {
 	turn := strings.TrimPrefix(s.TurnID, "turn=")
 	if turn == "" || len(turn) > 100 {
 		return toolResult("the connection's turn is unknown; the answer was not submitted", true)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+"/api/agent/turns/"+url.PathEscape(turn)+"/answer", bytes.NewReader(raw))
-	if err != nil {
-		return toolResult(err.Error(), true)
-	}
-	req.Header.Set("Authorization", "Bearer "+s.Key)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", "submit_answer:"+turn)
 	client := s.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return toolResult("the answer could not be submitted: "+err.Error(), true)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
-	if err != nil {
-		return toolResult("the answer could not be submitted: "+err.Error(), true)
+	var resp *http.Response
+	var data []byte
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+"/api/agent/turns/"+url.PathEscape(turn)+"/answer", bytes.NewReader(raw))
+		if err != nil {
+			return toolResult(err.Error(), true)
+		}
+		req.Header.Set("Authorization", "Bearer "+s.Key)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "submit_answer:"+turn)
+		resp, err = client.Do(req)
+		if err != nil {
+			return toolResult("the answer could not be submitted: "+err.Error(), true)
+		}
+		data, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+		resp.Body.Close()
+		if err != nil {
+			return toolResult("the answer could not be submitted: "+err.Error(), true)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || attempt >= 2 {
+			break
+		}
+		var probe struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(data, &probe)
+		if probe.Error != "answer_submit_unavailable" {
+			break
+		}
+		// Nothing was sent for this attempt; the supervisor may connect within moments.
+		delay := 500 * time.Millisecond
+		if after, err := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err == nil && after > 0 {
+			delay = after
+		}
+		if delay > 2*time.Second {
+			delay = 2 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return toolResult("the answer could not be submitted: "+ctx.Err().Error(), true)
+		case <-time.After(delay):
+		}
 	}
 	var body struct {
-		Routed bool   `json:"routed"`
-		Result string `json:"result"`
+		Routed  bool   `json:"routed"`
+		Result  string `json:"result"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(data, &body)
 	switch {
@@ -420,7 +450,7 @@ func (s Server) submitAnswerToEndpoint(ctx context.Context, raw json.RawMessage)
 		return toolResult(AnswerAccepted, false)
 	case resp.StatusCode >= 200 && resp.StatusCode < 300 && answerSettled(body.Result):
 		return toolResult(AnswerAccepted, false)
-	case resp.StatusCode == http.StatusConflict && body.Result == "answer_conflict":
+	case resp.StatusCode == http.StatusConflict && (body.Result == "answer_conflict" || body.Error == "answer_conflict"):
 		return toolResult("the answer was not submitted: a different answer is already recorded for this turn; the first durable candidate wins", true)
 	default:
 		message := strings.TrimSpace(string(data))

@@ -2,8 +2,11 @@ package supervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +163,41 @@ func waitAnswerFrame(t *testing.T, frames chan protocol.Frame) protocol.Frame {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// answerSubmitOneReceiptServer is answerSubmitFixtureServer that receipts only the first answer frame it sees; a replayed
+// answer gets no second receipt on the wire, the way a server that has already settled the answer may answer nothing more.
+func answerSubmitOneReceiptServer(t *testing.T) (string, chan protocol.Frame) {
+	t.Helper()
+	frames := make(chan protocol.Frame, 16)
+	var receipted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			frame, err := readFrame(r.Context(), conn)
+			if err != nil {
+				return
+			}
+			select {
+			case frames <- frame:
+			default:
+			}
+			if frame.Type != protocol.Answer || !receipted.CompareAndSwap(false, true) {
+				continue
+			}
+			receipt, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Receipt, TurnID: frame.TurnID,
+				AnswerRev: frame.AnswerRev, Digest: frame.Digest, Result: "committed"})
+			if err := conn.Write(r.Context(), websocket.MessageText, receipt); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return "ws" + server.URL[len("http"):], frames
 }
 
 func TestAnswerSubmitEndsASilentHarnessAsAnswered(t *testing.T) {
@@ -324,5 +362,113 @@ func TestAnswerSubmitGenerationMustMatchTheAdmittedTurn(t *testing.T) {
 	var answers int
 	if err := journal.db.QueryRow(`SELECT COUNT(*) FROM answer`).Scan(&answers); err != nil || answers != 1 {
 		t.Fatalf("answers=%d, want only the admitted generation's %v", answers, err)
+	}
+}
+
+// TestAnswerSubmitAppliesTheFrameTheServerBuilds feeds handleAnswerSubmit the frame the server's endpoint builds, the
+// way it travels the wire: marshalled on the server side and decoded again before the read loop hands it over.
+func TestAnswerSubmitAppliesTheFrameTheServerBuilds(t *testing.T) {
+	ctx := context.Background()
+	journal := openTestJournal(t)
+	turnID := "turn-submit-e2e"
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: turnID, AgentID: "agent", Generation: 2, Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	url, frames := answerSubmitFixtureServer(t)
+	clock := newFakeTurnClock()
+	events := make(chan adapter.Event)
+	done := make(chan struct{})
+	turn := &answeredHangTurn{events: events, done: done}
+	client := answerSubmitClient(t, journal, turn, turnID)
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	oldGrace := answerStopGrace
+	answerStopGrace = time.Hour
+	t.Cleanup(func() { answerStopGrace = oldGrace })
+	conn := dialAnswerSubmitServer(t, ctx, client, url)
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", Generation: 2, TurnID: turnID, Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "fake"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+
+	// The fields the endpoint sets, in the shape the wire carries: the digest is the candidate's, the generation is the
+	// turn's, and no answer tool flag travels on the submit.
+	candidate := `{"messages":[{"room":"room_x","body":"done"}]}`
+	sum := sha256.Sum256([]byte(candidate))
+	wire, err := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmit, ReqID: "req-server-e2e",
+		AgentID: "agent", Generation: 2, TurnID: turnID, Digest: hex.EncodeToString(sum[:]), Candidate: candidate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame protocol.Frame
+	if err := json.Unmarshal(wire, &frame); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		result := client.handleAnswerSubmit(ctx, conn, frame)
+		_ = client.send(ctx, conn, result)
+	}()
+	sent := waitAnswerFrame(t, frames)
+	if sent.Digest != frame.Digest || sent.Candidate != candidate || sent.AnswerTool == nil || !*sent.AnswerTool {
+		t.Fatalf("the applied answer frame: %+v", sent)
+	}
+	result := waitAnswerSubmitResult(t, frames, "committed")
+	if result.ReqID != frame.ReqID || result.TurnID != turnID || result.Digest != frame.Digest {
+		t.Fatalf("result frame: %+v, want the submit echoed back", result)
+	}
+	var digest string
+	if err := journal.db.QueryRow(`SELECT digest FROM answer WHERE turn_id=?`, turnID).Scan(&digest); err != nil || digest != frame.Digest {
+		t.Fatalf("journaled digest %q %v, want the server-built frame's", digest, err)
+	}
+
+	close(events)
+	close(done)
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never ended")
+	}
+}
+
+// TestAnswerSubmitAnswersFromARecordedReceipt submits the same durable answer twice while the server receipts only the
+// first answer frame: the second submit must settle from the receipt already recorded for the revision, not wait for a
+// wire receipt that never comes again.
+func TestAnswerSubmitAnswersFromARecordedReceipt(t *testing.T) {
+	ctx := context.Background()
+	journal := openTestJournal(t)
+	turnID := "turn-submit-receipt"
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: turnID, AgentID: "agent", Generation: 2, Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	url, frames := answerSubmitOneReceiptServer(t)
+	clock := newFakeTurnClock()
+	events := make(chan adapter.Event)
+	done := make(chan struct{})
+	turn := &answeredHangTurn{events: events, done: done}
+	client := answerSubmitClient(t, journal, turn, turnID)
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	oldGrace := answerStopGrace
+	answerStopGrace = time.Hour // the turn ends by its own exit; the submits must not end it
+	t.Cleanup(func() { answerStopGrace = oldGrace })
+	conn := dialAnswerSubmitServer(t, ctx, client, url)
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", Generation: 2, TurnID: turnID, Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "fake"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+
+	candidate := `{"messages":[{"room":"room_x","body":"done"}]}`
+	submitAnswer(t, client, conn, "req-1", turnID, candidate)
+	waitAnswerSubmitResult(t, frames, "committed")
+	// The same candidate submits again (a harness retry over a new connection): the receipt is already recorded.
+	submitAnswer(t, client, conn, "req-2", turnID, candidate)
+	waitAnswerSubmitResult(t, frames, "committed")
+
+	close(events)
+	close(done)
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never ended")
 	}
 }
