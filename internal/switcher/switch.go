@@ -85,6 +85,11 @@ func (m *Manager) SwitchForceGuarded(tool, name string, guard SwitchGuard) (acti
 	return m.switchGuarded(tool, name, guard, true)
 }
 
+// SetBeforeSwitchLock installs a test seam that runs in Switch after the
+// unlocked marker check and before the switcher lock is taken — the window in
+// which another process can move the active profile.
+func (m *Manager) SetBeforeSwitchLock(fn func()) { m.beforeSwitchLock = fn }
+
 func (m *Manager) switchGuarded(tool, name string, guard SwitchGuard, force bool) (active string, switched bool, err error) {
 	for attempts := 0; attempts < 5; attempts++ {
 		active, switched, err = m.switchGuardedOnce(tool, name, guard, force)

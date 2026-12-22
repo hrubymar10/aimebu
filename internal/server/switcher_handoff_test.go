@@ -135,6 +135,82 @@ func TestSwitcherRoutesHandTheUsageRowToTheOutgoingProfile(t *testing.T) {
 	}
 }
 
+// A web switch decided from a snapshot of the active profile (the page's
+// render): between that read and the switch another process — a CLI, a quota
+// actuator — can move the active profile. The route must refuse instead of
+// switching away from an account it never saw.
+func TestSwitcherUseRefusesWhenTheActiveProfileMoved(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("CODEX_HOME", filepath.Join(root, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, ".claude"))
+	t.Setenv("AIMEBU_CONFIG_DIR", filepath.Join(root, ".aimebu2"))
+	f := newFixture(t)
+	m, err := switcher.New(filepath.Join(root, ".aimebu2", "switcher"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetHomeDir(root)
+	f.srv.Switcher = m
+	live := filepath.Join(root, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte(`{"tokens":{"access_token":"main","refresh_token":"main-refresh"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Import("codex", "main"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"spare", "third"} {
+		if err := m.Add("codex", name); err != nil {
+			t.Fatal(err)
+		}
+		token := name
+		if err := os.WriteFile(m.StoredCredPath("codex", name), []byte(`{"tokens":{"access_token":"`+token+`","refresh_token":"`+token+`-refresh"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// While the switch holds its pre-lock window, another process moves the
+	// active profile to "third" by writing state.json.
+	m.SetBeforeSwitchLock(func() {
+		statePath := filepath.Join(root, ".aimebu2", "switcher", "state.json")
+		data, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Errorf("read state.json: %v", err)
+			return
+		}
+		var state switcher.State
+		if err := json.Unmarshal(data, &state); err != nil {
+			t.Errorf("parse state.json: %v", err)
+			return
+		}
+		state.Active["codex"] = "third"
+		moved, err := json.Marshal(state)
+		if err != nil {
+			t.Errorf("marshal state.json: %v", err)
+			return
+		}
+		if err := os.WriteFile(statePath, moved, 0o600); err != nil {
+			t.Errorf("write state.json: %v", err)
+		}
+	})
+
+	resp := f.request(http.MethodPost, "/api/switcher/codex/use", map[string]any{"name": "spare", "force": true}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("use after the active profile moved = %d, want 409", resp.StatusCode)
+	}
+	active, err := m.Active("codex")
+	if err != nil || active != "third" {
+		t.Fatalf("active profile after the refused switch = %q err=%v, want third", active, err)
+	}
+}
+
 func rowOrLocal(t *testing.T, reader *usages.Reader) usages.Profile {
 	t.Helper()
 	out := reader.Snapshot()
