@@ -91,6 +91,7 @@ func TestSwitcherRoutesHandTheUsageRowToTheOutgoingProfile(t *testing.T) {
 	if resp.StatusCode != 201 {
 		t.Fatalf("import = %d", resp.StatusCode)
 	}
+	f.srv.WaitUsageRefreshes()
 	if p, ok := row("local"); !ok || !liveWindows(p) {
 		t.Fatalf("import dropped the live row: %+v ok=%v", p, ok)
 	}
@@ -101,6 +102,7 @@ func TestSwitcherRoutesHandTheUsageRowToTheOutgoingProfile(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("rename = %d", resp.StatusCode)
 	}
+	f.srv.WaitUsageRefreshes()
 	if p, ok := row("local"); !ok || !liveWindows(p) {
 		t.Fatalf("rename dropped the live row: %+v ok=%v", p, ok)
 	}

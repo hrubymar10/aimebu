@@ -326,14 +326,16 @@ func (r *Reader) refreshStored(ctx context.Context, i int) {
 }
 
 func (r *Reader) refreshStoredWithOptions(ctx context.Context, i int, force bool) {
+	key := []string{providers.ProviderCodex, providers.ProviderClaudeCode}[i]
+	tool := []string{"codex", "claude"}[i]
 	r.mu.RLock()
 	lister := r.profiles
+	generation := r.generation
+	providerGeneration := r.providerGeneration[key]
 	r.mu.RUnlock()
 	if lister == nil || !r.providerOn(i) {
 		return
 	}
-	key := []string{providers.ProviderCodex, providers.ProviderClaudeCode}[i]
-	tool := []string{"codex", "claude"}[i]
 	readAt := r.now()
 	list, err := lister()
 	if err != nil {
@@ -353,6 +355,11 @@ func (r *Reader) refreshStoredWithOptions(ctx context.Context, i int, force bool
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// A switch or provider change that landed after the list read owns the
+	// inactive rows now; this pass must not settle them from the old list.
+	if generation != r.generation || providerGeneration != r.providerGeneration[key] {
+		return
+	}
 	// A switch that landed while this refresh ran hands the outgoing live
 	// snapshot to the profile that stopped being active; a list read before
 	// that switch still calls it active, so the row must survive this pass.
