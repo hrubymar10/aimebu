@@ -15,6 +15,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // Compact requests manual compaction in a separate, tool-free Pi RPC process.
@@ -32,7 +33,7 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 		}
 	}
 	sum := sha256.Sum256([]byte(spec.Agent.ID))
-	sessionDir := filepath.Join(spec.CheckoutPath, ".aimebu", "pi-sessions", hex.EncodeToString(sum[:]))
+	sessionDir := filepath.Join(runtimeignore.RuntimeSubdir(spec.CheckoutPath, "pi-sessions"), hex.EncodeToString(sum[:]))
 	if err := adapter.ExcludeRuntimeState(spec.CheckoutPath); err != nil {
 		return adapter.Compaction{}, err
 	}

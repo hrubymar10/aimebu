@@ -9,6 +9,24 @@ import (
 	"path/filepath"
 )
 
+// RuntimeDirs are the directory names aimebu and its adapters create under a checkout's .aimebu/ for their own runtime state: command
+// logs, saved attachments, the harnesses' session and marker directories and the git guard's shim. The list has one definition: every
+// producer builds its path from the helpers below, and the worktree keep rules (internal/worktree's ignoredAdapterPath) accept exactly
+// these names, so a new runtime directory cannot drift from the ignore rules — a producer added without a list entry leaves a worktree
+// looking kept for ever, and a list entry without a producer is dead weight a review reads out of the diff.
+var RuntimeDirs = []string{"commands", "attachments", "pi-sessions", "pi", "opencode", "vibe", "guard", "codex-schemas"}
+
+// RuntimeComponents returns the checkout-relative path components of one runtime directory, for the os.Root walkers that descend one
+// level at a time and cannot use a joined absolute path.
+func RuntimeComponents(name string) []string {
+	return []string{".aimebu", name}
+}
+
+// RuntimeSubdir returns one runtime directory joined under a checkout.
+func RuntimeSubdir(checkout, name string) string {
+	return filepath.Join(checkout, ".aimebu", name)
+}
+
 // Ensure creates the checkout-local ignore file when it is missing. Existing
 // files are left untouched so an owner can keep their own rules.
 func Ensure(checkout string) error {

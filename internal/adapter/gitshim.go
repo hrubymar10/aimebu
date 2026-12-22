@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // The reference-transaction hook of the checkout guard (checkoutguard.go) fires after git has already rewritten the working files and the
@@ -179,7 +181,7 @@ aimebu_git_shim "$@"
 
 // gitShimRelDir is the checkout-relative directory the shim is written into. It is inside .aimebu/, which the project's checkout ignores
 // (see the comment on gitShimScript), so the shim never shows in `git status` and can never be committed.
-const gitShimRelDir = ".aimebu/guard"
+var gitShimRelDir = runtimeignore.RuntimeSubdir("", "guard")
 
 // ShimGuardEnvName marks a reviewer to the shim. ShimDirEnvName carries the shim's directory to a Docker job's command line, where the
 // supervisor's exportForwardedEnv exports it as a PATH prefix (a launcher's session refuses to forward PATH itself). DockerPathPrependEnv

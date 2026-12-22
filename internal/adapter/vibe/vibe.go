@@ -40,6 +40,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 	"github.com/hrubymar10/aimebu/v2/internal/vibeconfig"
 )
 
@@ -138,7 +139,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		if err := adapter.DockerCheckout(spec.CheckoutPath); err != nil {
 			return nil, err
 		}
-		runtimeDir = filepath.Join(spec.CheckoutPath, ".aimebu", "vibe", hex.EncodeToString(sum[:]))
+		runtimeDir = filepath.Join(runtimeignore.RuntimeSubdir(spec.CheckoutPath, "vibe"), hex.EncodeToString(sum[:]))
 	} else {
 		if a.RuntimeRoot == "" {
 			return nil, errors.New("Vibe runtime root required")

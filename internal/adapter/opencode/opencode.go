@@ -42,6 +42,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
 	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // SupportedVersion is the OpenCode release this adapter's event parsing and
@@ -278,7 +279,7 @@ func (a *Adapter) runtimeDirs(spec adapter.TurnSpec) (runtimeDir, configHome, vi
 		if err = adapter.DockerCheckout(spec.CheckoutPath); err != nil {
 			return
 		}
-		runtimeDir = filepath.Join(spec.CheckoutPath, ".aimebu", "opencode", hex.EncodeToString(sum[:]))
+		runtimeDir = filepath.Join(runtimeignore.RuntimeSubdir(spec.CheckoutPath, "opencode"), hex.EncodeToString(sum[:]))
 	} else {
 		if a.RuntimeRoot == "" {
 			err = errors.New("OpenCode runtime root required")

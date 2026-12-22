@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 	"mime"
 	"os"
 	"path/filepath"
@@ -192,7 +193,7 @@ func saveAttachment(workdir, id, name string, data []byte, like bool) (string, e
 		return "", err
 	}
 	rel := ""
-	for _, part := range []string{".aimebu", "attachments", id} {
+	for _, part := range append(runtimeignore.RuntimeComponents("attachments"), id) {
 		rel = filepath.Join(rel, part)
 		if err := rt.Mkdir(rel, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err

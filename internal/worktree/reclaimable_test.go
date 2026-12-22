@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // reclaimableIgnored matches only the directory components of an ignored path: an ignored regular file whose own name equals a listed
@@ -64,5 +67,34 @@ func TestRemoveClosedRoomKeepsIgnoredFileNamedBuild(t *testing.T) {
 	}
 	if _, err := os.Stat(item.Path); err != nil {
 		t.Fatalf("worktree path gone after a preserved removal: %v", err)
+	}
+}
+
+// The adapter-allowlist and the shared runtime list must not drift: ignoredAdapterPath accepts exactly the RuntimeDirs names (plus
+// .aimebu itself and its own .gitignore), so a producer built from a name the list lacks — or a list entry no producer writes — fails
+// this test instead of leaving a closed worktree looking kept for ever.
+func TestIgnoredAdapterPathAcceptsExactlyTheRuntimeDirs(t *testing.T) {
+	probes := append(append([]string{}, runtimeignore.RuntimeDirs...), "tmp", "scratch", "notes", "uploads")
+	accepted := make(map[string]bool, len(runtimeignore.RuntimeDirs))
+	for _, name := range probes {
+		if ignoredAdapterPath(".aimebu/" + name + "/entry") {
+			accepted[name] = true
+		}
+	}
+	for _, name := range runtimeignore.RuntimeDirs {
+		if !accepted[name] {
+			t.Errorf("runtime dir %q is not accepted by ignoredAdapterPath", name)
+		}
+	}
+	for name := range accepted {
+		if !slices.Contains(runtimeignore.RuntimeDirs, name) {
+			t.Errorf("ignoredAdapterPath accepts %q, which no RuntimeDirs entry names", name)
+		}
+	}
+	if !ignoredAdapterPath(".aimebu") || !ignoredAdapterPath(".aimebu/.gitignore") {
+		t.Error(".aimebu itself and its .gitignore must stay accepted")
+	}
+	if ignoredAdapterPath("cmd/output.log") || ignoredAdapterPath("aimebu/commands/x") {
+		t.Error("paths outside .aimebu/ must stay refused")
 	}
 }

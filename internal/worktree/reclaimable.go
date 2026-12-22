@@ -7,7 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // DefaultReclaimableBuildDirs is the default value of the project setting "reclaimable build dirs": directory names whose ignored
@@ -127,18 +130,11 @@ func ignoredAdapterPath(name string) bool {
 		return true
 	}
 	first, _, _ := strings.Cut(rest, "/")
-	// Keep this list in step with every directory aimebu or an adapter creates under a checkout's .aimebu/: command logs
-	// (internal/supervisor/commands.go:374), attachments (internal/agenttools/attachment_file.go:195), the git guard's shim
-	// (internal/adapter/gitshim.go:119, gitShimRelDir), pi sessions and markers (internal/adapter/pi/pi.go:121,
-	// internal/adapter/pi/layer.go:58, internal/supervisor/legacy_copy.go:42), opencode
-	// (internal/adapter/opencode/opencode.go:135), vibe (internal/adapter/vibe/vibe.go:141) and codex schemas
-	// (internal/adapter/codex/codex.go:375). A new harness that writes a runtime directory under .aimebu/ must add it here, or its
-	// closed worktrees will look kept for ever.
-	switch first {
-	case "commands", "attachments", "pi-sessions", "pi", "opencode", "vibe", "guard", "codex-schemas":
-		return true
-	}
-	return false
+	// One list, internal/runtimeignore.RuntimeDirs: every directory aimebu or an adapter creates under a checkout's .aimebu/ — command
+	// logs, attachments, the harnesses' session and marker directories, the git guard's shim, codex schemas — and every producer of
+	// those paths builds them from that package's helpers. A new harness that writes a runtime directory under .aimebu/ must add it
+	// there, or its closed worktrees will look kept for ever.
+	return slices.Contains(runtimeignore.RuntimeDirs, first)
 }
 
 // looseAdapterFiles lists the files directly under .aimebu/ other than its own .gitignore: aimebu keeps its runtime in subdirectories

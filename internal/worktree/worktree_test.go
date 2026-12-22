@@ -1206,9 +1206,10 @@ func TestRemoveClosedRoomKeepsLooseScratchFileUnderAimebu(t *testing.T) {
 	}
 }
 
-// A closed room's worktree that is kept (here for an unmerged commit) has its build output reclaimed, but not while the guard says an
-// active command works in it: the guard's answer decides, and a refused look leaves the folder untouched and the keep unchanged.
-func TestRemoveClosedRoomGuardedSkipsReclaimWhileInUse(t *testing.T) {
+// A clean closed-room worktree whose branch is unmerged is removed by the sweep rule with the branch kept, but not while the guard
+// says an active command works in it or another record owns it: the guard's answer decides, and a refused look leaves the folder, its
+// build output and the branch untouched.
+func TestRemoveClosedRoomGuardedSkipsCleanUnmergedRemovalWhileInUse(t *testing.T) {
 	root := repoFixture(t)
 	ctx := context.Background()
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
@@ -1234,30 +1235,42 @@ func TestRemoveClosedRoomGuardedSkipsReclaimWhileInUse(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name         string
+		code         string
 		inUse, owned bool
 		guardErr     error
 	}{
-		{"in use", true, false, nil},
-		{"owned by another record", false, true, nil},
-		{"guard failed", false, false, errors.New("server did not answer")},
+		{"in use", "worktree_in_use", true, false, nil},
+		{"owned by another record", "worktree_owned", false, true, nil},
+		{"guard failed", "", false, false, errors.New("server did not answer")},
 	} {
-		kept, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_build", item.BaseRef, DefaultReclaimableBuildDirs,
+		_, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_build", item.BaseRef, DefaultReclaimableBuildDirs,
 			func(context.Context, string) (bool, bool, error) { return tc.inUse, tc.owned, tc.guardErr })
-		if err != nil || kept.State != "preserved" || len(kept.Reclaimed) != 0 {
-			t.Fatalf("%s: kept=%+v err=%v", tc.name, kept, err)
+		if tc.code == "" {
+			if err == nil {
+				t.Fatalf("%s: a failed guard must refuse the removal", tc.name)
+			}
+		} else {
+			var problem *Error
+			if !errors.As(err, &problem) || problem.Code != tc.code {
+				t.Fatalf("%s: got %v, want %s", tc.name, err, tc.code)
+			}
 		}
-		if _, err := os.Stat(out); err != nil {
-			t.Fatalf("%s: build output reclaimed beneath a guarded worktree: %v", tc.name, err)
+		if _, statErr := os.Stat(out); statErr != nil {
+			t.Fatalf("%s: build output removed beneath a guarded worktree: %v", tc.name, statErr)
+		}
+		if _, statErr := os.Stat(item.Path); statErr != nil {
+			t.Fatalf("%s: worktree removed beneath a guarded look: %v", tc.name, statErr)
 		}
 	}
-	kept, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_build", item.BaseRef, DefaultReclaimableBuildDirs,
+	removed, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_build", item.BaseRef, DefaultReclaimableBuildDirs,
 		func(context.Context, string) (bool, bool, error) { return false, false, nil })
-	if err != nil || kept.State != "preserved" || len(kept.Reclaimed) != 1 {
-		t.Fatalf("idle worktree: kept=%+v err=%v", kept, err)
+	if err != nil || removed.State != "removed" || removed.Reason != "branch unmerged; worktree reclaimed, branch kept" {
+		t.Fatalf("idle worktree: removed=%+v err=%v", removed, err)
 	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Fatalf("idle worktree's build output survived: %v", err)
+	if _, statErr := os.Stat(item.Path); !os.IsNotExist(statErr) {
+		t.Fatalf("idle removal left the directory: %v", statErr)
 	}
+	gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch)
 }
 
 // A clean, merged closed-room worktree whose folder a queued or running command still works in is refused before Git runs: the

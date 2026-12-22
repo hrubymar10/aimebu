@@ -13,6 +13,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // layerScript builds a Docker turn's private Pi agent directory inside the container. Pi reads its providers, models, login, settings and
@@ -57,7 +58,7 @@ func layerAgentDir(ctx context.Context, command string, args []string, checkout,
 	ctx, cancel := context.WithTimeout(parent, layerTimeout)
 	defer cancel()
 	marker := filepath.Join(filepath.Dir(dir), filepath.Base(dir)+".layer-exit")
-	hostMarker := filepath.Join(checkout, ".aimebu", "pi", filepath.Base(marker))
+	hostMarker := filepath.Join(runtimeignore.RuntimeSubdir(checkout, "pi"), filepath.Base(marker))
 	_ = os.Remove(hostMarker)
 	line := "aimebu_exit_marker=" + shellQuote(marker) + "; ( sh -c " + shellQuote(layerScript) + " sh " + shellQuote(dir) + ` ); rc=$?; printf %s "$rc" > "$aimebu_exit_marker"; exit $rc`
 	cmd := exec.CommandContext(ctx, command, args...)

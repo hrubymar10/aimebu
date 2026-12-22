@@ -28,6 +28,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
 	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 type Adapter struct {
@@ -119,7 +120,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}
 	sum := sha256.Sum256([]byte(spec.Agent.ID))
-	sessionDir := filepath.Join(spec.CheckoutPath, ".aimebu", "pi-sessions", hex.EncodeToString(sum[:]))
+	sessionDir := filepath.Join(runtimeignore.RuntimeSubdir(spec.CheckoutPath, "pi-sessions"), hex.EncodeToString(sum[:]))
 	if err := os.MkdirAll(sessionDir, 0700); err != nil {
 		return nil, err
 	}
@@ -171,7 +172,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			// (models, login, packages) beside it; its header names the key's variable, which the launcher
 			// hands over by name (HARNESS_DOCKER_FORWARD_ENV), so the key is in neither
 			// argv nor a file.
-			agentDir = filepath.Join(spec.CheckoutPath, ".aimebu", "pi", hex.EncodeToString(sum[:]))
+			agentDir = filepath.Join(runtimeignore.RuntimeSubdir(spec.CheckoutPath, "pi"), hex.EncodeToString(sum[:]))
 			if err := os.MkdirAll(agentDir, 0700); err != nil {
 				return nil, err
 			}

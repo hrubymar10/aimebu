@@ -45,7 +45,7 @@ func (c *Client) copyLegacySession(ctx context.Context, d protocol.Delivery, con
 	agentHash := hex.EncodeToString(sum[:])
 	var private string
 	if d.Agent.Tool == "pi" {
-		private = filepath.Join(d.CheckoutPath, ".aimebu", "pi-sessions", agentHash)
+		private = filepath.Join(runtimeignore.RuntimeSubdir(d.CheckoutPath, "pi-sessions"), agentHash)
 		if err := runtimeignore.Ensure(d.CheckoutPath); err != nil {
 			return err
 		}

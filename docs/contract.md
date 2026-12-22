@@ -2491,19 +2491,27 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   ignores the field keeps every ignored file, as before. The
   dispatcher's sweep runs it after the close, at most once a minute and a few
   rooms at a time. It removes only when no active agent checkout uses the
-  worktree and the room branch is merged into its base. The branch counts as
-  merged when its tree is exactly the tree of the recorded base commit or of
-  any resolved base tip (`git rev-parse <rev>^{tree}` equality, checked before
-  `git cherry`); otherwise every commit on the branch that the base lacks has
-  a patch-equivalent commit in the base (`git cherry` prints no `+` line; a
-  cherry-picked or re-created commit counts, a squash of several commits does
-  not). Patch-id equality passes when `git cherry` prints no `+` line against
-  any of: the recorded base when it still names a local branch; the branch the
-  project folder has checked out; origin's default branch. The list is
-  deduplicated and a candidate that does not resolve is skipped, so a project
-  whose rooms are cut from a local, never pushed branch is merged once that
-  branch carries the room's commits even when origin's default branch does
-  not. The server sends the room's recorded base commit with the removal call
+  worktree and the removal can prove the worktree clean (no nested repository,
+  no uncommitted or untracked work, no kept ignored file): a proven-clean
+  worktree is removed even when the room branch is unmerged or no base
+  candidate resolves, because the branch keeps every commit and reopening the
+  room re-adds the worktree from it (`worktree.Ensure`). The recorded reason
+  says which held: none when the branch counts as merged, `branch unmerged;
+  worktree reclaimed, branch kept` when a base candidate exists and the branch
+  is unmerged by the manual rule below, `base branch unknown; worktree
+  reclaimed, branch kept` when none does. For a manual removal the branch
+  still counts as merged when its tree is exactly the tree of the recorded
+  base commit or of any resolved base tip (`git rev-parse <rev>^{tree}`
+  equality, checked before `git cherry`); otherwise every commit on the branch
+  that the base lacks has a patch-equivalent commit in the base (`git cherry`
+  prints no `+` line; a cherry-picked or re-created commit counts, a squash of
+  several commits does not). Patch-id equality passes when `git cherry` prints
+  no `+` line against any of: the recorded base when it still names a local
+  branch; the branch the project folder has checked out; origin's default
+  branch. The list is deduplicated and a candidate that does not resolve is
+  skipped, so a project whose rooms are cut from a local, never pushed branch
+  is merged once that branch carries the room's commits even when origin's
+  default branch does not. The server sends the room's recorded base commit with the removal call
   (and the `worktree_op` frame's optional `base_commit`); a supervisor that
   predates the field ignores it and keeps the worktree, which is safe.
   Anything the removal would keep is recorded as `preserved` with the reason

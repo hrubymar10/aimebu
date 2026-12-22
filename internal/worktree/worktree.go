@@ -688,8 +688,8 @@ func RemoveClosedRoomWithBase(ctx context.Context, root, roomID, baseRef, baseCo
 }
 
 // RemoveClosedRoomGuarded is RemoveClosedRoom with the supervisor's last look: when the guard reports an active agent or command in
-// the folder, another owner, or fails, nothing is reclaimed and the keep stands as it was (the next sweep asks again). On a clean,
-// merged worktree the guard runs once more before the removal itself, so a queued or running command that has its working directory in
+// the folder, another owner, or fails, nothing is reclaimed and the keep stands as it was (the next sweep asks again). On a clean
+// worktree the guard runs once more before the removal itself, so a queued or running command that has its working directory in
 // the folder blocks the removal even though the keep rules would accept it: they can only prove what is on disk, and a live process the
 // records name is not on disk.
 func RemoveClosedRoomGuarded(ctx context.Context, root, roomID, baseRef string, reclaimable []string, guard Guard) (Result, error) {
@@ -796,11 +796,22 @@ func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force
 					return Result{}, err
 				}
 			}
-			if !merged && len(bases) == 0 {
-				return keepPreserved("base branch is unknown", false)
-			}
+			// The branch keeps every commit whether or not its merge can be proven, and reopening the room re-adds the worktree
+			// from it (Ensure), so a proven-clean closed-room worktree is removed even when the branch is unmerged or no base
+			// candidate resolves; the reason words which held instead of keeping the folder. A live room's manual removal keeps
+			// the stricter merged rule and preserves the worktree.
 			if !merged {
-				return keepPreserved("room branch has unmerged commits", false)
+				if !closedRoom {
+					if len(bases) == 0 {
+						return keepPreserved("base branch is unknown", false)
+					}
+					return keepPreserved("room branch has unmerged commits", false)
+				}
+				if len(bases) == 0 {
+					result.Reason = "base branch unknown; worktree reclaimed, branch kept"
+				} else {
+					result.Reason = "branch unmerged; worktree reclaimed, branch kept"
+				}
 			}
 		}
 		// The clean, merged closed-room worktree's last look: a queued or running command with its working

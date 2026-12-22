@@ -22,6 +22,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
 
@@ -380,7 +381,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		spec.TimeoutSeconds = 6 * 3600
 	}
 	if spec.LogPath == "" {
-		spec.LogPath = filepath.Join(spec.CheckoutPath, ".aimebu", "commands", spec.JobID+".log")
+		spec.LogPath = filepath.Join(runtimeignore.RuntimeSubdir(spec.CheckoutPath, "commands"), spec.JobID+".log")
 	} else {
 		spec.LogPath = swapCheckoutPrefix(storedCheckout, spec.CheckoutPath, spec.LogPath)
 	}

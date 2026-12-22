@@ -77,8 +77,12 @@ cleaned automatically), and the removal reports an error instead of success.
 own once, outside this routine: when a task room's closure finishes, a sweep
 runs a removal close to the manual one (without `force`, with the keep rules
 of [the supervisor](supervisor.md)) on a
-closed room's worktree when no agent checkout uses it and the room branch is
-merged into its base. A queued or running command whose working directory sits
+closed room's worktree when no agent checkout uses it and the removal can
+prove the worktree clean: a proven-clean worktree is removed even when its
+branch is unmerged or no base can be named, because the branch keeps every
+commit and reopening the room re-adds the worktree from it, and the recorded
+reason says which held (`branch unmerged; worktree reclaimed, branch kept`, or
+`base branch unknown; worktree reclaimed, branch kept`). A queued or running command whose working directory sits
 inside the worktree holds it the same way an active agent checkout does, and a
 guard that reports an active agent or command in the folder — or another room
 or agent record that owns it — leaves the row exactly as it was, with no
@@ -93,21 +97,19 @@ such as a file named `build`, is not build output and keeps the worktree. Any
 other ignored file,
 including a loose scratch file directly under `.aimebu/`, keeps it, and the
 preserved reason names those files' size and first paths so a person can clean
-them up by hand. The branch is merged when every commit the branch has that
-the base lacks has a patch-equivalent commit in the base (`git cherry` prints
-no `+` line), so a cherry-picked or re-created pin counts; the check passes
-when `git cherry` prints no `+` line against any of the recorded base (when it
-still names a local branch), the branch the project folder has checked out, or
-origin's default branch. Before the patch-id check, exact tree-SHA equality
-(`git rev-parse <rev>^{tree}`) counts the branch as merged when its tree is the
-tree of the recorded base commit or of any resolved base tip: a branch that
-reverts its changes, carries only an empty commit, or reaches the same tree as
-the base by different commits counts, and comparing with the recorded base
-commit also catches a branch with no net change after the base has moved on.
-The server sends the room's recorded base commit with the removal call (and
-the supervisor `worktree_op` frame as optional `base_commit`); a supervisor
-that predates the field ignores it and keeps the worktree, which is safe. A
-squash of several commits still has no matching patch-id, so it stays kept
+them up by hand. For a **manual** removal, the branch counts as merged when
+every commit the branch has that the base lacks has a patch-equivalent commit
+in the base (`git cherry` prints no `+` line), so a cherry-picked or
+re-created pin counts; the check passes when `git cherry` prints no `+` line
+against any of the recorded base (when it still names a local branch), the
+branch the project folder has checked out, or origin's default branch. Before
+the patch-id check, exact tree-SHA equality (`git rev-parse <rev>^{tree}`)
+counts the branch as merged when its tree is the tree of the recorded base
+commit or of any resolved base tip: a branch that reverts its changes, carries
+only an empty commit, or reaches the same tree as the base by different
+commits counts, and comparing with the recorded base commit also catches a
+branch with no net change after the base has moved on. A squash of several
+commits still has no matching patch-id, so a manual removal keeps the worktree
 unless its resulting tree equals the base tree; a branch that merged the base
 into itself after its patch landed can likewise still show a `+` line. Those
 patch-id limits stay documented rather than guessed at from commit subjects.
@@ -126,14 +128,14 @@ start and then about hourly, the server offers preserved worktrees of
 closed rooms to the removal again, so a refusal that has cleared — the stray
 branch switched back to the room branch or deleted — is removed by the
 ordinary removal, with nothing to telemetry. One re-check offers at most 50
-preserved worktrees, ordered by room and machine id from a cursor that
-carries across runs and wraps to the start once the end is reached, so a
-server with many kept worktrees spreads the git work over hours instead of
-running all of it in one dispatcher pass; every preserved row still gets its
-turn. The same re-check covers a room kept at closure because its branch was
-unmerged: once the branch's commits have landed in the base — the PR merged,
-the pin re-created — the next re-check removes the worktree, and while the
-branch is still unmerged it stays kept and silent. The removal judges against
+preserved room worktrees, ordered by room and machine id from a cursor that
+carries across runs and wraps to the start once the end is reached. A server with
+many kept worktrees spreads the git work over hours instead of running all of
+it in one dispatcher pass; every preserved row still gets its turn. A clean
+worktree whose branch is unmerged is no longer kept at all: the
+first sweep pass after the close removes it and keeps the branch, so the
+re-check no longer sees that keep. The re-check covers the keeps that remain —
+uncommitted work, kept ignored files, a refusal. The removal judges against
 the base ref the local repository knows, and the re-check never fetches: a
 merge that happened on the remote is seen only after the local base ref is
 updated, which is the project folder's own Git — the owner's `git pull` (or
@@ -213,7 +215,9 @@ unmerged*, *idle*, *ready*) so you can see what is worth removing, and removing
 one is your action: archive the room, then remove its worktree from the room's
 settings (`DELETE /api/rooms/{room}/worktree`; a clean, merged one is removed,
 and removing uncommitted or unmerged content needs `force` and a typed
-confirmation).
+confirmation). The close sweep may remove a clean closed-room worktree on its
+own even when it is unmerged (branch kept), so *room closed, unmerged* is a
+short-lived state between the close and the next sweep pass.
 
 Health's Disk section also lists **orphan worktrees**: real worktree folders or
 leftover directories under `<project>/.aimebu/worktrees/` (nested ones

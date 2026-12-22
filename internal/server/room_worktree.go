@@ -745,7 +745,7 @@ func removalRefusal(err error) *worktree.Error {
 	return nil
 }
 
-// guardSkip names the guard's expected skips on a clean, merged worktree: an active agent or command still works
+// guardSkip names the guard's expected skips on a clean worktree: an active agent or command still works
 // in the folder, or another room or agent record owns it. The sweep leaves the row exactly as it was — ready,
 // with no new record and no room notice. The skip advances the sweep's cursor past the pair, so the worktree
 // is offered again after the rotation wraps (an empty page after the cursor resets it): within three passes a
@@ -762,9 +762,10 @@ func guardSkip(err error) bool {
 	return false
 }
 
-// removeMergedClosedRoomWorktrees removes the worktrees of closed rooms that the ordinary removal accepts: no agent checkout uses the
-// worktree, and the removal can prove it clean and the room branch merged into its base (patch-equivalent commits count; the decision and
-// its keep rules are internal/worktree). It is the manual DELETE /api/rooms/{room}/worktree route's non-force removal with one difference:
+// removeMergedClosedRoomWorktrees removes the worktrees of closed rooms that the closed-room removal accepts: no agent checkout uses the
+// worktree, and the removal can prove it clean — uncommitted or untracked work, a nested repository and a kept ignored file each keep it,
+// while an unmerged branch or an unresolvable base does not (the branch keeps every commit and reopening re-adds the worktree from it; the
+// decision and its keep rules are internal/worktree). It is the manual DELETE /api/rooms/{room}/worktree route's non-force removal with one difference:
 // the project's reclaimable build directories (its "reclaimable build dirs" setting) do not keep a closed room's worktree, so a built room
 // is removed instead of piling up, while any other ignored file still keeps it (worktree.RemoveClosedRoom). It is driven by the
 // dispatcher's pass once a room's closure has finished. Each pass starts after the room id the previous pass

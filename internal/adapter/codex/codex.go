@@ -30,6 +30,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 	"github.com/hrubymar10/aimebu/v2/internal/harness"
 	"github.com/hrubymar10/aimebu/v2/internal/pricing"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 type Adapter struct {
@@ -414,7 +415,7 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 	hash := sha256.Sum256([]byte(spec.Agent.ID))
 	root := a.RuntimeRoot
 	if a.variant() == "docker" {
-		root = filepath.Join(spec.CheckoutPath, ".aimebu", "codex-schemas")
+		root = runtimeignore.RuntimeSubdir(spec.CheckoutPath, "codex-schemas")
 	}
 	dir := filepath.Join(root, hex.EncodeToString(hash[:]))
 	if err := os.MkdirAll(dir, 0700); err != nil {

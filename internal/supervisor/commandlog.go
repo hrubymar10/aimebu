@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
@@ -319,7 +320,7 @@ func openCommandsRoot(checkout string, create bool) (*os.Root, func(), error) {
 			closes[i]()
 		}
 	}
-	for _, name := range []string{".aimebu", "commands"} {
+	for _, name := range runtimeignore.RuntimeComponents("commands") {
 		if info, err := parent.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			closeAll()
 			return nil, nil, errors.New("not a job log: " + name + " is not a plain directory")

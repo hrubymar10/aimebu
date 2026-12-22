@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // AgentProfile is the read-only detail of one agent for the web's Agent profile panel: what the
@@ -166,7 +168,7 @@ func resumeCommand(tool, session, cwd, agentID, configRoot string) string {
 		if cwd == "" {
 			return ""
 		}
-		command = "PI_CODING_AGENT_DIR=" + shellQuote(runtime("pi")) + " pi --session-dir " + shellQuote(filepath.Join(cwd, ".aimebu", "pi-sessions", agentHash)) + " --session-id " + shellQuote(session)
+		command = "PI_CODING_AGENT_DIR=" + shellQuote(runtime("pi")) + " pi --session-dir " + shellQuote(filepath.Join(runtimeignore.RuntimeSubdir(cwd, "pi-sessions"), agentHash)) + " --session-id " + shellQuote(session)
 	case "opencode":
 		command = "OPENCODE_DB=" + shellQuote(filepath.Join(runtime("opencode"), "opencode.db")) + " opencode --session " + shellQuote(session)
 	case "vibe":

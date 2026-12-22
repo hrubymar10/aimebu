@@ -12,6 +12,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 var ErrCommandInvalid = errors.New("invalid command")
@@ -166,7 +167,7 @@ func filepathIsAbsolute(path string) bool {
 
 // commandLogPath is where one job's log lives: beneath the agent's checkout, in the runtime state no commit carries.
 func commandLogPath(checkout, jobID string) string {
-	return strings.TrimRight(checkout, "/") + "/.aimebu/commands/" + jobID + ".log"
+	return strings.TrimRight(checkout, "/") + "/" + path.Join(runtimeignore.RuntimeComponents("commands")...) + "/" + jobID + ".log"
 }
 
 // CreateCommandJob stores a new job for the caller. The request key makes a retried tool call return the job it already made.

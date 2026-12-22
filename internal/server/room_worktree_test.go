@@ -468,6 +468,22 @@ func seedGitProject(t *testing.T, root string) {
 }
 
 // closeForSweep closes the fixture's room and advances the closure, so the room is closed the way a real close ends.
+// enableWorktree creates a room's worktree through the API, the way a person does, and returns its recorded row.
+func (f *fixture) enableWorktree(t *testing.T, roomID string) store.RoomWorktree {
+	t.Helper()
+	resp := f.request(http.MethodPost, "/api/rooms/"+roomID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	return item
+}
+
+// closeForSweep closes the fixture's room and advances the closure, so the room is closed the way a real close ends.
 func closeForSweep(t *testing.T, f *fixture) {
 	t.Helper()
 	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
@@ -559,9 +575,10 @@ func TestCloseSweepCountsABranchWithTheRecordedBaseTreeAfterTheBaseMoves(t *test
 	}
 }
 
-// What the removal keeps, the sweep keeps: a dirty worktree is preserved with its reason and the room notice, and a checkout an agent still
-// holds is left for a later pass. An open room's worktree is never a candidate.
-func TestCloseSweepPreservesWhatTheRemovalKeeps(t *testing.T) {
+// What the removal keeps, the sweep keeps, and what it can prove clean it removes even when the branch is unmerged — the branch keeps every
+// commit and reopening the room re-adds the worktree from it. A dirty worktree is preserved with its reason and the room notice, a checkout
+// an agent still holds is left for a later pass, and an open room's worktree is never a candidate.
+func TestCloseSweepRemovesACleanUnmergedWorktreeAndKeepsTheRest(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	root := f.project.Folder
@@ -575,43 +592,47 @@ func TestCloseSweepPreservesWhatTheRemovalKeeps(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || item.State != "ready" {
 		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
 	}
-	// An unmerged commit, not a patch-equivalent one: the removal keeps the worktree.
+	// An unmerged commit, not a patch-equivalent one: the worktree is clean, so the sweep removes it and keeps the branch.
 	if err := os.WriteFile(filepath.Join(item.Path, "wip.txt"), []byte("unmerged\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	gitTest(t, item.Path, "add", "wip.txt")
 	gitTest(t, item.Path, "commit", "-qm", "unmerged work")
+	pin := gitRevParse(t, item.Path, "rev-parse", "HEAD")
 	closeForSweep(t, f)
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
-	if _, err := os.Stat(item.Path); err != nil {
-		t.Fatalf("unmerged worktree was removed: %v", err)
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("a clean unmerged worktree survived the sweep: %v", err)
 	}
 	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
-	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "room branch has unmerged commits" {
+	if err != nil || !found || recorded.State != "removed" || recorded.Reason != "branch unmerged; worktree reclaimed, branch kept" {
 		t.Fatalf("unmerged=%+v found=%v err=%v", recorded, found, err)
 	}
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/"+recorded.Branch)
 	messages, err := f.db.ListMessagesAfter(t.Context(), f.room.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	notices := 0
 	for _, message := range messages {
 		if message.AuthorKind == "system" && strings.HasPrefix(message.Body, "Room worktree was preserved") {
-			notices++
+			t.Fatalf("a removed worktree posted a preserved notice: %s", message.Body)
 		}
 	}
-	if notices != 1 {
-		t.Fatalf("preserved notice count=%d", notices)
+	// Reopening the room re-adds the worktree from the kept branch, with its HEAD on the room's last commit.
+	recreated, err := worktree.Ensure(t.Context(), root, f.room.ID, "")
+	if err != nil || recreated.State != "ready" {
+		t.Fatalf("ensure=%+v err=%v", recreated, err)
+	}
+	if head := gitRevParse(t, recreated.Path, "rev-parse", "HEAD"); head != pin {
+		t.Fatalf("re-created HEAD=%s, want the branch's last commit %s", head, pin)
 	}
 	// A dirty worktree of another closed room is preserved too, with its count.
 	other, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Dirty room", CreatedBy: f.ownerUserID(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.RequestRoomWorktree(t.Context(), other.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.RecordRoomWorktree(t.Context(), other.ID, f.machineID, item.Path, "master", "base", "ready", "", 0); err != nil {
+	dirtyItem := f.enableWorktree(t, other.ID)
+	if err := os.WriteFile(filepath.Join(dirtyItem.Path, "draft.txt"), []byte("unfinished\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	resp2 := f.request(http.MethodPost, "/api/rooms/"+other.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
@@ -623,22 +644,21 @@ func TestCloseSweepPreservesWhatTheRemovalKeeps(t *testing.T) {
 		t.Fatalf("advance=%v %+v", err, failures)
 	}
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
-	if _, err := os.Stat(item.Path); err != nil {
+	if _, err := os.Stat(dirtyItem.Path); err != nil {
 		t.Fatalf("dirty worktree was removed: %v", err)
+	}
+	dirtyRecorded, found, err := f.db.RoomWorktree(t.Context(), other.ID, f.machineID)
+	if err != nil || !found || dirtyRecorded.State != "preserved" || !strings.Contains(dirtyRecorded.Reason, "uncommitted or untracked") {
+		t.Fatalf("dirty=%+v found=%v err=%v", dirtyRecorded, found, err)
 	}
 	// A closed room whose worktree an active agent checkout still holds is left for a later pass.
 	inUse, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Busy room", CreatedBy: f.ownerUserID(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.RequestRoomWorktree(t.Context(), inUse.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.RecordRoomWorktree(t.Context(), inUse.ID, f.machineID, item.Path, "master", "base", "ready", "", 0); err != nil {
-		t.Fatal(err)
-	}
+	busyItem := f.enableWorktree(t, inUse.ID)
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_sweep_in_use',?,?,?)`, f.project.ID, f.machineID, item.Path); err != nil {
+		if _, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_sweep_in_use',?,?,?)`, f.project.ID, f.machineID, busyItem.Path); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at)
@@ -656,25 +676,22 @@ func TestCloseSweepPreservesWhatTheRemovalKeeps(t *testing.T) {
 		t.Fatalf("advance=%v %+v", err, failures)
 	}
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
-	busyItem, found, err := f.db.RoomWorktree(t.Context(), inUse.ID, f.machineID)
-	if err != nil || !found || busyItem.State != "ready" {
-		t.Fatalf("in use=%+v found=%v err=%v", busyItem, found, err)
+	busyRecorded, found, err := f.db.RoomWorktree(t.Context(), inUse.ID, f.machineID)
+	if err != nil || !found || busyRecorded.State != "ready" {
+		t.Fatalf("in use=%+v found=%v err=%v", busyRecorded, found, err)
 	}
 	// An open room with a ready worktree is not a candidate at all.
 	open, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Open room", CreatedBy: f.ownerUserID(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.RequestRoomWorktree(t.Context(), open.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.RecordRoomWorktree(t.Context(), open.ID, f.machineID, item.Path, "master", "base", "ready", "", 0); err != nil {
-		t.Fatal(err)
-	}
+	openItem := f.enableWorktree(t, open.ID)
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
-	openItem, found, err := f.db.RoomWorktree(t.Context(), open.ID, f.machineID)
-	if err != nil || !found || openItem.State != "ready" {
-		t.Fatalf("open room swept: %+v found=%v err=%v", openItem, found, err)
+	if openRecorded, found, err := f.db.RoomWorktree(t.Context(), open.ID, f.machineID); err != nil || !found || openRecorded.State != "ready" {
+		t.Fatalf("open room swept: %+v found=%v err=%v", openRecorded, found, err)
+	}
+	if _, err := os.Stat(openItem.Path); err != nil {
+		t.Fatalf("open room's worktree was removed: %v", err)
 	}
 }
 
@@ -938,11 +955,11 @@ func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 	}
 }
 
-// A room kept at closure because its branch was unmerged is re-offered too: the sweep records the removal's preserved
-// answer with the real path (internal/server/room_worktree.go), so the re-check's query (state preserved with a path)
-// covers it; when the branch's commits have landed in the base since, the next re-check removes it, with nothing to
-// telemetry. A room still unmerged stays kept and silent. Not parallel: the reporter is process-wide.
-func TestRecheckRemovesARoomClosedWhileUnmergedOnceItMerges(t *testing.T) {
+// A clean worktree whose branch is unmerged is no longer kept at all: the first sweep pass after the close removes it and keeps
+// the branch, with no preserved row, no notice and nothing to telemetry. The re-check covers the keeps that remain — here uncommitted
+// work — and a keep that has cleared (the work committed) is removed by the next re-check, still silent. Not parallel: the reporter is
+// process-wide.
+func TestRecheckRemovesTheKeepsThatRemainAndACleanUnmergedWorktreeIsGoneAtOnce(t *testing.T) {
 	telemetry.ResetCaptured()
 	transport := &captureTransport{}
 	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
@@ -963,7 +980,7 @@ func TestRecheckRemovesARoomClosedWhileUnmergedOnceItMerges(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || item.State != "ready" {
 		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
 	}
-	// Unmerged work on the room branch, then the room closes: the first sweep pass records the removal's preserved answer.
+	// Unmerged work on the room branch, then the room closes: the first sweep pass removes the clean worktree and keeps the branch.
 	if err := os.WriteFile(filepath.Join(item.Path, "wip.txt"), []byte("unmerged\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -971,37 +988,64 @@ func TestRecheckRemovesARoomClosedWhileUnmergedOnceItMerges(t *testing.T) {
 	gitTest(t, item.Path, "commit", "-qm", "unmerged work")
 	closeForSweep(t, f)
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
-	if _, err := os.Stat(item.Path); err != nil {
-		t.Fatalf("an unmerged worktree was removed: %v", err)
-	}
-	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
-	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "room branch has unmerged commits" {
-		t.Fatalf("at close: recorded=%+v found=%v err=%v", recorded, found, err)
-	}
-	// Still unmerged: the re-check keeps it and stays silent.
-	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
 	telemetry.Current().Flush(time.Second)
 	if events := dispatcherErrors(sentEvents(transport)); len(events) != 0 {
-		t.Fatalf("the re-check reported an ordinary keep to telemetry: %+v", events)
+		t.Fatalf("the sweep reported the clean-unmerged removal to telemetry: %+v", events)
 	}
-	if _, err := os.Stat(item.Path); err != nil {
-		t.Fatalf("a still-unmerged worktree was removed: %v", err)
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("a clean unmerged worktree survived the sweep: %v", err)
 	}
-	// The branch's commits land in the base later (the PR is merged): the next re-check removes it.
-	pin := gitRevParse(t, item.Path, "rev-parse", "HEAD")
-	gitTest(t, root, "cherry-pick", pin)
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" || recorded.Reason != "branch unmerged; worktree reclaimed, branch kept" {
+		t.Fatalf("at close: recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/"+recorded.Branch)
+	messages, err := f.db.ListMessagesAfter(t.Context(), f.room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range messages {
+		if message.AuthorKind == "system" && strings.HasPrefix(message.Body, "Room worktree was preserved") {
+			t.Fatalf("a removed worktree posted a preserved notice: %s", message.Body)
+		}
+	}
+	// A keep that remains: another closed room's worktree holds uncommitted work, and the re-check keeps it and stays silent.
+	other, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Dirty room", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtyItem := f.enableWorktree(t, other.ID)
+	if err := os.WriteFile(filepath.Join(dirtyItem.Path, "draft.txt"), []byte("unfinished\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resp2 := f.request(http.MethodPost, "/api/rooms/"+other.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusAccepted {
+		t.Fatalf("close=%d", resp2.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(dirtyItem.Path); err != nil {
+		t.Fatalf("a dirty worktree was removed: %v", err)
+	}
+	// The work is committed later (a person finished it): the next re-check removes the now clean worktree, still silent.
+	gitTest(t, dirtyItem.Path, "add", "draft.txt")
+	gitTest(t, dirtyItem.Path, "commit", "-qm", "finished")
 	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
 	telemetry.Current().Flush(time.Second)
 	if events := dispatcherErrors(sentEvents(transport)); len(events) != 0 {
 		t.Fatalf("the re-check reported the removal to telemetry: %+v", events)
 	}
-	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
-		t.Fatalf("the merged worktree survived the re-check: %v", err)
+	if _, err := os.Stat(dirtyItem.Path); !os.IsNotExist(err) {
+		t.Fatalf("the committed worktree survived the re-check: %v", err)
 	}
-	recorded, found, err = f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	recorded, found, err = f.db.RoomWorktree(t.Context(), other.ID, f.machineID)
 	if err != nil || !found || recorded.State != "removed" {
-		t.Fatalf("after merge: recorded=%+v found=%v err=%v", recorded, found, err)
+		t.Fatalf("after commit: recorded=%+v found=%v err=%v", recorded, found, err)
 	}
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/"+recorded.Branch)
 }
 
 // A refusal is not permanent: the re-check offers the preserved worktree to the removal again, so a keep that has cleared
