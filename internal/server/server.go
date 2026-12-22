@@ -78,6 +78,9 @@ type Server struct {
 	exportPageFn   func(ctx context.Context, roomID string, after int64, limit int) ([]store.Message, error)
 	Auth           *auth.Service
 	Usages         *usages.Reader
+	// usagesSwapMu coordinates swapping Usages with registering a background usage refresh, so a swap waits
+	// for the refreshes already started and a refresh started after it captures the new reader.
+	usagesSwapMu   sync.Mutex
 	refresherMu    sync.Mutex
 	usageRefreshes sync.WaitGroup // the usage refreshes a switch started in the background (see refreshSwitchedUsage)
 	switchBg       sync.WaitGroup // the warm retires and Codex overwrite checks a switch started in the background (see accountSwitched)

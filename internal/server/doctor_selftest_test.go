@@ -143,7 +143,7 @@ func TestDoctorSelfTestAnswersNullUsagesWithoutASnapshotAndLeaksNoEnvironmentVal
 	t.Setenv("CORP_SELFTEST_KEY", secret)
 	f := newFixture(t)
 	f.seed()
-	f.srv.Usages = nil // a fresh install: no snapshot yet
+	f.srv.SetUsages(nil) // a fresh install: no snapshot yet
 	root := t.TempDir()
 	if _, err := f.srv.EnableDoctorKey(root); err != nil {
 		t.Fatal(err)

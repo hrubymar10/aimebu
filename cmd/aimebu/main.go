@@ -999,7 +999,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 			return 1
 		}
 		usageReader.SetProfiles(service.Switcher.UsageProfiles, service.Switcher.WithLock)
-		service.Usages = usageReader
+		service.SetUsages(usageReader)
 		if err := service.StartUsageAlerts(ctx, filepath.Join(config.root, "usages")); err != nil {
 			listener.Close()
 			fmt.Fprintln(stderr, err)

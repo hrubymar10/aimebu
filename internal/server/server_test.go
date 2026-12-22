@@ -136,7 +136,7 @@ func (offlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
 func (f *fixture) useUsages(reader *usages.Reader) {
 	f.t.Helper()
 	reader.SetHTTPClient(&http.Client{Transport: offlineTransport{}})
-	f.srv.Usages = reader
+	f.srv.SetUsages(reader)
 	f.t.Cleanup(f.srv.WaitUsageRefreshes)
 }
 

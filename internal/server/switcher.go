@@ -10,6 +10,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/switcher"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
+	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 func (s *Server) switcherReady(w http.ResponseWriter) bool {
@@ -195,8 +196,8 @@ func (s *Server) switcherRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if active == name {
 		s.refreshSwitchedUsage(tool, "")
-	} else if s.Usages != nil {
-		s.Usages.ForgetProfile(usageProvider(tool), name)
+	} else if reader := s.usageReader(); reader != nil {
+		reader.ForgetProfile(usageProvider(tool), name)
 	}
 	w.WriteHeader(204)
 }
@@ -254,25 +255,48 @@ func (s *Server) switcherRename(w http.ResponseWriter, r *http.Request) {
 // login of tool changed, handing the outgoing one to the profile from that
 // stopped being live ("" when none did), and re-polls every snapshot.
 func (s *Server) refreshSwitchedUsage(tool, from string) {
-	if s.Usages == nil {
+	reader := s.usageReader()
+	if reader == nil {
 		return
 	}
-	s.Usages.Invalidate(usageProvider(tool), from)
+	reader.Invalidate(usageProvider(tool), from)
 	s.rePollUsage(tool)
+}
+
+// SetUsages replaces the usage reader after every background usage refresh that
+// has already started finishes. A refresh reads the reader when it runs, so
+// swapping the field under a running refresh is a data race; unlike
+// WaitUsageRefreshes this keeps the background work a switch left running.
+func (s *Server) SetUsages(reader *usages.Reader) {
+	s.usagesSwapMu.Lock()
+	defer s.usagesSwapMu.Unlock()
+	s.usageRefreshes.Wait()
+	s.Usages = reader
+}
+
+// usageReader returns the current usage reader under the swap lock.
+func (s *Server) usageReader() *usages.Reader {
+	s.usagesSwapMu.Lock()
+	defer s.usagesSwapMu.Unlock()
+	return s.Usages
 }
 
 // rePollUsage re-polls every usage snapshot without dropping any: for an
 // operation that did not change which login is live (an import, a rename).
 func (s *Server) rePollUsage(tool string) {
-	if s.Usages == nil {
+	s.usagesSwapMu.Lock()
+	reader := s.Usages
+	if reader == nil {
+		s.usagesSwapMu.Unlock()
 		return
 	}
 	s.usageRefreshes.Add(1)
+	s.usagesSwapMu.Unlock()
 	// A refresh runs while the request is answered: a panic in it is reported (when telemetry is on) and raised
 	// again, so the process dies as it always did (telemetry.Go).
 	telemetry.Go(context.Background(), func() {
 		defer s.usageRefreshes.Done()
-		s.Usages.Refresh(context.Background())
+		reader.Refresh(context.Background())
 	})
 }
 
