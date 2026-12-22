@@ -189,3 +189,34 @@ func TestTheRacingStoredRefreshKeepsTheHandedRow(t *testing.T) {
 		t.Fatal("a profile the switcher made active again kept a handed row")
 	}
 }
+
+// Two switches in a row hand the live snapshot to two different profiles; a
+// stored refresh that started before both switches keeps both rows, each
+// under its own name.
+func TestTwoSwitchesKeepBothHandedRows(t *testing.T) {
+	g := newProfileRig(t)
+	g.addStoredProfile("third", "third-token")
+	frozen := time.Now()
+	g.r.now = func() time.Time { return frozen }
+	g.r.Refresh(context.Background())
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+	g.r.refreshLocalOne(context.Background(), 1) // the live row fills again
+	g.mu.Lock()
+	g.active = "main"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "work")
+
+	// The lister's next read still says main is active (it was taken before
+	// the switches): only the handoff notes keep main's row alive.
+	g.r.refreshStored(context.Background(), 1)
+	main, ok := g.r.StoredProfile("claude-code", "main")
+	if !ok || !main.Stale || len(main.Windows) != 1 || main.Windows[0].PercentUsed != 10 {
+		t.Fatalf("the first handed row did not survive the refresh: %+v ok=%v", main, ok)
+	}
+	if _, ok := g.r.StoredProfile("claude-code", "work"); !ok {
+		t.Fatal("the second handed row did not survive the refresh")
+	}
+}
