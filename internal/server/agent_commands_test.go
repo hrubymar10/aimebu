@@ -1408,6 +1408,76 @@ func TestCancelOkAfterKilledEndStillPostsTheNotice(t *testing.T) {
 	}
 }
 
+// A late cancel ok posts the notice only when the end already recorded is a cancel kill with an empty error: a supervisor
+// replacement and an unconfirmed timeout record an error and post nothing, while an unconfirmed cancel kill still posts.
+func TestCancelOkAfterRecordedEndMatchesCancelKill(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		exit       func(*protocol.CommandExit)
+		wantState  string
+		wantError  string
+		wantNotice int
+	}{
+		{"supervisor_replaced", func(e *protocol.CommandExit) { e.Killed, e.Reason = true, protocol.CommandEndSupervisorReplaced }, "cancelled", protocol.CommandEndSupervisorReplaced, 0},
+		{"timeout_unconfirmed", func(e *protocol.CommandExit) { e.Killed, e.TimedOut, e.Unconfirmed = true, true, true }, "cancelled_unconfirmed", "timeout", 0},
+		{"unconfirmed_cancel_kill", func(e *protocol.CommandExit) { e.Killed, e.Unconfirmed = true, true }, "cancelled_unconfirmed", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.seed()
+			_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "okrecordedowner")
+			_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "okrecordedlead")
+			conn := f.dialCommandMachine(t, nil, nil)
+			answer, run := f.startCommandCall(t, conn, ownerKey, "cancel-ok-recorded-end")
+			writeCommandFrame(t, conn, commandStartedFrame(run))
+			if call := waitCommandCall(t, answer); call.status != 201 {
+				t.Fatalf("run_command %d %s", call.status, call.body)
+			}
+			cancelDone := make(chan commandCall, 1)
+			go func() {
+				resp := f.toolPost(t, "/api/agent/commands/"+run.JobID+"/cancel", leadKey, "cancel-ok-recorded-end", map[string]any{})
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(resp.Body)
+				cancelDone <- commandCall{resp.StatusCode, body}
+			}()
+			cancelFrame := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandCancel })
+			endFrame := commandEndedFrame(run, run.Generation, 0)
+			tc.exit(endFrame.CommandExit)
+			writeCommandFrame(t, conn, endFrame)
+			waitCommandAck(t, conn, run.JobID)
+			job, err := f.db.CommandJobByAnyAgent(t.Context(), run.JobID)
+			if err != nil || job.State != tc.wantState || !strings.Contains(job.Error, tc.wantError) {
+				t.Fatalf("job %+v err=%v", job, err)
+			}
+			writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: cancelFrame.ReqID,
+				JobID: run.JobID, Result: "ok", Message: "the command is being cancelled"})
+			select {
+			case call := <-cancelDone:
+				if call.status != 200 || !strings.Contains(string(call.body), `"state":"`+tc.wantState+`"`) {
+					t.Fatalf("cancel %d %s", call.status, call.body)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("cancel never answered")
+			}
+			msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices := 0
+			for _, m := range msgs {
+				if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by okrecordedlead") {
+					notices++
+				}
+			}
+			if notices != tc.wantNotice {
+				t.Fatalf("late cancel ok after a %s end posted %d notices, want %d", tc.name, notices, tc.wantNotice)
+			}
+		})
+	}
+}
+
 // A queued job whose CommandStarted lands between the cancel handler's read and its keyed transaction still gets the machine cancel
 // frame: the row stays running, but this call is not a replay, so the frame must go out and the running job is stored as its result.
 func TestQueuedCancelSendsTheCancelFrameWhenTheJobStartsBeforeTheTransaction(t *testing.T) {

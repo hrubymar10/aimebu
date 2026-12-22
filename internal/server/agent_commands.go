@@ -470,8 +470,9 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 			return "", err
 		}
 		// A running job gets a pending attribution: the end's transaction posts the notice only if the end reports a cancel kill, so a
-		// natural end that races this answer gets none. A cancel kill already recorded gets the notice here and writes no row; a job
-		// that ended on its own (done, timed_out, failed, lost) gets neither.
+		// natural end that races this answer gets none. A cancel kill already recorded (a cancelled or cancelled_unconfirmed end with an
+		// empty error) gets the notice here and writes no row; a job that ended on its own, or ended by a timeout or supervisor
+		// replacement, gets neither.
 		switch current.State {
 		case "running":
 			if caller.ID != current.AgentID {
@@ -480,8 +481,10 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		case "cancelled", "cancelled_unconfirmed":
-			if err := postCommandCancelNoticeInTx(tx, caller, current); err != nil {
-				return "", err
+			if current.Error == "" {
+				if err := postCommandCancelNoticeInTx(tx, caller, current); err != nil {
+					return "", err
+				}
 			}
 		}
 		data, err := json.Marshal(current)
