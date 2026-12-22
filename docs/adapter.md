@@ -1010,7 +1010,8 @@ Pi reported in the exit evidence, so recovery shows the real cause rather than
 a clean exit code. When Pi ends an assistant message with an error but reports
 no error message for it and no retry names one either, the exit still carries
 a provider-error label: a generic one when that message carries no text, and
-one that says its partial text is not the answer when it does. Only that provider error counts, and only wording such as
+one that says its partial text is not the answer when it does; a retry that
+succeeds drops the label again, since the turn recovered. Only that provider error counts, and only wording such as
 `usage limit`, `usage_limit` or a weekly, hourly, monthly or daily limit (never a
 plain `rate limit`) routes into the provider-limit gate.
 A provider refusal whose error carries the code `uncached_tokens_limit` (an

@@ -680,6 +680,10 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			switch {
 			case event.Success != nil && *event.Success:
 				lastError = ""
+				// The retry recovered: an unnamed provider error before it no
+				// longer describes the turn, so the exit drops the generic
+				// provider-error label with it.
+				erroredNoMessage, erroredMessageHadText = false, false
 			case event.FinalError != "":
 				lastError = event.FinalError
 			}
