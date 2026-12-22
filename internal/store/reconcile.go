@@ -149,11 +149,18 @@ func (s *Store) ReconcileMachineHelloWithRole(ctx context.Context, machineID, jo
 			}
 			// An answered turn the journal still lists as running is inside its answer-stop grace, or waits for a process check that
 			// could not tell: the supervisor that owns the journal owes its exit — the answer is durable, the grace settles the turn
-			// answered — so a hello never loses it. Losing it here would mark a finished turn lost and block its agent's recovery for
-			// work that is already done. A hello whose journal no longer lists the turn (a reset or lost journal) still loses it: the
-			// exception holds only while the journal vouches for the turn.
+			// answered — so a hello never loses it while the server has not settled the answer against the agent. A receipt the server
+			// already closed without committing (a held answer is not an accepted one) ends that grace: no exit is owed for it, so the
+			// ordinary lost path takes the turn and blocks the agent's recovery. A hello whose journal no longer lists the turn (a reset
+			// or lost journal) still loses it: the exception holds only while the journal vouches for the turn.
 			if !changed && found && journaled.Exec == "running" && journaled.HasAnswer {
-				continue
+				owes, err := tx.answerOwesAnExit(item.id, journaled.AnswerRev)
+				if err != nil {
+					return err
+				}
+				if owes {
+					continue
+				}
 			}
 			if changed || !found || journaled.Exec == "running" && !journaled.ProcessAlive {
 				if err := tx.loseOpenTurn(item, machineID, changed); err != nil {
@@ -283,6 +290,28 @@ func (s *Store) ReconcileMachineHelloWithRole(ctx context.Context, machineID, jo
 		return nil
 	})
 	return receipts, err
+}
+
+// answerOwesAnExit reports whether the server still owes an answered turn its
+// exit: the answer's receipt has not landed yet, or it committed the answer.
+// A receipt the server closed without committing — a held answer is not an
+// accepted one — ends the answer-stop grace, so the turn may be lost.
+func (tx *Tx) answerOwesAnExit(turnID string, answerRev int) (bool, error) {
+	var resultJSON string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT result_json FROM receipt WHERE turn_id=? AND answer_rev=?`, turnID, answerRev).Scan(&resultJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(resultJSON), &body); err != nil {
+		return false, err
+	}
+	var result string
+	_ = json.Unmarshal(body["result"], &result)
+	return result == "committed", nil
 }
 
 // openTurnItem is a dispatched turn that is still open on a machine.

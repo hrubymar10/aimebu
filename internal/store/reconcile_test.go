@@ -156,3 +156,41 @@ func TestHelloLosesAnAnsweredTurnItsJournalNoLongerReports(t *testing.T) {
 		t.Fatalf("the lost turn's outcome=%q, want unknown", outcome)
 	}
 }
+
+// A held answer is not an accepted answer: the server closed it without
+// committing, so the journal owes the turn no exit and the hello loses it like
+// any other unanswered dead turn, blocking the agent's recovery.
+func TestHelloLosesAnAnsweredTurnTheServerHeld(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	// Same setup as the keeps-test: the journal owns the turn and the machine answers to it, so only the held receipt decides.
+	if _, err := s.db.Exec(`UPDATE machine SET journal_id='same-journal' WHERE id=?`, f.agent.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET journal_id='same-journal' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	candidate := []byte(`{"messages":[]}`)
+	if _, _, err := s.HoldAnswer(ctx, HeldAnswer{TurnID: f.turn.ID, AgentID: f.agent.ID, Generation: 0, AnswerRev: 1, Digest: "abc", Candidate: candidate, Reason: "not_validated"}); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]JournalTurn{f.turn.ID: {TurnID: f.turn.ID, Exec: "running", ProcessAlive: false, HasAnswer: true, AnswerRev: 1, Digest: "abc"}}
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), open); err != nil {
+		t.Fatal(err)
+	}
+	var exec string
+	if err := s.db.QueryRow(`SELECT exec FROM turn WHERE id=?`, f.turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "lost" {
+		t.Fatalf("a held answer kept its dead turn %q, want lost", exec)
+	}
+	var blocked int
+	if err := s.db.QueryRow(`SELECT recovery_block FROM agent WHERE id=?`, f.agent.ID).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked != 1 {
+		t.Fatalf("the hello did not block the agent's recovery over a held answer")
+	}
+}
