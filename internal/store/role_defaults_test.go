@@ -388,7 +388,9 @@ func TestRoomMentionMigrationUpdatesOnlyUneditedBuiltins(t *testing.T) {
 func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The full chain ends at migration 220, which adds the dispatcher's post-the-closing-note line after migration 219 adds the note_message index after migration 217 adds the dispatcher's lead-routing-room channel after migration 216 moved the unedited stored dispatcher body onto the own-track and own-routing-room wording after migration 215 adds settings_project.dispatcher_worker_quota, migration 214 fills legacy routing room keys, migration 213 makes the built-in dispatcher role multi and migration 212 adds durable dispatcher ownership; migration 211 adds the label to machine_disk_volume and the per-volume threshold table after migration 210 repaired manager deadlines and 209 recorded memory revisions; migration 208 stores per-section handbook update times instead of reading prose stamps;
+	// The full chain ends at migration 223, which moves the unedited stored reviewer and researcher bodies onto the
+	// handoff-verdict and handoff-report wording after migration 222 adds the assigner-changed columns and migration 220
+	// adds the dispatcher's post-the-closing-note line after migration 219 adds the note_message index after migration 217 adds the dispatcher's lead-routing-room channel after migration 216 moved the unedited stored dispatcher body onto the own-track and own-routing-room wording after migration 215 adds settings_project.dispatcher_worker_quota, migration 214 fills legacy routing room keys, migration 213 makes the built-in dispatcher role multi and migration 212 adds durable dispatcher ownership; migration 211 adds the label to machine_disk_volume and the per-volume threshold table after migration 210 repaired manager deadlines and 209 recorded memory revisions; migration 208 stores per-section handbook update times instead of reading prose stamps;
 	// migration 206 moved the unedited dispatcher on to the body with the expects_replies stall rule (migration 204 moved it
 	// to the silent-turn etiquette paragraph; migration 205 adds note.delivery_body); migration 200 moved the unedited
 	// leader onto the approval-marker bodies and the unedited worker
@@ -397,7 +399,7 @@ func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody, markerLeadRoleBody},
 		"dispatcher": {"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody, dispatcherCloseNoteRoleBody},
 		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody, etiquetteWorkerRoleBody},
-		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody, councilReviewerRoleBody},
+		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody, handoffReviewerRoleBody},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for name, step := range map[string]struct {

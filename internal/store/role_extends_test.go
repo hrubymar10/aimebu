@@ -139,16 +139,17 @@ func TestBuiltinRolesMatchTheDatabase(t *testing.T) {
 		t.Fatal("the reviewer body has outer whitespace, so a specialist's resolved text would no longer equal the old flattened text")
 	}
 	// The specialists carry only their focus, and what an agent receives is what the flattened copy used to say.
+	// The shipped reviewer parent is the handoff body since migration 223, so the flattened text carries it.
 	for _, focus := range reviewerFocus {
 		r := got[focus.key]
 		if r.Extends != "reviewer" || !strings.HasPrefix(r.Body, "Additional focus: ") || strings.Contains(r.Body, "ordered by severity") {
 			t.Errorf("%s should hold only its focus and extend reviewer: extends=%q body=%.60q", focus.key, r.Extends, r.Body)
 		}
-		if want := councilReviewerRoleBody + "\n\nAdditional focus: " + focus.body; r.ResolvedBody != want {
+		if want := handoffReviewerRoleBody + "\n\nAdditional focus: " + focus.body; r.ResolvedBody != want {
 			t.Errorf("%s resolves to something other than the old flattened text", focus.key)
 		}
 	}
-	if got["reviewer"].ResolvedBody != councilReviewerRoleBody || got["worker"].ResolvedBody != etiquetteWorkerRoleBody {
+	if got["reviewer"].ResolvedBody != handoffReviewerRoleBody || got["worker"].ResolvedBody != etiquetteWorkerRoleBody {
 		t.Error("a role without a parent resolves to its own body")
 	}
 }
@@ -188,7 +189,7 @@ func TestRoleExtendsMigrationKeepsEditedSpecialists(t *testing.T) {
 			continue
 		}
 		r := got[focus.key]
-		if r.Extends != "reviewer" || r.Rev != 1 || r.Body != specialistFocus(focus.body) || r.ResolvedBody != councilReviewerRoleBody+"\n\nAdditional focus: "+focus.body {
+		if r.Extends != "reviewer" || r.Rev != 1 || r.Body != specialistFocus(focus.body) || r.ResolvedBody != handoffReviewerRoleBody+"\n\nAdditional focus: "+focus.body {
 			t.Errorf("%s: unedited specialist not converted cleanly: extends=%q rev=%d", focus.key, r.Extends, r.Rev)
 		}
 	}
@@ -221,7 +222,7 @@ func TestManageRoleExtends(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a role extending reviewer: %v", err)
 	}
-	if got := globalRoles(t, s)["qa"].ResolvedBody; got != councilReviewerRoleBody+"\n\nqa focus" {
+	if got := globalRoles(t, s)["qa"].ResolvedBody; got != handoffReviewerRoleBody+"\n\nqa focus" {
 		t.Errorf("qa resolves to %.80q", got)
 	}
 	if _, err := s.ManageRole(ctx, "usr_owner", base("lost", "ghost", "x"), false); !errors.Is(err, ErrRoleExtends) {
@@ -276,10 +277,10 @@ func TestManageRoleExtends(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(dispatched, councilReviewerRoleBody+"\n\nAdditional focus: ") {
+	if !strings.HasPrefix(dispatched, handoffReviewerRoleBody+"\n\nAdditional focus: ") {
 		t.Errorf("the dispatcher would send %.80q", dispatched)
 	}
-	if summed != councilReviewerRoleBody+"\n\nsum rules" {
+	if summed != handoffReviewerRoleBody+"\n\nsum rules" {
 		t.Errorf("the role reaches the dispatcher as %.80q", summed)
 	}
 	if orphan != "sum rules" {
@@ -319,7 +320,7 @@ func TestResetRole(t *testing.T) {
 		t.Fatalf("reset: %v", err)
 	}
 	if reset.Label != def.Label || reset.Emoji != def.Emoji || reset.Body != def.Body || reset.Extends != "reviewer" || reset.Rev != edited.Rev+1 ||
-		reset.ResolvedBody != councilReviewerRoleBody+"\n\n"+def.Body {
+		reset.ResolvedBody != handoffReviewerRoleBody+"\n\n"+def.Body {
 		t.Errorf("reset gave %+v", reset)
 	}
 	if got := globalRoles(t, s)["sec-reviewer"]; got.Body != def.Body || got.Rev != reset.Rev {

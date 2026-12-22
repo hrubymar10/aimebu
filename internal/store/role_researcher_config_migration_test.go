@@ -11,15 +11,17 @@ import (
 // config-homes sentence: an owner's edit however small stays, and a body already carrying the read-config wording is left
 // alone (the rewrite condition does not match it again). A blank stored body — the state migration 139 left the unedited
 // built-ins in — stays blank and keeps resolving from the code. Renumbered from 195 after the rc.4 pricing stack
-// (held/rc4-pricing-backfill-5d698eba) took 195 first.
+// (held/rc4-pricing-backfill-5d698eba) took 195 first. The database runs the whole chain to head, so after 196 the
+// unedited stored body is moved on once more by migration 223 to the handoff-report wording; the replay of
+// 196's own SQL no longer matches that body and leaves it in place.
 func TestRoleResearcherConfigReadMigrationMovesOnlyUneditedBodies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, before, after string
 	}{
-		{"unedited", priorResearcherRoleBody, researcherRoleBody},
+		{"unedited", priorResearcherRoleBody, handoffResearcherRoleBody},
 		{"edited", priorResearcherRoleBody + " owner edit", priorResearcherRoleBody + " owner edit"},
-		{"already new", researcherRoleBody, researcherRoleBody},
+		{"already new", researcherRoleBody, handoffResearcherRoleBody},
 		{"blank resolves from code", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,7 +41,7 @@ func TestRoleResearcherConfigReadMigrationMovesOnlyUneditedBodies(t *testing.T) 
 					t.Fatalf("%s: body mismatch: got %q want %q err=%v", stage, got, tc.after, err)
 				}
 			}
-			check("after migration 196")
+			check("after the chain from 196")
 			if _, err := db.Exec(roleResearcherConfigReadMigration()); err != nil {
 				t.Fatal(err)
 			}

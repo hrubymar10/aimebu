@@ -230,8 +230,8 @@ func builtinRoles() map[string]builtinRole {
 		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: dispatcherCloseNoteRoleBody, Cardinality: "multi", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: etiquetteWorkerRoleBody, Cardinality: "multi", Writer: true},
-		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
-		"role_researcher_default": {ID: "role_researcher_default", Key: "researcher", Label: "Researcher", Emoji: "🔬", Body: researcherRoleBody, Cardinality: "multi"},
+		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: handoffReviewerRoleBody, Cardinality: "multi"},
+		"role_researcher_default": {ID: "role_researcher_default", Key: "researcher", Label: "Researcher", Emoji: "🔬", Body: handoffResearcherRoleBody, Cardinality: "multi"},
 	}
 	for _, focus := range reviewerFocus {
 		id := "role_" + focus.key + "_default"
@@ -465,6 +465,27 @@ func roleDispatcherCloseNoteMigration() string {
 		quote(dispatcherTrackRoleBody), quote(dispatcherCloseNoteRoleBody), quote(dispatcherTrackRoleBody))
 }
 
+// roleHandoffOutcomeMigration moves a stored built-in reviewer or researcher body that still carries exactly the previously
+// shipped default onto the body whose final verdict or report is a handoff with an outcome: done when no blockers remain,
+// partial otherwise, and an outcome required only when the supervisor reports supports_handoff_outcome. An owner's edit,
+// however small, stays untouched. The replaced body is archived only when builtin_role_body_archive has no row for the role
+// yet (INSERT OR IGNORE); the table keys rows by role alone (migration 139), so an existing row is that migration's copy of
+// the body the owner had then and is never overwritten. An unedited role stores no body and resolves from the code, so a
+// fresh install needs no row here. Numbered 223 after the assigner-changed columns (222).
+func roleHandoffOutcomeMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	var sql strings.Builder
+	for _, item := range []struct{ id, prior, current string }{
+		{"role_reviewer_default", councilReviewerRoleBody, handoffReviewerRoleBody},
+		{"role_researcher_default", researcherRoleBody, handoffResearcherRoleBody},
+	} {
+		fmt.Fprintf(&sql, "INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+			"UPDATE role SET body=%s WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+			quote(item.id), quote(item.prior), quote(item.current), quote(item.id), quote(item.prior))
+	}
+	return sql.String()
+}
+
 func roleSelfCompactGuidanceMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
@@ -503,6 +524,26 @@ var councilWorkerRoleBody = strings.Replace(strings.Replace(strings.Replace(curr
 var councilReviewerRoleBody = strings.Replace(currentReviewerRoleBody,
 	"Check correctness, regressions, tests, docs, integration, and the approved approach. ",
 	"Check correctness, regressions, tests, docs, integration, and the approved approach. "+councilSimplifyRule+" ", 1)
+
+// reviewerHandoffRule tells the reviewer its final verdict is a handoff: done when no blockers remain, partial otherwise.
+// An outcome is required only when the supervisor reports supports_handoff_outcome; an older handoff without one stays accepted.
+const reviewerHandoffRule = `Post the final verdict as a handoff: done when no blockers remain, partial otherwise. Set the outcome (done, partial or failed) on it when your supervisor reports supports_handoff_outcome; a handoff without one from an older supervisor stays accepted.`
+
+// handoffReviewerRoleBody is the shipped reviewer default: the council body with the handoff verdict rule. The council body
+// itself stays frozen as migration 184 wrote it, so historical matches and the migration's archive keep their exact text.
+var handoffReviewerRoleBody = strings.Replace(councilReviewerRoleBody,
+	"Re-review fixes until the consolidated list is resolved, without implementing the worker's changes yourself.",
+	"Re-review fixes until the consolidated list is resolved, without implementing the worker's changes yourself. "+reviewerHandoffRule, 1)
+
+// researcherHandoffRule tells the researcher its final report is a handoff, with an outcome required only when the
+// supervisor reports supports_handoff_outcome; an older handoff without one stays accepted.
+const researcherHandoffRule = `Post the final report as a handoff so the lead is woken. Set the outcome (done, partial or failed) on it when your supervisor reports supports_handoff_outcome; a handoff without one from an older supervisor stays accepted.`
+
+// handoffResearcherRoleBody is the shipped researcher default: the read-config body with its closing handoff sentence
+// replaced by the handoff-and-outcome rule. researcherRoleBody itself stays frozen as the read-config migration left it.
+var handoffResearcherRoleBody = strings.Replace(researcherRoleBody,
+	"Finish by posting the answer with handoff set so the lead is woken.",
+	researcherHandoffRule, 1)
 
 // roleSharedRoomMigration changes only the exact unedited stored bodies written by migration 174; an owner edit stays.
 func roleSharedRoomMigration() string {

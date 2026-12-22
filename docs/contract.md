@@ -2069,19 +2069,19 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   the dispatcher (for example "hold until 08:30Z, no new jobs") is also a recorded wait: a parseable time stops
   counting once it has passed, and an order without one counts as a hold. Those durable waits are
   reevaluated after their wake, and unrelated schedules or attention cards do not suppress the round.
-  A reaction-only or empty dispatcher turn creates no message and does not advance a completed round;
-  advancing needs assignment-specific causal linkage: a linked next assignment (a reply to the assignment or
-  one of its qualifying replies, or a turn woken by either) supersedes the round, and a handoff (`outcome` or
-  handoff note) or a report/escalation to the project lead (live prose, including another room) cancels it
-  only when it is linked the same way. A project lead's linked reply also closes the round, including a plain
-  hold reply with no handoff or outcome. The one exception to the linkage requirement: a later dispatcher
-  message in the same room that creates a new round (`expects_replies`), posted after every expected
-  responder of the older round had at least one qualifying reply, supersedes the older round whatever its
-  recipients — same dispatcher, same room, a new round; a new same-room assignment posted before that, a
-  next assignment in another room, and an interim acknowledgement reply with no new round keep the older
-  round's alert. An unrelated message — including a handoff or lead report about other work, in the round
-  room or any other —
-  leaves it open. The dispatcher's history after the assignment is walked in complete paginated chunks, so a
+  A reaction-only or empty dispatcher turn creates no message and does not advance a round. A project lead's
+  linked plain reply closes a round even before every expected responder has completed. For an expected
+  responder, a plain reply is interim regardless of role; only a handoff or a nonempty outcome completes
+  that responder's part. A round with any expected responder outstanding stays open; a linked successor
+  does not erase that wait. Once all expected responders have completed, any later dispatcher message in
+  the round room ends the round, including an unrelated plain message. A new declared assignment whose
+  expected recipients overlap the older round's recipients supersedes it; another same-room message
+  cancels it. A message in another room advances the round only when it explicitly replies to the
+  assignment or a qualifying reply, or its originating turn unambiguously consumed one of them. A linked
+  handoff, outcome, or report to the project lead cancels the round. Another incomplete declared round by
+  the same dispatcher in the same room is a recorded wait, including one issued before the completing
+  reply. Independent completed rounds remain independently alertable only until a later message in their
+  room ends them under this rule. An unrelated message in another room leaves a round open. The dispatcher's history after the assignment is walked in complete paginated chunks, so a
   long room history can neither hide an advance nor cap the scan. A stalled round creates
   atomically one system notice and one targeted lead wake note (reason `dispatcher_stall`) in an
   accessible open lead seat — the assignment room when the lead is seated there, else the lead's
@@ -2097,8 +2097,8 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   whether or not the round already alerted, and canceling never withdraws a delivered stall notice.
   The cancellation event is durable bookkeeping and not part of the system-events feed. If no lead
   seat is available nothing is written and no delivery is recorded, so a later sweep retries. A reply "completes" the round only
-  when it is a handoff (`handoff` or a handoff note), carries a non-empty `outcome`, or the responder's current role is not
-  `worker`; a worker's plain or interim reply never completes it, even while its command job is open or its prose describes next
+  when it is a handoff (`handoff` or a handoff note) or carries a non-empty `outcome`; a plain reply is interim
+  regardless of role, even while its command job is open or its prose describes next
   steps. Every expected responder needs one completing reply, and the earliest completing reply per responder fixes the completion
   sequence; all qualifying replies stay causal seeds for links and successor assignments. The
   event dedupes each assignment across retries, concurrent sweeps and restarts; idle-worker behavior

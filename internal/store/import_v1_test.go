@@ -274,8 +274,9 @@ func TestV1SettingsAndRoleImportPreview(t *testing.T) {
 		t.Fatalf("imported built-in base=%q fingerprint=%q changed=%t", sec.DefaultBodyBase, sec.DefaultBodyFingerprint, sec.DefaultBodyChanged)
 	}
 	// The links came across, and the text an agent would get is the parent's followed by the role's own, as in v1.
+	// The shipped reviewer parent carries the handoff rule since migration 223.
 	if byKey["deep-reviewer"].Extends != "reviewer" || byKey["sec-reviewer"].Extends != "reviewer" ||
-		byKey["deep-reviewer"].ResolvedBody != councilReviewerRoleBody+"\n\nExtra checks" || byKey["sec-reviewer"].ResolvedBody != councilReviewerRoleBody+"\n\nv1 security focus" {
+		byKey["deep-reviewer"].ResolvedBody != handoffReviewerRoleBody+"\n\nExtra checks" || byKey["sec-reviewer"].ResolvedBody != handoffReviewerRoleBody+"\n\nv1 security focus" {
 		t.Fatalf("imported links deep=%+v sec=%+v", byKey["deep-reviewer"], byKey["sec-reviewer"])
 	}
 	importedRoles, err := s.V1ImportedRoleKeys(ctx, mapping.SourceKey)
