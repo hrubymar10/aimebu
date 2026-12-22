@@ -2705,7 +2705,11 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   membership is not required per agent: the owner or an admin decides for the
   project), its schedules are switched off, and its open question, approval,
   `usage_info` and `usage_limit` inbox items are withdrawn (recovery and
-  delivery-failure items stay, to be resolved). Rooms and messages are
+  delivery-failure items stay, to be resolved). Daily usage-limit evaluation,
+  day rollover and cap reconciliation skip an archived project: its gate stays
+  `paused` and no usage-limit day, notice or inbox item is created or changed;
+  a usage-limit decision on an archived project is refused with `409
+  project_archived`. Rooms and messages are
   untouched. Each agent is stopped in a savepoint of its own: one that cannot
   be stopped (its execution is unknown until a recovery decision, `lost`) does
   not keep the project live; it is listed in the answer's `stop_failed` and

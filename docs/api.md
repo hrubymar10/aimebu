@@ -728,7 +728,11 @@ the inherited defaults, `daily_cost`, `daily_turns`,
 `turns_with_estimated_cost`, `day_start`, `tz`,
 `desired`, `effective_state`, and `rev`. The day begins at the first instant
 of the local date in the server's local time zone (when a DST transition skips
-midnight, at the transition instant), and ends at the next local date's start. A turn
+midnight, at the transition instant), and ends at the next local date's start.
+Archiving a project stops its daily usage-limit evaluation, day rollover and cap
+reconciliation: its gate stays paused and no usage-limit day, notice or inbox
+item is created or changed; a usage-limit decision on an archived project is
+refused with 409 `project_archived`. A turn
 counts when it starts; cost is the sum of reported cost records dated in
 that local day. A turn with unknown cost still counts toward the turn cap.
 At 80% of either cap the server posts one notice and an informational inbox

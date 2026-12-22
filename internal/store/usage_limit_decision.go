@@ -49,6 +49,9 @@ func (s *Store) DecideUsageLimit(ctx context.Context, itemID, actorID, key, choi
 		if currentRev != rev {
 			return "", ErrStaleInboxRev
 		}
+		if err := tx.refuseArchived(projectID); err != nil {
+			return "", err
+		}
 		if state != "open" {
 			return "", ErrAlreadyResolved
 		}

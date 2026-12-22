@@ -58,6 +58,24 @@ func (tx *Tx) budgetPaused(kind, id string, now time.Time) (bool, error) {
 	return paused, err
 }
 
+func (tx *Tx) scopeArchived(kind, id string) (bool, error) {
+	query := ""
+	switch kind {
+	case "project":
+		query = `SELECT archived_at IS NOT NULL FROM project WHERE id=?`
+	case "room":
+		query = `SELECT p.archived_at IS NOT NULL FROM room r JOIN project p ON p.id=r.project_id WHERE r.id=?`
+	default:
+		return false, ErrInvalidTransition
+	}
+	var archived bool
+	err := tx.tx.QueryRowContext(tx.ctx, query, id).Scan(&archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return archived, err
+}
+
 func scopeProjectAndRoom(tx *Tx, kind, id string) (projectID, roomID string, err error) {
 	if _, err = scopeTable(kind); err != nil {
 		return "", "", err
@@ -262,7 +280,7 @@ func (s *Store) SetUsageLimitDefault(ctx context.Context, actor string, cost *fl
 		}
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT p.id, COALESCE(u.cost_mode,'inherit'), COALESCE(u.turn_mode,'inherit') FROM project p
 			LEFT JOIN usage_limit u ON u.scope_kind='project' AND u.scope_id=p.id
-			WHERE p.system=0 AND (u.scope_id IS NULL OR u.cost_mode='inherit' OR u.turn_mode='inherit') ORDER BY p.id`)
+			WHERE p.system=0 AND p.archived_at IS NULL AND (u.scope_id IS NULL OR u.cost_mode='inherit' OR u.turn_mode='inherit') ORDER BY p.id`)
 		if err != nil {
 			return err
 		}
@@ -344,6 +362,9 @@ func (tx *Tx) UpdateUsageLimit(projectID, actor string, in UsageLimitInput, rev 
 	if err := tx.roomLifecyclePermission(projectID, actor); err != nil {
 		return UsageLimit{}, err
 	}
+	if err := tx.refuseArchived(projectID); err != nil {
+		return UsageLimit{}, err
+	}
 	modeOK := func(mode string) bool { return mode == "inherit" || mode == "custom" || mode == "none" }
 	if !modeOK(in.CostMode) || !modeOK(in.TurnMode) || !validCostCap(in.Cost) || !validTurnCap(in.Turns) ||
 		(in.CostMode == "custom") != (in.Cost != nil) || (in.TurnMode == "custom") != (in.Turns != nil) {
@@ -382,6 +403,11 @@ func (tx *Tx) UpdateUsageLimit(projectID, actor string, in UsageLimitInput, rev 
 // reconcileUsageLimit applies a changed cap: a scope that the budget paused and that is now under its cap is released (gate reopened,
 // the open notice resolved), and anything over a cap is evaluated as usual.
 func (tx *Tx) reconcileUsageLimit(kind, id, actor string) error {
+	if archived, err := tx.scopeArchived(kind, id); err != nil {
+		return err
+	} else if archived {
+		return nil
+	}
 	start, _, _ := localUsageDay(time.Now())
 	dayKey := start.UTC().Format(timestampLayout)
 	current, err := tx.usageLimit(kind, id, time.Now())
@@ -470,6 +496,11 @@ func (tx *Tx) advanceUsageDays(now time.Time) error {
 		return err
 	}
 	for _, day := range days {
+		if archived, err := tx.scopeArchived(day.kind, day.id); err != nil {
+			return err
+		} else if archived {
+			continue
+		}
 		if day.paused {
 			projectID, roomID, err := scopeProjectAndRoom(tx, day.kind, day.id)
 			if err != nil {
@@ -502,6 +533,11 @@ func (tx *Tx) advanceUsageDays(now time.Time) error {
 }
 
 func (tx *Tx) evaluateUsageLimit(kind, id string, now time.Time) error {
+	if archived, err := tx.scopeArchived(kind, id); err != nil {
+		return err
+	} else if archived {
+		return nil
+	}
 	limit, err := tx.usageLimit(kind, id, now)
 	if err != nil {
 		return err
