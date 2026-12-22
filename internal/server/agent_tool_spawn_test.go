@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,6 +78,39 @@ func connectFakeSupervisor(t *testing.T, f *fixture, keys map[string]string) {
 		journal.Close()
 	})
 	waitFor(t, func() bool { _, err := f.srv.machineForID(f.machineID); return err == nil })
+}
+
+// Holding spawnMu stalls the handshake in grantAgentKeys before it marks the
+// machine hello-acknowledged; connectFakeSupervisor must not return while the
+// machine is registered but ensureSpawnDelivery still refuses it.
+func TestConnectFakeSupervisorWaitsForHelloAckBeforeReturning(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	f.srv.spawnMu.Lock()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { f.srv.spawnMu.Unlock() }) }
+	t.Cleanup(release)
+	connected := make(chan struct{})
+	go func() {
+		defer close(connected)
+		connectFakeSupervisor(t, f, nil)
+	}()
+	waitFor(t, func() bool { _, err := f.srv.machineForID(f.machineID); return err == nil })
+	select {
+	case <-connected:
+		t.Fatal("connectFakeSupervisor returned before the hello acknowledgement was queued")
+	case <-time.After(500 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-connected:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("connectFakeSupervisor did not return after the hello acknowledgement")
+	}
+	if _, err := f.srv.machineForDispatch(f.machineID); err != nil {
+		t.Fatalf("machine not dispatchable after connectFakeSupervisor returned: %v", err)
+	}
 }
 
 // generalRoom is the project's "general" task room.
