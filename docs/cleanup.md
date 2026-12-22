@@ -166,11 +166,17 @@ branch is kept under its own name either way. The removal holds the agent's
 worktree lock and re-reads the row under it; an agent that starts while its
 folder is being taken away leaves the row as it was, its spawn then fails with
 `worktree_gone` and it remains desired active, and once it is stopped again the
-next pass completes the removal of the missing path and the detach. Only a
-resume after that re-creates the agent's own worktree from its branch
-(`worktree.Ensure`). When a supervisor that predates `worktree_allowed_room`
-asks the guard question, the server reads its `room_id` as the allowed room,
-which exempts the same records today.
+next pass completes the removal of the missing path and the detach, which puts
+the agent on its room's checkout. A resume after that does not re-create the
+agent's own worktree — the resumed agent works in the room checkout — and the
+kept branch is made into a worktree again only by a new spawn naming the same
+slug, which ensures it from the branch with its HEAD on the branch's last
+commit. When a supervisor that predates `worktree_allowed_room` asks the guard
+question, the server reads its `room_id` as the allowed room. For the agent
+sweep the operation's room is the worktree itself, so an old supervisor's
+question exempts nothing and fails closed with the agent's own worktree kept
+until the supervisor is updated; room worktree operations, whose operation's
+room is the owning room, are the ones exempted today.
 
 The close sweep and the daily cleanup also reclaim regenerable build output
 inside worktrees that stay preserved. When a closed room's worktree is kept

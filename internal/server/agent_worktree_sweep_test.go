@@ -108,8 +108,9 @@ func TestAgentSweepRemovesAStoppedAgentsCleanWorktreeAndKeepsTheBranch(t *testin
 // The removal and the detach race an agent's start: a resume that lands while the sweep holds the worktree lock — after the
 // folder is gone, before the detach — leaves the row exactly as it was, never marked removed, and the agent desired active.
 // Its spawn then fails worktree_gone and the desired state survives the failure; once the agent is stopped again, the next
-// pass completes the removal of the missing path and the detach, and only a resume after that re-creates the agent's own
-// worktree from its branch, with its HEAD on its last commit.
+// pass completes the removal of the missing path and the detach, which puts the agent on its room's checkout. A resume does
+// not re-create the agent's own worktree; a new spawn naming the same slug makes it from the branch again, with its HEAD on
+// the branch's last commit.
 func TestAgentSweepRaceKeepsTheRowReadyAndTheAgentFailsItsSpawn(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
@@ -219,7 +220,8 @@ func TestAgentSweepRaceKeepsTheRowReadyAndTheAgentFailsItsSpawn(t *testing.T) {
 		t.Fatalf("the agent is back at the project folder: %q err=%v", path, err)
 	}
 
-	// Only a resume after that re-creates the agent's own worktree from its branch, with its HEAD on its last commit.
+	// A new spawn naming the same slug makes the agent's own worktree from its branch again, with its HEAD on its last commit;
+	// a resume would only land the agent on the room checkout asserted above, not re-create the worktree.
 	machine, err := f.db.HostMachine(t.Context())
 	if err != nil {
 		t.Fatal(err)

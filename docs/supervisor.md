@@ -703,7 +703,10 @@ a `worktree_guard` frame with the target, the operation's room as `room_id`,
 and the allowed room — the room whose own records the ownership check exempts —
 as `worktree_allowed_room`, and waits for `worktree_guard_result`. A server
 that predates `worktree_allowed_room` reads `room_id` as the allowed room,
-which is the same room for every operation today. The server answers with `worktree_owned`
+which is the same room as the owning room for every operation today except the
+agent worktree sweep, whose operation's room is the worktree itself: there the
+echoed worktree name exempts nothing, the guard answers `worktree_owned`, and
+the agent's own worktree stays until the supervisor is updated. The server answers with `worktree_owned`
 and `worktree_in_use` from its room/agent/checkout and queued/running command
 records, while the supervisor also checks its own live turns and command cwd.
 An owned or in-use target is refused as `worktree_owned` or `worktree_in_use`

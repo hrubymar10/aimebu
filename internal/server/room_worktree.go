@@ -997,9 +997,12 @@ func (state *worktreeSweepState) sweepAgentError(ctx context.Context, agentID st
 // close sweep removes a closed room's worktree, whatever state the agent's room is in: no active agent checkout or queued or
 // running command uses the worktree, the removal can prove it clean under the closed-room keep rules (aimebu's own runtime
 // files and reserved .aimebu/tmp content and the reclaimable build directories do not keep it), and the branch's merge state is
-// not a gate — the branch is kept under its own name, and a later resume re-creates the worktree from it. The room's own live
+// not a gate — the branch is kept under its own name, and a later spawn naming the same slug makes the worktree from it
+// again (a resume after a removal lands the agent on its room's checkout, it does not re-create the worktree). The room's own live
 // records still hold the removal the same way: the guard question names the worktree as the operation's room and the owning
-// room as the allowed room, so the agent's own room and agent records do not count as a conflicting owner. Each pass starts
+// room as the allowed room, so the agent's own room and agent records do not count as a conflicting owner, while a supervisor
+// that predates worktree_allowed_room echoes only the room_id — the worktree's name — and its question exempts nothing, failing
+// closed with the row kept. Each pass starts
 // after the (agent, machine) pair the previous pass ended on and wraps around, so a row that stays in place on purpose never
 // starves the later ones. A machine that cannot be asked, and anything the removal would keep, are left for a later pass — or
 // for the owner's hand, as before.

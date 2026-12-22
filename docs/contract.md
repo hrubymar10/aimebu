@@ -2564,12 +2564,18 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   the folder is already gone, the branch is kept under its own name, and the
   agent's spawn then fails with `worktree_gone` and it remains desired active;
   once it is stopped again, the next sweep pass completes the removal of the
-  missing path and the detach, and only a resume after that re-creates the
-  agent's own worktree from its branch (`worktree.Ensure`), with its HEAD on
-  its last commit. Its guard question carries the worktree's name as `room_id`
-  and the owning room as `worktree_allowed_room`; when a supervisor that
-  predates `worktree_allowed_room` asks the guard question, the server reads
-  its `room_id` as the allowed room, which exempts the same records today.
+  missing path and the detach, which puts the agent on its room's checkout. A
+  resume after that does not re-create the agent's own worktree — the resumed
+  agent works in the room checkout — and the kept branch is made into a
+  worktree again only by a new spawn naming the same slug, which ensures it
+  from the branch with its HEAD on the branch's last commit. Its guard question
+  carries the worktree's name as `room_id` and the owning room as
+  `worktree_allowed_room`; when a supervisor that predates
+  `worktree_allowed_room` asks the guard question, the server reads its
+  `room_id` as the allowed room. For the agent sweep that is the worktree's
+  name, so the question exempts nothing and fails closed with the agent's own
+  worktree kept until the supervisor is updated; room worktree operations,
+  whose operation's room is the owning room, are the ones exempted today.
 
   `GET /api/disk` lists unowned
   worktrees under `orphans` (only folders under the project's
@@ -3456,7 +3462,9 @@ CLI takes that same lock before opening the database to snapshot it.
   `worktree_guard_result{v,req_id,worktree_owned,worktree_in_use,code?,message?}`;
   the guard question carries the operation's room as `room_id` and the exempt
   room as `worktree_allowed_room`. A server that predates the field reads
-  `room_id` as the allowed room — the same room for every operation today —
+  `room_id` as the allowed room — the same room as the exempt room for every
+  operation today except the agent worktree sweep, whose operation's room is
+  the worktree itself, so there the pre-field question exempts nothing —
   so a removal it cannot exempt is answered `worktree_owned` and stays kept.
   The server answers ownership and active-process state and the supervisor
   also checks its own live turns and command cwd. An owned or in-use target is
