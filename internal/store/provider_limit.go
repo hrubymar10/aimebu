@@ -64,15 +64,20 @@ func providerLimitEvidence(tool, stderr, errorEvent string, now time.Time) (stri
 	}
 	if match := resetDelay.FindStringSubmatch(evidence); match != nil {
 		count, _ := strconv.Atoi(match[1])
-		if count > 0 && count <= 24*60 {
-			delay := time.Duration(count) * time.Minute
-			if strings.HasPrefix(strings.ToLower(match[2]), "hour") {
+		var delay time.Duration
+		hours := strings.HasPrefix(strings.ToLower(match[2]), "hour")
+		if count > 0 && (hours && count <= 24 || !hours && count <= 24*60) {
+			if hours {
 				delay = time.Duration(count) * time.Hour
+			} else {
+				delay = time.Duration(count) * time.Minute
 			}
-			return now.Add(delay).UTC().Format("2006-01-02T15:04:05.000000000Z"), true
+			if delay <= 24*time.Hour {
+				return now.Add(delay).UTC().Format("2006-01-02T15:04:05.000000000Z"), true
+			}
 		}
 	}
-	if !strings.Contains(lower, "weekly") {
+	if !strings.Contains(lower, "weekly") && !strings.Contains(lower, "monthly") {
 		if match := resetClockUTC.FindStringSubmatch(evidence); match != nil {
 			hour, _ := strconv.Atoi(match[1])
 			minute, _ := strconv.Atoi(match[2])

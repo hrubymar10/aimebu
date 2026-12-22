@@ -1083,7 +1083,8 @@ only the provider error they reported (their stderr is ignored; Vibe's is its la
 limit, never text that mentions a `rate limit`. A bare HTTP 429 or a generic
 rate limit is ordinary recovery, not a quota. A reset time is read from an
 ISO timestamp after `reset`, `retry` or `try again`, or from `resets in` or
-`retry in` N minutes or hours (up to 24 hours). It records a known failed turn, requeues its notes,
+`retry in` N minutes or hours (up to 24 hours; a longer delay, or a clock time
+on a weekly or monthly limit, is not parsed, so the reset stays unknown). It records a known failed turn, requeues its notes,
 raises an informational inbox item, and gates later turns until the reported
 reset time. Notes from a turn with activity beyond startup or usage carry a
 `retry_notice` to check the state before repeating actions. An unknown reset
