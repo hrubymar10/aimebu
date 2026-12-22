@@ -461,6 +461,13 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 				pinnedOffset = offset
 				pinnedPickSkips = len(skipped)
 			}
+			if pin == nil && walk.available {
+				// The unpinned pick is made and no pin waits to be filled: no later entry can change this spawn (the pick, its skip
+				// prefix and its cursor step are all fixed, and the all-unhealthy fallback only runs without a pick), so stop the walk
+				// here instead of spending the remaining entries' launcher, machine and usage checks on a pick that is already taken.
+				// A random pool keeps walking: it collects every healthy entry before it picks one.
+				break
+			}
 		}
 	}
 	if defaults.PickMode == "randomly" {
