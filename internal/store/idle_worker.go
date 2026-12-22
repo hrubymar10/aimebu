@@ -197,7 +197,7 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT MAX(no) FROM message WHERE author_kind='agent' AND author_id=? AND room_id=?`, agentID, lastRoom).Scan(&lastNo); err != nil {
 		return err
 	}
-	managerID, err := tx.workerIdleManager(agentID, projectID)
+	managerID, err := tx.workerIdleManager(agentID, projectID, turnID)
 	if err != nil || managerID == "" {
 		return err
 	}
@@ -272,19 +272,22 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	return err
 }
 
-// workerIdleManager is whoever manages the worker: its durable owner
-// (assigner_agent_id) while that owner is an active healthy manager able to
-// lead or spawn, otherwise an active healthy project lead, through
-// resolveDurableManagerOwner. An agent a person spawned has no durable owner
-// and no idle notice is raised for it. Healthy means not in an error state:
-// observed is not stopped or lost (the schema's observed values are idle,
-// in_turn, interrupting, stopped, lost — a manager mid-turn (in_turn,
-// interrupting) still gets the notice, its note queues behind its turn), plus
-// not recovery-blocked and not revoked. The same rule workerRecoveryLead
-// applies, without its settings gate: the idle notice has its own interval and
-// no off switch.
-func (tx *Tx) workerIdleManager(workerID, projectID string) (string, error) {
-	return tx.resolveDurableManagerOwner(projectID, workerID, true)
+// workerIdleManager is whoever manages the worker: whoever assigned the
+// work its settled turn was doing, when the assignment's evidence is fresh
+// (the one unambiguous author of the assignment notes that turn consumed,
+// through assignedIdleManager), else its durable owner (assigner_agent_id)
+// while that owner is an active healthy manager able to lead or spawn,
+// otherwise an active healthy project lead, through resolveDurableManagerOwner.
+// An agent a person spawned has no durable owner and no idle notice is raised
+// for it unless a fresh assignment names its assigner. Healthy means not in an
+// error state: observed is not stopped or lost (the schema's observed values
+// are idle, in_turn, interrupting, stopped, lost — a manager mid-turn
+// (in_turn, interrupting) still gets the notice, its note queues behind its
+// turn), plus not recovery-blocked and not revoked. The same rule
+// workerRecoveryLead applies, without its settings gate: the idle notice has
+// its own interval and no off switch.
+func (tx *Tx) workerIdleManager(workerID, projectID, turnID string) (string, error) {
+	return tx.assignedIdleManager(projectID, workerID, turnID)
 }
 
 // idleNoticeRoom is the room an idle-worker notice reaches its manager in: the worker's room when the manager is seated there, else the

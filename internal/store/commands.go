@@ -895,8 +895,9 @@ func commandStalled(tx *Tx, jobID string, stalledSeconds int, tail string) (Comm
 	target, room, viaManager := job.AgentID, job.RoomID, false
 	switch notWoken {
 	case "agent_stopped", "not_member":
-		// The owner is gone from its seat: the manager gets the note instead, in a seat that reaches it.
-		managerID, err := tx.workerIdleManager(job.AgentID, job.ProjectID)
+		// The owner is gone from its seat: the manager gets the note instead, in a seat that reaches it. The stall is not
+		// tied to one turn's assignment, so no consumed-note evidence is read and the durable owner decides.
+		managerID, err := tx.workerIdleManager(job.AgentID, job.ProjectID, "")
 		if err != nil {
 			return CommandJob{}, err
 		}
