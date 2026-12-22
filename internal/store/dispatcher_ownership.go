@@ -343,6 +343,13 @@ func (tx *Tx) adoptUnownedTrack(projectID, dispatcherID string) error {
 	if err := tx.ensureRoutingRoomOwnerFor(projectID); err != nil {
 		return err
 	}
+	// Marking the ownership change before the claim keeps the predicate exact:
+	// the rows still unowned are the rows the claim below takes.
+	if err := tx.bumpAssignerChangedSeq("room", `project_id=? AND assigner_agent_id IS NULL
+		AND lifecycle='open' AND kind='task' AND team_flow_room_key='' AND purpose=?`,
+		projectID, RoomPurposeTask); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND assigner_agent_id IS NULL
 		AND lifecycle='open' AND kind='task' AND team_flow_room_key='' AND purpose=?`,
 		dispatcherID, projectID, RoomPurposeTask); err != nil {
@@ -350,6 +357,12 @@ func (tx *Tx) adoptUnownedTrack(projectID, dispatcherID string) error {
 	}
 	// Only agents an agent created follow the sole dispatcher: a person-spawned
 	// agent has no durable owner and stays with the people (inferAgentOwner).
+	if err := tx.bumpAssignerChangedSeq("agent", `project_id=? AND assigner_agent_id IS NULL
+		AND EXISTS (SELECT 1 FROM role r WHERE r.id=agent.role_id AND r.cap_is_lead=0 AND r.role_key NOT IN ('dispatcher','advisor'))
+		AND EXISTS (SELECT 1 FROM agent creator WHERE creator.id=agent.created_by AND creator.project_id=agent.project_id)`,
+		projectID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND assigner_agent_id IS NULL
 		AND EXISTS (SELECT 1 FROM role r WHERE r.id=agent.role_id AND r.cap_is_lead=0 AND r.role_key NOT IN ('dispatcher','advisor'))
 		AND EXISTS (SELECT 1 FROM agent creator WHERE creator.id=agent.created_by AND creator.project_id=agent.project_id)`,
@@ -383,6 +396,11 @@ func (tx *Tx) ensureRoutingRoomOwnerFor(projectID string) error {
 	}
 	if open != 1 {
 		return nil
+	}
+	// Marking the ownership change before the adoption keeps the predicate
+	// exact: the rooms still unowned are the rooms the adoption takes.
+	if err := tx.bumpAssignerChangedSeq("room", `project_id=? AND lifecycle='open' AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("room.team_flow_room_key"), projectID); err != nil {
+		return err
 	}
 	_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND lifecycle='open' AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, projectID)
 	return err

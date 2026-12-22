@@ -361,6 +361,12 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 		return out, err
 	}
 	for _, id := range roomIDs {
+		// Marking the ownership change before the hand-over keeps the
+		// predicate exact: the rows that still name the failed-over dispatcher
+		// are the rows the hand-over takes.
+		if err := tx.bumpAssignerChangedSeq("room", `id=? AND assigner_agent_id=?`, id, dispatcherID); err != nil {
+			return out, err
+		}
 		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND assigner_agent_id=?`, leadAssigner, id, dispatcherID); err != nil {
 			return out, err
 		}
@@ -385,6 +391,9 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 		return out, err
 	}
 	for _, id := range agentIDs {
+		if err := tx.bumpAssignerChangedSeq("agent", `id=? AND assigner_agent_id=?`, id, dispatcherID); err != nil {
+			return out, err
+		}
 		if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=? AND assigner_agent_id=?`, leadAssigner, id, dispatcherID); err != nil {
 			return out, err
 		}
@@ -775,6 +784,11 @@ func (tx *Tx) closeDispatcherPairLocked(dispatcherID, actor string, skipPermissi
 		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=NULL WHERE id=?`, roomID); err != nil {
 			return out, err
 		}
+		// Clearing the owner is an ownership change too: the room falls to the
+		// lead, and older assignment evidence stops routing wakes to it.
+		if err := tx.bumpAssignerChangedSeq("room", `id=?`, roomID); err != nil {
+			return out, err
+		}
 	}
 	// Audit notice in the lead's room.
 	leadID, err := tx.healthyLeadForFailover(projectID, dispatcherID)
@@ -891,7 +905,7 @@ func (s *Store) CloseDispatcherPairForRoom(ctx context.Context, roomID, actor st
 // routeHandoffToLeadRoom records a handoff from a task room whose owner is
 // unavailable or not a member (the lead is kept out of task rooms) in the
 // lead's home room, with a link to the source room.
-func (tx *Tx) routeHandoffToLeadRoom(roomID, authorID string) error {
+func (tx *Tx) routeHandoffToLeadRoom(roomID, authorID string, message *Message) error {
 	var kind, lifecycle string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,lifecycle FROM room WHERE id=?`, roomID).Scan(&kind, &lifecycle); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -909,9 +923,19 @@ func (tx *Tx) routeHandoffToLeadRoom(roomID, authorID string) error {
 	if projectID == AgentDMProjectID {
 		return nil
 	}
-	owner, err := ownerOfRoom(tx.ctx, tx.tx, roomID)
-	if err != nil {
-		return err
+	owner := ""
+	if message != nil {
+		resolved, err := tx.handoffOwner(roomID, authorID, message.ReplyTo, message.SourceOutID)
+		if err != nil {
+			return err
+		}
+		owner = resolved
+	} else {
+		resolved, err := ownerOfRoom(tx.ctx, tx.tx, roomID)
+		if err != nil {
+			return err
+		}
+		owner = resolved
 	}
 	leadID, err := tx.healthyLeadForFailover(projectID, "")
 	if err != nil {
@@ -1202,8 +1226,16 @@ func (tx *Tx) seatNewDispatcherForSpawn(projectID, dispatcherID, preferredRoomID
 		return "", err
 	}
 	claim := func(id string) (string, error) {
-		if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND (assigner_agent_id IS NULL OR assigner_agent_id=?)`, dispatcherID, id, dispatcherID); err != nil {
+		result, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=? AND (assigner_agent_id IS NULL OR assigner_agent_id=?)`, dispatcherID, id, dispatcherID)
+		if err != nil {
 			return "", err
+		}
+		if claimed, _ := result.RowsAffected(); claimed > 0 {
+			// A fresh claim is an ownership change: assignment evidence older
+			// than it stops routing wakes to the previous owner.
+			if err := tx.bumpAssignerChangedSeq("room", `id=?`, id); err != nil {
+				return "", err
+			}
 		}
 		if err := tx.AddMember(id, "agent", dispatcherID); err != nil {
 			return "", err

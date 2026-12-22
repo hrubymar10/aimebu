@@ -917,6 +917,9 @@ func (tx *Tx) applyTeamFlowTracks(projectID, userID, key string, rev int64, remo
 					return err
 				}
 			}
+			if err := tx.bumpAssignerChangedSeq("room", `id=?`, room.ID); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=?,assigner_agent_id=? WHERE id=?`, spec.Key, spec.Restricted, nullableString(flowOwner), room.ID); err != nil {
 				return err
 			}

@@ -545,6 +545,13 @@ func (tx *Tx) claimUnownedRoutingRoom(roomID, projectID, memberID string) (bool,
 	if err != nil {
 		return false, err
 	}
+	if n > 0 {
+		// The claim is an ownership change: assignment evidence older than it
+		// stops routing wakes to the previous owner.
+		if err := tx.bumpAssignerChangedSeq("room", `id=? AND assigner_agent_id=?`, roomID, memberID); err != nil {
+			return false, err
+		}
+	}
 	return n > 0, nil
 }
 
@@ -1077,7 +1084,7 @@ func (tx *Tx) insertMessage(meta *answerMeta, message Message) (Message, error) 
 		}
 	}
 	if message.Handoff && (message.AuthorKind == "agent" || message.AuthorKind == "user") {
-		if err := tx.routeHandoffToLeadRoom(message.RoomID, message.AuthorID); err != nil {
+		if err := tx.routeHandoffToLeadRoom(message.RoomID, message.AuthorID, &message); err != nil {
 			return Message{}, err
 		}
 	}

@@ -549,7 +549,10 @@ func TestLegacyStartQueryUsesTheAuthorIndex(t *testing.T) {
 	}
 	usesIndex := false
 	for _, step := range plan {
-		if strings.Contains(step, "message_agent_author_room") {
+		// Either author index serves the intent: message_agent_author_room, or the narrower covering
+		// message_room_agent_seq that migration 222 added on message(room_id, author_id, seq) for
+		// agent authors — the planner prefers it for the author-and-room probe.
+		if strings.Contains(step, "message_agent_author_room") || strings.Contains(step, "message_room_agent_seq") {
 			usesIndex = true
 		}
 		if strings.HasPrefix(step, "SCAN message") || strings.HasPrefix(step, "SCAN m") && !strings.Contains(step, "USING") {

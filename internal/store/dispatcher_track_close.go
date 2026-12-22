@@ -369,8 +369,16 @@ func (tx *Tx) CloseDispatcherTrack(trackRef, targetRef, actorLeadID string, canc
 
 	// Hand over every remaining non-routing task room (closing/closed, any
 	// leftover, including a non-routing flow-keyed descendant) owned by the
-	// dispatcher, so failover finds no room work.
+	// dispatcher, so failover finds no room work. Marking the ownership change
+	// before each hand-over keeps the predicate exact: the rows that still name
+	// the closing dispatcher are the rows the hand-over takes.
+	if err := tx.bumpAssignerChangedSeq("room", `project_id=? AND kind='task' AND NOT `+routingRoomKeySQL("team_flow_room_key")+` AND assigner_agent_id=?`, projectID, dispatcherID); err != nil {
+		return out, err
+	}
 	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND kind='task' AND NOT `+routingRoomKeySQL("team_flow_room_key")+` AND assigner_agent_id=?`, targetOwner, projectID, dispatcherID); err != nil {
+		return out, err
+	}
+	if err := tx.bumpAssignerChangedSeq("agent", `project_id=? AND assigner_agent_id=? AND id<>?`, projectID, dispatcherID, dispatcherID); err != nil {
 		return out, err
 	}
 	if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND assigner_agent_id=? AND id<>?`, targetOwner, projectID, dispatcherID, dispatcherID); err != nil {

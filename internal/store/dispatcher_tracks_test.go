@@ -451,7 +451,7 @@ func parityRecipients(t *testing.T, path string) map[string]parityRecipientSet {
 			if err != nil {
 				return err
 			}
-			idle, err := tx.workerIdleManager(worker, "pp")
+			idle, err := tx.workerIdleManager(worker, "pp", "")
 			if err != nil {
 				return err
 			}

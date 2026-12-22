@@ -151,16 +151,19 @@ func (tx *Tx) resolveMessageTargets(meta *answerMeta, message Message) ([]string
 	// one agent to another wakes the parent's author as well, behind a hop
 	// guard: after ReplyWakeHops automatic replies in a row with no person's
 	// message between them, the next reply still threads but wakes nobody.
-	// A handoff wakes the room's durable owner (assigner_agent_id; a NULL owner
-	// belongs to the project lead); a dispatcher owner wakes only that
-	// dispatcher, never another dispatcher or the flow at large. Resolved before
-	// the reply, so a handoff that also replies to the owner is woken as a
-	// handoff and never stopped by the reply guard. An owner that is not a member
-	// of the room is not woken here; InsertMessage routes the handoff notice to
-	// the lead's home room with a link to the source room.
+	// A handoff wakes whoever assigned the handoff's current work when that is
+	// known and fresh (the reply's author, else the one unambiguous author of
+	// the assignment notes the turn consumed), else the room's durable owner
+	// (assigner_agent_id; a NULL owner belongs to the project lead); a
+	// dispatcher owner wakes only that dispatcher, never another dispatcher or
+	// the flow at large. Resolved before the reply, so a handoff that also
+	// replies to its target is woken as a handoff and never stopped by the
+	// reply guard. An owner that is not a member of the room is not woken here;
+	// InsertMessage routes the handoff notice to the lead's home room with a
+	// link to the source room.
 	handedOff := false
 	if message.Handoff && (message.AuthorKind == "agent" || message.AuthorKind == "user") {
-		owner, err := ownerOfRoom(tx.ctx, tx.tx, message.RoomID)
+		owner, err := tx.handoffOwner(message.RoomID, message.AuthorID, message.ReplyTo, message.SourceOutID)
 		if err != nil {
 			return nil, nil, nil, err
 		}

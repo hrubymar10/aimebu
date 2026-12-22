@@ -91,7 +91,7 @@ func TestS2aDemotedOwnerFallsBackToHealthyLead(t *testing.T) {
 		if ask.ID != f.lead {
 			t.Errorf("ask manager = %q, want healthy lead %q", ask.ID, f.lead)
 		}
-		idle, err := tx.workerIdleManager(f.workerA, f.projectID)
+		idle, err := tx.workerIdleManager(f.workerA, f.projectID, "")
 		if err != nil {
 			return err
 		}

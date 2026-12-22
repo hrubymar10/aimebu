@@ -252,6 +252,11 @@ func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID st
 	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND id IN (`+roomPlaceholders+`)`, roomArgs(targetDispatcherID, projectID)...); err != nil {
 		return RoomReassign{}, err
 	}
+	// The move is an ownership change: assignment evidence older than it stops
+	// routing wakes to the previous assigner.
+	if err := tx.bumpAssignerChangedSeq("room", `project_id=? AND id IN (`+roomPlaceholders+`)`, roomArgs(projectID)...); err != nil {
+		return RoomReassign{}, err
+	}
 	// Every open stall round in the moved room tree belongs to the track, whatever dispatcher declared it.
 	if _, err := tx.Exec(`UPDATE dispatcher_round SET dispatcher_id=? WHERE project_id=? AND room_id IN (`+roomPlaceholders+`) AND superseded_at IS NULL AND canceled_at IS NULL`, roomArgs(targetDispatcherID, projectID)...); err != nil {
 		return RoomReassign{}, err
@@ -266,6 +271,9 @@ func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID st
 			return args
 		}
 		if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE project_id=? AND id IN (`+agentPlaceholders+`)`, agentArgs(targetDispatcherID, projectID)...); err != nil {
+			return RoomReassign{}, err
+		}
+		if err := tx.bumpAssignerChangedSeq("agent", `project_id=? AND id IN (`+agentPlaceholders+`)`, agentArgs(projectID)...); err != nil {
 			return RoomReassign{}, err
 		}
 		// Every open item of a moved worker follows the track: the worker's
