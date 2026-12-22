@@ -447,6 +447,19 @@ func captureMachineLog(t *testing.T) *lockedBuffer {
 	return &logs
 }
 
+// waitDrainedReplyLine polls the captured log until the expected "reply ... not sent, connection stopped" line appears: the
+// handler writes it only after the store has recorded the drained frame, so a loaded run can reach the recorded state first.
+func waitDrainedReplyLine(t *testing.T, logs *lockedBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(machineWaitGuard)
+	for strings.Count(logs.String(), want) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the drained reply line never appeared, want %q in:\n%s", want, logs.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // An answer frame queued behind a handler-queue-full stop drains after the connection has stopped: its receipt commits, but the
 // receipt frame cannot be sent. That send failure is logged, not reported to Sentry, and a reconnect still receives the receipt
 // through hello_ack resend_receipts. Not parallel: the reporter is process-wide and the test captures the log.
@@ -552,6 +565,7 @@ func TestAnswerDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	}
 	transport.mu.Unlock()
 	want := fmt.Sprintf("machine %s: reply to answer frame not sent, connection stopped: agent=%s turn=%s", f.machineID, agent.ID, turn.ID)
+	waitDrainedReplyLine(t, logs, want)
 	if got := strings.Count(logs.String(), want); got != 1 {
 		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
 	}
@@ -620,6 +634,7 @@ func TestProcessDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	}
 	transport.mu.Unlock()
 	want := fmt.Sprintf("machine %s: reply to process frame not sent, connection stopped: agent=%s turn=%s", f.machineID, agent.ID, turn.ID)
+	waitDrainedReplyLine(t, logs, want)
 	if got := strings.Count(logs.String(), want); got != 1 {
 		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
 	}
@@ -694,6 +709,7 @@ func TestCommandEndedDrainedAfterConnectionStopIsNotReported(t *testing.T) {
 	}
 	transport.mu.Unlock()
 	want := fmt.Sprintf("machine %s: reply to command_ended frame not sent, connection stopped: agent=%s job=%s", f.machineID, agent.ID, run.JobID)
+	waitDrainedReplyLine(t, logs, want)
 	if got := strings.Count(logs.String(), want); got != 1 {
 		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
 	}
