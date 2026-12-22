@@ -65,7 +65,19 @@ func TestOpencodeLostSessionDirectoryResetsAndRequeuesOnce(t *testing.T) {
 	if delivery.NativeSessionStarted || delivery.NativeSessionHandle != "" {
 		t.Fatalf("retry delivery = %+v, want a fresh turn", delivery)
 	}
-	if err := s.RecordProcessInfo(ctx, delivery.TurnID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1}); err != nil {
+	// The fresh thread's first report records the handle and the directory it
+	// actually runs in, not the forgotten one.
+	if err := s.RecordNativeSessionStarted(ctx, delivery.TurnID, f.agent.ID, delivery.Generation, "src-retry", "fresh2", "/new/checkout"); err != nil {
+		t.Fatal(err)
+	}
+	var retryHandle, retryCwd string
+	if err := s.db.QueryRow(`SELECT native_session_id,native_session_cwd FROM session WHERE id=?`, sessionID).Scan(&retryHandle, &retryCwd); err != nil {
+		t.Fatal(err)
+	}
+	if retryHandle != "fresh2" || retryCwd != "/new/checkout" {
+		t.Fatalf("after the fresh report: handle=%q cwd=%q", retryHandle, retryCwd)
+	}
+	if err := s.RecordProcessInfo(ctx, delivery.TurnID, f.agent.ID, delivery.Generation, adapter.ExitInfo{ExitCode: 1}); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='native_session_reset'`).Scan(&resets)
@@ -118,6 +130,64 @@ func TestOpencodeKilledFreshTurnStillResetsAndPostsNotice(t *testing.T) {
 	var handle *string
 	if err := s.db.QueryRow(`SELECT native_session_id FROM session WHERE id=?`, sessionID).Scan(&handle); err != nil || handle != nil && *handle != "" {
 		t.Fatalf("handle=%v err=%v", handle, err)
+	}
+}
+
+// A downgraded turn that reported its fresh session and then died on its own
+// (no cancel intent, the agent still active) takes the same reset: the notice
+// posts and the notes come back for the retry, without a recovery card.
+func TestOpencodeRecreatedFailedTurnStillResetsAndRequeues(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	sessionID := seedOpencodeSession(t, s, f, "gone", "/gone/checkout")
+	if _, err := s.db.Exec(`UPDATE session SET native_session_id='fresh1' WHERE id=?`, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO event(seq,kind,project_id,room_id,agent_id,turn_id,payload_json,created_at)
+		SELECT 99998,'native_session_started',a.project_id,t.room_id,t.agent_id,t.id,
+		json_object('source_event_id','t:0001','native_session_handle','fresh1'),? FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.id=?`,
+		timestamp(), f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(context.Background(), f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, SessionRecreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	var resets, recoveries int
+	var outcome, noteState *string
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='native_session_reset' AND turn_id=? AND json_extract(payload_json,'$.reason')='opencode_session_missing'`, f.turn.ID).Scan(&resets)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM inbox_item WHERE kind='recovery'`).Scan(&recoveries)
+	if err := s.db.QueryRow(`SELECT outcome FROM turn WHERE id=?`, f.turn.ID).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT state FROM note WHERE id=?`, f.note.ID).Scan(&noteState); err != nil || noteState == nil || *noteState != "queued" {
+		t.Fatalf("note=%v err=%v", noteState, err)
+	}
+	if resets != 1 || recoveries != 0 || outcome == nil || *outcome != "failed" {
+		t.Fatalf("resets=%d recoveries=%d outcome=%v", resets, recoveries, deref(outcome))
+	}
+}
+
+// A turn that was not delivered a stored session never carries the marker in
+// the store's eyes: a fresh session has no started native handle to lose, so
+// its exit is an ordinary failure and resets nothing.
+func TestOpencodeFreshTurnNeverResetsFromTheMarker(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	if _, err := s.db.Exec(`UPDATE agent SET tool='opencode' WHERE id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(context.Background(), f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, SessionRecreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	var resets, recoveries int
+	var block int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='native_session_reset' AND turn_id=?`, f.turn.ID).Scan(&resets)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM inbox_item WHERE kind='recovery'`).Scan(&recoveries)
+	if err := s.db.QueryRow(`SELECT recovery_block FROM agent WHERE id=?`, f.agent.ID).Scan(&block); err != nil {
+		t.Fatal(err)
+	}
+	if resets != 0 || recoveries != 1 || block != 1 {
+		t.Fatalf("resets=%d recoveries=%d recovery_block=%d", resets, recoveries, block)
 	}
 }
 
