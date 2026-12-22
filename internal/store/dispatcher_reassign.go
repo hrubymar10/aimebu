@@ -290,39 +290,8 @@ func (tx *Tx) reassignTaskRoomWithQuota(roomID, targetRef, actorKind, actorID st
 	if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,rev=rev+1 WHERE project_id=? AND state='open' AND recovery_lead_id IS NOT NULL AND recovery_lead_id<>'' AND recovery_lead_id=? AND recovery_lead_id<>? AND room_id IN (`+roomPlaceholders+`)`, roomArgs(targetDispatcherID, projectID, oldAssigner, targetDispatcherID)...); err != nil {
 		return RoomReassign{}, err
 	}
-	// Every other dispatcher still seated in the moved tree leaves it; a repeat heals a stray old membership too,
-	// and RemoveMember keeps its room_member_left and notes_dropped audit events.
-	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.room_id,m.member_id FROM room_member m
-		JOIN agent a ON a.id=m.member_id JOIN role r ON r.id=a.role_id
-		WHERE m.member_kind='agent' AND m.left_at IS NULL AND r.role_key='dispatcher' AND m.member_id<>?
-		AND m.room_id IN (`+roomPlaceholders+`) ORDER BY m.room_id,m.member_id`, roomArgs(targetDispatcherID)...)
-	if err != nil {
+	if err := tx.seatTrackOwner(movedRoomIDs, targetDispatcherID); err != nil {
 		return RoomReassign{}, err
-	}
-	type staleMember struct{ roomID, agentID string }
-	var stale []staleMember
-	for rows.Next() {
-		var item staleMember
-		if err := rows.Scan(&item.roomID, &item.agentID); err != nil {
-			rows.Close()
-			return RoomReassign{}, err
-		}
-		stale = append(stale, item)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return RoomReassign{}, err
-	}
-	for _, item := range stale {
-		if err := tx.RemoveMember(item.roomID, "agent", item.agentID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return RoomReassign{}, err
-		}
-	}
-	for _, movedRoomID := range movedRoomIDs {
-		if err := tx.addTrackOwnerMember(movedRoomID, targetDispatcherID); err != nil {
-			return RoomReassign{}, err
-		}
 	}
 	if repeating {
 		return out, nil
@@ -378,6 +347,68 @@ func (tx *Tx) movedTrackRoomIDs(roomID, projectID string) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// seatTrackOwner gives every listed room the same hand-over seating: every other
+// dispatcher still actively seated leaves (RemoveMember keeps its room_member_left
+// and notes_dropped audit events), then the target joins quietly as a track owner.
+// Duplicate room IDs are ignored and an empty list is a no-op.
+func (tx *Tx) seatTrackOwner(roomIDs []string, targetID string) error {
+	if len(roomIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(roomIDs))
+	unique := make([]string, 0, len(roomIDs))
+	for _, id := range roomIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	sort.Strings(unique)
+	roomPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(unique)), ",")
+	args := make([]any, 0, 1+len(unique))
+	args = append(args, targetID)
+	for _, id := range unique {
+		args = append(args, id)
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.room_id,m.member_id FROM room_member m
+		JOIN agent a ON a.id=m.member_id JOIN role r ON r.id=a.role_id
+		WHERE m.member_kind='agent' AND m.left_at IS NULL AND r.role_key='dispatcher' AND m.member_id<>?
+		AND m.room_id IN (`+roomPlaceholders+`) ORDER BY m.room_id,m.member_id`, args...)
+	if err != nil {
+		return err
+	}
+	type staleMember struct{ roomID, agentID string }
+	var stale []staleMember
+	for rows.Next() {
+		var item staleMember
+		if err := rows.Scan(&item.roomID, &item.agentID); err != nil {
+			rows.Close()
+			return err
+		}
+		stale = append(stale, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, item := range stale {
+		if err := tx.RemoveMember(item.roomID, "agent", item.agentID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	for _, roomID := range unique {
+		if err := tx.addTrackOwnerMember(roomID, targetID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // addTrackOwnerMember seats a track owner in a moved task room even when the flow's ordinary join rule keeps it out,

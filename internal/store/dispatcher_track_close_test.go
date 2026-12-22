@@ -556,3 +556,98 @@ func TestCloseDispatcherTrackHandoffListsContextAndNotesOldDispatcher(t *testing
 		t.Errorf("old dispatcher note = %q; want it to say task room %s left its track", oldBody, f.roomA)
 	}
 }
+
+func TestCloseDispatcherTrackSeatsTargetInClosedRooms(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := newDispatcherTrackFixture(t, s)
+	ctx := context.Background()
+	newLeftover := func(title, purpose, lifecycle string) string {
+		t.Helper()
+		room, err := s.CreateRoom(ctx, Room{ProjectID: f.projectID, Kind: "task", Title: title, Purpose: purpose, CreatedBy: f.dispA})
+		if err != nil {
+			t.Fatalf("create leftover %s: %v", title, err)
+		}
+		if _, err := s.db.Exec(`UPDATE room SET assigner_agent_id=?,lifecycle=?,closed_at=CASE WHEN ?='closed' THEN ? ELSE closed_at END WHERE id=?`,
+			f.dispA, lifecycle, lifecycle, timestamp(), room.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddMember(ctx, room.ID, "agent", f.dispA); err != nil {
+			t.Fatal(err)
+		}
+		return room.ID
+	}
+	// A closed research room actually closed before the track close proves the
+	// research purpose path too; ownership is set explicitly because research
+	// rooms are not owner-inferred.
+	researchID, err := s.CreateRoom(ctx, Room{ProjectID: f.projectID, Kind: "task", Title: "closed research", Purpose: RoomPurposeResearch, CreatedBy: f.dispA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=?`, f.dispA, researchID.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, researchID.ID, "agent", f.dispA); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		_, _, err = tx.CloseTaskRoomAsTool(researchID.ID, f.dispA, researchID.LifecycleRev, false, "")
+		return err
+	}); err != nil {
+		t.Fatalf("close research room: %v", err)
+	}
+	if _, failures, err := s.AdvanceRoomClosures(ctx, 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance research closure: failures=%v err=%v", failures, err)
+	}
+	var researchLifecycle string
+	if err := s.db.QueryRow(`SELECT lifecycle FROM room WHERE id=?`, researchID.ID).Scan(&researchLifecycle); err != nil || researchLifecycle != "closed" {
+		t.Fatalf("research lifecycle = %q, %v; want closed", researchLifecycle, err)
+	}
+	closedID := newLeftover("closed leftover", RoomPurposeTask, "closed")
+	closingID := newLeftover("closing leftover", RoomPurposeTask, "closing")
+
+	out, err := s.CloseDispatcherTrack(ctx, f.routeA, f.routeB, f.lead, false)
+	if err != nil {
+		t.Fatalf("close track: %v", err)
+	}
+	if out.TargetDispatcherID != f.dispB {
+		t.Fatalf("target dispatcher = %q; want %s", out.TargetDispatcherID, f.dispB)
+	}
+	for _, roomID := range []string{closedID, closingID, researchID.ID} {
+		listed, err := s.RoomsForAgent(ctx, f.dispB, f.projectID, roomID)
+		if err != nil {
+			t.Fatalf("target list room %s: %v", roomID, err)
+		}
+		if len(listed) != 1 {
+			t.Errorf("target RoomsForAgent(%s) length = %d, want 1", roomID, len(listed))
+		}
+		old, err := s.RoomsForAgent(ctx, f.dispA, f.projectID, roomID)
+		if err != nil {
+			t.Fatalf("old owner list room %s: %v", roomID, err)
+		}
+		if len(old) != 0 {
+			t.Errorf("old owner RoomsForAgent(%s) length = %d, want 0", roomID, len(old))
+		}
+		var auto int
+		if err := s.db.QueryRow(`SELECT auto FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, f.dispB).Scan(&auto); err != nil || auto != 1 {
+			t.Errorf("target seat in %s auto = %d, err = %v; want quiet auto=1", roomID, auto, err)
+		}
+	}
+	if _, err := s.AgentRoomHistory(ctx, f.dispB, f.projectID, closedID, 0, 10); err != nil {
+		t.Errorf("target room history of closed room: %v", err)
+	}
+	all, err := s.RoomsForAgent(ctx, f.dispB, f.projectID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, room := range all {
+		seen[room.ID] = true
+	}
+	for _, roomID := range []string{closedID, closingID, researchID.ID} {
+		if !seen[roomID] {
+			t.Errorf("target full room list missing handed-over room %s", roomID)
+		}
+	}
+}

@@ -371,11 +371,26 @@ func (tx *Tx) CloseDispatcherTrack(trackRef, targetRef, actorLeadID string, canc
 	// leftover, including a non-routing flow-keyed descendant) owned by the
 	// dispatcher, so failover finds no room work. Marking the ownership change
 	// before each hand-over keeps the predicate exact: the rows that still name
-	// the closing dispatcher are the rows the hand-over takes.
+	// the closing dispatcher are the rows the hand-over takes. The moved trees
+	// already seated the target through reassignTaskRoom; these leftovers get
+	// the same seating after the owner update.
+	remainingHandover, err := tx.trackCloseRemainingHandoverRooms(projectID, dispatcherID)
+	if err != nil {
+		return out, err
+	}
+	leftoverRoomIDs := make([]string, 0, len(remainingHandover))
+	for _, id := range remainingHandover {
+		if !reassignRooms[id] {
+			leftoverRoomIDs = append(leftoverRoomIDs, id)
+		}
+	}
 	if err := tx.bumpAssignerChangedSeq("room", `project_id=? AND kind='task' AND NOT `+routingRoomKeySQL("team_flow_room_key")+` AND assigner_agent_id=?`, projectID, dispatcherID); err != nil {
 		return out, err
 	}
 	if _, err := tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND kind='task' AND NOT `+routingRoomKeySQL("team_flow_room_key")+` AND assigner_agent_id=?`, targetOwner, projectID, dispatcherID); err != nil {
+		return out, err
+	}
+	if err := tx.seatTrackOwner(leftoverRoomIDs, targetOwner); err != nil {
 		return out, err
 	}
 	if err := tx.bumpAssignerChangedSeq("agent", `project_id=? AND assigner_agent_id=? AND id<>?`, projectID, dispatcherID, dispatcherID); err != nil {
@@ -476,6 +491,28 @@ func (tx *Tx) trackCloseRoots(projectID, dispatcherID string) ([]string, error) 
 		AND NOT EXISTS (SELECT 1 FROM room p WHERE p.id=r.parent_id AND p.project_id=r.project_id AND p.kind='task'
 			AND COALESCE(p.team_flow_room_key,'')='' AND p.assigner_agent_id=? AND p.lifecycle='open')
 		ORDER BY r.id`, projectID, dispatcherID, dispatcherID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// trackCloseRemainingHandoverRooms lists the task rooms the bulk hand-over
+// update matches before it runs: every non-routing task room owned by the
+// dispatcher, closing/closed leftovers and non-routing flow-keyed descendants
+// included (ownedOrdinaryRooms excludes the latter). The caller subtracts the
+// reassign moved trees, whose rooms were seated by reassignTaskRoom.
+func (tx *Tx) trackCloseRemainingHandoverRooms(projectID, dispatcherID string) ([]string, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='task' AND NOT `+routingRoomKeySQL("team_flow_room_key")+` AND assigner_agent_id=? ORDER BY id`, projectID, dispatcherID)
 	if err != nil {
 		return nil, err
 	}
