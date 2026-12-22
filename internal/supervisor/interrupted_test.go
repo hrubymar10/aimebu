@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
@@ -36,11 +35,13 @@ func runScripted(t *testing.T, steps ...adapter.Step) *Journal {
 	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-cut", Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "claude"}}, turn)
 	done := make(chan struct{})
 	go func() { client.turns.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("turn never ended")
-	}
+	// The turn's real end is this wait, not a wall clock: runTurn releases the
+	// count only after the exit is journaled and the process frame is sent, so
+	// the wait lasts exactly as long as the turn does, however slow the
+	// machine is under a parallel -race load. The test binary's -timeout is
+	// the only bound, and its panic dump names the goroutine a turn that
+	// truly never ends is stuck on, instead of a bare message.
+	<-done
 	return journal
 }
 
