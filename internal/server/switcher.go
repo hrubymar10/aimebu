@@ -146,14 +146,20 @@ func (s *Server) switcherUse(w http.ResponseWriter, r *http.Request) {
 	// lock, the incoming refresh and, for Claude, its own refresh locks). The warm processes of the tool are ended in the background afterwards.
 	// The switcher is the word on which profile stopped being live: its row
 	// must receive the live snapshot the reader holds before the swap drops it.
+	// from is also the guard: the page rendered this form against the profile
+	// that was active then, and another process can move the active profile in
+	// the switch's pre-lock window (a CLI, a quota actuator) — the switch must
+	// refuse rather than act on a state nobody saw. An empty from (nothing was
+	// active when the page rendered) keeps today's behavior.
 	from, _ := s.Switcher.Active(r.PathValue("tool"))
 	var active string
 	var changed bool
 	var err error
+	guard := switcher.SwitchGuard{ExpectedActive: from}
 	if req.Force {
-		active, changed, err = s.Switcher.SwitchForceGuarded(r.PathValue("tool"), req.Name, switcher.SwitchGuard{})
+		active, changed, err = s.Switcher.SwitchForceGuarded(r.PathValue("tool"), req.Name, guard)
 	} else {
-		active, changed, err = s.Switcher.SwitchGuarded(r.PathValue("tool"), req.Name, switcher.SwitchGuard{})
+		active, changed, err = s.Switcher.SwitchGuarded(r.PathValue("tool"), req.Name, guard)
 	}
 	if err != nil {
 		switcherError(w, err)
