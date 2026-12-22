@@ -563,7 +563,11 @@ const entryCeiling = 655_360
 // Health popover measure 654,276 entry bytes and 1,385,513 across scripts on
 // base master a83c665e9276, so the entry ceiling stands and the all-scripts
 // ceiling goes to the next 1024 above the measure (1,386,496 = 1,354 x 1024).
-const allScriptsCeiling = 1_386_496
+// The rc.8 U2 usages card on base 5dd709b2 measures 1,387,718 across scripts
+// (entry 654,646, within its ceiling), 1,222 bytes over 1,386,496, so the
+// all-scripts ceiling goes to the next 1024 above the measure (1,388,544 =
+// 1,356 x 1024).
+const allScriptsCeiling = 1_388_544
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
