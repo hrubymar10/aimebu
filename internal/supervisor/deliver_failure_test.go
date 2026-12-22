@@ -307,15 +307,30 @@ func TestStartFailureReleaseKeepsTheFollowUpsSlot(t *testing.T) {
 		delivered <- c.handleDeliver(ctx, conn2, testDelivery(agentID, "turn-follow-up", "fake", "test", t.TempDir()).Delivery())
 	}()
 	deadline := time.After(waitGuard)
+	var deliveredErr error
+	deliveredConsumed := false
+poll:
 	for {
 		c.mu.Lock()
 		got := c.active[agentID]
 		c.mu.Unlock()
 		if got == "turn-follow-up" {
-			break
+			break poll
 		}
 		select {
 		case err := <-delivered:
+			deliveredErr, deliveredConsumed = err, true
+			if err != nil {
+				t.Fatalf("the follow-up delivery ended without being admitted: %v", err)
+			}
+			// handleDeliver returns nil after admitting the turn, so a delivery that finished while the
+			// loop slept may have taken the slot without the check above having seen it.
+			c.mu.Lock()
+			got = c.active[agentID]
+			c.mu.Unlock()
+			if got == "turn-follow-up" {
+				break poll
+			}
 			t.Fatalf("the follow-up delivery ended without being admitted: %v", err)
 		case <-deadline:
 			t.Fatalf("the follow-up delivery was not admitted within %s", waitGuard)
@@ -327,8 +342,11 @@ func TestStartFailureReleaseKeepsTheFollowUpsSlot(t *testing.T) {
 	close(gate)                               // the follow-up's turn ends on its own
 	peer.next(t, protocol.Process)            // its exit frame
 	waitSlot(t, c, agentID, "")               // freed by its own end, not by the old winding-down
-	if err := <-delivered; err != nil {
-		t.Fatalf("the follow-up delivery failed: %v", err)
+	if !deliveredConsumed {
+		deliveredErr = <-delivered
+	}
+	if deliveredErr != nil {
+		t.Fatalf("the follow-up delivery failed: %v", deliveredErr)
 	}
 }
 
