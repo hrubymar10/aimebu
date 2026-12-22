@@ -165,9 +165,19 @@ type Reader struct {
 	profileLock func(func() error) error
 	activePrint map[string]string
 	backoff     map[string]backoffState
+	// handedOff remembers the row a switch just handed to the profile that
+	// stopped being live, so a stored refresh whose list of inactive profiles
+	// was read before the switch does not drop it (see refreshStored).
+	handedOff   map[string]handedProfile
 	history     map[string][]HistoryPoint
 	historyPath string
 	now         func() time.Time
+}
+
+// handedProfile names the row a switch handed off and when it happened.
+type handedProfile struct {
+	Name string
+	At   time.Time
 }
 
 func New(cacheDir string) (*Reader, error) {
@@ -197,6 +207,7 @@ func New(cacheDir string) (*Reader, error) {
 		forceCooldown:      MinForceCooldown,
 		activePrint:        map[string]string{},
 		backoff:            map[string]backoffState{},
+		handedOff:          map[string]handedProfile{},
 		history:            map[string][]HistoryPoint{},
 		historyPath:        historyPathFor(cacheDir),
 		now:                time.Now,
@@ -357,16 +368,37 @@ func (r *Reader) SetHTTPClient(client *http.Client) {
 }
 
 // Invalidate clears the one local snapshot after a credential swap. The next
-// refresh must fetch limits with the newly active account.
-func (r *Reader) Invalidate(provider string) {
+// refresh must fetch limits with the newly active account. from names the
+// profile that stopped being live ("" when the switcher did not say, or there
+// was none): that profile's row keeps the outgoing live snapshot — its last
+// known windows, plan and credits with their age — instead of falling back to
+// "No usage data yet" until the stored poller fetches the account again.
+func (r *Reader) Invalidate(provider, from string) {
 	names := r.liveHistoryNames()
+	var outgoing *StoredProfile
+	if from != "" {
+		if list, err := r.profileList(); err == nil {
+			for i := range list {
+				if list[i].Tool == providerTool(provider) && list[i].Name == from && !list[i].Active {
+					outgoing = &list[i]
+					break
+				}
+			}
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.generation++
 	_ = os.Remove(r.cachePath)
 	for i := range r.response.Providers {
 		if r.response.Providers[i].ProviderName == provider {
+			live := r.response.Providers[i].Profiles[0]
+			// The inactive rows keep their snapshots: their accounts did not
+			// change, and the stored poller refreshes them on its own cadence.
 			r.response.Providers[i].Profiles = []Profile{{ProfileName: "local", Active: true, Status: "refreshing"}}
+			if outgoing != nil {
+				r.handOffLocked(i, provider, *outgoing, live)
+			}
 			// Without switcher profiles the live account changed, so its past
 			// "local" samples belong to another login. With them the series are
 			// kept per profile name and a switch must not drop any.
@@ -376,6 +408,69 @@ func (r *Reader) Invalidate(provider string) {
 		}
 	}
 	r.signalLocked()
+}
+
+// profileList reads the switcher's profile list without holding r.mu; callers
+// copy what they need before taking the lock.
+func (r *Reader) profileList() ([]StoredProfile, error) {
+	r.mu.RLock()
+	lister := r.profiles
+	r.mu.RUnlock()
+	if lister == nil {
+		return nil, errors.New("no switcher profiles")
+	}
+	return lister()
+}
+
+// providerTool maps a usage provider to the switcher tool that owns it.
+func providerTool(provider string) string {
+	if provider == providers.ProviderClaudeCode {
+		return "claude"
+	}
+	return "codex"
+}
+
+// handOffLocked moves the outgoing live snapshot onto the row of the profile
+// that just stopped being live, marked stale: the data predates the switch.
+// It adds no history sample — the samples were recorded under this profile's
+// name all along, and re-recording the old numbers at now would draw a flat
+// stretch nobody measured. Callers hold r.mu.
+func (r *Reader) handOffLocked(i int, provider string, outgoing StoredProfile, live Profile) {
+	if live.ProfileName != "local" || (len(live.Windows) == 0 && live.Credits == nil && live.LastRefreshAt == nil) {
+		return
+	}
+	handed := live
+	handed.ProfileName = outgoing.Name
+	handed.Active = false
+	handed.HasCredentials = outgoing.HasCredentials
+	if outgoing.Email != "" {
+		handed.Email = outgoing.Email
+	}
+	if outgoing.ExpiresAt != nil {
+		handed.ExpiresAt = outgoing.ExpiresAt
+	}
+	// The handed login now lives in the profile's stored copy, a file; the
+	// live row's source said where the live login was read from.
+	if provider == providers.ProviderClaudeCode {
+		handed.LoginSource = "file"
+	} else {
+		handed.LoginSource = ""
+	}
+	handed.Stale = true
+	handed.AlertIdentity, handed.AlertCredential, handed.TokenTail = "", "", ""
+	profiles := r.response.Providers[i].Profiles
+	replaced := false
+	for j := 1; j < len(profiles); j++ {
+		if profiles[j].ProfileName == handed.ProfileName {
+			profiles[j], replaced = handed, true
+			break
+		}
+	}
+	if !replaced {
+		r.response.Providers[i].Profiles = append(profiles, handed)
+	}
+	r.handedOff[provider] = handedProfile{Name: handed.ProfileName, At: r.now()}
+	r.persistLocked()
 }
 
 func (r *Reader) Run(ctx context.Context) {

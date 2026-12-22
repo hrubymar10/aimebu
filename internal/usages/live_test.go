@@ -17,7 +17,7 @@ func TestUpdateHookFiresOnSnapshotChange(t *testing.T) {
 	}
 	calls := 0
 	r.SetUpdateHook(func() { calls++ })
-	r.Invalidate(providers.ProviderCodex)
+	r.Invalidate(providers.ProviderCodex, "")
 	if calls != 1 {
 		t.Fatalf("Invalidate calls = %d, want 1", calls)
 	}

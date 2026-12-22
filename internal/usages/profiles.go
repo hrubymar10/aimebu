@@ -186,6 +186,7 @@ func (r *Reader) ForgetProfile(provider, name string) {
 		}
 		r.providerGeneration[provider]++
 		delete(r.backoff, provider+"\x00"+name)
+		delete(r.handedOff, provider)
 		r.forgetHistoryLocked(provider, name)
 		r.dropStoredLocked(i, func() map[string]bool {
 			keep := map[string]bool{}
@@ -281,6 +282,7 @@ func (r *Reader) refreshStored(ctx context.Context, i int) {
 	}
 	key := []string{providers.ProviderCodex, providers.ProviderClaudeCode}[i]
 	tool := []string{"codex", "claude"}[i]
+	readAt := r.now()
 	list, err := lister()
 	if err != nil {
 		return
@@ -299,7 +301,22 @@ func (r *Reader) refreshStored(ctx context.Context, i int) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.dropStoredLocked(i, present)
+	// A switch that landed while this refresh ran hands the outgoing live
+	// snapshot to the profile that stopped being active; a list read before
+	// that switch still calls it active, so the row must survive this pass.
+	// The note is settled either way: the next list read decides normally.
+	keep := present
+	if handed, ok := r.handedOff[key]; ok {
+		if !handed.At.Before(readAt) {
+			keep = make(map[string]bool, len(present)+1)
+			for name := range present {
+				keep[name] = true
+			}
+			keep[handed.Name] = true
+		}
+		delete(r.handedOff, key)
+	}
+	r.dropStoredLocked(i, keep)
 	for k := range r.backoff {
 		if strings.HasPrefix(k, key+"\x00") && !present[strings.TrimPrefix(k, key+"\x00")] {
 			delete(r.backoff, k)

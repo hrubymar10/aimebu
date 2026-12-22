@@ -151,7 +151,7 @@ func TestHistoryWithoutSwitcherProfilesStaysLocalAndRestartsOnSwap(t *testing.T)
 	if got := historyOf(t, g.r, "claude-code", "local", "session"); len(got) != 1 {
 		t.Fatalf("a host without profiles records under local: %+v", got)
 	}
-	g.r.Invalidate("claude-code")
+	g.r.Invalidate("claude-code", "")
 	if got := historyOf(t, g.r, "claude-code", "local", "session"); len(got) != 0 {
 		t.Fatalf("history of the previous login survived a swap: %+v", got)
 	}
@@ -181,7 +181,7 @@ func TestHistorySurvivesSwitchAToBToA(t *testing.T) {
 			token = "stored-token"
 		}
 		g.write(g.live, claudeCreds(token, time.Now().Add(time.Hour)))
-		g.r.Invalidate("claude-code")
+		g.r.Invalidate("claude-code", "")
 		g.r.Refresh(context.Background())
 		step()
 	}

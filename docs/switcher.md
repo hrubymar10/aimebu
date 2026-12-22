@@ -284,8 +284,10 @@ failure from 2 minutes up to 30, and any answer the endpoint gives on purpose
 resets it. The live account is never throttled this way. A result is discarded
 when the stored copy changed, the profile
 became active, or the owner switched while the request was in flight. After a
-web switch, the previous active snapshot is cleared and the new login is
-refreshed; the live login is also re-polled as soon as its file changes (a
+web switch, the profile that stopped being active keeps the live snapshot it
+had (marked stale, with its age) under its own name until its own stored poll
+replaces it, the new login is refreshed, and the other inactive profiles keep
+their snapshots; the live login is also re-polled as soon as its file changes (a
 re-login or the harness rotating its token) instead of waiting for the interval.
 
 Claude's live file is `$CLAUDE_CONFIG_DIR/.credentials.json` when that variable
