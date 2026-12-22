@@ -401,6 +401,392 @@ func TestMachineWriterQueueReportsPressureAndCloseCause(t *testing.T) {
 	}
 }
 
+func activeMachineConn(t *testing.T, f *fixture) *machineConn {
+	t.Helper()
+	f.srv.machineMu.Lock()
+	active := f.srv.machines[f.machineID]
+	f.srv.machineMu.Unlock()
+	if active == nil {
+		t.Fatal("machine has no active connection")
+	}
+	return active
+}
+
+// fillInboundQueueUntilStop writes raw frames until the reader stops the connection with cause.
+func fillInboundQueueUntilStop(t *testing.T, conn *websocket.Conn, active *machineConn, raw []byte, cause string) {
+	t.Helper()
+	stopped := func() bool {
+		return connectionClosed(active) && strings.Contains(active.disconnectCause(), cause)
+	}
+	for range 16 {
+		if stopped() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := conn.Write(ctx, websocket.MessageText, raw)
+		cancel()
+		if err != nil {
+			break
+		}
+	}
+	deadline := time.Now().Add(machineWaitGuard)
+	for !stopped() {
+		if time.Now().After(deadline) {
+			t.Fatalf("connection was not stopped with cause %q: closed=%t cause=%q", cause, connectionClosed(active), active.disconnectCause())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// growMachineLog captures the process-wide log output for one sequential test.
+func captureMachineLog(t *testing.T) *lockedBuffer {
+	t.Helper()
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return &logs
+}
+
+// An answer frame queued behind a handler-queue-full stop drains after the connection has stopped: its receipt commits, but the
+// receipt frame cannot be sent. That send failure is logged, not reported to Sentry, and a reconnect still receives the receipt
+// through hello_ack resend_receipts. Not parallel: the reporter is process-wide and the test captures the log.
+func TestAnswerDrainedAfterConnectionStopIsNotReported(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	logs := captureMachineLog(t)
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 1, maxFrames: 2}
+	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	active := activeMachineConn(t, f)
+	candidate := fmt.Sprintf(`{"messages":[{"room":%q,"body":"one"},{"room":%q,"body":"two"}]}`, f.room.ID, f.room.ID)
+	sum := sha256.Sum256([]byte(candidate))
+	digest := hex.EncodeToString(sum[:])
+	answerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agent.ID, Generation: 0,
+		TurnID: turn.ID, AnswerRev: 0, Digest: digest, Candidate: candidate})
+	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+
+	f.srv.maintenanceMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			f.srv.maintenanceMu.Unlock()
+		}
+	}()
+	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
+	err = conn.Write(writeCtx, websocket.MessageText, answerRaw)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
+	f.srv.maintenanceMu.Unlock()
+	locked = false
+
+	deadline := time.Now().Add(machineWaitGuard)
+	var receipt store.AnswerReceipt
+	for {
+		_, resultJSON, err := f.db.ReceiptByTurn(t.Context(), turn.ID, 0)
+		if err == nil {
+			if err := json.Unmarshal([]byte(resultJSON), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("receipt was not committed: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if receipt.Result != "committed" || receipt.Digest != digest || len(receipt.MessageIDs) != 2 {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+	for _, id := range receipt.MessageIDs {
+		if _, err := f.db.MessageByID(t.Context(), id); err != nil {
+			t.Fatalf("committed message %s is missing: %v", id, err)
+		}
+	}
+
+	// The first connection's cleanup finishes after the drained handler returns; wait so the reconnect is a fresh connection.
+	for {
+		f.srv.machineMu.Lock()
+		current := f.srv.machines[f.machineID]
+		f.srv.machineMu.Unlock()
+		if current != active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stopped connection did not finish cleanup")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	reconnected, ack := f.dialMachineWithStopReplayAck(t, "journal-reconnect",
+		[]protocol.HelloAgent{{AgentID: agent.ID, Generation: 0, OpenTurns: []protocol.OpenTurn{{TurnID: turn.ID, Exec: "running", HasAnswer: true}}}}, true)
+	defer reconnected.Close(websocket.StatusNormalClosure, "")
+	foundReceipt := false
+	for _, resent := range ack.ResendReceipts {
+		if resent.TurnID == turn.ID && resent.AnswerRev == 0 && resent.Digest == digest && resent.Result == "committed" {
+			foundReceipt = true
+		}
+	}
+	if !foundReceipt {
+		t.Fatalf("hello_ack did not resend the committed receipt: %+v", ack.ResendReceipts)
+	}
+
+	telemetry.Current().Flush(time.Second)
+	transport.mu.Lock()
+	for _, event := range transport.events {
+		if len(event.Exception) == 0 {
+			continue
+		}
+		if strings.HasPrefix(event.Exception[0].Value, "agent frame answer failed") {
+			transport.mu.Unlock()
+			t.Fatalf("a drained answer's receipt send failure reached Sentry: %s", event.Exception[0].Value)
+		}
+	}
+	transport.mu.Unlock()
+	want := fmt.Sprintf("machine %s: reply to answer frame not sent, connection stopped: agent=%s turn=%s", f.machineID, agent.ID, turn.ID)
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	}
+}
+
+// A process frame drained after its connection stopped is recorded, and its ack's send failure is logged, not reported.
+// Not parallel: the reporter is process-wide and the test captures the log.
+func TestProcessDrainedAfterConnectionStopIsNotReported(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	logs := captureMachineLog(t)
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 1, maxFrames: 2}
+	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	active := activeMachineConn(t, f)
+	processRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: agent.ID, Generation: turn.Generation,
+		TurnID: turn.ID, Exit: &adapter.ExitInfo{ExitCode: 0, TerminalEvent: true}})
+	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+
+	f.srv.maintenanceMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			f.srv.maintenanceMu.Unlock()
+		}
+	}()
+	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
+	err = conn.Write(writeCtx, websocket.MessageText, processRaw)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
+	f.srv.maintenanceMu.Unlock()
+	locked = false
+
+	deadline := time.Now().Add(machineWaitGuard)
+	for {
+		state, err := f.db.DeliveryState(t.Context(), turn.ID)
+		if err == nil && state.Exec == "exited" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the drained process frame was not recorded: state=%+v err=%v", state, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	telemetry.Current().Flush(time.Second)
+	transport.mu.Lock()
+	for _, event := range transport.events {
+		if len(event.Exception) == 0 {
+			continue
+		}
+		if strings.HasPrefix(event.Exception[0].Value, "agent frame process failed") {
+			transport.mu.Unlock()
+			t.Fatalf("a drained process frame's ack send failure reached Sentry: %s", event.Exception[0].Value)
+		}
+	}
+	transport.mu.Unlock()
+	want := fmt.Sprintf("machine %s: reply to process frame not sent, connection stopped: agent=%s turn=%s", f.machineID, agent.ID, turn.ID)
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	}
+}
+
+// A command_ended frame drained after its connection stopped is recorded, and its ack's send failure is logged, not reported.
+// Not parallel: the reporter is process-wide and the test captures the log.
+func TestCommandEndedDrainedAfterConnectionStopIsNotReported(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	logs := captureMachineLog(t)
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 1, maxFrames: 2}
+	conn := f.dialCommandMachine(t, nil, nil)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	active := activeMachineConn(t, f)
+	answer, run := f.startCommandCall(t, conn, key, "drained-command-end")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	ended := commandEndedFrame(run, run.Generation, 0)
+	endedRaw, _ := json.Marshal(ended)
+	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+
+	f.srv.maintenanceMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			f.srv.maintenanceMu.Unlock()
+		}
+	}()
+	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
+	err = conn.Write(writeCtx, websocket.MessageText, endedRaw)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
+	f.srv.maintenanceMu.Unlock()
+	locked = false
+
+	deadline := time.Now().Add(machineWaitGuard)
+	for {
+		job, err := f.db.CommandJobByAnyAgent(t.Context(), run.JobID)
+		if err == nil && job.State == "done" && job.ExitCode != nil && *job.ExitCode == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the drained command_ended frame was not recorded: job=%+v err=%v", job, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	telemetry.Current().Flush(time.Second)
+	transport.mu.Lock()
+	for _, event := range transport.events {
+		if len(event.Exception) == 0 {
+			continue
+		}
+		if strings.HasPrefix(event.Exception[0].Value, "command end failed") {
+			transport.mu.Unlock()
+			t.Fatalf("a drained command_ended frame's ack send failure reached Sentry: %s", event.Exception[0].Value)
+		}
+	}
+	transport.mu.Unlock()
+	want := fmt.Sprintf("machine %s: reply to command_ended frame not sent, connection stopped: agent=%s job=%s", f.machineID, agent.ID, run.JobID)
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	}
+}
+
+// Each queue-full stop that ends a machine connection is reported as a warning through its own fixed cause, without counts or ids.
+// Not parallel: the reporter is process-wide.
+func TestQueueFullStopsReportWarningWithFixedCause(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+
+	// Handler queue full.
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, maxFrames: 8}
+	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	active := activeMachineConn(t, f)
+	activityRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Activity, AgentID: agent.ID, Generation: 0, TurnID: turn.ID, Summary: "working"})
+	fillerRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+	f.srv.maintenanceMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			f.srv.maintenanceMu.Unlock()
+		}
+	}()
+	writeCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
+	err = conn.Write(writeCtx, websocket.MessageText, activityRaw)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillInboundQueueUntilStop(t, conn, active, fillerRaw, "handler queue full")
+	f.srv.maintenanceMu.Unlock()
+	locked = false
+	conn.Close(websocket.StatusNormalClosure, "")
+
+	// Handler queue byte budget exceeded.
+	f2 := newFixture(t)
+	f2.seed()
+	f2.srv.machineInboundLimits = machineInboundLimits{maxBytes: 1}
+	conn2, _ := dialInstance(t, f2, "byte-budget-report", f2.srv.Version, nil, nil)
+	active2 := activeMachineConn(t, f2)
+	raw2, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+	writeCtx2, cancel2 := context.WithTimeout(t.Context(), machineWaitGuard)
+	_ = conn2.Write(writeCtx2, websocket.MessageText, raw2)
+	cancel2()
+	deadline := time.Now().Add(machineWaitGuard)
+	for !(connectionClosed(active2) && strings.Contains(active2.disconnectCause(), "handler queue byte budget exceeded")) {
+		if time.Now().After(deadline) {
+			t.Fatalf("byte-budget connection was not stopped: closed=%t cause=%q", connectionClosed(active2), active2.disconnectCause())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Writer queue full.
+	c := &machineConn{id: "machine-writer-report", sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{})}
+	for range 9 {
+		err = c.send(protocol.Frame{Type: protocol.Ping})
+	}
+	if !errors.Is(err, ErrSlowMachine) {
+		t.Fatalf("full writer queue: %v", err)
+	}
+
+	telemetry.Current().Flush(time.Second)
+	transport.mu.Lock()
+	events := append([]*sentry.Event(nil), transport.events...)
+	transport.mu.Unlock()
+	for _, phrase := range []string{
+		"handler queue full: the machine connection was stopped",
+		"handler queue byte budget exceeded: the machine connection was stopped",
+		"writer queue full: the machine connection was stopped",
+	} {
+		var found []*sentry.Event
+		for _, event := range events {
+			if len(event.Exception) > 0 && event.Exception[0].Value == phrase {
+				found = append(found, event)
+			}
+		}
+		if len(found) != 1 || found[0].Level != sentry.LevelWarning || found[0].Tags["area"] != "machine" {
+			t.Fatalf("a queue-full stop must report one machine warning under %q, got %+v", phrase, found)
+		}
+		if strings.ContainsAny(found[0].Exception[0].Value, "0123456789") || len(found[0].Fingerprint) == 0 || strings.ContainsAny(found[0].Fingerprint[0], "0123456789") {
+			t.Fatalf("a queue-full warning carries digits: value=%q fingerprint=%v", found[0].Exception[0].Value, found[0].Fingerprint)
+		}
+	}
+}
+
 // machineWaitGuard is how long the machine-wire tests wait for a state that stays once it is reached. It only stops a test that would
 // otherwise hang for good; the tests never depend on how soon a state arrives, so a loaded machine makes them slower, not red.
 const machineWaitGuard = 30 * time.Second

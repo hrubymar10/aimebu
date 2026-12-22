@@ -239,6 +239,9 @@ func (c *machineConn) send(frame protocol.Frame) error {
 	case <-c.done:
 		return ErrMachineUnavailable
 	default:
+		// No connection context is in scope here; context.Background() is always live, so reportCause's cancelled-context
+		// early return cannot swallow the warning.
+		telemetry.WarnCause(context.Background(), "machine", "writer queue full: the machine connection was stopped")
 		c.stopWithCause(fmt.Sprintf("writer queue full: depth=%d capacity=%d frame=%s", len(c.sendQueue), cap(c.sendQueue), frame.Type))
 		return ErrSlowMachine
 	}
@@ -979,6 +982,12 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 				if frame.Type == protocol.CommandEnded {
 					// Authorized by the job it reports on, not the agent's generation: a command outlives a context clear or a harness switch.
 					if err := s.handleCommandEnd(ctx, c, frame); err != nil {
+						// Suppresses a send failure on an already-stopped connection (ErrMachineUnavailable from machineConn.send),
+						// not a store error: the end was recorded, only its ack could not be queued.
+						if connectionClosed(c) && errors.Is(err, ErrMachineUnavailable) {
+							log.Printf("machine %s: reply to %s frame not sent, connection stopped: agent=%s job=%s", c.id, frame.Type, frame.AgentID, frame.JobID)
+							return
+						}
 						code := "invalid_request"
 						if errors.Is(err, store.ErrForbidden) {
 							code = "forbidden"
@@ -1024,6 +1033,12 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 					return
 				}
 				if err := s.handleAgentFrame(ctx, c, frame, timing); err != nil {
+					// Suppresses a send failure on an already-stopped connection (ErrMachineUnavailable from machineConn.send),
+					// not a store error: the frame was handled, only its reply (receipt or ack) could not be queued.
+					if connectionClosed(c) && errors.Is(err, ErrMachineUnavailable) {
+						log.Printf("machine %s: reply to %s frame not sent, connection stopped: agent=%s turn=%s", c.id, frame.Type, frame.AgentID, frame.TurnID)
+						return
+					}
 					code, report := agentFrameError(err)
 					if report {
 						// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
@@ -1069,6 +1084,7 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 			queuedBytes := c.inboundQueuedBytes.Add(int64(frameBytes))
 			if queuedBytes > limits.maxBytes {
 				c.inboundQueuedBytes.Add(-int64(frameBytes))
+				telemetry.WarnCause(ctx, "machine", "handler queue byte budget exceeded: the machine connection was stopped")
 				c.stopWithCause(fmt.Sprintf("handler queue byte budget exceeded: queued_bytes=%d capacity_bytes=%d frame=%s size=%d", queuedBytes, limits.maxBytes, frame.Type, frameBytes))
 				return
 			}
@@ -1082,6 +1098,7 @@ func (s *Server) startMachineReader(ctx context.Context, c *machineConn, machine
 				return
 			default:
 				c.inboundQueuedBytes.Add(-int64(frameBytes))
+				telemetry.WarnCause(ctx, "machine", "handler queue full: the machine connection was stopped")
 				c.stopWithCause(fmt.Sprintf("handler queue full: depth=%d capacity=%d frame=%s", len(inbound), cap(inbound), frame.Type))
 				return
 			}
