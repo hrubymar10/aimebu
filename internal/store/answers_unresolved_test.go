@@ -381,6 +381,9 @@ func TestPrefixedLoginMentionsResolve(t *testing.T) {
 // which would leave the miss within edit distance two of another member too
 // and rob it of its single suggestion, so a candidate whose miss would be
 // ambiguous is created but left out of the room and the next slug is tried.
+// The same-race miss can also land on the fixture agent's id exactly, which
+// resolves instead of suggesting (mentionIDNearMatch returns false for equal
+// ids), so an exact id is skipped too.
 func nearMissPeer(t *testing.T, s *Store, f executionFixture, slug string) (Agent, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -396,7 +399,8 @@ func nearMissPeer(t *testing.T, s *Store, f executionFixture, slug string) (Agen
 		} else {
 			bad[last] = 'J'
 		}
-		if mentionIDNearMatch(string(bad), f.agent.ID) || mentionIDNearMatch(string(bad), "usr_answers") {
+		if strings.EqualFold(string(bad), f.agent.ID) || mentionIDNearMatch(string(bad), f.agent.ID) ||
+			strings.EqualFold(string(bad), "usr_answers") || mentionIDNearMatch(string(bad), "usr_answers") {
 			continue
 		}
 		if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
