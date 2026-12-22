@@ -159,8 +159,8 @@ func TestUsageTotalsQueriesNeverScan(t *testing.T) {
 	}
 }
 
-// Usage ranges are half-open and bounded above: a usage row dated after today's end and after now belongs to neither today nor 7d,
-// for a room, a project and the instance alike.
+// Usage ranges are half-open and bounded above at now: a usage row dated later today (before the next local midnight) and a row dated
+// after today's end belong to neither today nor 7d, for a room, a project and the instance alike.
 func TestUsageTotalsExcludeFutureRows(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
@@ -173,12 +173,22 @@ func TestUsageTotalsExcludeFutureRows(t *testing.T) {
 		}
 	}
 	record(f.turn, "inside", map[string]any{"tokens_in": 10, "tokens_out": 1, "cost_estimate": 0.1, "model": "m1"})
+	later := nextTurn(t, s, f, "ses_test", 0)
+	record(later, "later", map[string]any{"tokens_in": 1000, "tokens_out": 100, "cost_estimate": 1.0, "model": "m1"})
 	future := nextTurn(t, s, f, "ses_test", 0)
 	record(future, "future", map[string]any{"tokens_in": 1000, "tokens_out": 100, "cost_estimate": 1.0, "model": "m1"})
 	for {
 		now := time.Now()
 		start, end, _ := localUsageDay(now)
+		// Keep enough room between the later-today row and both now and the next local midnight for the queries below.
+		if end.Sub(now) < 10*time.Second {
+			time.Sleep(time.Until(end) + 10*time.Millisecond)
+			continue
+		}
 		if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id='inside'`, now.UTC().Format(timestampLayout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id='later'`, now.Add(end.Sub(now)/2).UTC().Format(timestampLayout)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id='future'`, end.Add(time.Hour).UTC().Format(timestampLayout)); err != nil {
