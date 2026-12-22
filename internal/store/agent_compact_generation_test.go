@@ -192,3 +192,91 @@ func TestQueuedCompactFailsWhenSwitchSkipsHandoff(t *testing.T) {
 		t.Fatalf("new compact state=%+v err=%v", states[agent.ID], err)
 	}
 }
+
+func TestStaleQueuedCompactSettlesBeforeNewRequest(t *testing.T) {
+	const reason = "agent generation changed before compaction ran"
+	for _, requester := range []string{"person", "agent"} {
+		t.Run(requester, func(t *testing.T) {
+			s, room, agent := compactGenerationFixture(t)
+			ctx := context.Background()
+			var staleID string
+			if requester == "person" {
+				staleID = requestCompactForGeneration(t, s, agent.ID)
+			} else {
+				card, err := s.AgentCardByID(ctx, agent.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Tx(ctx, func(tx *Tx) error {
+					_, err := tx.RequestAgentCompact(agent.ID, agent.ID, card.DesiredRev, true)
+					return err
+				}); err != nil {
+					t.Fatalf("queue agent compact: %v", err)
+				}
+				if err := s.db.QueryRow(`SELECT id FROM agent_context_compact WHERE agent_id=?`, agent.ID).Scan(&staleID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// State the stale generation directly: bump the agent and give it a
+			// session ready for the new generation, leaving the old queued row in place.
+			if _, err := s.db.Exec(`UPDATE session SET generation=1,native_session_id='next-compact-session',native_session_started_at=? WHERE agent_id=? AND generation=0`, timestamp(), agent.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE agent SET generation=1 WHERE id=?`, agent.ID); err != nil {
+				t.Fatal(err)
+			}
+			card, err := s.AgentCardByID(ctx, agent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if requester == "person" {
+				if err := s.Tx(ctx, func(tx *Tx) error {
+					_, err := tx.RequestPersonAgentCompact(agent.ID, "usr_switch", card.DesiredRev, true)
+					return err
+				}); err != nil {
+					t.Fatalf("queue new person compact: %v", err)
+				}
+			} else {
+				if err := s.Tx(ctx, func(tx *Tx) error {
+					_, err := tx.RequestAgentCompact(agent.ID, agent.ID, card.DesiredRev, true)
+					return err
+				}); err != nil {
+					t.Fatalf("queue new agent compact: %v", err)
+				}
+			}
+			var newID string
+			if err := s.db.QueryRow(`SELECT id FROM agent_context_compact WHERE agent_id=?`, agent.ID).Scan(&newID); err != nil {
+				t.Fatal(err)
+			}
+			if newID == staleID {
+				t.Fatalf("new request reused stale id %s", staleID)
+			}
+			var staleRows int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM agent_context_compact WHERE id=?`, staleID).Scan(&staleRows); err != nil || staleRows != 0 {
+				t.Fatalf("stale compact rows=%d err=%v", staleRows, err)
+			}
+			var newGen int
+			if err := s.db.QueryRow(`SELECT generation FROM agent_context_compact WHERE id=?`, newID).Scan(&newGen); err != nil || newGen != 1 {
+				t.Fatalf("new compact generation=%d err=%v, want 1", newGen, err)
+			}
+			kind := "agent_context_compact_result"
+			wantByKind, wantByID := "agent", agent.ID
+			if requester == "person" {
+				kind = "agent_compact_failed"
+				wantByKind, wantByID = "user", "usr_switch"
+			}
+			var status, gotReason, byKind, byID string
+			if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.status'),json_extract(payload_json,'$.error'),json_extract(payload_json,'$.requested_by_kind'),json_extract(payload_json,'$.requested_by_id') FROM event WHERE kind=? AND json_extract(payload_json,'$.request_id')=? AND agent_id=?`, kind, staleID, agent.ID).Scan(&status, &gotReason, &byKind, &byID); err != nil {
+				t.Fatalf("stale result event kind=%s: %v", kind, err)
+			}
+			if status != "failed" || gotReason != reason || byKind != wantByKind || byID != wantByID {
+				t.Fatalf("stale result status=%q reason=%q by=%s/%s, want failed %q %s/%s", status, gotReason, byKind, byID, reason, wantByKind, wantByID)
+			}
+			notice := "Compaction of @" + agent.ID + " failed: " + reason
+			var notices int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND body=? AND author_kind='system'`, room.ID, notice).Scan(&notices); err != nil || notices != 1 {
+				t.Fatalf("failure notice count=%d err=%v", notices, err)
+			}
+		})
+	}
+}

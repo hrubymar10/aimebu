@@ -185,8 +185,15 @@ func (tx *Tx) requestAgentCompact(agentID, actorKind, actorID, actorProject, act
 			return AgentCard{}, ErrInvalidTransition
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM agent_context_compact WHERE agent_id=? AND generation<>?`, agentID, generation); err != nil {
+	var staleID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM agent_context_compact WHERE agent_id=? AND generation<>?`, agentID, generation).Scan(&staleID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return AgentCard{}, err
+	}
+	if staleID != "" {
+		if err := tx.settleAgentCompact(staleID, agentID, "failed", "agent generation changed before compaction ran", ""); err != nil {
+			return AgentCard{}, err
+		}
 	}
 	var pending bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent_context_compact WHERE agent_id=?) OR EXISTS(SELECT 1 FROM agent_context_clear WHERE agent_id=?) OR EXISTS(SELECT 1 FROM agent_switch WHERE agent_id=? AND state IN ('draining','starting','stopping'))`, agentID, agentID, agentID).Scan(&pending); err != nil {
