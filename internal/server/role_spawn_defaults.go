@@ -339,15 +339,14 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 		start = 0
 	}
 	available := []roleSpawnSelection{}
-	availableSkips := []int{}
 	pinAvailable := []roleSpawnSelection{}
-	pinAvailableSkips := []int{}
 	var skipped []store.SpawnSkip
 	var fallback *roleSpawnSelection
 	pinnedOffset := -1
 	unpinnedOffset := -1
 	// How many skipped entries the walk had recorded when each pick was made: a pool entry rejected after the pick in rotation
-	// order was never passed over by this spawn, so it must not be reported (the next spawn skips it and says so then).
+	// order was never passed over by this spawn, so it must not be reported (the next spawn skips it and says so then). A random
+	// pick is made after the whole walk, so every rejected entry was passed over and the pick reports the whole list.
 	unpinnedPickSkips := -1
 	pinnedPickSkips := -1
 	for offset := 0; offset < n; offset++ {
@@ -446,10 +445,8 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 		}
 		if defaults.PickMode == "randomly" {
 			available = append(available, item)
-			availableSkips = append(availableSkips, len(skipped))
 			if matches {
 				pinAvailable = append(pinAvailable, item)
-				pinAvailableSkips = append(pinAvailableSkips, len(skipped))
 			}
 		} else {
 			if walk.selection.Request.Model == "" {
@@ -473,9 +470,7 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 				return roleSpawnWalk{}, err
 			}
 			at := int(pick.Int64())
-			picked := available[at]
-			picked.Skipped = skippedPrefix(skipped, availableSkips[at])
-			walk.selection, walk.available, unpinnedOffset, unpinnedPickSkips = picked, true, -1, availableSkips[at]
+			walk.selection, walk.available, unpinnedOffset, unpinnedPickSkips = available[at], true, -1, len(skipped)
 		}
 		if pin != nil && len(pinAvailable) > 0 {
 			pick, err := rand.Int(rand.Reader, big.NewInt(int64(len(pinAvailable))))
@@ -486,7 +481,7 @@ func (s *Server) walkRoleSpawnDefaults(ctx context.Context, projectID, roleKey, 
 			picked := pinAvailable[at]
 			picked.Steps = 0 // a random pick never moves the cursor; only an in_turn pool does
 			walk.pinMatched, walk.pinned = true, picked
-			pinnedPickSkips = pinAvailableSkips[at]
+			pinnedPickSkips = len(skipped)
 		}
 	}
 	if walk.available && unpinnedPickSkips >= 0 {

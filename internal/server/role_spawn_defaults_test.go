@@ -293,6 +293,57 @@ func TestSpawnPastARejectedEntryReportsNoSkips(t *testing.T) {
 	}
 }
 
+// A random pick happens after the whole pool walk, so every entry the walk rejected was passed over by this spawn: the picked
+// selection reports all of them, an unpinned and a pinned pick alike, the way random mode reported them before the per-pick
+// skip prefixes existed.
+func TestSpawnRandomPickReportsEverySkippedEntry(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	setUsageProfile(t, f, "claude-code", "auth_missing")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE role SET spawn_pick_mode='randomly' WHERE role_key='worker'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, card := spawnRoleDefault(t, f, "random-skip-reported")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || card.Model != "gpt-6-sol" {
+		t.Fatalf("the only healthy entry must be picked: %d %+v", status, card)
+	}
+	if len(card.Skipped) != 1 || card.Skipped[0].Tool != "claude" || card.Skipped[0].Model != "haiku" ||
+		card.Skipped[0].Provider != "claude-code" || card.Skipped[0].Reason != "login_rejected" || card.AllUnhealthy {
+		t.Fatalf("a random pick must report the entry its walk rejected: %+v", card.Skipped)
+	}
+	assertRoomNotice(t, f, "spawned per role default: codex/native/gpt-6-sol (skipped claude/native/haiku: login rejected)")
+
+	// A pinned random pick reports the same: the pin matched the healthy codex entry, and the rejected claude entry was passed over.
+	f2 := roleDefaultPoolFixture(t, "codex", "claude")
+	setUsageProfile(t, f2, "claude-code", "auth_missing")
+	if err := f2.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE role SET spawn_pick_mode='randomly' WHERE role_key='worker'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodPost, f2.http.URL+"/api/rooms/"+f2.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","tool":"codex","variant":"native"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f2.csrf)
+	request.Header.Set("Idempotency-Key", "random-pin-skip-reported")
+	request.AddCookie(f2.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned store.AgentCard
+	json.NewDecoder(response.Body).Decode(&pinned)
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated || !pinned.DefaultUsed || pinned.Tool != "codex" || pinned.Model != "gpt-6-sol" ||
+		len(pinned.Skipped) != 1 || pinned.Skipped[0].Tool != "claude" || pinned.Skipped[0].Reason != "login_rejected" {
+		t.Fatalf("a pinned random pick must report the rejected entry: %d %+v %+v", response.StatusCode, pinned, pinned.Skipped)
+	}
+	assertRoomNotice(t, f2, "spawned per role default: codex/native/gpt-6-sol (skipped claude/native/haiku: login rejected)")
+}
+
 // A pool whose first entry's provider has an exhausted usage window must pick the next healthy entry and say the skip was a usage limit:
 // the same behavior the login_rejected skip already has (TestSpawnDefaultSkipsRejectedLoginAndReportsIt).
 func TestSpawnDefaultSkipsUsageLimitedEntry(t *testing.T) {
