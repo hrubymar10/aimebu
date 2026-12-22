@@ -833,3 +833,38 @@ func TestUsageInsightsFirstRecordWithoutRecords(t *testing.T) {
 		t.Fatalf("first record without any usage: %q", out.FirstRecord)
 	}
 }
+
+// A closed turn that started before the range and ended inside it is timed across its whole wall-clock span; an open turn
+// adds nothing, and a closed turn wholly inside the range still counts.
+func TestUsageInsightsCountsClosedTurnsOverlappingTheRange(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	s := f.s
+	day := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	since := time.Date(2026, 5, 16, 20, 0, 0, 0, time.UTC)
+	for _, agent := range []struct{ id, slug string }{{"agt_overlap", "overlap"}, {"agt_open_range", "openrange"}, {"agt_inside", "inside"}} {
+		insightsSeedAgent(t, s, agent.id, agent.slug, f.project.ID, "role_test", "codex", "hosted")
+	}
+	insightsSeedSession(t, s, "ses_overlap", "agt_overlap", since.Add(-time.Hour))
+	insightsSeedSession(t, s, "ses_open_range", "agt_open_range", day.Add(7*time.Hour))
+	insightsSeedSession(t, s, "ses_inside", "agt_inside", day.Add(7*time.Hour))
+	// Closed, started ten minutes before the range and ended five minutes into it: 900 seconds.
+	insightsSeedTurn(t, s, "trn_overlap", "agt_overlap", "ses_overlap", f.room.ID, since.Add(-10*time.Minute), since.Add(5*time.Minute))
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_overlap", agentID: "agt_overlap", roomID: f.room.ID, turnID: "trn_overlap", model: "gpt-6-sol",
+		at: since.Add(time.Minute), in: insightsInt(10), out: insightsInt(1)})
+	// Open, started inside the range: adds no duration.
+	insightsSeedOpenTurn(t, s, "trn_open_range", "agt_open_range", "ses_open_range", f.room.ID, day.Add(8*time.Hour))
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_open_range", agentID: "agt_open_range", roomID: f.room.ID, turnID: "trn_open_range", model: "gpt-6-sol",
+		at: day.Add(8*time.Hour + time.Minute), in: insightsInt(10), out: insightsInt(1)})
+	// Closed, wholly inside the range: 300 seconds.
+	insightsSeedTurn(t, s, "trn_inside", "agt_inside", "ses_inside", f.room.ID, day.Add(9*time.Hour), day.Add(9*time.Hour+5*time.Minute))
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_inside", agentID: "agt_inside", roomID: f.room.ID, turnID: "trn_inside", model: "gpt-6-sol",
+		at: day.Add(9*time.Hour + time.Minute), in: insightsInt(10), out: insightsInt(1)})
+	out := f.read(t, UsageInsightsOptions{})
+	if out.KPI.Turns != 3 {
+		t.Fatalf("turns: %d, want 3", out.KPI.Turns)
+	}
+	if out.KPI.AgentSeconds == nil || *out.KPI.AgentSeconds != 1200 {
+		t.Fatalf("agent seconds: %+v, want 1200 (900 for the overlapping closed turn plus 300 inside; the open turn adds nothing)", out.KPI.AgentSeconds)
+	}
+}
