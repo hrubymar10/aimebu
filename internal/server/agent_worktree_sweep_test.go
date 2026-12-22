@@ -108,6 +108,69 @@ func TestAgentSweepRemovesAStoppedAgentsCleanWorktreeAndKeepsTheBranch(t *testin
 	}
 }
 
+// A stopped agent's own worktree left on the agent's own local branch follows the same branch rules as a closed room's:
+// a clean one is removed (both branches keep every commit) and the agent is sent back to its room's checkout; a dirty one
+// stays preserved and the reclaim of the build output still runs.
+func TestAgentSweepRemovesAStoppedAgentsWorktreeOnAnotherBranch(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	// The project ignores its build directory, so the kept worktree has something the reclaim may take.
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore the build")
+	room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Agent branch sweep", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, cleanPath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_sweep_branch_clean", "branchclean", "stopped", "stopped")
+	gitTest(t, cleanPath, "checkout", "-qb", "agent-branch")
+	_, dirtyPath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_sweep_branch_dirty", "branchdirty", "stopped", "stopped")
+	gitTest(t, dirtyPath, "checkout", "-qb", "agent-branch-dirty")
+	if err := os.MkdirAll(filepath.Join(dirtyPath, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirtyPath, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirtyPath, "draft.txt"), []byte("unfinished\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.srv.sweepStoppedAgentWorktrees(t.Context())
+
+	if _, err := os.Stat(cleanPath); !os.IsNotExist(err) {
+		t.Fatalf("a stopped agent's clean worktree on another branch survived the sweep: %v", err)
+	}
+	own, found, err := f.db.AgentWorktreeOf(t.Context(), clean.AgentID)
+	if err != nil || !found || own.State != "removed" {
+		t.Fatalf("clean=%+v found=%v err=%v", own, found, err)
+	}
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/"+clean.Branch)
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/agent-branch")
+	path, err := f.db.AgentCheckoutPath(t.Context(), clean.AgentID)
+	if err != nil || path != root {
+		t.Fatalf("the agent should be back at the project folder: %q err=%v", path, err)
+	}
+	if _, err := os.Stat(dirtyPath); err != nil {
+		t.Fatalf("the dirty worktree on another branch was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirtyPath, "target", "out")); !os.IsNotExist(err) {
+		t.Fatalf("the reclaim did not run for the preserved worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirtyPath, "draft.txt")); err != nil {
+		t.Fatalf("the kept work was removed: %v", err)
+	}
+	dirty, found, err := f.db.AgentWorktreeOf(t.Context(), "agt_sweep_branch_dirty")
+	if err != nil || !found || dirty.State != "preserved" {
+		t.Fatalf("dirty=%+v found=%v err=%v", dirty, found, err)
+	}
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/agent-branch-dirty")
+}
+
 // The removal and the detach race an agent's start: a resume that lands while the sweep holds the worktree lock — after the
 // folder is gone, before the detach — leaves the row exactly as it was, never marked removed, and the agent desired active.
 // Its spawn then fails worktree_gone and the desired state survives the failure; once the agent is stopped again, the next

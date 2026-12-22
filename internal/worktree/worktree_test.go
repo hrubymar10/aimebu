@@ -1334,6 +1334,326 @@ func TestRemoveClosedRoomReclaimsTheReservedTmpScratch(t *testing.T) {
 	}
 }
 
+// gitMayFail runs a git command that is allowed to fail (a conflicting rebase stops paused) and answers its output either way.
+func gitMayFail(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	output, _ := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	return strings.TrimSpace(string(output))
+}
+
+// A closed room's worktree a worker left clean on its own local branch is removed: both branches keep every commit (the
+// room's and the worker's), so nothing is lost, and the reason says what stayed.
+func TestRemoveClosedRoomRemovesACleanWorktreeOnAnotherBranch(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_stray_clean", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "checkout", "-qb", "agent-rogue")
+	tip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	removed, err := RemoveClosedRoom(ctx, root, "room_stray_clean", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("a clean worktree on another branch was kept: %+v err=%v", removed, err)
+	}
+	if removed.Reason != "on branch agent-rogue; worktree reclaimed, branches kept" {
+		t.Fatalf("reason=%q", removed.Reason)
+	}
+	if _, statErr := os.Stat(item.Path); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree path still there after removal: %v", statErr)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch); got != tip {
+		t.Fatalf("room branch tip=%s want %s", got, tip)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/agent-rogue"); got != tip {
+		t.Fatalf("agent branch tip=%s want %s", got, tip)
+	}
+}
+
+// A worktree on another branch that holds work the keeps still name (here an ignored scratch directory) stays preserved,
+// and the reclaim of the build output runs for it too: target/ goes, the scratch and both branches stay.
+func TestRemoveClosedRoomKeepsADirtyWorktreeOnAnotherBranchAndReclaimsBuildDirs(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\ntmp/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore build and scratch")
+	item, err := Ensure(ctx, root, "room_stray_dirty", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "checkout", "-qb", "agent-rogue")
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tmp", "scratch"), []byte("keep\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := RemoveClosedRoom(ctx, root, "room_stray_dirty", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("the dirty worktree on another branch was dropped: %+v err=%v", kept, err)
+	}
+	if !strings.Contains(kept.Reason, "1 ignored file kept") || !strings.Contains(kept.Reason, "tmp/") {
+		t.Fatalf("reason does not name the kept scratch: %q", kept.Reason)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, "target", "out")); !os.IsNotExist(statErr) {
+		t.Fatalf("the reclaim did not run for the kept worktree: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, "tmp", "scratch")); statErr != nil {
+		t.Fatalf("the kept scratch was removed: %v", statErr)
+	}
+	gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch)
+	gitIn(t, root, "rev-parse", "--verify", "refs/heads/agent-rogue")
+}
+
+// A closed room's worktree whose HEAD is detached at a commit a local branch holds is removed: the branch keeps the
+// commit, so the checkout carries nothing a branch has lost, and the reason says what stayed.
+func TestRemoveClosedRoomRemovesADetachedWorktreeALocalBranchHolds(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_detached_held", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "checkout", "--detach", item.BaseRef)
+	tip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	removed, err := RemoveClosedRoom(ctx, root, "room_detached_held", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("a detached worktree a branch holds was kept: %+v err=%v", removed, err)
+	}
+	if removed.Reason != "detached HEAD at "+tip+"; worktree reclaimed, branches kept" {
+		t.Fatalf("reason=%q", removed.Reason)
+	}
+	if _, statErr := os.Stat(item.Path); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree path still there after removal: %v", statErr)
+	}
+}
+
+// A detached HEAD at a commit no local branch holds keeps the worktree: removing it would orphan the commit. The keep is
+// a preserved answer, not an error, the reason names the commit, and the reclaim of the build output still runs.
+func TestRemoveClosedRoomKeepsADetachedWorktreeNoLocalBranchHolds(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore the build")
+	item, err := Ensure(ctx, root, "room_detached_loose", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "checkout", "--detach")
+	if err := os.WriteFile(filepath.Join(item.Path, "loose.txt"), []byte("unreachable\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "loose.txt")
+	gitIn(t, item.Path, "commit", "-qm", "detached work")
+	sha := gitIn(t, item.Path, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := RemoveClosedRoom(ctx, root, "room_detached_loose", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("an unreachable detached worktree was dropped: %+v err=%v", kept, err)
+	}
+	if !strings.Contains(kept.Reason, sha) || !strings.Contains(kept.Reason, "no local branch holds it") {
+		t.Fatalf("reason does not name the detached commit: %q", kept.Reason)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, "target", "out")); !os.IsNotExist(statErr) {
+		t.Fatalf("the reclaim did not run for the kept worktree: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, "loose.txt")); statErr != nil {
+		t.Fatalf("the detached work was removed: %v", statErr)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", sha+"^{commit}"); got != sha {
+		t.Fatalf("the detached commit is gone: %q", got)
+	}
+}
+
+// A detached commit only a tag, a remote-tracking ref or a stash holds keeps the worktree: those refs do not count as
+// reachable, so the removal must not read them as one.
+func TestRemoveClosedRoomKeepsADetachedWorktreeOnlyAnotherRefHolds(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		hooks func(t *testing.T, root, path, sha string)
+	}{
+		{"tag", func(t *testing.T, root, path, sha string) { gitIn(t, root, "tag", "keeper", sha) }},
+		{"remote-tracking", func(t *testing.T, root, path, sha string) {
+			gitIn(t, root, "update-ref", "refs/remotes/origin/keeper", sha)
+		}},
+		{"stash", func(t *testing.T, root, path, sha string) {
+			// A stash commit S is born (over the same parent) and the checkout is moved onto it, so only refs/stash holds S.
+			if err := os.WriteFile(filepath.Join(path, "tracked.txt"), []byte("dirty\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			gitMayFail(t, path, "stash", "push", "-qm", "wip")
+			gitIn(t, path, "checkout", "--detach", "refs/stash")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := repoFixture(t)
+			ctx := context.Background()
+			item, err := Ensure(ctx, root, "room_ref_"+test.name, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, item.Path, "checkout", "--detach")
+			if err := os.WriteFile(filepath.Join(item.Path, "loose.txt"), []byte("unreachable\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, item.Path, "add", "loose.txt")
+			gitIn(t, item.Path, "commit", "-qm", "detached work")
+			sha := gitIn(t, item.Path, "rev-parse", "HEAD")
+			test.hooks(t, root, item.Path, sha)
+			kept, err := RemoveClosedRoom(ctx, root, "room_ref_"+test.name, item.BaseRef, DefaultReclaimableBuildDirs)
+			if err != nil || kept.State != "preserved" {
+				t.Fatalf("a worktree only a non-branch ref holds was dropped: %+v err=%v", kept, err)
+			}
+			if !strings.Contains(kept.Reason, "no local branch holds it") {
+				t.Fatalf("reason does not name the detached commit: %q", kept.Reason)
+			}
+			if _, statErr := os.Stat(filepath.Join(item.Path, "loose.txt")); statErr != nil {
+				t.Fatalf("the detached work was removed: %v", statErr)
+			}
+		})
+	}
+}
+
+// A worktree whose HEAD names a branch that does not exist yet (an unborn branch, as after a checkout --orphan) keeps the
+// worktree as a preserved answer, not an error: the sweep re-asks later, and a person finishes or abandons the branch.
+func TestRemoveClosedRoomKeepsAnUnbornBranch(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_unborn_branch", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "checkout", "--orphan", "fresh")
+	kept, err := RemoveClosedRoom(ctx, root, "room_unborn_branch", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("an unborn branch kept the worktree as an error: %+v err=%v", kept, err)
+	}
+	if !strings.Contains(kept.Reason, "on unborn branch fresh") {
+		t.Fatalf("reason=%q", kept.Reason)
+	}
+	if _, statErr := os.Stat(item.Path); statErr != nil {
+		t.Fatalf("the worktree was removed: %v", statErr)
+	}
+	if output, cmdErr := exec.Command("git", "-C", root, "show-ref", "--verify", "--quiet", "refs/heads/fresh").CombinedOutput(); cmdErr == nil {
+		t.Fatalf("the unborn branch came to exist: %q", strings.TrimSpace(string(output)))
+	}
+}
+
+// A worktree with a Git operation in progress (a paused rebase, with or without an autostash) keeps the worktree as a
+// preserved answer: a paused rebase also looks like a detached HEAD, and the folder is mid-operation a person has to
+// finish or abort.
+func TestRemoveClosedRoomKeepsAWorktreeWithAnOperationInProgress(t *testing.T) {
+	for _, test := range []struct{ name, scratch string }{
+		{"paused rebase", ""},
+		{"paused rebase with autostash", "wip"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := repoFixture(t)
+			ctx := context.Background()
+			item, err := Ensure(ctx, root, "room_rebase", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, item.Path, "add", "tracked.txt")
+			gitIn(t, item.Path, "commit", "-qm", "room change")
+			gitIn(t, root, "checkout", "-qb", "conflicter")
+			if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("other\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, root, "add", "tracked.txt")
+			gitIn(t, root, "commit", "-qm", "conflicting change")
+			if test.scratch != "" {
+				if err := os.WriteFile(filepath.Join(item.Path, test.scratch+".txt"), []byte("scratch\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if out := gitMayFail(t, item.Path, "-c", "rebase.autoStash=true", "rebase", "conflicter"); !strings.Contains(out, "conflict") {
+					t.Fatalf("the rebase did not stop paused: %q", out)
+				}
+			} else if out := gitMayFail(t, item.Path, "rebase", "conflicter"); !strings.Contains(out, "conflict") {
+				t.Fatalf("the rebase did not stop paused: %q", out)
+			}
+			kept, err := RemoveClosedRoom(ctx, root, "room_rebase", item.BaseRef, DefaultReclaimableBuildDirs)
+			if err != nil || kept.State != "preserved" {
+				t.Fatalf("an operation in progress kept the worktree as an error: %+v err=%v", kept, err)
+			}
+			if !strings.Contains(kept.Reason, "rebase is in progress") {
+				t.Fatalf("reason=%q", kept.Reason)
+			}
+			if _, statErr := os.Stat(item.Path); statErr != nil {
+				t.Fatalf("the worktree was removed: %v", statErr)
+			}
+		})
+	}
+}
+
+// A foreign repository at the worktree path is refused outright (the repository-identity check runs ahead of the branch
+// shape) and nothing in it is reclaimed.
+func TestRemoveClosedRoomRefusesAForeignRepositoryAndReclaimsNothing(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore the build")
+	item, err := Ensure(ctx, root, "room_foreign", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The person replaced the worktree folder with a repository of its own.
+	if err := os.RemoveAll(item.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(item.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", item.Path}, {"-C", item.Path, "config", "user.name", "Other"},
+		{"-C", item.Path, "config", "user.email", "other@example.invalid"}} {
+		if output, cmdErr := exec.Command("git", args...).CombinedOutput(); cmdErr != nil {
+			t.Fatalf("git %v: %v %s", args, cmdErr, output)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "theirs.txt"), []byte("theirs\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "theirs.txt")
+	gitIn(t, item.Path, "commit", "-qm", "theirs")
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RemoveClosedRoom(ctx, root, "room_foreign", item.BaseRef, DefaultReclaimableBuildDirs)
+	var typed *Error
+	if !errors.As(err, &typed) || typed.Code != "path_exists" || !strings.Contains(err.Error(), "another repository") {
+		t.Fatalf("a foreign repository was not refused as its own problem: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(item.Path, "target", "out")); statErr != nil {
+		t.Fatalf("the foreign repository was touched: %v", statErr)
+	}
+}
+
 // A forced removal that hits a directory nobody may change (mode 0000) is not given up on: the tree is made writable once and
 // the removal is tried again, so the worktree is still removed and the branch kept. (A worktree an ordinary removal would keep
 // for an unreadable directory goes through the same trash on a force, which skips the keep rules.)

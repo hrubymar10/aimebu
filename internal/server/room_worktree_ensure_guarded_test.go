@@ -265,14 +265,19 @@ func TestSpawnRefusesWhenRoomBranchIsCheckedOutElsewhere(t *testing.T) {
 	}
 }
 
-// A closed room whose preserved branch-conflict worktree is reopened comes back ready: the reopen runs the same guarded
-// ensure, and the feature branch and its commits stay.
-func TestReopenRecoversACleanPreservedRoomWorktree(t *testing.T) {
+// A closed room whose preserved worktree is reopened comes back ready: the reopen runs the same guarded ensure, which
+// answers a worktree already on the room branch without changing it. (The sweep removes a proven-clean worktree on
+// another branch instead of preserving it, so the preserved rows a reopen recovers are the keeps on the room branch.)
+func TestReopenRecoversAPreservedRoomWorktree(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	item, feature := worktreeOnAFeatureBranch(t, f)
 	root := f.project.Folder
+	seedGitProject(t, root)
+	item := f.enableWorktree(t, f.room.ID)
+	if err := os.WriteFile(filepath.Join(item.Path, "draft.txt"), []byte("unfinished\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	closeForSweep(t, f)
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
 	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
@@ -290,9 +295,6 @@ func TestReopenRecoversACleanPreservedRoomWorktree(t *testing.T) {
 	}
 	if ref := worktreeHeadRef(t, item.Path); ref != "refs/heads/"+item.Branch {
 		t.Fatalf("worktree HEAD after reopen: %q", ref)
-	}
-	if got := gitRevParse(t, root, "rev-parse", "refs/heads/feature"); got != feature {
-		t.Fatalf("the feature branch moved: %s != %s", got, feature)
 	}
 }
 

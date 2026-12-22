@@ -898,10 +898,11 @@ func dispatcherErrors(events []*sentry.Event) []*sentry.Event {
 	return out
 }
 
-// A worktree the removal cannot prove safe to remove (another branch checked out at the path) is an expected keep, not a
-// failure: the sweep records it as the room's worktree state with its reason, so the cleanup views show what is left for a
-// person, and sends nothing to Sentry — a message per room for one expected cause would be one issue per room. Not
-// parallel: the reporter is process-wide.
+// A worktree the removal cannot prove safe to remove is an expected keep, not a failure: the sweep records it as the
+// room's worktree state with its reason, so the cleanup views show what is left for a person, and sends nothing to
+// Sentry — a message per room for one expected cause would be one issue per room. Here the worker left its own branch
+// with untracked work in the room's worktree, and the reclaim of the build output runs for the keep too. Not parallel:
+// the reporter is process-wide.
 func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 	telemetry.ResetCaptured()
 	transport := &captureTransport{}
@@ -914,6 +915,12 @@ func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 	f.seed()
 	root := f.project.Folder
 	seedGitProject(t, root)
+	// The project ignores its build directory, so the kept worktree has something the reclaim may take.
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore the build")
 	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
 	var item store.RoomWorktree
 	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
@@ -923,19 +930,34 @@ func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || item.State != "ready" {
 		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
 	}
-	// A worker made its own branch in the room's worktree: the path no longer uses the room branch, and the removal refuses.
+	// A worker made its own branch in the room's worktree and left untracked work there: the removal keeps the folder.
 	gitTest(t, item.Path, "checkout", "-qb", "rogue")
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "draft.txt"), []byte("unfinished\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	closeForSweep(t, f)
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
 	telemetry.Current().Flush(time.Second)
 	if errors := dispatcherErrors(sentEvents(transport)); len(errors) != 0 {
-		t.Fatalf("an expected refusal went to telemetry: %+v", errors)
+		t.Fatalf("an expected keep went to telemetry: %+v", errors)
 	}
 	if _, err := os.Stat(item.Path); err != nil {
 		t.Fatalf("a worktree on another branch was removed: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(item.Path, "draft.txt")); err != nil {
+		t.Fatalf("the kept work was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "target", "out")); !os.IsNotExist(err) {
+		t.Fatalf("the reclaim did not run for the preserved worktree: %v", err)
+	}
 	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
-	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "worktree path does not use the room branch" {
+	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "1 uncommitted or untracked files" {
 		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
 	}
 	// The row keeps its real path, so Health's worktree list (the store's ready-or-preserved rows with a path) still shows
@@ -951,8 +973,44 @@ func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 		}
 	}
 	if foundPath != item.Path {
-		t.Fatalf("the refused worktree is not listed with its path: got %q, want %q", foundPath, item.Path)
+		t.Fatalf("the preserved worktree is not listed with its path: got %q, want %q", foundPath, item.Path)
 	}
+}
+
+// A closed room's worktree a worker left clean on its own local branch is removed by the first sweep pass: both branches
+// keep every commit, the row is recorded removed with the reason naming the branch, and nothing goes to telemetry. Not
+// parallel: the reporter is process-wide.
+func TestCloseSweepRemovesACleanWorktreeOnAnotherBranch(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	item := f.enableWorktree(t, f.room.ID)
+	// A worker made its own branch in the room's worktree and left nothing behind: the removal takes the folder and keeps
+	// both branches.
+	gitTest(t, item.Path, "checkout", "-qb", "rogue")
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	telemetry.Current().Flush(time.Second)
+	if errors := dispatcherErrors(sentEvents(transport)); len(errors) != 0 {
+		t.Fatalf("an expected removal went to telemetry: %+v", errors)
+	}
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("the clean worktree on another branch survived the sweep: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" || recorded.Reason != "on branch rogue; worktree reclaimed, branches kept" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch)
+	gitTest(t, root, "rev-parse", "--verify", "refs/heads/rogue")
 }
 
 // A clean worktree whose branch is unmerged is no longer kept at all: the first sweep pass after the close removes it and keeps
@@ -1072,14 +1130,26 @@ func TestRecheckRemovesARefusalThatHasCleared(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || item.State != "ready" {
 		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
 	}
-	// The worker's own branch at the path: the sweep refuses and records preserved with the real path.
+	// The worker's own branch with untracked work at the path: the sweep keeps it as preserved with the real path (a clean
+	// worktree on another branch is removed by the sweep at once).
 	gitTest(t, item.Path, "checkout", "-qb", "rogue")
+	if err := os.WriteFile(filepath.Join(item.Path, "draft.txt"), []byte("unfinished\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	closeForSweep(t, f)
 	f.srv.removeMergedClosedRoomWorktrees(t.Context())
 	if _, err := os.Stat(item.Path); err != nil {
 		t.Fatalf("a worktree on another branch was removed: %v", err)
 	}
-	// The person's fix: the path uses the room branch again (and the room work is merged into the base, as a pin would be).
+	recordedKeep, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recordedKeep.State != "preserved" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recordedKeep, found, err)
+	}
+	// The person's fix: the work is cleaned up, the path uses the room branch again (and the room work is merged into the
+	// base, as a pin would be).
+	if err := os.Remove(filepath.Join(item.Path, "draft.txt")); err != nil {
+		t.Fatal(err)
+	}
 	gitTest(t, item.Path, "checkout", "-q", item.Branch)
 	if err := os.WriteFile(filepath.Join(item.Path, "done.txt"), []byte("work\n"), 0600); err != nil {
 		t.Fatal(err)
