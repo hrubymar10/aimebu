@@ -137,6 +137,15 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
 
+    /// The page's web content process can end while the app is suspended in the background (memory pressure ends
+    /// it on iOS): the view goes blank but the shell still counts the page as loaded, so a notification tap's
+    /// script would run into nothing and the tap would be lost. The current shell invalidates readiness, keeps
+    /// the tap and reloads while recovery is left; a superseded shell's callback is ignored.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard model.webView === webView else { return }
+        model.webContentTerminated()
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
 
     private func failed(_ error: Error) {

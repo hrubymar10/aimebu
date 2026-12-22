@@ -20,12 +20,20 @@ final class NotificationDelivery {
         case surfaceFailure
     }
 
+    /// The automatic reloads one incident of terminations may spend before the person must Retry.
+    static let recoveryLimit = 2
+
     private(set) var pendingRoute: NotificationRoute?
     weak var evaluator: (any Evaluator)?
-    /// True while an evaluation is out. The shell's current behavior runs one attempt freely and ignores its
-    /// answer, so nothing sets this yet; the tests read it to wait out an attempt deterministically.
+    /// One attempt in flight: while an evaluation runs, a newer tap waits for the slot instead of running beside
+    /// it and reaching the page twice.
     private(set) var attemptInFlight = false
+    /// Exposed for the tests, which wait out an attempt deterministically.
     var hasAttemptInFlight: Bool { attemptInFlight }
+    /// Bumped whenever an attempt's outcome would no longer be meaningful, so a late completion changes nothing.
+    private var attemptGeneration = 0
+    /// Terminations of the web content process since the page last finished loading: one incident.
+    private var terminationsWithoutLoad = 0
 
     /// A tap arrived. `ready` says the page is loaded and a view can take it; otherwise the tap waits for
     /// `pageLoaded`.
@@ -34,27 +42,47 @@ final class NotificationDelivery {
         if ready { deliver() }
     }
 
-    /// The page finished loading: a held tap can go out now.
+    /// The page finished loading: a held tap can go out now, and a run of terminations is over.
     func pageLoaded() {
+        terminationsWithoutLoad = 0
         deliver()
     }
 
-    /// The page's web content process ended. The shell learns what to do about readiness; the tap itself goes
-    /// where the shell's current behavior takes it.
+    /// The page's web content process ended: the in-flight attempt is dead with its page, and a later completion
+    /// of it must change nothing. The tap stays for the reloaded page; the shell reloads on its own while
+    /// recovery is left and hands the failure to the person once it is not.
     func processTerminated() -> RecoveryDecision {
-        .none
+        attemptGeneration += 1
+        attemptInFlight = false
+        terminationsWithoutLoad += 1
+        return terminationsWithoutLoad > Self.recoveryLimit ? .surfaceFailure : .reload
     }
 
-    /// The server changed or was forgotten: a tap meant for another server means nothing here. The shell's
-    /// current behavior keeps the tap until the next load delivers it.
-    func serverChanged() {}
+    /// The server changed or was forgotten: a tap meant for another server means nothing here, so it is dropped
+    /// instead of delivered on the next load.
+    func serverChanged() {
+        attemptGeneration += 1
+        attemptInFlight = false
+        pendingRoute = nil
+    }
 
     private func deliver() {
-        guard let route = pendingRoute else { return }
-        pendingRoute = nil
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            _ = await self.evaluator?.evaluate(route.javaScript)
+        guard !attemptInFlight, let route = pendingRoute, let evaluator else { return }
+        attemptInFlight = true
+        attemptGeneration += 1
+        let generation = attemptGeneration
+        Task { @MainActor [weak self, evaluator] in
+            let accepted = await evaluator.evaluate(route.javaScript)
+            // A superseded attempt (the page ended, the server changed) leaves the slot and the tap as the
+            // bumper left them.
+            guard let self, self.attemptGeneration == generation else { return }
+            self.attemptInFlight = false
+            if accepted, route == self.pendingRoute {
+                self.pendingRoute = nil
+            } else if route != self.pendingRoute {
+                self.deliver() // a newer tap waited for this slot: it gets its own attempt whether this one was taken or refused
+            }
+            // Refused and still the same tap: it stays for the page's next load; delivering again now would only spin.
         }
     }
 }

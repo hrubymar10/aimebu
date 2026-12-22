@@ -50,6 +50,16 @@ final class AppModel: ObservableObject {
         reloadToken += 1
     }
 
+    /// The page's web content process ended: reload on our own while the delivery's recovery is left, else
+    /// surface the failure for the Retry overlay. A held tap stays for the recovered page.
+    func webContentTerminated() {
+        switch delivery.processTerminated() {
+        case .none: break
+        case .reload: reload()
+        case .surfaceFailure: loadState = .failed("The page stopped running. Reopen it with Retry.")
+        }
+    }
+
     func openNotification(_ route: NotificationRoute) {
         delivery.open(route, ready: loadState == .loaded && webView != nil)
     }

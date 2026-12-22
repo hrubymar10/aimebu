@@ -6,7 +6,7 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(route?.roomID, "room_ABC")
         XCTAssertEqual(route?.hash, "#room_ABC")
         XCTAssertEqual(route?.messageID, "msg_DEF")
-        XCTAssertEqual(route?.javaScript, "window.aimebuNativeOpenRoom?.apply(null, [\"room_ABC\",\"msg_DEF\"])")
+        XCTAssertEqual(route?.javaScript, "typeof window.aimebuNativeOpenRoom === 'function' ? (window.aimebuNativeOpenRoom.apply(null, [\"room_ABC\",\"msg_DEF\"]), true) : false")
     }
 
     func testRoomWithoutMessageAndInvalidTargets() {
@@ -21,7 +21,7 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(route?.inboxItemID, "inb_DEF")
         XCTAssertEqual(route?.roomID, nil)
         XCTAssertEqual(route?.messageID, nil)
-        XCTAssertEqual(route?.javaScript, "window.aimebuNativeOpenInboxItem?.apply(null, [\"inb_DEF\"])")
+        XCTAssertEqual(route?.javaScript, "typeof window.aimebuNativeOpenInboxItem === 'function' ? (window.aimebuNativeOpenInboxItem.apply(null, [\"inb_DEF\"]), true) : false")
         XCTAssertEqual(route?.hash, "", "an Inbox item's tap has no room to hash")
     }
 
@@ -29,7 +29,7 @@ final class NotificationRouteTests: XCTestCase {
         // A usage alert's notify carries an empty room; the item alone must route.
         let route = NotificationRoute(userInfo: ["room": "", "inbox": "inb_USE"])
         XCTAssertEqual(route?.inboxItemID, "inb_USE")
-        XCTAssertEqual(route?.javaScript, "window.aimebuNativeOpenInboxItem?.apply(null, [\"inb_USE\"])")
+        XCTAssertEqual(route?.javaScript, "typeof window.aimebuNativeOpenInboxItem === 'function' ? (window.aimebuNativeOpenInboxItem.apply(null, [\"inb_USE\"]), true) : false")
     }
 
     func testSyntheticUsageAlertOpensTheInboxWithItsRealID() {
@@ -41,7 +41,7 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(route?.roomID, nil)
         XCTAssertEqual(route?.messageID, nil)
         XCTAssertEqual(route?.hash, "")
-        XCTAssertEqual(route?.javaScript, "window.aimebuNativeOpenInboxItem?.apply(null, [\"\(id)\"])")
+        XCTAssertEqual(route?.javaScript, "typeof window.aimebuNativeOpenInboxItem === 'function' ? (window.aimebuNativeOpenInboxItem.apply(null, [\"\(id)\"]), true) : false")
         // A room may also ride along in the notification payload; the Inbox item still wins.
         let withRoom = NotificationRoute(userInfo: ["room": "room_ABC", "msg_id": "msg_DEF", "inbox": id])
         XCTAssertEqual(withRoom?.inboxItemID, id)
@@ -68,7 +68,7 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(fallback?.roomID, "room_ABC")
         XCTAssertEqual(fallback?.messageID, "msg_DEF")
         XCTAssertEqual(fallback?.inboxItemID, nil)
-        XCTAssertEqual(fallback?.javaScript, "window.aimebuNativeOpenRoom?.apply(null, [\"room_ABC\",\"msg_DEF\"])")
+        XCTAssertEqual(fallback?.javaScript, "typeof window.aimebuNativeOpenRoom === 'function' ? (window.aimebuNativeOpenRoom.apply(null, [\"room_ABC\",\"msg_DEF\"]), true) : false")
         // Not an inbox item's shape at all, with no valid room either: no route.
         XCTAssertNil(NotificationRoute(userInfo: ["inbox": "room_ABC", "room": 12]))
         // A valid inbox item routes even when the room value is not a string.

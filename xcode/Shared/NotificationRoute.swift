@@ -42,6 +42,9 @@ struct NotificationRoute: Equatable {
         let arguments: [Any] = inboxItemID.map { [$0] } ?? [roomID ?? "", messageID ?? NSNull()]
         guard let data = try? JSONSerialization.data(withJSONObject: arguments),
               let json = String(data: data, encoding: .utf8) else { return "" }
-        return "\(hook)?.apply(null, \(json))"
+        // The wrapper answers with a Boolean so the shell knows the tap was taken: true when the hook is a
+        // callable function and was invoked, false when the page has no hook (its bridge script has not run).
+        // The optional-invocation form answered undefined either way and consumed the tap silently.
+        return "typeof \(hook) === 'function' ? (\(hook).apply(null, \(json)), true) : false"
     }
 }
