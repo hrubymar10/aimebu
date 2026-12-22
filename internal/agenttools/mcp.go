@@ -1005,7 +1005,13 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				if err != nil && retryableConnectionError(err) {
 					lastConnErr = err.Error()
 				}
-				if err == nil || !retryableConnectionError(err) {
+				if err != nil && !retryableConnectionError(err) {
+					if (ctx.Err() != nil || retryCtx.Err() != nil) && (lastMaintenance != "" || lastConnErr != "") {
+						return restartingCallResult(ctx, err, lastMaintenance, lastConnErr, method, requestKey)
+					}
+					break
+				}
+				if err == nil {
 					break
 				}
 				restarted = true

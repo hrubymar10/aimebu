@@ -2,9 +2,13 @@ package agenttools
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -116,13 +120,56 @@ func TestBridgeReportsTheRestartingServer(t *testing.T) {
 	})
 	t.Run("caller context cancelled during the maintenance wait keeps the server answer", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Retry-After", "0")
+			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"maintenance"}`))
 		}))
 		defer server.Close()
+		answered := make(chan struct{})
+		base := server.Client().Transport
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := base.RoundTrip(req)
+			if err != nil {
+				return nil, err
+			}
+			resp.Body = &notifyOnEOF{ReadCloser: resp.Body, read: answered}
+			return resp, nil
+		})}
 		ctx, cancel := context.WithCancel(t.Context())
-		time.AfterFunc(10*time.Millisecond, cancel)
+		defer cancel()
+		go func() {
+			<-answered
+			cancel()
+		}()
+		result := (Server{URL: server.URL, Key: "aak_test", Client: client, retryWindow: 10 * time.Second}).call(ctx, "run_command", json.RawMessage(`{"cmd":"true","request_key":"stable"}`)).(map[string]any)
+		text := result["content"].([]map[string]string)[0]["text"]
+		if result["isError"] != true {
+			t.Fatal("not an error result")
+		}
+		if !strings.Contains(text, `HTTP 503: {"error":"maintenance"}`) {
+			t.Fatalf("the last server answer was lost: %q", text)
+		}
+		if strings.Contains(text, "restarting or unavailable") {
+			t.Fatalf("the caller's own cancellation was mislabelled a restart: %q", text)
+		}
+	})
+	t.Run("caller context cancelled during a retry request keeps the server answer", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var calls atomic.Int32
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"maintenance"}`))
+				return
+			}
+			cancel()
+			<-release
+		}))
+		defer server.Close()
+		defer close(release)
 		result := (Server{URL: server.URL, Key: "aak_test", retryWindow: 10 * time.Second}).call(ctx, "run_command", json.RawMessage(`{"cmd":"true","request_key":"stable"}`)).(map[string]any)
 		text := result["content"].([]map[string]string)[0]["text"]
 		if result["isError"] != true {
@@ -136,11 +183,19 @@ func TestBridgeReportsTheRestartingServer(t *testing.T) {
 		}
 	})
 	t.Run("caller context cancelled during a connection wait keeps the cancellation", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-		server.Close()
+		attempted := make(chan struct{})
+		var once sync.Once
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			once.Do(func() { close(attempted) })
+			return nil, syscall.ECONNREFUSED
+		})}
 		ctx, cancel := context.WithCancel(t.Context())
-		time.AfterFunc(10*time.Millisecond, cancel)
-		result := (Server{URL: server.URL, Key: "aak_test", retryWindow: 10 * time.Second}).call(ctx, "list_rooms", nil).(map[string]any)
+		defer cancel()
+		go func() {
+			<-attempted
+			cancel()
+		}()
+		result := (Server{URL: "http://127.0.0.1:1", Key: "aak_test", Client: client, retryWindow: 10 * time.Second}).call(ctx, "list_rooms", nil).(map[string]any)
 		text := result["content"].([]map[string]string)[0]["text"]
 		if result["isError"] != true {
 			t.Fatal("not an error result")
@@ -152,4 +207,18 @@ func TestBridgeReportsTheRestartingServer(t *testing.T) {
 			t.Fatalf("the caller's own cancellation was mislabelled a restart: %q", text)
 		}
 	})
+}
+
+type notifyOnEOF struct {
+	io.ReadCloser
+	once sync.Once
+	read chan struct{}
+}
+
+func (b *notifyOnEOF) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.once.Do(func() { close(b.read) })
+	}
+	return n, err
 }
