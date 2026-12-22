@@ -1071,7 +1071,10 @@ the hello small and lets a machine reconnect after one of its agents
 switched to another machine. A reconnect with a
 journaled turn never silently requeues work. An intact journal with no
 `turn_start` allows the server to settle the never-started turn and requeue
-its notes.
+its notes. An answered turn the journal still reports running is never lost
+on a hello, even when its process is gone: the answer is durable and the
+journal that holds it owes the exit, which the answer-stop grace settles as
+answered.
 
 Claude's failed `result` event and Codex's failed turn event also contribute
 bounded, redacted error evidence to the process exit. The server recognizes
@@ -1803,7 +1806,9 @@ exit. A supervisor that died between the answer and the exit leaves the turn
 for the next holder, which settles it the same way after the grace measured
 from the answer's own time; the answer and the exit it settles are rows of
 the supervisor's local journal (`turn_start` with an `answer` row and no
-exit), with no new columns. A tool that never reports
+exit), with no new columns. The settle of an answered turn sends its exit to
+the server's live connection at once instead of leaving it for the next
+hello. A tool that never reports
 its end keeps the idle deadline suspended, so only `AIMEBU_TURN_MAX` bounds
 a hung tool. On expiry the supervisor logs `stalled` for an idle timeout or
 `turn exceeded the <duration> turn limit` for a wall-clock cap. An idle

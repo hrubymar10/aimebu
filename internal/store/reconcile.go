@@ -147,6 +147,14 @@ func (s *Store) ReconcileMachineHelloWithRole(ctx context.Context, machineID, jo
 				}
 				continue
 			}
+			// An answered turn the journal still lists as running is inside its answer-stop grace, or waits for a process check that
+			// could not tell: the supervisor that owns the journal owes its exit — the answer is durable, the grace settles the turn
+			// answered — so a hello never loses it. Losing it here would mark a finished turn lost and block its agent's recovery for
+			// work that is already done. A hello whose journal no longer lists the turn (a reset or lost journal) still loses it: the
+			// exception holds only while the journal vouches for the turn.
+			if !changed && found && journaled.Exec == "running" && journaled.HasAnswer {
+				continue
+			}
 			if changed || !found || journaled.Exec == "running" && !journaled.ProcessAlive {
 				if err := tx.loseOpenTurn(item, machineID, changed); err != nil {
 					return err

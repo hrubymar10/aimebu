@@ -1883,7 +1883,10 @@ a) **exec** (M-reported, S-stored): `pending → running | killed`;
    a `hello` whose journal shows the process ended (then classify) or an
    owner override (→ `unknown` → recovery; the override UI states that an
    old process may still be running) — **no timeout**, so a second
-   process is never started silently. `lost` is shown in the UI, never an
+   process is never started silently. A hello never loses a turn its
+   journal reports with an answer, whatever it reports of the process:
+   the answer is durable and the journal owes the exit. `lost` is shown
+   in the UI, never an
    invisible limbo. A late process exit or kill reported for a turn whose
    own recovery is already resolved by hello proof, owner override, or
    confirmed quiescence is evidence only: it records the process report

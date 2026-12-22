@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
 
@@ -195,7 +196,28 @@ func (c *Client) recordAnsweredExit(ctx context.Context, turnID string) (int, er
 	if err != nil {
 		return 0, err
 	}
+	c.pushSettledExit(ctx, turnID)
 	return 1, nil
+}
+
+// pushSettledExit sends a just-recorded exit to the live connection, so a turn the startup or after-grace path settles —
+// one with no turn loop left to report it — does not wait for the next hello. A failed send or a missing connection leaves
+// the exit pending; the next hello replays it, the way every pending exit travels.
+func (c *Client) pushSettledExit(ctx context.Context, turnID string) {
+	c.mu.Lock()
+	conn := c.currentConn
+	c.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	exit, ok, err := c.Journal.PendingExitForTurn(context.WithoutCancel(ctx), turnID)
+	if err != nil || !ok {
+		return // unreadable or already acknowledged: the next hello settles what remains
+	}
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: exit.AgentID,
+		Generation: exit.Generation, TurnID: exit.TurnID, Exit: &exit.Exit}); err != nil {
+		c.unsent(err)
+	}
 }
 
 // terminateOrphanGroup asks a live process group to end and, within a bounded wait, forces it. It says whether the group's end was

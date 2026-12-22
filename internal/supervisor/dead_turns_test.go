@@ -376,6 +376,48 @@ func TestDeliveryRecordsTheHarnessProcessIdentity(t *testing.T) {
 	close(gate)
 }
 
+// A turn with a journaled answer whose process is gone is settled as answered
+// while a connection is live: the settle pushes the answered exit to the
+// server at once instead of leaving it for the next hello, which would first
+// report the turn running and process-dead and let the store lose a finished
+// turn.
+func TestSettleOfAnAnsweredTurnPushesItsExitToALiveConnection(t *testing.T) {
+	journal := openTestJournal(t)
+	pid, start := startHelper(t)
+	killHelper(t, pid, start)
+	recordRunningTurn(t, journal, "turn-answered-dead", pid, pid, start)
+	if _, err := journal.RecordAnswer(context.Background(), "turn-answered-dead", 1, "digest", json.RawMessage(`{"messages":[]}`), false); err != nil {
+		t.Fatal(err)
+	}
+	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
+	})
+	c := NewClient("machine", "key", peer.server.URL, journal, adapter.NewFake())
+	runClient(t, c, false)
+	waitHello(t, peer)
+	turns, err := journal.RunningTurnProcesses(context.Background())
+	if err != nil || len(turns) != 1 || turns[0].TurnID != "turn-answered-dead" {
+		t.Fatalf("the answered turn is not the one held: %+v %v", turns, err)
+	}
+	if _, err := c.settleAnsweredTurn(context.Background(), turns[0]); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(waitGuard)
+	for {
+		select {
+		case frame := <-peer.in:
+			if frame.Type == protocol.Process && frame.TurnID == "turn-answered-dead" && frame.Exit != nil {
+				if !frame.Exit.TerminalEvent || frame.Exit.ExitCode != 0 || !strings.Contains(frame.Exit.ErrorEvent, "answer-stop grace") {
+					t.Fatalf("the pushed exit is not the answered settle: %+v", frame.Exit)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("the settled answered turn's exit was not pushed to the live connection")
+		}
+	}
+}
+
 func TestProcessStartStateDoesNotTrustFailedPsForLivePID(t *testing.T) {
 	bin := t.TempDir()
 	if err := testenv.WriteExecutable(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {

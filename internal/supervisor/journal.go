@@ -956,6 +956,31 @@ func (j *Journal) PendingExits(ctx context.Context) ([]PendingExit, error) {
 	return exits, rows.Err()
 }
 
+// PendingExitForTurn reads the unacknowledged exit recorded for one turn, the frame the hello replay would send it with; ok
+// is false while the turn has none yet. A settle outside the turn loop uses it to push the exit to a live connection instead of
+// waiting for the next hello.
+func (j *Journal) PendingExitForTurn(ctx context.Context, turnID string) (exit PendingExit, ok bool, err error) {
+	err = j.db.QueryRowContext(ctx, `SELECT t.turn_id,t.agent_id,t.generation,t.exit_code,t.terminal_event,t.cancel_intent,
+		COALESCE((SELECT json_extract(e.payload_json,'$.stderr_tail') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),''),
+		COALESCE((SELECT json_extract(e.payload_json,'$.error_event') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),''),
+		COALESCE((SELECT json_extract(e.payload_json,'$.error_summary') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),''),
+		COALESCE((SELECT json_extract(e.payload_json,'$.definite_failure') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),0),
+		COALESCE((SELECT json_extract(e.payload_json,'$.limit_stall') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),0),
+		COALESCE((SELECT json_extract(e.payload_json,'$.interrupted') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),0),
+		COALESCE((SELECT json_extract(e.payload_json,'$.resource_exhausted') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),0),
+		COALESCE((SELECT json_extract(e.payload_json,'$.resource_never_started') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),0),
+		COALESCE((SELECT json_extract(e.payload_json,'$.session_recreated') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),0),
+		COALESCE((SELECT json_extract(e.payload_json,'$.work_tree') FROM journal_event e WHERE e.turn_id=t.turn_id AND e.kind='exit_diagnostic' LIMIT 1),'')
+		FROM turn_start t WHERE t.turn_id=? AND t.exec='exited' AND t.exit_acked=0`, turnID).Scan(&exit.TurnID, &exit.AgentID, &exit.Generation, &exit.Exit.ExitCode, &exit.Exit.TerminalEvent, &exit.Exit.CancelIntent, &exit.Exit.StderrTail, &exit.Exit.ErrorEvent, &exit.Exit.ErrorSummary, &exit.Exit.DefiniteFailure, &exit.Exit.LimitStall, &exit.Exit.Interrupted, &exit.Exit.ResourceExhausted, &exit.Exit.ResourceNeverStarted, &exit.Exit.SessionRecreated, &exit.Exit.WorkTree)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PendingExit{}, false, nil
+	}
+	if err != nil {
+		return PendingExit{}, false, err
+	}
+	return exit, true, nil
+}
+
 type PendingAnswer struct {
 	TurnID, AgentID, Digest string
 	Generation, AnswerRev   int

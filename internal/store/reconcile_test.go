@@ -71,3 +71,88 @@ func TestReconnectLeavesAReportedAgentThatMayStillRun(t *testing.T) {
 		t.Fatalf("a reported live process settled the stop: observed=%q err=%v", observed, err)
 	}
 }
+
+// A hello that reports a journaled answer's turn dead does not lose it: the
+// answer is durable and the supervisor that owns the journal owes the turn's
+// exit, which its answer-stop grace settles as answered. Losing it here would
+// mark a finished turn lost and block the agent's recovery for work already
+// done.
+func TestHelloKeepsAnAnsweredTurnItsJournalStillRuns(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	// The journal owns the turn and the machine already answers to it, so this hello is not a journal change: the exception has to hold
+	// for the ordinary same-journal hello a supervisor sends after its restart.
+	if _, err := s.db.Exec(`UPDATE machine SET journal_id='same-journal' WHERE id=?`, f.agent.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET journal_id='same-journal' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]JournalTurn{f.turn.ID: {TurnID: f.turn.ID, Exec: "running", ProcessAlive: false, HasAnswer: true, AnswerRev: 1, Digest: "abc"}}
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), open); err != nil {
+		t.Fatal(err)
+	}
+	var exec, outcome string
+	if err := s.db.QueryRow(`SELECT exec,outcome FROM turn WHERE id=?`, f.turn.ID).Scan(&exec, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "running" || outcome != "none" {
+		t.Fatalf("the answered turn was lost on hello: exec=%q outcome=%q", exec, outcome)
+	}
+	var lost int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE turn_id=? AND kind='turn_lost'`, f.turn.ID).Scan(&lost); err != nil {
+		t.Fatal(err)
+	}
+	if lost != 0 {
+		t.Fatalf("the hello recorded %d turn_lost events for an answered turn", lost)
+	}
+	var blocked int
+	if err := s.db.QueryRow(`SELECT recovery_block FROM agent WHERE id=?`, f.agent.ID).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked != 0 {
+		t.Fatalf("the hello blocked the agent's recovery over an answered turn")
+	}
+}
+
+// The answered-turn exception holds only while the journal still reports the
+// turn: a later hello that no longer lists it (a journal reset or lost) takes
+// the ordinary lost path again, so the exception can never leave a turn stuck
+// for ever.
+func TestHelloLosesAnAnsweredTurnItsJournalNoLongerReports(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	// Same setup as the keeps-test: the journal owns the turn and the machine answers to it, so only the hello payload decides.
+	if _, err := s.db.Exec(`UPDATE machine SET journal_id='same-journal' WHERE id=?`, f.agent.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET journal_id='same-journal' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]JournalTurn{f.turn.ID: {TurnID: f.turn.ID, Exec: "running", ProcessAlive: false, HasAnswer: true, AnswerRev: 1, Digest: "abc"}}
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), open); err != nil {
+		t.Fatal(err)
+	}
+	var exec string
+	if err := s.db.QueryRow(`SELECT exec FROM turn WHERE id=?`, f.turn.ID).Scan(&exec); err != nil || exec != "running" {
+		t.Fatalf("precondition: the answered turn was not left running: exec=%q err=%v", exec, err)
+	}
+	if _, err := s.ReconcileMachineHello(ctx, f.agent.MachineID, "same-journal", []byte(`[]`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT exec FROM turn WHERE id=?`, f.turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "lost" {
+		t.Fatalf("a turn the journal no longer reports stayed %q, want lost", exec)
+	}
+	var outcome string
+	if err := s.db.QueryRow(`SELECT outcome FROM turn WHERE id=?`, f.turn.ID).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "unknown" {
+		t.Fatalf("the lost turn's outcome=%q, want unknown", outcome)
+	}
+}
