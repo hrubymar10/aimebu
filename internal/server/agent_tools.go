@@ -700,6 +700,11 @@ func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 		Reason  string `json:"reason"`
 	}{id, req.Reason})
 	digestBytes := sha256.Sum256(requestBytes)
+	// The resume activates the agent like person control does, so it holds the agent's own worktree lock the same way: the
+	// lock is taken here, after the request's own checks and just before the transaction that activates, so an agent worktree
+	// sweep that is removing the worktree cannot interleave between the last-look guard and the activation. It is a no-op for
+	// an agent without a ready own worktree.
+	defer s.lockOwnWorktree(r.Context(), id)()
 	result, reused, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "control", Key: key, Digest: hex.EncodeToString(digestBytes[:])}, func(tx *store.Tx) (string, error) {
 		// Resuming starts the agent again on the machine it was spawned on: a machine that is not the host is refused while remote

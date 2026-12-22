@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -341,5 +344,64 @@ func TestAgentSweepGuardQuestionNamesTheAllowedRoom(t *testing.T) {
 	}
 	if !strings.Contains(own.Name, room.ID) {
 		t.Fatalf("name %q", own.Name)
+	}
+}
+
+// An agent-tool resume activates the agent the way person control does, so it must hold the agent's own worktree lock the
+// same way: a resume that arrives while the sweep holds the lock waits for it instead of activating the agent while the
+// removal of its worktree is under way.
+func TestAgentToolResumeWaitsForTheAgentWorktreeLock(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	seedGitProject(t, f.project.Folder)
+	own, _ := seedStoppedAgentWithOwnWorktree(t, f, f.room.ID, "agt_lock_resume", "locker", "stopped", "stopped")
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "locklead")
+
+	release := f.srv.lockAgentWorktree(own.Name)
+	type posted struct {
+		resp *http.Response
+		err  error
+	}
+	done := make(chan posted, 1)
+	go func() {
+		data, _ := json.Marshal(map[string]string{"reason": "wait for the sweep"})
+		req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/agents/"+own.AgentID+"/resume", bytes.NewReader(data))
+		if err != nil {
+			done <- posted{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+leadKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "lock-resume-1")
+		resp, err := http.DefaultClient.Do(req)
+		done <- posted{resp: resp, err: err}
+	}()
+	select {
+	case p := <-done:
+		if p.err != nil {
+			t.Fatalf("the resume request failed while the sweep's lock was held: %v", p.err)
+		}
+		t.Fatalf("the resume finished while the sweep's worktree lock was still held: status=%d", p.resp.StatusCode)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	var p posted
+	select {
+	case p = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the resume did not finish after the lock was released")
+	}
+	if p.err != nil {
+		t.Fatalf("the resume request failed: %v", p.err)
+	}
+	if p.resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(p.resp.Body)
+		p.resp.Body.Close()
+		t.Fatalf("resume status=%d body=%s", p.resp.StatusCode, body)
+	}
+	p.resp.Body.Close()
+	card, err := f.db.AgentCardByID(t.Context(), own.AgentID)
+	if err != nil || card.Desired != "active" {
+		t.Fatalf("the resumed agent is desired active: %+v err=%v", card, err)
 	}
 }
