@@ -97,6 +97,31 @@ func (r *Reader) RefreshProvider(ctx context.Context, key string) {
 	}
 }
 
+// ForceRefresh is an owner-forced refresh: it bypasses each local provider's
+// current back-off once and still keeps automatic callers behind the wait.
+func (r *Reader) ForceRefresh(ctx context.Context) {
+	for i := 0; i < 2; i++ {
+		r.refreshLocalOneWithOptions(ctx, i, true)
+		r.refreshStoredWithOptions(ctx, i, true)
+	}
+	r.refreshExtra(ctx)
+}
+
+// ForceRefreshProvider is an owner-forced refresh of one provider only.
+func (r *Reader) ForceRefreshProvider(ctx context.Context, key string) {
+	switch key {
+	case providers.ProviderCodex:
+		r.refreshLocalOneWithOptions(ctx, 0, true)
+		r.refreshStoredWithOptions(ctx, 0, true)
+		return
+	case providers.ProviderClaudeCode:
+		r.refreshLocalOneWithOptions(ctx, 1, true)
+		r.refreshStoredWithOptions(ctx, 1, true)
+		return
+	}
+	r.RefreshProvider(ctx, key)
+}
+
 func (r *Reader) refreshExtra(ctx context.Context) {
 	for _, key := range extraKeys {
 		if ctx.Err() != nil {

@@ -373,9 +373,9 @@ func (s *Server) usageRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	switch body.Provider {
 	case "":
-		s.Usages.Refresh(r.Context())
+		s.Usages.ForceRefresh(r.Context())
 	case providers.ProviderCodex, providers.ProviderClaudeCode:
-		s.Usages.Refresh(r.Context())
+		s.Usages.ForceRefreshProvider(r.Context(), body.Provider)
 	default:
 		s.Usages.RefreshProvider(r.Context(), body.Provider)
 	}

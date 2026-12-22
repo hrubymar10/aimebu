@@ -108,7 +108,9 @@ func TestFailedLivePollLogsAndSuccessEndsTheWindow(t *testing.T) {
 	if len(lines) != 0 {
 		t.Fatalf("a second failure inside the window logged %d lines: %q", len(lines), lines)
 	}
-	// A success clears the window; the next failure is logged at once.
+	// A success clears the window; the next failure is logged at once. Wait
+	// out the first failure's backoff so the success is actually polled.
+	now = now.Add(2 * time.Minute)
 	g.mu.Lock()
 	g.fail, g.failLive = 0, false
 	g.mu.Unlock()

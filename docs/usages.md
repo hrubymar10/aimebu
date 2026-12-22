@@ -155,11 +155,19 @@ and send one bounded GET per refresh (Claude returns a 429 on the first
 response so back-off owns the retry; other transient failures, including
 Codex's 429s, get the shared second attempt, and Claude retries once when it
 answers with an empty body). A numeric or HTTP-date `Retry-After` on a failed
-response is read as internal metadata, never exposed as a raw header, so the
-usage poller can delay its next fetch for that provider. An access token that has
-already expired is never sent: the previous snapshot stays, marked stale, as
-`token_expired`. Failures are classified rather than collapsed into one
-message:
+response is read against the reader's clock as internal metadata, never
+exposed as a raw header. The live account and every stored profile back off on
+a transient failure (HTTP 429, 5xx, timeout): the snapshot keeps its previous
+windows, plan, credits and last refresh, marked stale with status `backing_off`,
+`error_kind` and `retry_at`. The delay doubles per consecutive failure from 2
+minutes up to 30, is extended by a longer valid `Retry-After`, and is capped
+at 30 minutes; a zero, past, malformed or shorter `Retry-After` leaves the
+exponential delay. The deadline is checked before any fingerprint or network
+work, automatic polls and credential rotation respect it, concurrent fetches
+are guarded, and success or a definitive login answer clears the wait. An
+access token that has already expired is never sent: the previous snapshot
+stays, marked stale, as `token_expired`. Failures are classified rather than
+collapsed into one message:
 
 - `auth_missing` — no login file, an API-key-only Codex file, a `401`, or a
   Claude `403` whose body says the login is gone. After a `401` or a lost-login
@@ -169,7 +177,7 @@ message:
 - `scope_missing` — a `403` that is not a lost login.
 - `fetch_error` / `timeout` — transport failures, HTTP 429, `5xx`, undecodable bodies,
   and Claude's Cloudflare browser challenge (recorded in the error detail as
-  `usage.challenge=cloudflare`). The previous snapshot (windows, plan and credits) stays, marked stale.
+  `usage.challenge=cloudflare`). The previous snapshot (windows, plan and credits) stays, marked stale, and a live or stored fetch publishes it as `backing_off` with `retry_at` until the wait expires.
 
 If Codex rejects the token, the fetcher re-reads `auth.json` once in case the
 CLI rotated it meanwhile. Error text is redacted of the access token, and the
@@ -243,8 +251,9 @@ providers every configured interval. A credential, host, auth-mode, or enabled
 change refreshes only the affected provider on the next five-second poller
 tick; display-only settings edits keep all snapshots. Disabled providers show
 `disabled`, including after their credentials are cleared, rather than waiting
-for a refresh. A transient provider failure keeps a previous
-successful snapshot marked `stale_cache`; rejected credentials report
+for a refresh. A transient local Claude/Codex failure keeps the previous
+successful snapshot marked `backing_off` with its next try time, while a
+configured extra provider keeps `stale_cache`; rejected credentials report
 `auth_missing` instead. Provider fetches use bounded HTTP requests and strip
 credential headers from cross-origin redirects. Settings mutations require an
 owner session and CSRF token. If `usages/config.json` is malformed, polling
@@ -536,8 +545,12 @@ Forced refresh cooldown: `POST /api/usages/refresh` ("Refresh now") may run
 once per 15 seconds, counted across all providers. A second call inside the
 window answers `429` with a `Retry-After` header and
 `{"error":"cooldown","retry_after_sec":N}` and starts no fetch. An unknown
-provider is rejected with `400` before the cooldown is consulted. Background
-polling is not affected.
+provider is rejected with `400` before the cooldown is consulted. Naming
+Codex or Claude Code refreshes only that provider; the whole refresh still
+refreshes every enabled provider. An owner-forced refresh bypasses the named
+local provider's current back-off once (live and stored profiles); if it
+answers 429 again the wait continues and doubles, and automatic background
+polling never bypasses it.
 
 `aimebu usages [provider] [--json|--plain]` prints the table the server last
 cached (provider, profile, status, plan, windows with pace, credits); with

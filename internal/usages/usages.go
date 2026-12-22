@@ -161,10 +161,13 @@ type Reader struct {
 	// response.Providers[i].Profiles[1:] (index 0 is the live account);
 	// activePrint is the fingerprint of the live credentials behind each
 	// provider's last active snapshot.
-	profiles    ProfileLister
-	profileLock func(func() error) error
-	activePrint map[string]string
-	backoff     map[string]backoffState
+	profiles     ProfileLister
+	profileLock  func(func() error) error
+	activePrint  map[string]string
+	backoff      map[string]backoffState
+	liveBackoff  map[string]backoffState
+	liveInFlight map[string]uint64
+	liveAttempt  uint64
 	// handedOff remembers the rows a switch just handed to the profiles that
 	// stopped being live, so a stored refresh whose list of inactive profiles
 	// was read before the switch does not drop them (see refreshStored). It
@@ -203,6 +206,8 @@ func New(cacheDir string) (*Reader, error) {
 		forceCooldown:      MinForceCooldown,
 		activePrint:        map[string]string{},
 		backoff:            map[string]backoffState{},
+		liveBackoff:        map[string]backoffState{},
+		liveInFlight:       map[string]uint64{},
 		handedOff:          map[string]map[string]time.Time{},
 		pollLog:            map[string]time.Time{},
 		history:            map[string][]HistoryPoint{},
@@ -390,14 +395,59 @@ func (r *Reader) Invalidate(provider, from string) {
 	for i := range r.response.Providers {
 		if r.response.Providers[i].ProviderName == provider {
 			live := r.response.Providers[i].Profiles[0]
+			incomingName := names[provider]
+			var incoming Profile
+			hasIncoming := false
+			for _, row := range r.response.Providers[i].Profiles[1:] {
+				if incomingName != "" && row.ProfileName == incomingName {
+					incoming, hasIncoming = row, true
+					break
+				}
+			}
+			outgoingWait, hadOutgoingWait := r.liveBackoff[provider]
+			delete(r.liveBackoff, provider)
+			delete(r.liveInFlight, provider)
+			var carriedWait backoffState
+			hadCarriedWait := false
+			if incomingName != "" {
+				storeKey := provider + "\x00" + incomingName
+				if wait, ok := r.backoff[storeKey]; ok {
+					carriedWait, hadCarriedWait = wait, true
+					r.liveBackoff[provider] = wait
+				}
+				delete(r.backoff, storeKey)
+			}
+			liveRow := Profile{ProfileName: "local", Active: true, Status: "refreshing"}
+			if hasIncoming {
+				liveRow = incoming
+				liveRow.ProfileName = "local"
+				liveRow.Active = true
+				liveRow.Stale = true
+				liveRow.RetryAt = nil
+				liveRow.AlertIdentity, liveRow.AlertCredential, liveRow.TokenTail = "", "", ""
+				if hadCarriedWait {
+					liveRow.Status = "backing_off"
+					retryAt := carriedWait.until
+					liveRow.RetryAt = &retryAt
+				} else {
+					liveRow.Status = "refreshing"
+				}
+			} else if hadCarriedWait {
+				liveRow.Status = "backing_off"
+				retryAt := carriedWait.until
+				liveRow.RetryAt = &retryAt
+			}
 			// The inactive rows keep their snapshots: their accounts did not
 			// change, and the stored poller refreshes them on its own cadence.
 			// Only the row of the profile this switch made active goes — its
 			// login is the live one now, and its old numbers would linger as a
 			// duplicate of the live row.
-			kept := rowsBesides(r.response.Providers[i].Profiles[1:], names[provider])
-			r.response.Providers[i].Profiles = append([]Profile{{ProfileName: "local", Active: true, Status: "refreshing"}}, kept...)
+			kept := rowsBesides(r.response.Providers[i].Profiles[1:], incomingName)
+			r.response.Providers[i].Profiles = append([]Profile{liveRow}, kept...)
 			if outgoing != nil {
+				if hadOutgoingWait {
+					r.backoff[provider+"\x00"+outgoing.Name] = outgoingWait
+				}
 				r.handOffLocked(i, provider, *outgoing, live)
 			}
 			// Without switcher profiles the live account changed, so its past
@@ -499,7 +549,7 @@ func (r *Reader) Run(ctx context.Context) {
 	knownProfiles, haveProfiles := r.profileNames()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	last := time.Now()
+	last := r.now()
 	lastConfigError := ""
 	r.mu.RLock()
 	lastGeneration := r.generation
@@ -509,55 +559,60 @@ func (r *Reader) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if current, ok := r.profileNames(); ok {
-				if haveProfiles && !sameProfileNames(knownProfiles, current) {
-					for key := range knownProfiles {
-						if !current[key] {
-							tool, name, _ := strings.Cut(key, "\x00")
-							provider := tool
-							if tool == "claude" {
-								provider = providers.ProviderClaudeCode
-							}
-							r.ForgetProfile(provider, name)
-						}
+			knownProfiles, haveProfiles, last, lastConfigError, lastGeneration = r.pollTick(ctx, r.now(), knownProfiles, haveProfiles, last, lastConfigError, lastGeneration)
+		}
+	}
+}
+
+func (r *Reader) pollTick(ctx context.Context, now time.Time, knownProfiles map[string]bool, haveProfiles bool, last time.Time, lastConfigError string, lastGeneration uint64) (map[string]bool, bool, time.Time, string, uint64) {
+	if current, ok := r.profileNames(); ok {
+		if haveProfiles && !sameProfileNames(knownProfiles, current) {
+			for key := range knownProfiles {
+				if !current[key] {
+					tool, name, _ := strings.Cut(key, "\x00")
+					provider := tool
+					if tool == "claude" {
+						provider = providers.ProviderClaudeCode
 					}
-					// A newly added or removed empty profile may have no cached usage
-					// row, but Settings still needs a fresh switcher list.
-					r.NotifyChanged()
+					r.ForgetProfile(provider, name)
 				}
-				knownProfiles, haveProfiles = current, true
 			}
-			cfg, err := r.extra.LoadConfig()
-			if err != nil && err.Error() != lastConfigError {
-				log.Printf("usages: config read failed, using defaults: %v", err)
-				lastConfigError = err.Error()
-			} else if err == nil {
-				lastConfigError = ""
-			}
-			r.mu.RLock()
-			generation := r.generation
-			r.mu.RUnlock()
-			if generation != lastGeneration || time.Since(last) >= time.Duration(cfg.RefreshIntervalSec)*time.Second {
-				r.mu.Lock()
-				r.pendingExtra = map[string]bool{}
-				r.mu.Unlock()
-				r.Refresh(ctx)
-				last = time.Now()
-				lastGeneration = generation
-			} else {
-				r.mu.Lock()
-				pending := r.pendingExtra
-				r.pendingExtra = map[string]bool{}
-				r.mu.Unlock()
-				r.pollLiveChanges(ctx)
-				for _, key := range providers.KnownProviders() {
-					if pending[key] {
-						r.RefreshProvider(ctx, key)
-					}
-				}
+			// A newly added or removed empty profile may have no cached usage
+			// row, but Settings still needs a fresh switcher list.
+			r.NotifyChanged()
+		}
+		knownProfiles, haveProfiles = current, true
+	}
+	cfg, err := r.extra.LoadConfig()
+	if err != nil && err.Error() != lastConfigError {
+		log.Printf("usages: config read failed, using defaults: %v", err)
+		lastConfigError = err.Error()
+	} else if err == nil {
+		lastConfigError = ""
+	}
+	r.mu.RLock()
+	generation := r.generation
+	r.mu.RUnlock()
+	if generation != lastGeneration || now.Sub(last) >= time.Duration(cfg.RefreshIntervalSec)*time.Second {
+		r.mu.Lock()
+		r.pendingExtra = map[string]bool{}
+		r.mu.Unlock()
+		r.Refresh(ctx)
+		last = now
+		lastGeneration = generation
+	} else {
+		r.mu.Lock()
+		pending := r.pendingExtra
+		r.pendingExtra = map[string]bool{}
+		r.mu.Unlock()
+		r.pollLiveChanges(ctx)
+		for _, key := range providers.KnownProviders() {
+			if pending[key] {
+				r.RefreshProvider(ctx, key)
 			}
 		}
 	}
+	return knownProfiles, haveProfiles, last, lastConfigError, lastGeneration
 }
 
 // Refresh reads credential files, then only sends GETs with unexpired access tokens.
@@ -570,6 +625,10 @@ func (r *Reader) Refresh(ctx context.Context) {
 }
 
 func (r *Reader) refreshLocalOne(ctx context.Context, i int) {
+	r.refreshLocalOneWithOptions(ctx, i, false)
+}
+
+func (r *Reader) refreshLocalOneWithOptions(ctx context.Context, i int, force bool) {
 	key := []string{providers.ProviderCodex, providers.ProviderClaudeCode}[i]
 	if cfg, err := r.extra.LoadConfig(); err == nil {
 		if pc, configured := cfg.Providers[key]; configured && !pc.Enabled {
@@ -583,10 +642,21 @@ func (r *Reader) refreshLocalOne(ctx context.Context, i int) {
 			return
 		}
 	}
-	r.mu.RLock()
+	r.mu.Lock()
+	if _, busy := r.liveInFlight[key]; busy {
+		r.mu.Unlock()
+		return
+	}
+	if !force && r.now().Before(r.liveBackoff[key].until) {
+		r.mu.Unlock()
+		return
+	}
 	generation := r.generation
 	providerGeneration := r.providerGeneration[key]
-	r.mu.RUnlock()
+	r.liveAttempt++
+	attempt := r.liveAttempt
+	r.liveInFlight[key] = attempt
+	r.mu.Unlock()
 	fetch := []func(context.Context) (Profile, error){r.fetchCodex, r.fetchClaude}[i]
 	livePath := []string{r.codexPath, r.claudePath}[i]
 	printBefore := fileFingerprint(livePath)
@@ -598,12 +668,26 @@ func (r *Reader) refreshLocalOne(ctx context.Context, i int) {
 	names := r.liveHistoryNames()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.liveInFlight[key] == attempt {
+		delete(r.liveInFlight, key)
+	}
 	if generation != r.generation || providerGeneration != r.providerGeneration[key] || printBefore != printAfter {
 		return
 	}
 	r.migrateLocalHistoryLocked(names)
 	r.activePrint[key] = printAfter
 	previous := r.response.Providers[i].Profiles[0]
+	transient := err != nil && (p.Status == "fetch_error" || p.Status == "timeout")
+	if transient {
+		failures := r.liveBackoff[key].fails + 1
+		retryAt := backoffUntil(r.now(), failures, retryAfterOf(p))
+		r.liveBackoff[key] = backoffState{fails: failures, until: retryAt}
+		p.Status = "backing_off"
+		p.RetryAt = &retryAt
+		p.Error = "Usage endpoint failed; retrying after " + retryAt.UTC().Format("15:04") + " UTC (" + p.Error + ")"
+	} else {
+		delete(r.liveBackoff, key)
+	}
 	if err != nil {
 		p.Windows = previous.Windows
 		p.Plan = previous.Plan
@@ -660,7 +744,7 @@ func (r *Reader) fetchCodex(ctx context.Context) (Profile, error) {
 	if err != nil {
 		return failedLogin(base, "Codex credentials unavailable", err)
 	}
-	provider := providers.NewCodexProviderWith(providers.CodexOptions{AuthPath: r.codexPath, URL: r.codexURL, Client: r.client})
+	provider := providers.NewCodexProviderWith(providers.CodexOptions{AuthPath: r.codexPath, URL: r.codexURL, Client: r.client, Now: r.now})
 	return r.fetchLocal(ctx, base, login, "Codex", provider, func() (providers.Login, error) { return providers.ReadCodexLogin(r.codexPath) })
 }
 
@@ -676,7 +760,7 @@ func (r *Reader) fetchClaude(ctx context.Context) (Profile, error) {
 		return failedLogin(base, "Claude credentials unavailable", err)
 	}
 	base.LoginSource = source
-	provider := providers.NewClaudeCodeProviderWith(providers.ClaudeCodeOptions{AuthPath: r.claudePath, URL: r.claudeURL, Client: r.client})
+	provider := providers.NewClaudeCodeProviderWith(providers.ClaudeCodeOptions{AuthPath: r.claudePath, URL: r.claudeURL, Client: r.client, Now: r.now})
 	return r.fetchLocal(ctx, base, login, "Claude", provider, func() (providers.Login, error) { return providers.ReadClaudeLogin(r.claudePath) })
 }
 

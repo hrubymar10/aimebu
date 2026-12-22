@@ -337,3 +337,28 @@ func TestSwitchCarriesStoredWaitOntoTheIncomingLiveRow(t *testing.T) {
 		t.Fatalf("live requests after the carried wait = %d, want %d", got, before+1)
 	}
 }
+
+func TestSwitchCarriesIncomingStoredSnapshotOntoTheLiveRow(t *testing.T) {
+	g := newProfileRig(t)
+	ctx := context.Background()
+	g.r.Refresh(ctx)
+	work, ok := g.r.StoredProfile("claude-code", "work")
+	if !ok || work.Status != "ok" || len(work.Windows) != 1 || work.Windows[0].PercentUsed != 70 {
+		t.Fatalf("precondition: stored work = %+v ok=%v", work, ok)
+	}
+	g.mu.Lock()
+	g.active = "work"
+	g.mu.Unlock()
+	g.r.Invalidate("claude-code", "main")
+
+	live := g.r.Snapshot().Providers[1].Profiles[0]
+	if live.Status != "refreshing" || live.ProfileName != "local" || !live.Active || !live.Stale {
+		t.Fatalf("live row after the switch = %+v", live)
+	}
+	if len(live.Windows) != 1 || live.Windows[0].PercentUsed != 70 {
+		t.Fatalf("the incoming stored snapshot was not carried onto the live row: %+v", live)
+	}
+	if _, ok := g.r.StoredProfile("claude-code", "work"); ok {
+		t.Fatal("the incoming profile kept a duplicate stored row")
+	}
+}

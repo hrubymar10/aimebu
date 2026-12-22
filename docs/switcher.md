@@ -280,15 +280,23 @@ login is not polled again (`not_selected`, "Same login as the active
 profile"). A stored profile whose request fails transiently (rate limit, 5xx, timeout)
 backs off on its own: its snapshot keeps the last numbers, marked stale with
 status `backing_off` and the next try time, the delay doubles per consecutive
-failure from 2 minutes up to 30, and any answer the endpoint gives on purpose
-resets it. The live account is never throttled this way. A result is discarded
+failure from 2 minutes up to 30, a longer valid `Retry-After` extends it up to
+the 30-minute cap, and any answer the endpoint gives on purpose resets it. The
+live account backs off the same way: its deadline is respected before any
+fingerprint or network work in automatic polling, credential rotation stays
+pending until the deadline, concurrent fetches are guarded, and success or a
+definitive rejection clears the wait. An owner-forced refresh bypasses the
+current wait once; a repeated failure keeps doubling. A result is discarded
 when the stored copy changed, the profile
 became active, or the owner switched while the request was in flight. After a
 web switch, the profile that stopped being active keeps the live snapshot it
 had (marked stale, with its age) under its own name until its own stored poll
-replaces it, the new login is refreshed, and the other inactive profiles keep
-their snapshots; the live login is also re-polled as soon as its file changes (a
-re-login or the harness rotating its token) instead of waiting for the interval.
+replaces it, and inherits any live back-off wait; the new login is refreshed
+immediately because the switched provider's outgoing live wait is cleared,
+while an incoming stored profile's own wait is carried onto the live row with
+its snapshot. Other providers' waits are untouched. The live login is also
+re-polled as soon as its file changes (a re-login or the harness rotating its
+token) instead of waiting for the interval.
 
 Claude's live file is `$CLAUDE_CONFIG_DIR/.credentials.json` when that variable
 is set, otherwise `~/.claude/.credentials.json`. Its account-state file is

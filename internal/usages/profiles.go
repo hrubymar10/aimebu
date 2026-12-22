@@ -175,6 +175,28 @@ func backoffDelay(fails int) time.Duration {
 	return delay
 }
 
+// retryAfterOf is the provider's typed Retry-After metadata, if any.
+func retryAfterOf(p Profile) time.Duration {
+	if p.ErrorDetail == nil {
+		return 0
+	}
+	return p.ErrorDetail.RetryAfter
+}
+
+// backoffUntil is the one deadline a failed poll uses for its snapshot and its
+// back-off state: the exponential delay, extended by a longer valid
+// Retry-After, capped at backoffMax.
+func backoffUntil(now time.Time, fails int, retryAfter time.Duration) time.Time {
+	delay := backoffDelay(fails)
+	if retryAfter > delay {
+		delay = retryAfter
+	}
+	if delay > backoffMax {
+		delay = backoffMax
+	}
+	return now.Add(delay)
+}
+
 // ForgetProfile drops a removed profile's cached snapshot and backoff right
 // away (any profile, not only the active one), and invalidates stored fetches
 // of that provider that are still in flight.
@@ -238,12 +260,31 @@ func (r *Reader) liveChanged(i int) bool {
 	return known && last != fileFingerprint(path)
 }
 
+// livePollDue reports whether a live provider should be polled now: its
+// back-off deadline is due, or it has no active wait and its credential file
+// changed. The deadline is checked before the file fingerprint while waiting.
+func (r *Reader) livePollDue(i int) bool {
+	if !r.providerOn(i) {
+		return false
+	}
+	key := []string{providers.ProviderCodex, providers.ProviderClaudeCode}[i]
+	r.mu.RLock()
+	state, waiting := r.liveBackoff[key]
+	now := r.now()
+	r.mu.RUnlock()
+	if waiting {
+		return !now.Before(state.until)
+	}
+	return r.liveChanged(i)
+}
+
 // pollLiveChanges re-polls the active snapshot of any enabled provider whose
 // live credential file changed (a re-login, or the harness rotating its
-// token). Stored profiles are not touched: they wait for the interval.
+// token) or whose back-off deadline is due. Stored profiles are not touched:
+// they wait for the interval.
 func (r *Reader) pollLiveChanges(ctx context.Context) {
 	for i := 0; i < 2; i++ {
-		if r.liveChanged(i) {
+		if r.livePollDue(i) {
 			r.refreshLocalOne(ctx, i)
 		}
 	}
@@ -281,6 +322,10 @@ func (r *Reader) readStored(path string) ([]byte, error) {
 
 // refreshStored reads usage for every inactive profile of provider i.
 func (r *Reader) refreshStored(ctx context.Context, i int) {
+	r.refreshStoredWithOptions(ctx, i, false)
+}
+
+func (r *Reader) refreshStoredWithOptions(ctx context.Context, i int, force bool) {
 	r.mu.RLock()
 	lister := r.profiles
 	r.mu.RUnlock()
@@ -304,7 +349,7 @@ func (r *Reader) refreshStored(ctx context.Context, i int) {
 		if ctx.Err() != nil {
 			return
 		}
-		r.refreshStoredProfile(ctx, i, key, sp, livePrint, lister)
+		r.refreshStoredProfile(ctx, i, key, sp, livePrint, lister, force)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -335,18 +380,19 @@ func (r *Reader) refreshStored(ctx context.Context, i int) {
 	}
 	r.dropStoredLocked(i, keep)
 	for k := range r.backoff {
-		if strings.HasPrefix(k, key+"\x00") && !present[strings.TrimPrefix(k, key+"\x00")] {
+		name := strings.TrimPrefix(k, key+"\x00")
+		if strings.HasPrefix(k, key+"\x00") && !keep[name] {
 			delete(r.backoff, k)
 		}
 	}
 }
 
-func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp StoredProfile, livePrint string, lister ProfileLister) {
+func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp StoredProfile, livePrint string, lister ProfileLister, force bool) {
 	storeKey := key + "\x00" + sp.Name
 	r.mu.RLock()
 	generation := r.generation
 	providerGeneration := r.providerGeneration[key]
-	waiting := r.now().Before(r.backoff[storeKey].until)
+	waiting := !force && r.now().Before(r.backoff[storeKey].until)
 	r.mu.RUnlock()
 	if waiting {
 		return
@@ -386,11 +432,12 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 	}
 	transient := fetchErr != nil && (profile.Status == "fetch_error" || profile.Status == "timeout")
 	var failures int
+	var retryAt time.Time
 	if transient {
 		r.mu.RLock()
 		failures = r.backoff[storeKey].fails + 1
 		r.mu.RUnlock()
-		retryAt := r.now().Add(backoffDelay(failures))
+		retryAt = backoffUntil(r.now(), failures, retryAfterOf(profile))
 		profile.Status = "backing_off"
 		profile.RetryAt = &retryAt
 		profile.Error = "Usage endpoint failed; retrying after " + retryAt.UTC().Format("15:04") + " UTC (" + profile.Error + ")"
@@ -418,7 +465,7 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 		return
 	}
 	if transient {
-		r.backoff[storeKey] = backoffState{fails: failures, until: r.now().Add(backoffDelay(failures))}
+		r.backoff[storeKey] = backoffState{fails: failures, until: retryAt}
 	} else {
 		delete(r.backoff, storeKey)
 	}
@@ -520,11 +567,11 @@ func (r *Reader) fetchStoredProfile(ctx context.Context, i int, base Profile, da
 	if i == 0 {
 		name = "Codex"
 		login, err = providers.ParseCodexLogin(data)
-		provider = providers.NewCodexProviderWith(providers.CodexOptions{AuthData: data, URL: r.codexURL, Client: r.client})
+		provider = providers.NewCodexProviderWith(providers.CodexOptions{AuthData: data, URL: r.codexURL, Client: r.client, Now: r.now})
 	} else {
 		name = "Claude"
 		login, err = providers.ParseClaudeLogin(data)
-		provider = providers.NewClaudeCodeProviderWith(providers.ClaudeCodeOptions{AuthData: data, URL: r.claudeURL, Client: r.client})
+		provider = providers.NewClaudeCodeProviderWith(providers.ClaudeCodeOptions{AuthData: data, URL: r.claudeURL, Client: r.client, Now: r.now})
 	}
 	if err != nil {
 		base.Status = "auth_missing"
