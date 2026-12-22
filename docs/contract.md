@@ -3765,7 +3765,8 @@ CLI takes that same lock before opening the database to snapshot it.
   so a field may disagree with it until the override is removed (disclosed
   on the machine row); `schedule` is
   the row in the 24-hour display form, `until` the window's end as RFC 3339
-  in the machine's zone. For pi agents on gemma models `knowledge` is trimmed to a
+  in the machine's zone (resolved to the first valid instant at or after the
+  end minute on a spring gap, and to the first occurrence on a fall overlap). For pi agents on gemma models `knowledge` is trimmed to a
   shared 2048-byte budget of record bodies; later records are dropped. The
   `team_roster` lists every non-revoked agent of the recipient's project with
   `desired=active` who belongs to an open room the recipient is a member of,

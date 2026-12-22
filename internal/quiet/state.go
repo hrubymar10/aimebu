@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/timezone"
 )
 
 // State is the quiet-hours state of one machine at one moment: whether any
@@ -68,16 +70,16 @@ func EvaluateWith(s Settings, now time.Time, fallback *time.Location) State {
 		if start < endMinute {
 			if mask&(1<<(weekday-1)) != 0 && nowMinute >= start && nowMinute < endMinute {
 				active = true
-				endTime = atMinute(local, endMinute)
+				endTime = atMinute(local, 0, endMinute)
 			}
 		} else {
 			if mask&(1<<(weekday-1)) != 0 && nowMinute >= start {
 				active = true
-				endTime = atMinute(local, endMinute).AddDate(0, 0, 1)
+				endTime = atMinute(local, 1, endMinute)
 			}
 			if mask&(1<<(previous-1)) != 0 && nowMinute < endMinute {
 				active = true
-				endTime = atMinute(local, endMinute)
+				endTime = atMinute(local, 0, endMinute)
 			}
 		}
 		if !active {
@@ -141,9 +143,12 @@ func dayMask(days []string) int {
 	return mask
 }
 
-// atMinute is the same day at the given minute past midnight.
-func atMinute(local time.Time, minute int) time.Time {
-	return time.Date(local.Year(), local.Month(), local.Day(), minute/60, minute%60, 0, 0, local.Location())
+// atMinute is the local date offset days from local's date at the given minute past midnight, resolved to the first valid
+// instant at or after that wall-clock time: the first occurrence on an overlap and the transition instant on a gap.
+func atMinute(local time.Time, dayOffset, minute int) time.Time {
+	date := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, dayOffset)
+	y, m, d := date.Date()
+	return timezone.At(local.Location(), y, m, d, minute/60, minute%60)
 }
 
 // Display renders one row the way the lock's schedule string writes it:
