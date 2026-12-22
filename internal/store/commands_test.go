@@ -294,6 +294,127 @@ func TestInferredCommandEndGivesWayToTheMachinesEvidence(t *testing.T) {
 	}
 }
 
+func runningJobForAttribution(t *testing.T, s *Store, project Project, room Room, worker Agent, key string) CommandJob {
+	t.Helper()
+	ctx := context.Background()
+	job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, MachineID: "mch_wake", ProjectID: project.ID, RoomID: room.ID,
+		Label: "build", Cmd: "make build", CheckoutPath: "/tmp/wake"},
+		RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: key, Digest: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := s.RecordCommandStarted(ctx, job.ID, "", timestamp(), "/tmp/wake/.aimebu/commands/"+job.ID+".log", ".")
+	if err != nil || started.State != "running" {
+		t.Fatalf("start: %+v err=%v", started, err)
+	}
+	return started
+}
+
+func recordCancelAttribution(t *testing.T, s *Store, jobID, actorID, actorSlug string) {
+	t.Helper()
+	if err := s.Tx(context.Background(), func(tx *Tx) error {
+		return tx.RecordCommandCancel(jobID, actorID, actorSlug)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func cancelNotices(t *testing.T, s *Store, roomID string) []string {
+	t.Helper()
+	rows, err := s.ListMessagesLatest(context.Background(), roomID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	for _, m := range rows {
+		if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by ") {
+			bodies = append(bodies, m.Body)
+		}
+	}
+	return bodies
+}
+
+func commandCancelRows(t *testing.T, s *Store, jobID string) int {
+	t.Helper()
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM command_cancel WHERE job_id=?`, jobID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+// A cancel attribution posts one notice naming the first caller at the job's cancel-killed end, deletes the row, and a duplicate end posts
+// nothing more.
+func TestCancelAttributionPostsOneNoticeAtTheCancelKilledEnd(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	job := runningJobForAttribution(t, s, project, room, worker, "cancel-attribution-notice")
+	recordCancelAttribution(t, s, job.ID, "agt_lead", "lead")
+	recordCancelAttribution(t, s, job.ID, "agt_other", "other")
+	finished, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "cancelled", CancelKill: true, Reported: true})
+	if err != nil || finished.State != "cancelled" {
+		t.Fatalf("finish: %+v err=%v", finished, err)
+	}
+	notices := cancelNotices(t, s, room.ID)
+	if len(notices) != 1 || !strings.Contains(notices[0], "was cancelled by lead (agt_lead)") {
+		t.Fatalf("notices %q", notices)
+	}
+	if got := commandCancelRows(t, s, job.ID); got != 0 {
+		t.Fatalf("command_cancel rows=%d, want 0", got)
+	}
+	if _, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "cancelled", CancelKill: true, Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	if notices = cancelNotices(t, s, room.ID); len(notices) != 1 {
+		t.Fatalf("a repeated end posted another notice: %q", notices)
+	}
+}
+
+// An inferred end consumes the attribution without a notice; a later reported cancel-killed end finds no row and posts none either.
+func TestInferredEndConsumesCancelAttributionWithoutNotice(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	job := runningJobForAttribution(t, s, project, room, worker, "cancel-attribution-inferred")
+	recordCancelAttribution(t, s, job.ID, "agt_lead", "lead")
+	inferred, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "cancelled", Error: CommandCancelledBeforeStart})
+	if err != nil || inferred.State != "cancelled" {
+		t.Fatalf("inferred end: %+v err=%v", inferred, err)
+	}
+	if got := commandCancelRows(t, s, job.ID); got != 0 {
+		t.Fatalf("command_cancel rows=%d, want 0 after the inferred end", got)
+	}
+	if notices := cancelNotices(t, s, room.ID); len(notices) != 0 {
+		t.Fatalf("an inferred end posted a notice: %q", notices)
+	}
+	if _, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "cancelled", CancelKill: true, Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	if notices := cancelNotices(t, s, room.ID); len(notices) != 0 {
+		t.Fatalf("the later reported end posted a notice after the inferred end consumed the row: %q", notices)
+	}
+}
+
+// A lost end consumes the attribution and posts no notice, even if a caller were to mark the end as a cancel kill.
+func TestLostCommandEndConsumesCancelAttributionWithoutNotice(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	job := runningJobForAttribution(t, s, project, room, worker, "cancel-attribution-lost")
+	recordCancelAttribution(t, s, job.ID, "agt_lead", "lead")
+	lost, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "lost", Error: "the supervisor no longer knows it", Reported: true, CancelKill: true})
+	if err != nil || lost.State != "lost" {
+		t.Fatalf("lost end: %+v err=%v", lost, err)
+	}
+	if got := commandCancelRows(t, s, job.ID); got != 0 {
+		t.Fatalf("command_cancel rows=%d, want 0 after the lost end", got)
+	}
+	if notices := cancelNotices(t, s, room.ID); len(notices) != 0 {
+		t.Fatalf("a lost end posted a cancel notice: %q", notices)
+	}
+}
+
 // A turn served from one of the agent's chats may start a command in the agent's checkout when every other agent of the chat belongs to the
 // agent's project (a person joined to it is a member of that project), and the end wakes the agent in that chat. The room only decides where
 // the note goes; the checkout is the agent's own either way.

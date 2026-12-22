@@ -691,6 +691,29 @@ type CommandResult struct {
 	Error         string
 	// Reported says the machine itself reported this end: it replaces an end the server only inferred.
 	Reported bool
+	// CancelKill says the reported end was a kill by a cancel_command (cancelled or cancelled_unconfirmed, not a timeout, a
+	// supervisor replacement or a refused start): only such an end posts a pending cancel attribution's notice.
+	CancelKill bool
+}
+
+// RecordCommandCancel stores, inside the caller's transaction, the caller of a cancel_command the supervisor answered ok for another
+// agent's running job. One pending cancel is kept per job and the first writer wins; a job no longer running gets no row.
+func (tx *Tx) RecordCommandCancel(jobID, actorID, actorSlug string) error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO command_cancel(job_id,actor_id,actor_slug,created_at)
+		SELECT id,?,?,? FROM command_job WHERE id=? AND state='running'`, actorID, actorSlug, timestamp(), jobID)
+	return err
+}
+
+// CommandCancelNotice is the room notice naming who cancelled another agent's command. The job's own agent gets none.
+func CommandCancelNotice(job CommandJob, actorID, actorSlug string) (string, bool) {
+	if actorID == "" || actorID == job.AgentID {
+		return "", false
+	}
+	label := job.Label
+	if label == "" {
+		label = job.Cmd
+	}
+	return fmt.Sprintf("Command %s (job %s) of agent %s was cancelled by %s (%s).", label, job.ID, job.AgentID, actorSlug, actorID), true
 }
 
 // FinishCommand records the end of a job and wakes its agent with a note in the room the command was started from. A job whose agent is
@@ -736,6 +759,9 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 	}
 	job.State, job.EndedAt, job.LogBytes = result.State, result.EndedAt, result.LogBytes
 	job.ExitCode, job.TailTruncated, job.Error = result.ExitCode, result.TailTruncated, result.Error
+	if err := tx.consumeCommandCancel(job, result); err != nil {
+		return CommandJob{}, err
+	}
 
 	notWoken, err := tx.commandWakeGuard(job)
 	if err != nil {
@@ -771,6 +797,30 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 		return CommandJob{}, err
 	}
 	return job, nil
+}
+
+// consumeCommandCancel removes any pending cancel attribution for the job in the same transaction as its end. The notice is posted
+// only when that end is a cancel kill, never for a natural end or a lost/timed-out/failed one.
+func (tx *Tx) consumeCommandCancel(job CommandJob, result CommandResult) error {
+	var actorID, actorSlug string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT actor_id,actor_slug FROM command_cancel WHERE job_id=?`, job.ID).Scan(&actorID, &actorSlug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM command_cancel WHERE job_id=?`, job.ID); err != nil {
+		return err
+	}
+	if !result.CancelKill || (result.State != "cancelled" && result.State != "cancelled_unconfirmed") {
+		return nil
+	}
+	body, ok := CommandCancelNotice(job, actorID, actorSlug)
+	if !ok {
+		return nil
+	}
+	return tx.PostSystemNotice(job.RoomID, body)
 }
 
 func nullableExitCode(code *int) any {

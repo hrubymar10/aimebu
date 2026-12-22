@@ -469,10 +469,18 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return "", err
 		}
-		// The end may have reached the server while the cancel was talking to the machine: only a still-cancelled (or not yet updated)
-		// job got ended by this cancel. A job that ended on its own gets its own completion note, never a false cancel notice.
-		if current.State != "done" && current.State != "timed_out" && current.State != "failed" && current.State != "lost" {
-			if err := postCommandCancelNoticeInTx(tx, caller, job); err != nil {
+		// A running job gets a pending attribution: the end's transaction posts the notice only if the end reports a cancel kill, so a
+		// natural end that races this answer gets none. A cancel kill already recorded gets the notice here and writes no row; a job
+		// that ended on its own (done, timed_out, failed, lost) gets neither.
+		switch current.State {
+		case "running":
+			if caller.ID != current.AgentID {
+				if err := tx.RecordCommandCancel(current.ID, caller.ID, caller.Slug); err != nil {
+					return "", err
+				}
+			}
+		case "cancelled", "cancelled_unconfirmed":
+			if err := postCommandCancelNoticeInTx(tx, caller, current); err != nil {
 				return "", err
 			}
 		}
@@ -528,22 +536,11 @@ func (s *Server) cancellableCommand(w http.ResponseWriter, r *http.Request, call
 
 // postCommandCancelNoticeInTx posts the same notice inside the cancel's keyed transaction, so a replay never posts it twice.
 func postCommandCancelNoticeInTx(tx *store.Tx, caller store.AgentToolIdentity, job store.CommandJob) error {
-	body, ok := commandCancelNotice(caller, job)
+	body, ok := store.CommandCancelNotice(job, caller.ID, caller.Slug)
 	if !ok {
 		return nil
 	}
 	return tx.PostSystemNotice(job.RoomID, body)
-}
-
-func commandCancelNotice(caller store.AgentToolIdentity, job store.CommandJob) (string, bool) {
-	if caller.ID == job.AgentID {
-		return "", false
-	}
-	label := job.Label
-	if label == "" {
-		label = job.Cmd
-	}
-	return fmt.Sprintf("Command %s (job %s) of agent %s was cancelled by %s (%s).", label, job.ID, job.AgentID, caller.Slug, caller.ID), true
 }
 
 func (s *Server) ownedCommand(w http.ResponseWriter, r *http.Request, caller store.AgentToolIdentity) (store.CommandJob, bool) {
@@ -616,8 +613,12 @@ func (s *Server) handleCommandEnd(ctx context.Context, conn *machineConn, frame 
 	case exit.Killed:
 		state = "cancelled"
 	}
+	// Only a kill by cancel_command qualifies for a pending attribution's notice: a timeout and a supervisor replacement also kill,
+	// and cancelled_unconfirmed names a kill whose end could not be confirmed, so both the final state and those flags must agree.
+	cancelKill := (state == "cancelled" || state == "cancelled_unconfirmed") && !exit.TimedOut && exit.Reason == ""
 	if _, err := s.Store.FinishCommand(ctx, exit.JobID, store.CommandResult{State: state, ExitCode: exit.ExitCode, Error: message,
-		StartedAt: exit.StartedAt, EndedAt: exit.EndedAt, Reported: true, LogBytes: exit.LogBytes, TailTruncated: exit.TailTruncated, Tail: adapter.RedactSecrets(exit.Tail)}); err != nil &&
+		StartedAt: exit.StartedAt, EndedAt: exit.EndedAt, Reported: true, LogBytes: exit.LogBytes, TailTruncated: exit.TailTruncated,
+		Tail: adapter.RedactSecrets(exit.Tail), CancelKill: cancelKill}); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

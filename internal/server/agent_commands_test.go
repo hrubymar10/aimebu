@@ -1305,6 +1305,109 @@ func TestCancelDoesNotPostANoticeForAJobThatEndedOnItsOwn(t *testing.T) {
 	}
 }
 
+// A cancel the machine answered ok for a job whose natural end had not reached the server yet must not post "was cancelled by": the
+// cancel answer is attributed to the caller, and the job's own end posts no cancel notice.
+func TestCancelOkBeforeNaturalEndPostsNoNotice(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "okbeforeowner")
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "okbeforelead")
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, ownerKey, "cancel-ok-before-end")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	cancelDone := make(chan commandCall, 1)
+	go func() {
+		resp := f.toolPost(t, "/api/agent/commands/"+run.JobID+"/cancel", leadKey, "cancel-ok-before-end", map[string]any{})
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		cancelDone <- commandCall{resp.StatusCode, body}
+	}()
+	cancelFrame := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandCancel })
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: cancelFrame.ReqID,
+		JobID: run.JobID, Result: "ok", Message: "the command is being cancelled"})
+	select {
+	case call := <-cancelDone:
+		if call.status != 200 || !strings.Contains(string(call.body), `"state":"running"`) {
+			t.Fatalf("cancel %d %s", call.status, call.body)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("cancel never answered")
+	}
+	// The process ended on its own; its end reaches the server only after the cancel result was handled.
+	writeCommandFrame(t, conn, commandEndedFrame(run, run.Generation, 0))
+	waitCommandAck(t, conn, run.JobID)
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "done" {
+		t.Fatalf("job %+v", job)
+	}
+	msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by okbeforelead") {
+			t.Fatalf("a cancel answer that raced the job's own end posted a false cancel notice: %q", m.Body)
+		}
+	}
+}
+
+// The mirror order still posts the notice once: a cancel ok whose job's killed end was already recorded posts the notice in the cancel's
+// transaction.
+func TestCancelOkAfterKilledEndStillPostsTheNotice(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "okafterowner")
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "okafterlead")
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, ownerKey, "cancel-ok-after-killed-end")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	cancelDone := make(chan commandCall, 1)
+	go func() {
+		resp := f.toolPost(t, "/api/agent/commands/"+run.JobID+"/cancel", leadKey, "cancel-ok-after-killed-end", map[string]any{})
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		cancelDone <- commandCall{resp.StatusCode, body}
+	}()
+	cancelFrame := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandCancel })
+	killed := commandEndedFrame(run, run.Generation, 0)
+	killed.CommandExit.Killed = true
+	writeCommandFrame(t, conn, killed)
+	waitCommandAck(t, conn, run.JobID)
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "cancelled" {
+		t.Fatalf("job %+v", job)
+	}
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: cancelFrame.ReqID,
+		JobID: run.JobID, Result: "ok", Message: "the command is being cancelled"})
+	select {
+	case call := <-cancelDone:
+		if call.status != 200 || !strings.Contains(string(call.body), `"state":"cancelled"`) {
+			t.Fatalf("cancel %d %s", call.status, call.body)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("cancel never answered")
+	}
+	msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := 0
+	for _, m := range msgs {
+		if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by okafterlead") {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("a cancel whose killed end arrived first posted %d notices, want 1", notices)
+	}
+}
+
 // A queued job whose CommandStarted lands between the cancel handler's read and its keyed transaction still gets the machine cancel
 // frame: the row stays running, but this call is not a replay, so the frame must go out and the running job is stored as its result.
 func TestQueuedCancelSendsTheCancelFrameWhenTheJobStartsBeforeTheTransaction(t *testing.T) {

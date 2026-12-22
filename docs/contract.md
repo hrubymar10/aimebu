@@ -1344,6 +1344,16 @@ Execution
   `cancelled_unconfirmed` is a cancel in a container that could not be
   confirmed gone. A running job that its supervisor's latest `command_report`
   (§4.1) does not list also ends `lost`, with an unknown exit.
+- **command_cancel**(job_id, actor_id, actor_slug, created_at) — one pending
+  attribution for a cancel the supervisor answered `ok` for another agent's
+  running job (migration 221): the caller who asked for it. Written only
+  while the job is still `running`, first writer wins, and never for the job's
+  own agent. Consumed and deleted in the transaction that records the job's
+  end; that transaction posts the room notice naming the actor only when the
+  end reports a cancel kill, never when the job ended on its own. If the job's
+  end was already recorded as a cancel kill when the `ok` result arrives, the
+  cancel path posts the notice itself and writes no row. A job that ends
+  `lost` posts no notice.
 - **outbox**(id, turn_id, answer_rev, idx, agent_id, room_id, body,
   visual_plan_json?, appendix_pages_json?,
   reply_to?, thread_root?, ask_json?, needs_attention,
