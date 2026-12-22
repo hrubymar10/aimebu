@@ -692,9 +692,20 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		}
 		// Pi can recreate a missing session and still finish the turn. Its adapter
 		// reports that separately from stderr, which is stripped for fresh turns.
-		sessionRecreated := info.SessionRecreated && tool == "pi" && mode == "normal" && !cancel
+		// OpenCode joins it with the session-directory evidence: the delivery named
+		// the directory the session was started in, and a resumed turn whose stored
+		// directory was gone started fresh (docs/adapter.md, the OpenCode native
+		// adapter). The evidence also survives a killed or cancelled turn, whose
+		// exit frame still carries it: the evidence-only form below feeds the
+		// session reset and its room notice, while the continuation form keeps the
+		// no-cancel rule, so a cancelled turn is never also continued.
+		sessionRecreated := info.SessionRecreated && (tool == "pi" || tool == "opencode") && mode == "normal" && !cancel
+		// The evidence-only form drops the no-cancel rule: a turn that was killed, stalled or stopped
+		// while it ran still says whether the session it was given was lost, and that evidence feeds
+		// the reset and its notice without touching how the turn itself settles.
+		recreatedEvidence := info.SessionRecreated && (tool == "pi" || tool == "opencode") && mode == "normal"
 		threadMissing := !providerLimited && !terminal && !cancel && mode == "normal" && nativeSessionMissingEvidence(tool, stderr, errorEvent)
-		if threadMissing || sessionRecreated {
+		if threadMissing || sessionRecreated || recreatedEvidence {
 			var started sql.NullString
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT s.native_session_started_at FROM turn t JOIN session s ON s.id=t.session_id WHERE t.id=?`, turnID).Scan(&started); err != nil {
 				return err
@@ -710,9 +721,23 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 			threadMissing = threadMissing && started.Valid && !hasReceipt && !ownThread
-			sessionRecreated = sessionRecreated && started.Valid && !ownThread
+			// The ownThread guard has no work on OpenCode's marker: it is set only for a turn that was
+			// delivered a stored session — a turn that started fresh never carries it — and the reset
+			// clears the handle, so nothing can mark again. A downgraded turn that reported its fresh
+			// session still resets and posts its notice.
+			recreated := started.Valid && (tool == "opencode" || !ownThread)
+			sessionRecreated = sessionRecreated && recreated
+			recreatedEvidence = recreatedEvidence && recreated
 		}
 		threadMissing = threadMissing || (sessionRecreated && !terminal && !providerLimited)
+		if recreatedEvidence && !terminal && !threadMissing {
+			// A killed, stalled or stopped turn whose exit still says the session it was given was
+			// lost: the handle is forgotten and the notice posted, and the turn settles below the
+			// way it died.
+			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {
+				return err
+			}
+		}
 		// An interrupted turn (the harness process was cut off and said nothing about why) is continued once too, unless the evidence
 		// shows a lost thread, which has its own handling; a repeat falls back to the ordinary recovery card.
 		// An interrupt the server asked for (a turn_interrupt_requested event on the turn) says itself what becomes of the turn: continued
@@ -791,7 +816,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			}
 			keptFallbackContinued = continued
 		}
-		if sessionRecreated && terminal {
+		if recreatedEvidence && terminal {
 			// The answer receipt may arrive after the process exit. Reset the
 			// lost native context now without changing that answer's outcome.
 			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {

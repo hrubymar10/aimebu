@@ -1184,6 +1184,16 @@ otherwise waits for it forever. OpenCode allocates its own session ID
 (`ses_…`) on the first turn, so the handle comes from the first event and later
 turns pass `-s <id>`; an unknown ID makes it print `Error: Session not found` on
 stderr, which resets the session the way a missing Codex thread does.
+ The delivery names the canonical directory (symlinks resolved) the session was
+first started in (`native_session_cwd`). A resumed turn whose stored directory
+no longer exists or resolves to a different directory than its own checkout
+starts fresh without `-s` and reports the recreation in its exit
+(`session_recreated`): the server resets the session and posts the
+`native_session_reset` notice, also when the fresh turn is killed or stalls. A
+checkout reached through another path to the same directory still resumes. A
+resume that exits 1 before the session produced any output gets the same
+treatment once per delivery — one fresh-session retry, no loop. Other adapters
+record `native_session_cwd` and ignore it; only this adapter acts on it today.
 
 The stream is JSONL (`step_start`, `text`, `tool_use`, `step_finish`, `error`).
 A turn is terminal only when a step finishes with reason `stop` after text or

@@ -117,6 +117,19 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if spec.NativeSessionStarted && spec.NativeSessionHandle == "" {
 		return nil, errors.New("resumed turn requires native session handle")
 	}
+	// A stored session directory that is gone, or that now resolves somewhere
+	// else than this delivery's checkout, cannot be resumed: OpenCode would
+	// come up with a session of its own instead of the stored one. The turn
+	// starts fresh instead (no -s) and says so in its exit, which the server
+	// answers with the native_session_reset notice. One fresh retry per
+	// delivery: the store forgets the lost handle, so a repeat arrives as a
+	// fresh turn with nothing to drop.
+	recreated := spec.NativeSessionStarted && spec.NativeSessionCWD != "" &&
+		sessionCwdLost(spec.NativeSessionCWD, spec.CheckoutPath)
+	if recreated {
+		spec.NativeSessionStarted = false
+		spec.NativeSessionHandle = ""
+	}
 	if spec.Agent.Effort != nil {
 		// OpenCode picks a reasoning effort with `run --variant <name>`, but the
 		// variant names are model-specific and none are discovered yet, so the
@@ -257,7 +270,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	_ = stderrWriter.Close()
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted,
-		docker: docker, activity: activity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+		recreated: recreated,
+		docker:    docker, activity: activity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -336,6 +350,24 @@ func turnDeltasFor(dispatcher bool) prompt.Deltas {
 
 // turnPrompt is the shipped worker text; a turn whose context carries prompt overrides builds its own (see promptFor).
 var turnPrompt = prompt.Build(turnDeltasFor(false))
+
+// sessionCwdLost reports whether the directory a native session was started in
+// no longer names that directory: the stored path does not resolve anymore, or
+// it resolves somewhere else than this delivery's checkout. A checkout reached
+// through another path — an alias, a symlinked parent — resolves to the same
+// directory and still resumes. A checkout that does not resolve itself fails
+// open: the turn resumes as it did before the stored directory existed.
+func sessionCwdLost(stored, checkout string) bool {
+	storedPath, err := filepath.EvalSymlinks(stored)
+	if err != nil {
+		return true
+	}
+	checkoutPath, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(storedPath) != filepath.Clean(checkoutPath)
+}
 
 func promptFor(spec adapter.TurnSpec) string {
 	deltas := turnDeltasFor(adapter.IsDispatcherTurn(spec))
@@ -595,7 +627,10 @@ type turn struct {
 	lastOutput          atomic.Int64 // unix nanos of the last stdout line
 	id, expectedSession string
 	started             bool
-	docker              bool
+	// recreated says the turn was delivered as a resumed one but runs fresh:
+	// the stored session directory was gone (Start), so the handle was dropped.
+	recreated bool
+	docker    bool
 	// activity answers ToolProcessSince for a Docker turn whose launcher has turn_activity; nil otherwise.
 	activity       *adapter.DockerActivity
 	cmd            *exec.Cmd
@@ -1032,6 +1067,17 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 			exit.ExitCode = 1
 		}
 	}
+	// A started turn that died before OpenCode said anything about a session
+	// never reached the stored thread: its exit says the session was lost, so
+	// the server forgets the handle and the notes come back for one fresh
+	// retry (a repeat is a fresh turn and fails normally). Only a plain exit 1
+	// counts: a signal means the turn was killed, not that the resume failed.
+	if t.started && !accepted && !sessionSeen {
+		if status, ok := waitErr.(*exec.ExitError); ok && status.ExitCode() == 1 {
+			exit.SessionRecreated = true
+		}
+	}
+	exit.SessionRecreated = exit.SessionRecreated || t.recreated
 	if !terminal {
 		exit.StderrTail = tail.String()
 		if lastError != "" {

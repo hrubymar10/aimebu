@@ -1201,6 +1201,17 @@ func canonicalDirectory(path string) (string, error) {
 	return filepath.Clean(canonical), nil
 }
 
+// canonicalCheckout is canonicalDirectory without the checks: a native-session
+// start is recorded with the checkout's real path when it resolves, and with
+// the cleaned spelling it was given when it does not, so the record is never
+// held back by a path that vanished mid-turn.
+func canonicalCheckout(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(path)
+}
+
 func (c *Client) pathProbeResult(ctx context.Context, probe protocol.Frame) protocol.Frame {
 	result := protocol.Frame{V: protocol.Version, Type: protocol.PathResult, ReqID: probe.ReqID}
 	canonical, err := canonicalDirectory(probe.CheckoutPath)
@@ -2131,6 +2142,13 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		switch event.Kind {
 		case adapter.EventActivity, adapter.EventUsage, adapter.EventCompaction:
 		case adapter.EventNativeSessionStarted:
+			// The event carries the directory the harness ran in, canonicalized
+			// on the host where it runs; filled here once from the delivery's
+			// checkout instead of at every adapter's emit site, so every adapter
+			// records it and only OpenCode acts on it.
+			if event.NativeSessionCWD == "" {
+				event.NativeSessionCWD = canonicalCheckout(delivery.CheckoutPath)
+			}
 			frame.Type = protocol.NativeSessionStarted
 			frame.NativeSessionHandle = event.NativeSessionHandle
 			frame.NativeSessionCWD = event.NativeSessionCWD

@@ -980,12 +980,20 @@ Roles, agents
   only on an agent-initiated spawn that carried it (a person's own spawn and a
   pool choice record none)
 - **session**(id, agent_id, generation, native_session_id?,
-  native_session_started_at?, start_mode[native_resume|fresh_with_history],
+  native_session_cwd?, native_session_started_at?,
+  start_mode[native_resume|fresh_with_history],
   started_at, ended_at?)
   Stopping and starting an agent increments the generation but carries the
   latest native session handle into a `native_resume` session when the harness
   has reported one. An explicit Start fresh creates `fresh_with_history`.
-  A missing or broken native session also starts fresh. The first turn of a
+  `native_session_cwd` is the canonical working directory of the harness —
+  symlinks resolved, path cleaned, taken on the host where the harness runs —
+  at the turn whose `native_session_started` first reported the handle;
+  `RecordNativeSessionStarted` records it beside the handle and every later
+  `deliver` of the same session carries it as `native_session_cwd`, so a resume
+  can tell that the checkout moved. NULL — a session from before the column
+  existed, or a handle never reported — resumes as before. A missing or broken
+  native session also starts fresh. The first turn of a
   fresh session receives up to 40 recent messages from rooms the agent is in,
   newest selected by message sequence and shown in chronological order;
   imported messages and the agent's own messages are included. Each body is
@@ -3913,7 +3921,8 @@ CLI takes that same lock before opening the database to snapshot it.
   agent_shared_notes[], task_notes[]},
   control_changes?, recovery_evidence?, correction_error?}, desired_rev,
   project_slug?, allowed_tools?, agent:{id, tool, variant, model, provider},
-  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In a flow with a dispatcher, the leader's role body names each live routing room's title and ID (one line per open routing room). `quiet_hours` is present only when a
+  native_session?, native_session_started?, native_session_cwd?,
+  import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In a flow with a dispatcher, the leader's role body names each live routing room's title and ID (one line per open routing room). `quiet_hours` is present only when a
   saved row of the agent's machine is active at the dispatch instant:
   `{active:true, schedule, until, core_limit}`, evaluated from the machine's
   SAVED rows by the same rules `scripts/test-lock.sh` applies (a window
@@ -3949,7 +3958,8 @@ CLI takes that same lock before opening the database to snapshot it.
   workspace and the result carries `{saved:true, path, mime, size}` with the
   path the agent sees (the stdio bridge writes it itself; over the HTTP MCP
   endpoint the server asks the supervisor with `attachment_save`).
-  `attachment_put{room_id,path}` stages one nonempty file for a room the calling agent is a member of. `path` is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). After symlinks are resolved it must lie inside that agent's own checkout or worktree; any other path is rejected. The same 10 MB limit and content checks as a person's upload apply. The returned attachment ID may be used only in that agent's final-answer `attachments` for the same room; a staged file that is never sent expires like a person's unsent upload. The stdio bridge reads local files; the HTTP toolbox asks the agent's supervisor to read them through a turn-scoped machine frame.
+  `attachment_put{room_id,path}` stages one nonempty file for a room the calling agent is a member of. `path` is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). After symlinks are resolved it must lie inside that agent's own checkout or worktree; any other path is rejected. The same 10 MB limit and content checks as a person's upload apply. The returned attachment ID may be used only in that agent's final-answer `attachments` for the same room; a staged file that is never sent expires like a person's unsent upload.   The stdio bridge reads local files; the HTTP toolbox asks the agent's supervisor to read them through a turn-scoped machine frame.
+  `native_session_cwd` rides a started resume whose session recorded the directory it was started in (see **session**); the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, OpenCode native adapter). Every adapter records it; only the OpenCode adapter acts on it today — the others ignore it.
 - S→M `attachment_save{v, req_id, agent_id, turn_id, attachment_id}`; M→S
   `attachment_save_result{v, req_id, agent_id, turn_id, attachment_id,
   details?:{path, mime, size}, code?, message?}`. Sent only when the hello
@@ -4090,7 +4100,8 @@ CLI takes that same lock before opening the database to snapshot it.
   succeeds at once, with the answer travelling on stdout.
 - M→S `process{v, agent_id, generation, turn_id,
   exit:{exit_code, terminal_event, cancel_intent, stderr_tail?, error_event?,
-  limit_stall?, interrupted?, resource_exhausted?, resource_never_started?, work_tree?}}`. `work_tree` rides a `limit_stall`
+  session_recreated?, limit_stall?, interrupted?, resource_exhausted?,
+  resource_never_started?, work_tree?}}`. `work_tree` rides a `limit_stall`
   exit: the supervisor's description of the turn's checkout at the kill
   (`tip <git log -1 --oneline>, tree clean` or `, N dirty files`; absent when
   the folder is not a git checkout or git did not answer within 5 s). The
@@ -4105,7 +4116,11 @@ CLI takes that same lock before opening the database to snapshot it.
   `resource_exhausted`, when the harness process could not be launched (the
   exec or spawn failed), so no harness code ran. Both fields are optional
   booleans. An older supervisor omits them, and aimebu-server follows the
-  existing failure and recovery path. Before the interrupted and resource
+  existing failure and recovery path. `session_recreated` says the harness
+  continued with a new native session after losing the one it was asked to
+  resume; the server reads it for the native-session reset and its
+  `native_session_reset` room notice, also for a turn that was killed or
+  stalled after starting fresh. Before the interrupted and resource
   fields, the server also reads the exit's own text (`error_event`,
   `stderr_tail`) for a full disk: a match marks the `turn_process_exit` event
   with `disk_full=1`, and no automatic continuation is created. The turn's

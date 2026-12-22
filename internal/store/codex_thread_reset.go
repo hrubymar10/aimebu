@@ -69,7 +69,10 @@ func (tx *Tx) forgetNativeSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE session SET native_session_id=?,native_session_started_at=NULL,start_mode='fresh_with_history' WHERE id=?`, nullableString(handle), sessionID)
+	// The stored directory belonged to the lost thread too: it is forgotten with
+	// the handle, so the fresh thread's first report records where it actually
+	// runs instead of inheriting a directory that no longer exists.
+	_, err = tx.Exec(`UPDATE session SET native_session_id=?,native_session_cwd=NULL,native_session_started_at=NULL,start_mode='fresh_with_history' WHERE id=?`, nullableString(handle), sessionID)
 	return err
 }
 
