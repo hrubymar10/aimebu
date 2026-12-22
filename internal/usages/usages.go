@@ -395,8 +395,9 @@ func (r *Reader) Invalidate(provider, from string) {
 	for i := range r.response.Providers {
 		if r.response.Providers[i].ProviderName == provider {
 			live := r.response.Providers[i].Profiles[0]
-			// The inactive rows keep their snapshots: their accounts did not
-			// change, and the stored poller refreshes them on its own cadence.
+			// Only the just-handed row keeps its snapshot here; the other
+			// inactive accounts reappear with the stored poller's next list
+			// read, each carrying the snapshot its last refresh recorded.
 			r.response.Providers[i].Profiles = []Profile{{ProfileName: "local", Active: true, Status: "refreshing"}}
 			if outgoing != nil {
 				r.handOffLocked(i, provider, *outgoing, live)
