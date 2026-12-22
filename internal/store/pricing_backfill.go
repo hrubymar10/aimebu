@@ -11,8 +11,10 @@ import (
 // BackfillUsageCosts fills the cost of up to batch historical usage rows whose
 // stored cost is empty, whose model the price list now prices, and whose fresh
 // input and output counts were measured. The counts stored are already the
-// disjoint categories Estimate takes (fresh input, cache reads, cache writes),
-// so the estimate is the one a turn on that model gets today. A row of a
+// disjoint categories EstimateAtBaseRate takes (fresh input, cache reads, cache
+// writes). A Codex report carries a harness session's running totals, where
+// whether one request crossed the model's long-prompt threshold is unknown, so
+// the row is priced at the base rate like the live path. A row of a
 // cumulative cost chain — a session whose native-session chain holds a
 // cost_total (the chain previousTotalSQL follows) — is excluded in the query:
 // the chain's reports are charged as differences from the remembered total, so
@@ -77,7 +79,7 @@ func (s *Store) BackfillUsageCosts(ctx context.Context, batch int) (int, error) 
 			rows.Close()
 			return 0, err
 		}
-		cost := pricing.Estimate(model, nullInt(&input), nullInt(&output), nullInt(&cacheRead), nullInt(&cacheWrite))
+		cost := pricing.EstimateAtBaseRate(model, nullInt(&input), nullInt(&output), nullInt(&cacheRead), nullInt(&cacheWrite))
 		if cost != nil {
 			fills = append(fills, fill{id: id, cost: *cost})
 		}
