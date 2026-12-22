@@ -78,15 +78,17 @@ type UsageInstanceTotals struct {
 // UsageRanges are the ranges a client may ask for.
 var UsageRanges = map[string]bool{"today": true, "7d": true, "all": true}
 
-func usageSince(rng string, now time.Time) string {
+// usageBounds returns the half-open time window of a range: today runs from local midnight up to the next local midnight,
+// and 7d is the last 168 hours up to now. "all" has no bounds. The caller applies them as created_at>=since and created_at<until.
+func usageBounds(rng string, now time.Time) (since, until string) {
 	switch rng {
 	case "today":
-		start, _, _ := localUsageDay(now)
-		return start.UTC().Format(timestampLayout)
+		start, end, _ := localUsageDay(now)
+		return start.UTC().Format(timestampLayout), end.UTC().Format(timestampLayout)
 	case "7d":
-		return now.UTC().Add(-7 * 24 * time.Hour).Format(timestampLayout)
+		return now.UTC().Add(-7 * 24 * time.Hour).Format(timestampLayout), now.UTC().Format(timestampLayout)
 	}
-	return ""
+	return "", ""
 }
 
 // usageScopeColumn is the usage_record column a scope is read by; both are indexed with the time.
@@ -181,11 +183,16 @@ func (s *Store) UsageTotalsFor(ctx context.Context, scope, scopeID, rng string) 
 	if !UsageRanges[rng] {
 		return UsageTotals{}, fmt.Errorf("unknown usage range %q", rng)
 	}
-	out := UsageTotals{Scope: scope, ScopeID: scopeID, Range: rng, Since: usageSince(rng, time.Now()), ByRole: []UsageGroup{}, ByModel: []UsageGroup{}}
+	since, until := usageBounds(rng, time.Now())
+	out := UsageTotals{Scope: scope, ScopeID: scopeID, Range: rng, Since: since, ByRole: []UsageGroup{}, ByModel: []UsageGroup{}}
 	where, args := `u.`+column+`=?`, []any{scopeID}
-	if out.Since != "" {
+	if since != "" {
 		where += ` AND u.created_at>=?`
-		args = append(args, out.Since)
+		args = append(args, since)
+	}
+	if until != "" {
+		where += ` AND u.created_at<?`
+		args = append(args, until)
 	}
 	var total usageSums
 	var partial int
@@ -242,11 +249,16 @@ func (s *Store) UsageInstanceTotals(ctx context.Context, rng string) (UsageInsta
 	if !UsageRanges[rng] {
 		return UsageInstanceTotals{}, fmt.Errorf("unknown usage range %q", rng)
 	}
-	out := UsageInstanceTotals{Scope: "instance", Range: rng, Since: usageSince(rng, time.Now()),
+	since, until := usageBounds(rng, time.Now())
+	out := UsageInstanceTotals{Scope: "instance", Range: rng, Since: since,
 		ByProject: []UsageGroup{}, ByRole: []UsageGroup{}, ByModel: []UsageGroup{}, ByHarness: []UsageGroup{}, TopAgents: []UsageGroup{}, RecentInput: []UsageRecentInput{}}
 	where, args := ``, []any{}
-	if out.Since != "" {
-		where, args = ` WHERE u.created_at>=?`, []any{out.Since}
+	if since != "" {
+		where, args = ` WHERE u.created_at>=?`, []any{since}
+	}
+	if until != "" {
+		where += ` AND u.created_at<?`
+		args = append(args, until)
 	}
 	turns, withCost, withEstimated, partial, sums, err := s.usageInstanceSums(ctx, where, args)
 	if err != nil {
