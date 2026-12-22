@@ -625,3 +625,22 @@ func TestSetScheduleEnabledStillRefusesASparseRow(t *testing.T) {
 		t.Fatalf("enabling a sparse schedule must refuse: %v", err)
 	}
 }
+
+func TestScheduleRejectsBrowserIncompatibleTimeZones(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker, _ := wakeFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	for _, zone := range []string{"", "Local", "Factory", "posixrules", "posix/UTC", "right/UTC", "Nowhere/Zone"} {
+		err := s.Tx(ctx, func(tx *Tx) error {
+			_, err := tx.CreateSchedule(Schedule{RoomID: room.ID, ProjectID: project.ID, CreatorKind: "user", CreatorID: "owner", TargetAgentID: worker.ID, Body: "do X", Kind: "interval", Timezone: zone, IntervalSeconds: 300}, now)
+			return err
+		})
+		if !errors.Is(err, ErrScheduleInvalid) {
+			t.Errorf("creating a schedule in zone %q: %v, want ErrScheduleInvalid", zone, err)
+		}
+		if _, err := NextScheduleTime(Schedule{Kind: "daily", Timezone: zone, LocalTime: "09:00"}, now); !errors.Is(err, ErrScheduleInvalid) {
+			t.Errorf("next run in zone %q: %v, want ErrScheduleInvalid", zone, err)
+		}
+	}
+}

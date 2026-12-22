@@ -314,3 +314,11 @@ func indexByte(s string, b byte) int {
 // Machines editor writes for an every-day row (a row with no day field at
 // all is disabled, like an empty list).
 var AllDays = []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+
+func TestValidateRejectsBrowserIncompatibleTimeZones(t *testing.T) {
+	for _, zone := range []string{"Local", "Factory", "posixrules", "posix/UTC", "right/UTC", "Nowhere/Zone"} {
+		if err := Validate(Settings{TimeZone: zone}); err == nil {
+			t.Errorf("quiet-hours zone %q was accepted", zone)
+		}
+	}
+}

@@ -314,6 +314,10 @@ func TestCronPreviewDescribesAndListsNextRuns(t *testing.T) {
 		url.Values{"expr": {"61 * * * *"}, "timezone": {"UTC"}}.Encode():         "cron minute",
 		url.Values{"expr": {"0 0 30 feb *"}, "timezone": {"UTC"}}.Encode():       "never",
 		url.Values{"expr": {"* * * * *"}, "timezone": {"Nowhere/Zone"}}.Encode(): "time zone",
+		url.Values{"expr": {"* * * * *"}, "timezone": {"Factory"}}.Encode():      "time zone",
+		url.Values{"expr": {"* * * * *"}, "timezone": {"posixrules"}}.Encode():   "time zone",
+		url.Values{"expr": {"* * * * *"}, "timezone": {"posix/UTC"}}.Encode():    "time zone",
+		url.Values{"expr": {"* * * * *"}, "timezone": {"right/UTC"}}.Encode():    "time zone",
 		url.Values{"expr": {"* * * * *"}}.Encode():                               "time zone",
 	} {
 		status, out := get(query)
