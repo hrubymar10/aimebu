@@ -469,15 +469,14 @@ func (c *Client) keepAlivePing(agentID string, gen int) {
 				c.warmChanged()
 			}
 			// Lifted only after the process is confirmed gone (or the quarantine is over), and before the ping counts as ended: a real turn that
-			// follows is never refused for it. A lift that is not answered lapses on the server by itself.
-			liftCtx, liftCancel := context.WithTimeout(context.Background(), keepAliveScopeWait+time.Second)
-			if err := c.keepAliveScopeCall(liftCtx, spec.Agent.ID, result.gen, false); err != nil {
+			// follows is never refused for it. A lift that is not answered is retried within a bounded round; one that is still not confirmed
+			// lapses on the server by itself.
+			if err := c.keepAliveLiftAfterPing(spec.Agent.ID, result.gen); err != nil {
 				// Owed: re-sent when the supervisor reconnects and before the agent's next real turn starts, so that turn's toolbox is not refused.
 				log.Printf("keep-alive %s: the scope was not lifted (it is owed, and re-sent on reconnect and before the next turn): %v", spec.Agent.ID, err)
-				telemetry.ReportError(ctx, "supervisor", fmt.Errorf("keep-alive: the scope was not lifted: %w", err))
+				telemetry.ReportWarning(ctx, "supervisor", fmt.Errorf("keep-alive: the scope was not lifted: %w", err))
 				c.keepAliveOweLift(spec.Agent.ID, result.gen)
 			}
-			liftCancel()
 		}
 		c.kaMu.Lock()
 		current := c.ka[agentID]
@@ -968,6 +967,38 @@ func (c *Client) keepAliveLiftRound(ctx context.Context, agentID string) error {
 	}
 	if err != nil && !errors.Is(err, errScopeNotHere) {
 		log.Printf("keep-alive %s: the lift of the last ping's scope was not confirmed (try %d of %d, %v apart): %v", agentID, kaLiftTries, kaLiftTries, backoff, err)
+	}
+	return err
+}
+
+// keepAliveLiftAfterPing lifts the scope of the ping that just ended: up to kaLiftTries attempts, liftBackoff apart, within a round bounded by
+// keepAliveScopeWait, kaLiftTries and the backoff (a late ack behind a slow frame, not a standing failure). It loops on keepAliveScopeCall itself
+// instead of the settle functions because this runs in the ping's own goroutine, where keepAliveBusy is still true. A refusal is not retried and an
+// answered try logs nothing; an unanswered try names its number and reason, and only an exhausted round leaves the lift to the caller to owe.
+func (c *Client) keepAliveLiftAfterPing(agentID, gen string) error {
+	backoff := c.liftBackoff()
+	budget := time.Duration(kaLiftTries)*(keepAliveScopeWait+time.Second) + time.Duration(kaLiftTries-1)*backoff
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	var err error
+	for try := 1; try <= kaLiftTries; try++ {
+		liftCtx, liftCancel := context.WithTimeout(ctx, keepAliveScopeWait+time.Second)
+		err = c.keepAliveScopeCall(liftCtx, agentID, gen, false)
+		liftCancel()
+		if err == nil || errors.Is(err, errScopeNotHere) {
+			return err
+		}
+		log.Printf("keep-alive %s: the scope was not lifted (try %d of %d, %v apart): %v", agentID, try, kaLiftTries, backoff, err)
+		if try == kaLiftTries {
+			return err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
 	}
 	return err
 }

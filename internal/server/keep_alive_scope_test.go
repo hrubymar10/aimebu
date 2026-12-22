@@ -262,6 +262,44 @@ func TestKeepAliveScopeLateLiftOfAnOldPingDoesNotClearTheNewScope(t *testing.T) 
 	}
 }
 
+// Two lifts of the same ping leave the server in the same end state as one: the second lift of the same generation is a no-op, and a further lift of
+// that generation after a repeated lift still leaves no lease behind.
+func TestKeepAliveScopeRepeatedLiftOfTheSamePingLeavesNoLease(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", true)
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", false)
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", false)
+	if f.srv.keepAliveScoped("agt_a") {
+		t.Fatal("a repeated lift of the same ping must leave the scope lifted")
+	}
+	f.srv.kaScopeMu.Lock()
+	_, left := f.srv.kaScope["agt_a"]
+	f.srv.kaScopeMu.Unlock()
+	if left {
+		t.Fatal("no lease is left after the repeated lift")
+	}
+	// A lift of the current generation after a repeated lift is still a no-op on an empty map.
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", false)
+	f.srv.kaScopeMu.Lock()
+	_, left = f.srv.kaScope["agt_a"]
+	f.srv.kaScopeMu.Unlock()
+	if f.srv.keepAliveScoped("agt_a") || left {
+		t.Fatal("a further lift of the current generation must leave the map without the agent")
+	}
+	// The same holds when a scope is begun again for the generation and lifted twice.
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", true)
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", false)
+	f.srv.scopeKeepAlive("agt_a", "mch_one", "ka_x", false)
+	f.srv.kaScopeMu.Lock()
+	_, left = f.srv.kaScope["agt_a"]
+	f.srv.kaScopeMu.Unlock()
+	if f.srv.keepAliveScoped("agt_a") || left {
+		t.Fatal("a renewed scope lifted twice leaves no lease")
+	}
+}
+
 // Through the real toolbox gate: while a ping is held in quarantine its supervisor renews the scope, so the toolbox stays refused (403) past the point
 // where the first lease would have lapsed; a late lift of an older ping does not open it; the lift of the quarantined ping does.
 func TestKeepAliveScopeStays403ThroughAQuarantineByRenewal(t *testing.T) {

@@ -1357,11 +1357,12 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   work the expiry is not silent: it logs a warning and adds to the **unconfirmed ping ends** counter that the
   supervisor's `warm_state` report carries (`unconfirmed_ping_ends`; the machine's card in Settings → Agents → Machines
   shows it once it is above 0).
-- **A lift that was not answered is owed.** If the scope lift after a ping gets no ack (the connection dropped),
-  the supervisor remembers the lift per agent (with the ping it is for) and sends it again, waiting for the ack, on reconnect and before a
-  real turn's process is started, so a real turn's toolbox is never refused for a ping. A ping whose scope-on gets no ack owes a lift too (the
-  server may have applied it), so the next real turn is not refused for the scope's lease. A real turn whose owed
-  lift still cannot be confirmed is not started (the failed start is retried like an unconfirmed ping end).
+- **A lift that was not answered is owed.** The scope lift a ping sends after its process is confirmed gone is retried like a real turn's lift is
+  (three tries, a wait between them): the server answers the machine connection's frames in order, so a lift can wait behind a slow frame. A lift
+  that still gets no ack (the connection dropped) is remembered per agent (with the ping it is for) and sent again, waiting for the ack, on
+  reconnect and before a real turn's process is started, so a real turn's toolbox is never refused for a ping. A ping whose scope-on gets no ack
+  owes a lift too (the server may have applied it), so the next real turn is not refused for the scope's lease. A real turn whose owed lift still
+  cannot be confirmed is not started (the failed start is retried like an unconfirmed ping end).
   A lift is always answered: one that finds no scope recorded (the server restarted since, or the TTL lapsed) is
   acked like any other, because the state the supervisor wants already holds, and one for an agent that is not on
   the sending machine's connection is refused with `result:"refused"` on the ack (and a reason in `message`) —

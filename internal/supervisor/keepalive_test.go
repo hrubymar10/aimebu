@@ -775,6 +775,108 @@ func TestKeepAliveConfirmedLiftIsNotLoggedAsUnconfirmed(t *testing.T) {
 	}
 }
 
+// kaOffs counts the scope lifts the harness recorded for agt_a.
+func (h *kaHarness) kaOffs() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, s := range h.scopes {
+		if s == "off agt_a" {
+			n++
+		}
+	}
+	return n
+}
+
+// The ping's own scope lift is retried when the server does not answer the first try (the ack was late behind a slow frame): the answered retry
+// leaves the lift not owed, instead of reporting a delayed confirmation as a failed lift.
+func TestKeepAlivePingRetriesAnUnansweredScopeLift(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.mu.Lock()
+	h.offFails = 1
+	h.mu.Unlock()
+	h.c.kaLiftBackoff = time.Millisecond
+	h.fire(t)
+	eventually(t, "the ping to be over", func() bool { return !h.c.keepAliveBusy("agt_a") })
+	if offs := h.kaOffs(); offs != 2 {
+		t.Fatalf("the lift was tried again after its unanswered try: %d lifts", offs)
+	}
+	if func() bool { h.c.kaScopeMu.Lock(); defer h.c.kaScopeMu.Unlock(); return h.c.kaOwed["agt_a"] != "" }() {
+		t.Fatal("the answered lift is no longer owed")
+	}
+}
+
+// When every try of the ping's lift round goes unanswered, the lift stays owed and the log names each try, its total and the reason.
+func TestKeepAlivePingScopeLiftExhaustedRoundStaysOwed(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.mu.Lock()
+	h.offFails = kaLiftTries
+	h.mu.Unlock()
+	h.c.kaLiftBackoff = time.Millisecond
+	logged := captureLog(t)
+	h.fire(t)
+	eventually(t, "the ping to be over", func() bool { return !h.c.keepAliveBusy("agt_a") })
+	if offs := h.kaOffs(); offs != kaLiftTries {
+		t.Fatalf("the lift was tried %d times, want %d", offs, kaLiftTries)
+	}
+	if func() bool { h.c.kaScopeMu.Lock(); defer h.c.kaScopeMu.Unlock(); return h.c.kaOwed["agt_a"] == "" }() {
+		t.Fatal("an exhausted round leaves the lift owed")
+	}
+	out := logged()
+	if !strings.Contains(out, "the scope was not lifted (try 1 of ") || !strings.Contains(out, fmt.Sprintf("try %d of %d", kaLiftTries, kaLiftTries)) || !strings.Contains(out, "the server did not confirm it") {
+		t.Fatalf("the failed tries name the try, the total and the reason:\n%s", out)
+	}
+	if !strings.Contains(out, "the scope was not lifted (it is owed, and re-sent on reconnect and before the next turn)") {
+		t.Fatalf("the exhausted round is still logged as owed:\n%s", out)
+	}
+}
+
+// A late ack for a ReqID whose answer window already ended and whose pending entry was dropped (the retry is in flight) is ignored: it neither
+// panics nor touches the pending request of the retry.
+func TestKeepAliveLateAckForADroppedScopeRequestIsIgnored(t *testing.T) {
+	h := newKAHarness(t)
+	pending := make(chan error, 1)
+	h.c.kaScopeMu.Lock()
+	h.c.kaScopePending = map[string]chan error{"retry": pending}
+	h.c.kaScopeMu.Unlock()
+	h.c.keepAliveScopeAcked("dropped", protocol.Frame{Type: protocol.KeepAliveScopeAckFrame, ReqID: "dropped"})
+	select {
+	case err := <-pending:
+		t.Fatalf("a late ack for a dropped request answered the pending retry: %v", err)
+	default:
+	}
+	h.c.kaScopeMu.Lock()
+	still := h.c.kaScopePending["retry"] == pending
+	h.c.kaScopeMu.Unlock()
+	if !still {
+		t.Fatal("a late ack for a dropped request touched the pending retry")
+	}
+	h.c.keepAliveScopeAcked("retry", protocol.Frame{Type: protocol.KeepAliveScopeAckFrame, ReqID: "retry"})
+	if err := <-pending; err != nil {
+		t.Fatalf("the retry's own ack is delivered: %v", err)
+	}
+}
+
+// A lift the server refused (the agent is not on this machine's connection) is not retried.
+func TestKeepAlivePingRefusedScopeLiftIsNotRetried(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.mu.Lock()
+	h.offRefuse = true
+	h.mu.Unlock()
+	h.c.kaLiftBackoff = time.Millisecond
+	h.fire(t)
+	eventually(t, "the ping to be over", func() bool { return !h.c.keepAliveBusy("agt_a") })
+	if offs := h.kaOffs(); offs != 1 {
+		t.Fatalf("a refused lift is not retried: %d lifts", offs)
+	}
+}
+
 // A lift try the server did not answer is logged, with the reason, so an unconfirmed lift names itself in the supervisor log instead of a silent
 // retry. The second try is answered and the turn starts.
 func TestKeepAliveUnconfirmedLiftTryIsLoggedWithItsReason(t *testing.T) {
