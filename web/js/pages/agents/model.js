@@ -56,9 +56,9 @@ export function stateOf(agent) {
   if (free && agent.recovery_block) {
     const recovery = recoveryKind(agent);
     const slug = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
-    const why = recovery === 'hold' ? 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'
+    const why = recovery === 'hold' ? 'Recovery in progress: a pending or running turn, an unresolved lost turn or a provider-limit hold is still holding it, so nothing new starts until it finishes.'
       : recovery === 'manager' ? `Waiting for ${slug}: its last turn did not finish cleanly, so nothing new starts until the manager decides.`
-      : recovery === 'orphaned' ? 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.'
+      : recovery === 'orphaned' ? 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until it is cleared or repaired; use Clear block in Health.'
       : 'Needs your decision: its last turn did not finish cleanly, so nothing new starts until you decide what to do in Inbox.';
     const name = recovery === 'hold' ? 'recovery in progress' : recovery === 'manager' ? `recovery with ${slug}` : recovery === 'orphaned' ? 'recovery blocked' : 'needs decision';
     return { name, kind: 'attention', title: agent.last_exit_evidence ? `${why}\n${agent.last_exit_evidence}` : why, since, observed, why };
@@ -230,7 +230,7 @@ export function recoveryReason(agent, short = false) {
     const who = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
     return `wait for ${who} to decide the recovery`;
   }
-  if (recovery === 'orphaned') return short ? 'repair the recovery block with no open item' : 'repair the recovery block with no open item first';
+  if (recovery === 'orphaned') return short ? 'clear or repair the recovery block with no open item' : 'clear or repair the recovery block with no open item first';
   return short ? 'resolve recovery first' : 'resolve the recovery item first';
 }
 

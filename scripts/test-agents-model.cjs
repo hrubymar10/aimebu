@@ -188,10 +188,10 @@ assert.equal(reasons({ desired: 'stopped', boundary_pending: true }).reactivate,
 assert.equal(reasons({ desired: 'stopped', writer_blocked_by: { holder: 'alice@test' } }).reactivate, '', 'legacy writer data does not block starting');
 assert.equal(plain(m.stateOf({ desired: 'stopped', observed: 'stopped' })).why, undefined);
 assert.equal(reasons({ desired: 'active' }, { lifecycle: 'archived' }).switch, 'Switch is unavailable: reopen the room first.');
-// A block held only by a live diagnostic or continuation turn or by a provider-limit hold has no Inbox item and reports recovery in progress, not a decision to make.
+// A block held only by a pending or running turn, an unresolved lost turn or a provider-limit hold has no Inbox item and reports recovery in progress, not a decision to make.
 const holdState = state({ recovery_block: true });
 assert.deepEqual([holdState.name, holdState.kind], ['recovery in progress', 'attention']);
-assert.equal(holdState.title, 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.');
+assert.equal(holdState.title, 'Recovery in progress: a pending or running turn, an unresolved lost turn or a provider-limit hold is still holding it, so nothing new starts until it finishes.');
 assert.equal(m.activityOf({ recovery_block: true }, holdState).text, holdState.title);
 assert.equal(reasons({ desired: 'active', recovery_block: true }).switch, 'Switch is unavailable: wait for the recovery in progress to finish.');
 assert.equal(reasons({ desired: 'active', recovery_block: true })['clear-context'], 'Clear context is unavailable: wait for the recovery in progress to finish.');
@@ -200,7 +200,11 @@ assert.equal(state({ recovery_block: true, recovery_state: 'people' }).name, 'ne
 assert.match(state({ recovery_block: true, recovery_state: 'people' }).title, /^Needs your decision: .*decide what to do in Inbox\.$/);
 assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'people' }).switch, 'Switch is unavailable: resolve the recovery item first.');
 assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' }).switch, 'Switch is unavailable: wait for @lead to decide the recovery.');
-assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'orphaned' }).switch, 'Switch is unavailable: repair the recovery block with no open item first.');
+// An orphaned block is cleared (Clear block, startup repair or the maintenance sweep) rather than waiting on a state repair.
+const orphanedState = state({ recovery_block: true, recovery_state: 'orphaned' });
+assert.deepEqual([orphanedState.name, orphanedState.kind], ['recovery blocked', 'attention']);
+assert.equal(orphanedState.title, 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until it is cleared or repaired; use Clear block in Health.');
+assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'orphaned' }).switch, 'Switch is unavailable: clear or repair the recovery block with no open item first.');
 assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' })['clear-context'], 'Clear context is unavailable: wait for @lead to decide the recovery.');
 assert.equal(reasons({ desired: 'active', switch: { state: 'draining' } }).switch, 'Switch is unavailable: a switch is already in progress.');
 assert.equal(reasons({ desired: 'active', switch: { state: 'failed' } }).switch, '');

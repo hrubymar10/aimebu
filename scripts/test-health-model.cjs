@@ -24,7 +24,7 @@ assert.equal(m.healthLabel({ code: 'out_of_quota', reset_at: 'not a date' }), 'O
 assert.deepEqual(codes.map(code => m.healthSentence('olive', { code })), ['olive looks stuck', 'olive is out of quota', "olive's machine is offline", 'An answer to olive could not be delivered', 'olive needs a recovery decision', 'olive has a recovery block with no open recovery item']);
 assert.equal(m.healthSentence('olive', { code: 'recovery_waiting', owner: 'manager', manager_slug: 'lead' }), "olive's recovery is with @lead");
 assert.match(m.healthExplanation({ code: 'recovery_waiting', owner: 'manager', manager_slug: 'lead' }), /wait|assigned.*@lead|with @lead/i);
-assert.match(m.healthExplanation({ code: 'recovery_orphaned' }), /no open recovery item/i);
+assert.match(m.healthExplanation({ code: 'recovery_orphaned' }), /no open recovery item.*Clear block.*pending or running turn, an unresolved lost turn or a provider-limit hold/i);
 assert.equal(m.healthSentence('olive', { code: 'mystery' }), 'olive: mystery');
 assert.ok(codes.every(code => m.healthExplanation({ code }).length > 20) && m.healthExplanation({ code: 'x' }) === 'Open the agent to see more.');
 

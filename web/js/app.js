@@ -272,7 +272,7 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
   if (recovery === 'hold' || recovery === 'manager' || recovery === 'orphaned' || !agent.recovery_inbox_id) {
     showToast(recovery === 'hold' ? 'Recovery is in progress; no Inbox item yet.'
       : recovery === 'manager' ? `This recovery is with ${agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager'}.`
-      : 'This recovery has no open Inbox item. The block stays visible until its state is repaired.');
+      : 'This recovery has no open Inbox item. The block stays visible until it is cleared or repaired; use Clear block in Health.');
     return;
   }
   const item = inbox.items?.find(entry => entry.id === agent.recovery_inbox_id);

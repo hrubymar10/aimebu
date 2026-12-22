@@ -112,7 +112,7 @@ function RecoveryAction({ agent, api }) {
     const who = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
     return html`<p class="agent-recovery agent-recovery-manager" title=${`This recovery is assigned to ${who}; there is no personal Inbox action while the manager handles it.`}>Recovery with ${who}</p>`;
   }
-  return html`<p class="agent-recovery agent-recovery-orphaned" title="This agent is blocked for recovery, but no open recovery item exists. The block stays visible until the state is repaired.">Recovery blocked: no open item</p>`;
+  return html`<p class="agent-recovery agent-recovery-orphaned" title="This agent is blocked for recovery, but no open recovery item exists. The block stays visible until it is cleared or repaired; use Clear block in Health.">Recovery blocked: no open item</p>`;
 }
 
 export class AgentCard extends Component {

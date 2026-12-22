@@ -1640,6 +1640,7 @@ async function main() {
         people: [card('p1').querySelector('button.agent-recovery')?.textContent.trim(), card('p1').querySelector('.agent-recovery')?.tagName],
         manager: [card('m1').querySelector('.agent-recovery')?.textContent.trim(), card('m1').querySelector('.agent-recovery')?.tagName, card('m1').querySelector('button.agent-recovery')],
         orphan: [card('o1').querySelector('.agent-recovery')?.textContent.trim(), card('o1').querySelector('.agent-recovery')?.tagName, card('o1').querySelector('button.agent-recovery')],
+        orphanTitle: card('o1').querySelector('.agent-recovery')?.title,
         hold: [hold?.textContent.trim(), hold?.tagName, hold?.className, card('h1').querySelector('button.agent-recovery'), card('h1').querySelector('.agent-activity')?.textContent],
         titles: [card('m1').querySelector('.agent-state').title, card('o1').querySelector('.agent-state').title, card('h1').querySelector('.agent-state').title],
         switchTitles: [card('m1').querySelector('.agent-switch').title, card('o1').querySelector('.agent-switch').title, card('h1').querySelector('.agent-switch').title]
@@ -1648,9 +1649,10 @@ async function main() {
       people: ['Review in Inbox', 'BUTTON'],
       manager: ['Recovery with @lead', 'P', null],
       orphan: ['Recovery blocked: no open item', 'P', null],
-      hold: ['Recovery in progress', 'P', 'agent-recovery', null, 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'],
-      titles: ['Waiting for @lead: its last turn did not finish cleanly, so nothing new starts until the manager decides.', 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.', 'Recovery in progress: a diagnostic or continuation turn, or a provider-limit hold, is still running, so nothing new starts until it finishes.'],
-      switchTitles: ['Switch is unavailable: wait for @lead to decide the recovery', 'Switch is unavailable: repair the recovery block with no open item first', 'Switch is unavailable: wait for the recovery in progress to finish']
+      orphanTitle: 'This agent is blocked for recovery, but no open recovery item exists. The block stays visible until it is cleared or repaired; use Clear block in Health.',
+      hold: ['Recovery in progress', 'P', 'agent-recovery', null, 'Recovery in progress: a pending or running turn, an unresolved lost turn or a provider-limit hold is still holding it, so nothing new starts until it finishes.'],
+      titles: ['Waiting for @lead: its last turn did not finish cleanly, so nothing new starts until the manager decides.', 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until it is cleared or repaired; use Clear block in Health.', 'Recovery in progress: a pending or running turn, an unresolved lost turn or a provider-limit hold is still holding it, so nothing new starts until it finishes.'],
+      switchTitles: ['Switch is unavailable: wait for @lead to decide the recovery', 'Switch is unavailable: clear or repair the recovery block with no open item first', 'Switch is unavailable: wait for the recovery in progress to finish']
     });
     await page.close();
   }

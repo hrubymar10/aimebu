@@ -25,7 +25,7 @@ export function healthExplanation(flag) {
     case 'recovery_waiting': return managerOwned(flag)
       ? `A turn ended unexpectedly and its recovery is assigned to ${managerOf(flag)}. A person has no Inbox action while the manager handles it.`
       : 'A turn ended unexpectedly. Choose in the Inbox whether to resume, retry or abandon it.';
-    case 'recovery_orphaned': return 'This agent is blocked for recovery, but there is no open recovery item. Use Clear block when no recovery item or turn is still pending.';
+    case 'recovery_orphaned': return 'This agent is blocked for recovery, but there is no open recovery item. Use Clear block in Health; it is refused while a pending or running turn, an unresolved lost turn or a provider-limit hold remains.';
     default: return 'Open the agent to see more.';
   }
 }
