@@ -551,147 +551,131 @@ async function main() {
       assert.deepEqual(clipboard, { writes: 0, extra: 0 }, 'a destroyed store sends no pairing, approve, stop, restart, write-off or read and copies nothing');
       await gone.close();
     }
-    // Global disk thresholds sit on the Machines page: the saved levels with their units, Save off while nothing changed,
-    // a saved edit, the server's message on a rejected level, and a unit switch that clears the value.
+    // The disk defaults are fixed: one muted line says them, no editor card, and a settings read failure shows here.
     {
-      const saved = { notice: { unit: 'percent_used', value: 80 }, refusal: { unit: 'gib_free', value: 4 } };
-      const page = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
+      const saved = { notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 }, overrides: [] };
+      const page = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved, 'GET /api/disk': { volumes: [] } } });
       await cards(page);
-      await page.waitForSelector('#machines-disk-settings');
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#machines-disk-settings-title').textContent, document.querySelector('.machine-disk-notice-value').value, document.querySelector('.machine-disk-notice-unit').value, document.querySelector('.machine-disk-refusal-value').value, document.querySelector('.machine-disk-refusal-unit').value, document.querySelector('.machine-disk-save').disabled]),
-        ['Disk space thresholds', '80', 'percent_used', '4', 'gib_free', true], 'the saved levels show with their units and Save is off while nothing changed');
-      // Layout: the card is padded like the machine card, both inputs share one fixed width, Save keeps its natural width at the right
-      // edge, the visible Value label is gone (replaced by aria-label), and on a phone the hint stacks above the input.
-      const desktop = await page.evaluate(() => {
-        const section = document.querySelector('#machines-disk-settings');
-        const card = document.querySelector('#machines-list .machine-card');
-        const sectionStyle = getComputedStyle(section), cardStyle = getComputedStyle(card);
-        const box = section.getBoundingClientRect();
-        const contentLeft = box.left + parseFloat(sectionStyle.borderLeftWidth) + parseFloat(sectionStyle.paddingLeft);
-        const contentRight = box.right - parseFloat(sectionStyle.borderRightWidth) - parseFloat(sectionStyle.paddingRight);
-        const notice = document.querySelector('.machine-disk-notice-value').getBoundingClientRect();
-        const refusal = document.querySelector('.machine-disk-refusal-value').getBoundingClientRect();
-        const save = document.querySelector('.machine-disk-save').getBoundingClientRect();
-        const rows = [...document.querySelectorAll('.machine-disk-row')];
-        return {
-          padding: [sectionStyle.paddingTop, sectionStyle.paddingRight, sectionStyle.paddingBottom, sectionStyle.paddingLeft].map(parseFloat),
-          cardPadding: parseFloat(cardStyle.paddingTop),
-          noticeWidth: notice.width, refusalWidth: refusal.width,
-          contentWidth: contentRight - contentLeft, saveWidth: save.width, saveRight: save.right, contentRight,
-          rowLabels: rows.map(row => row.querySelector('label') !== null),
-          inputLabels: rows.map(row => row.querySelector('input[type=number]').getAttribute('aria-label')),
-          unitLabels: rows.map(row => row.querySelector('select').getAttribute('aria-label')),
-        };
-      });
-      assert.ok(desktop.padding.every(value => value > 0), `the disk card has padding (${desktop.padding.join(', ')})`);
-      assert.equal(desktop.padding[0], desktop.cardPadding, 'the disk card padding matches the machine card');
-      assert.equal(desktop.noticeWidth, desktop.refusalWidth, `both threshold inputs are the same width (${desktop.noticeWidth} vs ${desktop.refusalWidth})`);
-      assert.equal(desktop.noticeWidth, 96, 'the threshold inputs use the fixed width');
-      assert.ok(desktop.saveWidth < desktop.contentWidth * 0.6, `the save button is not full width (${desktop.saveWidth} of ${desktop.contentWidth})`);
-      assert.ok(Math.abs(desktop.saveRight - desktop.contentRight) <= 1, 'the save button sits at the right edge of the card content');
-      assert.deepEqual(desktop.rowLabels, [false, false], 'the redundant visible Value label is gone');
-      assert.deepEqual(desktop.inputLabels, ['Notice value', 'Refusal value'], 'the number inputs have accessible labels');
-      assert.deepEqual(desktop.unitLabels, ['Notice unit', 'Refusal unit'], 'the unit selects keep their accessible labels');
-      const phone = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved }, width: 390, height: 800 });
-      await cards(phone);
-      await phone.waitForSelector('#machines-disk-settings');
-      const phoneRows = await phone.evaluate(() => [...document.querySelectorAll('.machine-disk-row')].map(row => {
-        const hint = row.querySelector('.settings-desc').getBoundingClientRect();
-        const input = row.querySelector('.settings-text-input').getBoundingClientRect();
-        const name = row.querySelector('.machine-disk-name').getBoundingClientRect();
-        const rowBox = row.getBoundingClientRect();
-        return { direction: getComputedStyle(row).flexDirection, hintBottom: hint.bottom, inputTop: input.top, inputLeft: input.left, nameLeft: name.left, rowLeft: rowBox.left };
-      }));
-      assert.equal(phoneRows.length, 2);
-      for (const row of phoneRows) {
-        assert.equal(row.direction, 'column', 'on a phone each threshold row stacks');
-        assert.ok(row.hintBottom < row.inputTop - 1, `on a phone the hint sits above the input with a gap (hint bottom ${row.hintBottom}, input top ${row.inputTop})`);
-        assert.ok(Math.abs(row.inputLeft - row.nameLeft) <= 1 && Math.abs(row.inputLeft - row.rowLeft) <= 1, 'on a phone the input aligns with the row text');
-      }
-      await phone.close();
-      await page.$eval('.machine-disk-notice-value', el => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), false, 'an edit turns Save on');
-      await page.$eval('.machine-disk-save', el => el.click());
-      const index = await waitRequest(page, 'PUT', '/api/disk/settings');
-      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), { notice: { unit: 'percent_used', value: 70 }, refusal: { unit: 'gib_free', value: 4 }, overrides: [] });
-      await answer(page, index, 200, { notice: { unit: 'percent_used', value: 70 }, refusal: saved.refusal });
-      await page.waitForFunction(() => document.querySelector('#machines-note').textContent === 'Disk thresholds saved.');
-      assert.equal(await page.$eval('.machine-disk-notice-value', el => el.value), '70');
-      assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), true, 'Save is off again once the saved state is back');
+      await page.waitForSelector('#machines-disk-defaults');
+      assert.equal(await page.$eval('#machines-disk-defaults', el => el.textContent),
+        'New volumes start at notice 85 % used and refusal 3 GiB free; a volume is tuned in its own machine\'s section below.',
+        'the muted line states the built-in defaults and where a volume is tuned');
+      assert.equal(await page.$('#machines-disk-settings'), null, 'the global editor card is gone');
+      assert.deepEqual(await page.$$eval('.machine-disk-save', rows => rows.length), 0, 'no global save button');
       await page.close();
-      // The server is the validator: a notice level its refusal does not top comes back with the server's message.
-      const strict = { notice: { unit: 'percent_used', value: 80 }, refusal: { unit: 'percent_used', value: 90 } };
-      const invalid = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': strict } });
-      await cards(invalid);
-      await invalid.waitForSelector('#machines-disk-settings');
-      await invalid.$eval('.machine-disk-notice-value', el => { el.value = '96'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await invalid.$eval('.machine-disk-save', el => el.click());
-      const pending = await waitRequest(invalid, 'PUT', '/api/disk/settings');
-      await answer(invalid, pending, 400, { error: 'invalid_request', message: 'thresholds use unit percent_used (whole number 1-99) or gib_free (positive number up to 1048576 GiB), and a same-unit refusal threshold must be strictly stricter than the notice threshold' });
-      await invalid.waitForFunction(() => document.querySelector('#machines-disk-settings .error').textContent.includes('stricter'));
-      await invalid.close();
-      // A light client check: a percent value with decimals never reaches the server.
-      const light = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
-      await cards(light);
-      await light.waitForSelector('#machines-disk-settings');
-      await light.$eval('.machine-disk-notice-value', el => { el.value = '70.5'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await light.$eval('.machine-disk-save', el => el.click());
-      await settle(light);
-      assert.deepEqual(await calls(light, 'PUT'), [], 'a whole-number rule the client can check keeps the request off the wire');
-      assert.match(await light.$eval('#machines-disk-settings .error', el => el.textContent), /1 to 99/);
-      await light.close();
-      // Switching a threshold's unit clears its value; the next save sends the new unit.
-      const switched = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
-      await cards(switched);
-      await switched.waitForSelector('#machines-disk-settings');
-      await switched.$eval('.machine-disk-refusal-unit', el => { el.value = 'percent_used'; el.dispatchEvent(new Event('change', { bubbles: true })); });
-      assert.equal(await switched.$eval('.machine-disk-refusal-value', el => el.value), '', 'switching the unit clears the value');
-      await switched.$eval('.machine-disk-refusal-value', el => { el.value = '95'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await switched.$eval('.machine-disk-save', el => el.click());
-      const put = await waitRequest(switched, 'PUT', '/api/disk/settings');
-      assert.deepEqual(await switched.evaluate(index => window.__requests[index].body, put), { notice: saved.notice, refusal: { unit: 'percent_used', value: 95 }, overrides: [] });
-      await switched.close();
+      const failed = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': { status: 500, body: { message: 'The disk is full' } } } });
+      await cards(failed);
+      await failed.waitForFunction(() => document.querySelector('#machines-disk-error')?.textContent === 'The disk is full');
+      await failed.close();
     }
-    // Per-volume overrides: a machine's reported volumes inherit by default, a saved override whose volume
-    // stopped reporting is shown as not reporting with an icon delete control, and the editor saves the
-    // whole override list with the global levels.
+    // Per-volume rows: every reported volume gets one aligned grid row prefilled with the effective levels, a row
+    // still on the defaults carries the small default marker, a customised row carries a reset icon, a stale
+    // override keeps its row marked not reporting with a delete icon, validation shows inline on the row, and
+    // the section's own Save button sends the overrides alone and stores nothing for default rows.
     {
-      const hostWithVolume = { ...host, disk_volumes: [{ volume: '/Volumes/Ext', label: 'Ext' }] };
+      const hostWithVolume = { ...host, disk_volumes: [{ volume: '/Volumes/Ext', label: 'Ext' }, { volume: '/', label: '/' }] };
       const oldOverride = { machine_id: 'mch_host', volume: '/Volumes/Old', notice: { unit: 'percent_used', value: 55 }, refusal: { unit: 'percent_used', value: 70 } };
       const saved = { notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 }, overrides: [oldOverride] };
-      const page = await mount({ auto: { [MACHINES]: { machines: [hostWithVolume] }, 'GET /api/disk/settings': saved } });
+      const report = { volumes: [{ machine_id: 'mch_host', volume: '/Volumes/Ext', free_bytes: 12884901888, total_bytes: 107374182400 }, { machine_id: 'mch_host', volume: '/', free_bytes: 42949672960, total_bytes: 107374182400 }] };
+      const page = await mount({ auto: { [MACHINES]: { machines: [hostWithVolume] }, 'GET /api/disk/settings': saved, 'GET /api/disk': report } });
       await cards(page);
       await page.waitForSelector('.machine-disk-edit');
       assert.match(await page.$eval('.machine-disk-edit', el => el.textContent), /Disk thresholds per volume/);
       await page.$eval('.machine-disk-edit', el => el.click());
-      await page.waitForSelector('.machine-disk-overrides');
-      assert.deepEqual(await page.$$eval('.machine-disk-override', rows => rows.map(row => [row.dataset.volume, row.dataset.reporting, row.querySelector('.machine-disk-override-missing')?.textContent || null, row.querySelector('.machine-disk-override-mode')?.value || null])),
-        [['/Volumes/Ext', 'true', null, 'inherit'], ['/Volumes/Old', 'false', 'not reporting', null]], 'known volumes inherit; a vanished volume keeps its override marked not reporting');
+      await page.waitForSelector('.machine-disk-override-grid');
+      // The grid rows: full mount path labels (never clipped), the free/total figures from the report, the
+      // effective values prefilled, and the default marker on rows still at the built-ins.
+      assert.deepEqual(await page.$$eval('.machine-disk-override-label', cells => cells.map(cell => [cell.dataset.volume, cell.dataset.reporting, cell.querySelector('.machine-disk-override-path').textContent, cell.querySelector('.machine-disk-override-size')?.textContent || null, cell.querySelector('.machine-disk-override-missing')?.textContent || null, cell.querySelector('.machine-disk-override-default')?.textContent || null])),
+        [['/Volumes/Ext', 'true', '/Volumes/Ext', '12 GiB of 100 GiB free', null, 'default'],
+          ['/', 'true', '/', '40 GiB of 100 GiB free', null, 'default'],
+          ['/Volumes/Old', 'false', '/Volumes/Old', null, 'not reporting', null]], 'the reporting rows show their size and the default marker, the stale row not reporting');
+      assert.deepEqual(await page.$$eval('.machine-disk-override-notice-value', inputs => inputs.map(input => input.value)), ['85', '85', '55'], 'each row is prefilled with its effective notice value');
+      assert.deepEqual(await page.$$eval('.machine-disk-override-refusal-value', inputs => inputs.map(input => input.value)), ['3', '3', '70'], 'each row is prefilled with its effective refusal value');
+      assert.deepEqual(await page.$$eval('.machine-disk-override-mode', rows => rows.length), 0, 'the Inherit-default mode select is gone');
+      assert.equal(await page.$eval('.machine-disk-override-grid', grid => getComputedStyle(grid).display), 'grid', 'the rows share one aligned grid');
+      // Alignment: the notice inputs of the three rows share one left edge, and so do the refusal ones.
+      const aligned = await page.evaluate(() => {
+        const lefts = selector => [...document.querySelectorAll(selector)].map(input => input.getBoundingClientRect().left);
+        const notice = lefts('.machine-disk-override-notice-value');
+        const refusal = lefts('.machine-disk-override-refusal-value');
+        const same = values => Math.max(...values) - Math.min(...values) <= 1;
+        return { notice: same(notice), refusal: same(refusal) };
+      });
+      assert.deepEqual(aligned, { notice: true, refusal: true }, 'the value columns align across the rows');
+      assert.equal(await page.$eval('.machine-disk-override-path', el => el.getBoundingClientRect().width < el.parentElement.getBoundingClientRect().width), true, 'the mount path fits its cell instead of being clipped');
+      // Only a customised reporting row carries the reset icon; the stale override keeps its delete icon.
+      assert.deepEqual(await page.$$eval('.machine-disk-override-reset', rows => rows.length), 0, 'a row on the defaults carries no reset icon');
       assert.deepEqual(await page.$eval('.machine-disk-override-delete', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask'), el.textContent]), ['Delete override for /Volumes/Old', 'Delete override for /Volumes/Old', true, ''], 'the delete control is an SVG icon button with a tooltip');
-      await page.$eval('.machine-disk-override-delete', el => el.click());
-      assert.equal(await page.$$eval('.machine-disk-override[data-volume="/Volumes/Old"] .machine-disk-override-mode', rows => rows[0].value), 'inherit', 'deleting the stale override sets it back to inherit');
-      await page.$eval('.machine-disk-override[data-volume="/Volumes/Ext"] .machine-disk-override-mode', el => { el.value = 'custom'; el.dispatchEvent(new Event('change', { bubbles: true })); });
-      await page.waitForSelector('.machine-disk-override[data-volume="/Volumes/Ext"] .machine-disk-override-notice-value');
+      // Saving without a change sends nothing: the section's Save is off until something changes.
+      assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), true, 'Save is off while nothing changed');
+      assert.deepEqual(await calls(page, 'PUT'), [], 'no PUT while nothing changed');
+      // An inline validation error sits on the row it belongs to and keeps the request off the wire.
+      await page.$eval('.machine-disk-override-notice-value', el => { el.value = '70.5'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => document.querySelector('.machine-disk-save').disabled === false);
+      await page.$eval('.machine-disk-save', el => el.click());
+      await settle(page);
+      assert.deepEqual(await calls(page, 'PUT'), [], 'an invalid row keeps the request off the wire');
+      const errorRow = await page.$eval('.machine-disk-override-error', el => [el.dataset.volume, el.getAttribute('role'), el.textContent]);
+      assert.equal(errorRow[0], '/Volumes/Ext', 'the error sits on the row it belongs to');
+      assert.equal(errorRow[1], 'alert');
+      assert.match(errorRow[2], /1 to 99/);
+      // Fix the value, then reset the row with the icon: it goes back to the defaults and Save turns off again.
       await page.$eval('.machine-disk-override-notice-value', el => { el.value = '60'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await page.$eval('.machine-disk-override-refusal-unit', el => { el.value = 'percent_used'; el.dispatchEvent(new Event('change', { bubbles: true })); });
-      assert.equal(await page.$eval('.machine-disk-override-refusal-value', el => el.value), '', 'switching an override unit clears its value');
       await page.$eval('.machine-disk-override-refusal-value', el => { el.value = '75'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => !document.querySelector('.machine-disk-override-error'));
+      assert.deepEqual(await page.$eval('.machine-disk-override-reset', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-rotate-ccw'), el.textContent]),
+        ['Reset /Volumes/Ext to the defaults', 'Reset /Volumes/Ext to the defaults', true, ''], 'the reset control is an SVG icon button with a tooltip');
+      await page.$eval('.machine-disk-override-reset', el => el.click());
+      await page.waitForFunction(() => document.querySelector('.machine-disk-save').disabled === true, undefined, 'resetting the customised row turns Save off again');
+      assert.deepEqual(await page.$$eval('.machine-disk-override-default', rows => rows.length), 2, 'the reset row and the inherited row read as default; the stale one stays custom until deleted');
+      // A customised row saves as an override; the PUT carries the overrides alone, and a stale row whose
+      // delete was clicked stores nothing.
+      await page.$eval('.machine-disk-override-notice-value', el => { el.value = '60'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-disk-cell[data-volume="/Volumes/Ext"] .machine-disk-override-refusal-value', el => { el.value = '75'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => document.querySelector('.machine-disk-save').disabled === false);
       await page.$eval('.machine-disk-save', el => el.click());
       const index = await waitRequest(page, 'PUT', '/api/disk/settings');
       assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), {
-        notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 },
-        overrides: [{ machine_id: 'mch_host', volume: '/Volumes/Ext', notice: { unit: 'percent_used', value: 60 }, refusal: { unit: 'percent_used', value: 75 } }],
-      }, 'the PUT carries the defaults and the full override list with the stale one removed');
-      await answer(page, index, 200, { notice: saved.notice, refusal: saved.refusal, overrides: [{ machine_id: 'mch_host', volume: '/Volumes/Ext', notice: { unit: 'percent_used', value: 60 }, refusal: { unit: 'percent_used', value: 75 } }] });
+        overrides: [
+          { machine_id: 'mch_host', volume: '/Volumes/Ext', notice: { unit: 'percent_used', value: 60 }, refusal: { unit: 'gib_free', value: 75 } },
+          { machine_id: 'mch_host', volume: '/Volumes/Old', notice: { unit: 'percent_used', value: 55 }, refusal: { unit: 'percent_used', value: 70 } },
+        ],
+      }, 'the PUT carries only the overrides, with the stale one kept until its delete is saved');
+      await answer(page, index, 200, { notice: saved.notice, refusal: saved.refusal, overrides: [{ machine_id: 'mch_host', volume: '/Volumes/Ext', notice: { unit: 'percent_used', value: 60 }, refusal: { unit: 'gib_free', value: 75 } }, oldOverride] });
       await page.waitForFunction(() => document.querySelector('#machines-note').textContent === 'Disk thresholds saved.');
-      assert.deepEqual(await page.$$eval('.machine-disk-override', rows => rows.map(row => row.dataset.volume)), ['/Volumes/Ext'], 'the deleted override disappears once saved');
       assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), true, 'Save is off once the saved overrides are back');
-      await page.$eval('.machine-disk-override-mode', el => { el.value = 'inherit'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      // Deleting the stale override and saving stores nothing for it; a row edited back onto the defaults
+      // drops its override instead of storing a copy.
+      await page.$eval('.machine-disk-override-delete', el => el.click());
+      await page.waitForFunction(() => document.querySelector('.machine-disk-save').disabled === false);
+      await page.$eval('.machine-disk-override-notice-value', el => { el.value = '85'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-disk-cell[data-volume="/Volumes/Ext"] .machine-disk-override-refusal-value', el => { el.value = '3'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => document.querySelector('.machine-disk-save').disabled === false, undefined, 'editing the row back onto the defaults still counts as a change until it is saved');
       await page.$eval('.machine-disk-save', el => el.click());
-      const inheritIndex = await waitRequest(page, 'PUT', '/api/disk/settings');
-      assert.deepEqual(await page.evaluate(index => window.__requests[index].body.overrides, inheritIndex), [], 'inheriting removes the override from the PUT');
+      const dropIndex = await waitRequest(page, 'PUT', '/api/disk/settings');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body.overrides, dropIndex), [], 'a row back on the defaults and a deleted stale row store nothing');
+      await answer(page, dropIndex, 200, { notice: saved.notice, refusal: saved.refusal, overrides: [] });
+      await settle(page);
+      await page.waitForFunction(() => document.querySelectorAll('.machine-disk-override-default').length === 2 && !document.querySelector('.machine-disk-override-label[data-volume="/Volumes/Old"]'), undefined, 'the deleted stale row is gone and the two reporting rows read as default');
+      // The help text no longer points at another card.
+      const help = await page.$eval('.machine-disk-overrides .settings-desc', el => el.textContent);
+      assert.ok(!/above|disk thresholds button/i.test(help), `the help text points nowhere else: ${help}`);
+      // A server refusal lands on the section that sent the save.
+      const refused = await mount({ auto: { [MACHINES]: { machines: [hostWithVolume] }, 'GET /api/disk/settings': saved, 'GET /api/disk': report } });
+      await cards(refused);
+      await refused.$eval('.machine-disk-edit', el => el.click());
+      await refused.waitForSelector('.machine-disk-override-grid');
+      await refused.$eval('.machine-disk-override-notice-value', el => { el.value = '60'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await refused.$eval('.machine-disk-cell[data-volume="/Volumes/Ext"] .machine-disk-override-refusal-value', el => { el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await refused.waitForFunction(() => document.querySelector('.machine-disk-save').disabled === false);
+      await refused.$eval('.machine-disk-save', el => el.click());
+      const refusedIndex = await waitRequest(refused, 'PUT', '/api/disk/settings');
+      await answer(refused, refusedIndex, 400, { error: 'invalid_request', message: 'override for /Volumes/Ext on mch_host must be a valid notice and refusal pair' });
+      await refused.waitForFunction(() => document.querySelector('.machine-disk-overrides .error')?.textContent.includes('valid notice and refusal pair'));
+      await refused.close();
       await page.close();
     }
+
     // Quiet hours are editable from a labelled modal and active hours use an icon with a tooltip.
     {
       const now = new Date();

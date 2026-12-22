@@ -55,10 +55,9 @@ function MachineCard({ store, machine }) {
       ${machine.is_host && html`<div class="machine-scope-disabled-block"><label class="machine-scope-option"><input type="checkbox" class="machine-scope-disabled" checked=${store.scopeDisabled.value} onChange=${event => store.scopeDisabled.value = event.currentTarget.checked} />Disabled</label><p class="settings-desc">Disabled stops the local supervisor and prevents agents from running here. Stop or move active agents before removing their project or disabling this machine.</p></div>`}
       <button type="button" class="btn btn-primary machine-scope-save" disabled=${store.scopeBusy.value} onClick=${() => store.saveScope(machine)}>Save machine</button>
     </div>`}
-    ${!machine.revoked_at && (machine.disk_volumes?.length || store.diskOverrides.value.some(item => item.machine_id === machine.id)) && html`<button type="button" class="machine-section-toggle machine-disk-edit" aria-expanded=${store.diskEditMachine.value === machine.id} onClick=${() => { store.diskEditMachine.value = store.diskEditMachine.value === machine.id ? '' : machine.id; }}><span>Disk thresholds per volume</span><${Icon} name="chevron" size=${14} className="machine-section-chevron" /></button>`}
-    ${!machine.revoked_at && store.diskEditMachine.value === machine.id && html`<div class="settings-group machine-disk-overrides" role="group" aria-label=${`Disk thresholds on ${machine.name}`}>
-      ${store.diskOverrideRows(machine).map(row => html`<${MachineDiskOverride} key=${row.volume} store=${store} machine=${machine} row=${row} />`)}
-      <p class="settings-desc">Per-volume levels override the defaults for this machine. Changes are saved with the disk thresholds button above.</p>
+    ${!machine.revoked_at && store.diskSettings.value && (machine.disk_volumes?.length || store.diskOverrides.value.some(item => item.machine_id === machine.id)) && html`<button type="button" class="machine-section-toggle machine-disk-edit" aria-expanded=${store.diskEditMachine.value === machine.id} onClick=${() => { store.diskEditMachine.value = store.diskEditMachine.value === machine.id ? '' : machine.id; }}><span>Disk thresholds per volume</span><${Icon} name="chevron" size=${14} className="machine-section-chevron" /></button>`}
+    ${!machine.revoked_at && store.diskSettings.value && store.diskEditMachine.value === machine.id && html`<div class="settings-group machine-disk-overrides" role="group" aria-label=${`Disk thresholds on ${machine.name}`}>
+      <${MachineDiskRows} store=${store} machine=${machine} />
     </div>`}
     ${current.length > 0 && html`<ul class="machine-instances" aria-label="Supervisor instances">${current.map(renderInstance)}</ul>`}
     ${visiblePast.length > 0 && html`<details class="machine-past-instances"><summary>Past instances (${visiblePast.length})</summary><ul class="machine-instances" aria-label="Past supervisor instances">${visiblePast.map(renderInstance)}</ul></details>`}
@@ -70,65 +69,59 @@ const diskUnits = [
   ['gib_free', 'GiB free'],
 ];
 
-function DiskOverrideThreshold({ store, machine, row, which, draft }) {
-  const unit = which === 'notice' ? draft.noticeUnit : draft.refusalUnit;
-  const value = which === 'notice' ? draft.noticeValue : draft.refusalValue;
-  const name = which === 'notice' ? 'Notice' : 'Refusal';
-  return html`<div class="machine-disk-row machine-disk-override-row">
-    <span class="machine-disk-name">${name}</span>
-    <span class="machine-disk-control">
-      <input type="number" class=${`machine-disk-override-${which}-value settings-text-input`} aria-label=${`${name} value for ${row.label}`} min=${unit === 'percent_used' ? 1 : 0} max=${unit === 'percent_used' ? 99 : undefined} step=${unit === 'percent_used' ? 1 : 'any'} value=${value} onInput=${event => store.setDiskOverrideValue(machine, row.volume, which, event.currentTarget.value)} />
-      <select class=${`machine-disk-override-${which}-unit settings-select`} aria-label=${`${name} unit for ${row.label}`} value=${unit} onChange=${event => store.setDiskOverrideUnit(machine, row.volume, which, event.currentTarget.value)}>
-        ${diskUnits.map(([id, label]) => html`<option key=${id} value=${id}>${label}</option>`)}
-      </select>
-    </span>
-  </div>`;
-}
+const gib = bytes => {
+  const value = bytes / (1024 * 1024 * 1024);
+  return `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10} GiB`;
+};
 
-function MachineDiskOverride({ store, machine, row }) {
+// One aligned row per reported volume: the full mount path (never clipped, with the free/total figures
+// when the disk report brought them), then Notice and Refusal as value and unit, prefilled with the
+// effective levels. A row still on the built-in defaults carries a small "default" marker; a customised
+// row carries a reset icon, and a row whose volume stopped reporting keeps its place with a delete icon.
+function MachineDiskRow({ store, machine, row }) {
   const draft = store.diskOverrideDraft(machine, row.volume);
-  if (!row.reporting && draft.saved && draft.mode === 'custom') {
-    return html`<div class="machine-disk-override" data-volume=${row.volume} data-reporting="false">
-      <div class="machine-disk-override-head"><span class="machine-disk-override-label">${row.label}</span><span class="machine-disk-override-missing">not reporting</span>
-        <${IconButton} name="trash" label=${`Delete override for ${row.label}`} danger className="machine-disk-override-delete" onClick=${() => store.deleteDiskOverride(machine, row.volume)} /></div>
-    </div>`;
-  }
-  return html`<div class="machine-disk-override" data-volume=${row.volume} data-reporting=${row.reporting ? 'true' : 'false'}>
-    <div class="machine-disk-override-head"><span class="machine-disk-override-label">${row.label}</span>${!row.reporting && html`<span class="machine-disk-override-missing">not reporting</span>`}
-      <select class="machine-disk-override-mode settings-select" aria-label=${`Threshold mode for ${row.label}`} value=${draft.mode} onChange=${event => store.setDiskOverrideMode(machine, row.volume, event.currentTarget.value)}>
-        <option value="inherit">Inherit default</option>
-        <option value="custom">Custom</option>
-      </select>
-    </div>
-    ${draft.mode === 'custom' && html`<${DiskOverrideThreshold} store=${store} machine=${machine} row=${row} which="notice" draft=${draft} /><${DiskOverrideThreshold} store=${store} machine=${machine} row=${row} which="refusal" draft=${draft} />`}
-  </div>`;
-}
-
-function DiskThreshold({ store, which, name, hint }) {
-  const unit = which === 'notice' ? store.diskNoticeUnit : store.diskRefusalUnit;
-  const value = which === 'notice' ? store.diskNoticeValue : store.diskRefusalValue;
-  return html`<div class="machine-disk-row">
-    <span class="machine-disk-name">${name}<small class="settings-desc">${hint}</small></span>
-    <span class="machine-disk-control">
-      <input type="number" class=${`machine-disk-${which}-value settings-text-input`} aria-label=${`${name} value`} min=${unit.value === 'percent_used' ? 1 : 0} max=${unit.value === 'percent_used' ? 99 : undefined} step=${unit.value === 'percent_used' ? 1 : 'any'} value=${value.value} onInput=${event => value.value = event.currentTarget.value} />
-      <select class=${`machine-disk-${which}-unit settings-select`} aria-label=${`${name} unit`} value=${unit.value} onChange=${event => store.setDiskUnit(which, event.currentTarget.value)}>
+  if (!draft) return null;
+  const info = store.diskVolumeInfo.value[store.diskOverrideKey(machine.id, row.volume)];
+  const customised = !store.diskRowIsDefault(draft);
+  const error = store.diskRowError(draft);
+  const cell = (which, name) => {
+    const unit = which === 'notice' ? draft.noticeUnit : draft.refusalUnit;
+    const value = which === 'notice' ? draft.noticeValue : draft.refusalValue;
+    return html`<span class="machine-disk-cell" data-volume=${row.volume}>
+      <input type="number" class=${`machine-disk-override-${which}-value settings-text-input`} aria-label=${`${name} value for ${row.volume}`} min=${unit === 'percent_used' ? 1 : 0} max=${unit === 'percent_used' ? 99 : undefined} step=${unit === 'percent_used' ? 1 : 'any'} value=${value} onInput=${event => store.setDiskOverrideValue(machine, row.volume, which, event.currentTarget.value)} />
+      <select class=${`machine-disk-override-${which}-unit settings-select`} aria-label=${`${name} unit for ${row.volume}`} value=${unit} onChange=${event => store.setDiskOverrideUnit(machine, row.volume, which, event.currentTarget.value)}>
         ${diskUnits.map(([id, label]) => html`<option key=${id} value=${id}>${label}</option>`)}
       </select>
-    </span>
-  </div>`;
+    </span>`;
+  };
+  const label = html`<span class="machine-disk-cell machine-disk-override-label" data-volume=${row.volume} data-reporting=${row.reporting ? 'true' : 'false'}>
+    <span class="machine-disk-override-path">${row.volume}</span>${info && info.total_bytes > 0 && html`<small class="machine-disk-override-size">${gib(info.free_bytes)} of ${gib(info.total_bytes)} free</small>`}
+    ${!row.reporting && html`<span class="machine-disk-override-missing">not reporting</span>`}
+    ${!customised && html`<span class="machine-disk-override-default">default</span>`}
+  </span>`;
+  return [label,
+    cell('notice', 'Notice'),
+    cell('refusal', 'Refusal'),
+    html`<span class="machine-disk-cell machine-disk-override-actions" data-volume=${row.volume}>
+      ${customised && row.reporting && html`<${IconButton} name="rotate-ccw" label=${`Reset ${row.volume} to the defaults`} className="machine-disk-override-reset" onClick=${() => store.resetDiskOverride(machine, row.volume)} />`}
+      ${!row.reporting && html`<${IconButton} name="trash" label=${`Delete override for ${row.volume}`} danger className="machine-disk-override-delete" onClick=${() => store.deleteDiskOverride(machine, row.volume)} />`}
+    </span>`,
+    error && html`<p class="machine-disk-override-error error" role="alert" data-volume=${row.volume}>${error}</p>`];
 }
 
-function DiskSettings({ store }) {
-  const settings = store.diskSettings.value;
-  if (!settings) return null;
-  return html`<section id="machines-disk-settings" class="settings-group machine-disk-settings" aria-labelledby="machines-disk-settings-title">
-    <h3 id="machines-disk-settings-title">Disk space thresholds</h3>
-    <p class="settings-desc">Default for all volumes. These levels apply to every machine with the disk watchdog unless a machine volume has its own override.</p>
-    <${DiskThreshold} store=${store} which="notice" name="Notice" hint="The project leads and the owner are told once when a volume reaches this level." />
-    <${DiskThreshold} store=${store} which="refusal" name="Refusal" hint="New agents and run_command jobs are refused on a fuller volume; running turns continue." />
-    <p class="error" role="alert">${store.diskError.value}</p>
-    <button type="button" class="btn btn-primary machine-disk-save" disabled=${store.diskBusy.value || !store.diskDirty()} onClick=${() => store.saveDiskSettings()}>Save disk thresholds</button>
-  </section>`;
+function MachineDiskRows({ store, machine }) {
+  const rows = store.diskOverrideRows(machine);
+  const saveError = store.diskSaveErrors.value[machine.id] || '';
+  return html`<div class="machine-disk-override-grid">
+    <span class="machine-disk-override-head">Volume</span>
+    <span class="machine-disk-override-head">Notice</span>
+    <span class="machine-disk-override-head">Refusal</span>
+    <span class="machine-disk-override-head"></span>
+    ${rows.map(row => html`<${MachineDiskRow} key=${row.volume} store=${store} machine=${machine} row=${row} />`)}
+  </div>
+  <p class="settings-desc">Per-volume levels override the built-in defaults for this machine; a row left on the defaults stores nothing.</p>
+  <p class="error" role="alert">${saveError}</p>
+  <button type="button" class="btn btn-primary machine-disk-save" disabled=${store.diskBusy.value || !store.machineDiskDirty(machine)} onClick=${() => store.saveMachineDisk(machine)}>Save thresholds</button>`;
 }
 
 export function MachinesPage({ store }) {
@@ -147,7 +140,8 @@ export function MachinesPage({ store }) {
     ${store.remoteEnabled.value === true && html`<p id="machines-experimental" class="settings-intro machine-remote-banner" role="note">Remote machines are experimental in v2.0 (force-enabled with <code>AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1</code>); they are reworked in v2.1.</p>`}
     <p id="machines-error" class="error" role="alert">${store.error.value}</p>
     <p id="machines-note" class="settings-intro" role="status">${store.note.value}</p>
-    <${DiskSettings} store=${store} />
+    ${store.diskSettings.value && html`<p id="machines-disk-defaults" class="settings-intro machine-disk-defaults">New volumes start at notice ${store.diskSettings.value.notice.unit === 'percent_used' ? `${store.diskSettings.value.notice.value} % used` : `${store.diskSettings.value.notice.value} GiB free`} and refusal ${store.diskSettings.value.refusal.unit === 'gib_free' ? `${store.diskSettings.value.refusal.value} GiB free` : `${store.diskSettings.value.refusal.value} % used`}; a volume is tuned in its own machine's section below.</p>`}
+    ${store.diskError.value && html`<p id="machines-disk-error" class="error" role="alert">${store.diskError.value}</p>`}
     <div id="machines-list">${machines === undefined ? '' : machines === null ? 'Loading machines…' : live.length ? live.map(machine => html`<${MachineCard} key=${machine.id} store=${store} machine=${machine} />`) : html`<p class="settings-intro">No machines yet.</p>`}</div>
     ${revoked.length > 0 && html`<details class="machine-past-instances machine-revoked" id="machines-revoked"><summary>Revoked (${revoked.length})</summary><ul class="machine-instances" aria-label="Revoked machines">${revoked.map(machine => html`<li class="machine-revoked-machine" key=${machine.id}><${MachineCard} store=${store} machine=${machine} /></li>`)}</ul></details>`}`;
 }
