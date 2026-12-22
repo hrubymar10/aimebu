@@ -77,7 +77,13 @@ func connectFakeSupervisor(t *testing.T, f *fixture, keys map[string]string) {
 		}
 		journal.Close()
 	})
-	waitFor(t, func() bool { _, err := f.srv.machineForID(f.machineID); return err == nil })
+	// machineForID sees the connection as soon as it registers, before the
+	// handshake queues HelloAck and marks it dispatchable; a spawn that runs in
+	// between gets a disconnected-supervisor refusal.
+	waitForGuard(t, machineWaitGuard, func() bool {
+		_, err := f.srv.machineForDispatch(f.machineID)
+		return err == nil
+	})
 }
 
 // Holding spawnMu stalls the handshake in grantAgentKeys before it marks the
