@@ -6,6 +6,8 @@ import (
 	"math"
 	"path/filepath"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/pricing"
 )
 
 // A historical turn whose model the price list now prices gets its cost
@@ -64,6 +66,37 @@ func TestBackfillUsageCostsFillsAnUnpricedTurnOnce(t *testing.T) {
 	}
 	if totals.Turns != 3 || totals.TurnsWithCost != 2 || totals.TurnsWithEstimatedCost != 1 || totals.Cost == nil || math.Abs(*totals.Cost-(1.0+want)) > 1e-12 {
 		t.Fatalf("totals after the backfill: %+v", totals)
+	}
+}
+
+// A historical Codex row whose counts are a harness session's running totals is priced at the base rate even when its fresh
+// input exceeds the model's long-prompt threshold: whether one request crossed the threshold is unknown, and the live path
+// prices every Codex report at the base rate too.
+func TestBackfillUsageCostsUsesBaseRateForLongPromptCodexRow(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "long-prompt", "usage", "", usageFrame(map[string]any{
+		"tokens_in": 300000, "tokens_out": 1000, "model": "gpt-6-sol"})); err != nil {
+		t.Fatal(err)
+	}
+	filled, err := s.BackfillUsageCosts(ctx, 100)
+	if err != nil || filled != 1 {
+		t.Fatalf("backfill filled %d rows (%v), want 1", filled, err)
+	}
+	cost, total := costOf(t, s, "long-prompt")
+	input, output := int64(300000), int64(1000)
+	base := pricing.EstimateAtBaseRate("gpt-6-sol", &input, &output, nil, nil)
+	long := pricing.Estimate("gpt-6-sol", &input, &output, nil, nil)
+	if base == nil || long == nil || !(*base < *long) {
+		t.Fatalf("fixture rates: base %v, long %v", base, long)
+	}
+	if !cost.Valid || math.Abs(cost.Float64-*base) > 1e-12 {
+		t.Fatalf("backfilled cost = %+v, want the base-rate estimate %v (long rate %v)", cost, *base, *long)
+	}
+	if total.Valid {
+		t.Fatalf("the backfilled row remembered a cost total: %+v", total)
 	}
 }
 
