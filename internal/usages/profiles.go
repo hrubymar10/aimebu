@@ -409,10 +409,21 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 	}
 	if fetchErr != nil {
 		r.logPollFailureLocked(key, sp.Name, profile)
+	} else if rejectedLogin(profile) {
+		// The provider answered and rejected the stored login: a failed poll
+		// that carries no error, so it must not clear the rate-limit window.
+		r.logPollFailureLocked(key, sp.Name, profile)
 	} else {
 		delete(r.pollLog, storeKey)
 	}
 	r.setStoredLocked(i, profile)
+}
+
+// rejectedLogin reports whether a snapshot describes a login the provider
+// rejected (auth_missing, scope_missing) rather than a successful poll: those
+// come back without an error, so a caller that logs only on errors misses them.
+func rejectedLogin(p Profile) bool {
+	return p.HasCredentials && (p.Status == string(providers.StatusAuthMissing) || p.Status == string(providers.StatusScopeMissing))
 }
 
 // pollFailureLogInterval is the least time between two log lines about one

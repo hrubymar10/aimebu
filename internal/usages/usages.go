@@ -616,6 +616,10 @@ func (r *Reader) refreshLocalOne(ctx context.Context, i int) {
 		if p.HasCredentials {
 			r.logPollFailureLocked(key, "local", p)
 		}
+	} else if rejectedLogin(p) {
+		// The provider answered, and rejected the login: a failed poll that
+		// carries no error, so it must not clear the rate-limit window.
+		r.logPollFailureLocked(key, "local", p)
 	} else {
 		delete(r.pollLog, key+"\x00local")
 	}
