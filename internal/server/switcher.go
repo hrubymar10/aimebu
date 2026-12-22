@@ -264,10 +264,13 @@ func (s *Server) refreshSwitchedUsage(tool, from string) {
 	s.rePollUsage(tool)
 }
 
-// SetUsages replaces the usage reader after every background usage refresh that
-// has already started finishes. A refresh reads the reader when it runs, so
-// swapping the field under a running refresh is a data race; unlike
-// WaitUsageRefreshes this keeps the background work a switch left running.
+// SetUsages is a startup and test setup method, not a runtime hot-swap API:
+// the server installs its reader once at start and only tests swap it
+// afterwards. It replaces the usage reader after every background usage
+// refresh that has already started finishes. A refresh reads the reader when
+// it runs, so swapping the field under a running refresh is a data race;
+// unlike WaitUsageRefreshes this keeps the background work a switch left
+// running.
 func (s *Server) SetUsages(reader *usages.Reader) {
 	s.usagesSwapMu.Lock()
 	defer s.usagesSwapMu.Unlock()
