@@ -28,8 +28,9 @@ struct NotificationPayload {
 
 /// Local notifications only (no APNs): the page tells the app when something needs the person, and the app shows it, in the
 /// foreground too. While the app is suspended on iOS the page's connection is closed and nothing arrives (docs/apple.md).
-final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate {
+final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate, NotificationResponseDelegate {
     static let shared = NotificationCoordinator()
+    private let responses = NotificationResponseRouter()
     @MainActor private weak var model: AppModel?
     @MainActor private var pendingRoute: NotificationRoute?
 
@@ -39,6 +40,7 @@ final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate 
     }
 
     func install() {
+        responses.delegate = self
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
@@ -64,18 +66,24 @@ final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate 
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let route = NotificationRoute(userInfo: response.notification.request.content.userInfo)
         Task { @MainActor in
-            // The app comes forward here; the window that takes the tap is fronted by the delivery itself, which
-            // resolves the window and the view whose page navigates as one pair.
-            #if os(macOS)
-            NSApp.activate(ignoringOtherApps: true)
-            #endif
-            if let route {
-                if let model { model.openNotification(route) }
-                else { pendingRoute = route }
-            }
-            completionHandler()
+            self.responses.handle(actionIdentifier: response.actionIdentifier,
+                                  userInfo: response.notification.request.content.userInfo,
+                                  completion: completionHandler)
         }
+    }
+
+    // MARK: NotificationResponseDelegate
+
+    /// The app came forward for a tap; the window that takes the tap is fronted by the delivery itself.
+    @MainActor func activateForNotificationTap() {
+        #if os(macOS)
+        NSApp.activate(ignoringOtherApps: true)
+        #endif
+    }
+
+    @MainActor func openNotification(_ route: NotificationRoute) {
+        if let model { model.openNotification(route) }
+        else { pendingRoute = route }
     }
 }
