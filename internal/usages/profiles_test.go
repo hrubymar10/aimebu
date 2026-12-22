@@ -338,6 +338,7 @@ func TestForgetProfileDropsSnapshotAndBackoffForAnyProfile(t *testing.T) {
 	g.r.Refresh(context.Background())
 	g.r.mu.Lock()
 	g.r.backoff["claude-code\x00work"] = backoffState{fails: 2, until: time.Now().Add(time.Hour)}
+	g.r.pollLog["claude-code\x00work"] = time.Now()
 	g.r.mu.Unlock()
 	g.r.ForgetProfile("claude-code", "work")
 	if _, ok := g.r.StoredProfile("claude-code", "work"); ok {
@@ -345,6 +346,9 @@ func TestForgetProfileDropsSnapshotAndBackoffForAnyProfile(t *testing.T) {
 	}
 	if _, waiting := g.r.backoff["claude-code\x00work"]; waiting {
 		t.Fatal("a removed profile kept its backoff")
+	}
+	if _, logged := g.r.pollLog["claude-code\x00work"]; logged {
+		t.Fatal("a removed profile kept its poll-log entry")
 	}
 	if p := g.r.Snapshot().Providers[1].Profiles[0]; p.Status != "ok" {
 		t.Fatalf("the live snapshot must be untouched: %+v", p)

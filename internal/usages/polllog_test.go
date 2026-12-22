@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
 // captureLog runs fn with the standard logger writing into a buffer, and
@@ -65,6 +67,24 @@ func TestFailedStoredPollLogsTheLoginAndTheCauseOncePerWindow(t *testing.T) {
 	lines = captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })
 	if len(lines) != 1 {
 		t.Fatalf("a failure past the interval logged %d lines: %q", len(lines), lines)
+	}
+}
+
+// The cause names an HTTP status only when the provider reported a numeric
+// one, matching the page's /^http_\d+$/ helper: anything else stays a bare
+// class.
+func TestPollFailureCauseNamesOnlyANumericHTTPStatus(t *testing.T) {
+	for value, want := range map[string]string{
+		"http_429":  "rate_limited (HTTP 429)",
+		"http_4o2":  "rate_limited",
+		"http_429x": "rate_limited",
+		"http_":     "rate_limited",
+		"429":       "rate_limited",
+	} {
+		p := Profile{ErrorKind: "rate_limited", ErrorDetail: &providers.ErrorDetail{Fields: map[string]string{"claude.http_status": value}}}
+		if got := pollFailureCause(p); got != want {
+			t.Errorf("pollFailureCause(http_status=%q) = %q, want %q", value, got, want)
+		}
 	}
 }
 
