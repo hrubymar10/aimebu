@@ -576,7 +576,10 @@ func (j *Journal) RecordExitInfo(ctx context.Context, turnID string, exit adapte
 	if count == 0 {
 		return sql.ErrNoRows
 	}
-	if exit.SessionRecreated || !exit.TerminalEvent && (exit.StderrTail != "" || exit.ErrorEvent != "") {
+	// A terminal exit normally needs no diagnostic (the turn completed), but
+	// one the supervisor ended itself after an accepted answer carries why it
+	// had to: keep that evidence with the exit.
+	if exit.SessionRecreated || exit.TerminalEvent && exit.ErrorEvent != "" || !exit.TerminalEvent && (exit.StderrTail != "" || exit.ErrorEvent != "") {
 		diagnostic := map[string]any{"stderr_tail": adapter.SanitizeStderr(exit.StderrTail), "error_event": adapter.SanitizeStderr(exit.ErrorEvent)}
 		if exit.ErrorSummary != "" {
 			diagnostic["error_summary"] = adapter.SanitizeStderr(exit.ErrorSummary)
@@ -653,6 +656,35 @@ func (j *Journal) RunningTurnProcesses(ctx context.Context) ([]TurnProcess, erro
 		turns = append(turns, turn)
 	}
 	return turns, rows.Err()
+}
+
+// AnsweredRunningTurns maps the journal's still-running turns to the time
+// their harness's answer was journaled. A turn with an answer and no exit is
+// one whose supervisor died between the answer and the exit (or whose harness
+// hung after answering): the next holder settles it as answered, after the
+// answer-stop grace measured from the answer's own time.
+func (j *Journal) AnsweredRunningTurns(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := j.db.QueryContext(ctx, `SELECT t.turn_id,a.created_at FROM turn_start t JOIN answer a ON a.turn_id=t.turn_id WHERE t.exec='running'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	answered := map[string]time.Time{}
+	for rows.Next() {
+		var turnID, createdAt string
+		if err := rows.Scan(&turnID, &createdAt); err != nil {
+			return nil, err
+		}
+		at, err := time.Parse("2006-01-02T15:04:05.000000000Z", createdAt)
+		if err != nil {
+			// An unreadable time proves nothing about when the answer went in:
+			// treat the grace as already spent, which settles the turn rather
+			// than leaving it open for ever.
+			at = time.Time{}
+		}
+		answered[turnID] = at
+	}
+	return answered, rows.Err()
 }
 
 func (j *Journal) AcknowledgeExit(ctx context.Context, turnID string) error {

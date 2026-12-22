@@ -1994,12 +1994,25 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	}
 	watch := newTurnWatch(limits, now())
 	var stall turnStall
+	// The answer-stop grace: once the turn's final answer has been journaled,
+	// the grace is the only deadline left. A harness that will not end after
+	// its answer is not doing the work any more, and the turn must end as
+	// answered, with or without the harness's cooperation.
+	var graceArmed, graceFired bool
+	var graceDeadline time.Time
 	// The wake channel of the pending deadline. rearm replaces it, so a deadline that fell due while the loop was busy elsewhere is
 	// dropped with its channel and the next one is armed from the watch's own state; with no deadline the nil channel never wakes.
 	var deadlineC <-chan time.Time
 	rearm := func() {
 		deadlineC = nil
 		if stall != "" {
+			return
+		}
+		if graceArmed {
+			if graceFired {
+				return
+			}
+			deadlineC = after(graceDeadline.Sub(now()))
 			return
 		}
 		deadline, _, ok := watch.next()
@@ -2053,6 +2066,11 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				abandon(err)
 				return
 			}
+			// The answer is durable: the answer-stop grace starts here, and
+			// whatever the harness does while exiting is no longer a stall of
+			// the work itself.
+			graceArmed = true
+			graceDeadline = now().Add(answerStopGrace)
 		default:
 			return
 		}
@@ -2098,6 +2116,25 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				}
 				rearm()
 			case <-deadlineC:
+				if graceArmed && !graceFired {
+					if now().Before(graceDeadline) {
+						rearm()
+						continue
+					}
+					// The grace has run out and the harness still has not
+					// ended: end the turn for it. No cancel intent and no
+					// stall — the work is done; the exit is settled below as
+					// answered.
+					graceFired = true
+					log.Printf("supervisor: agent %s turn %s answered but its harness did not end within %s; ending the turn as answered", delivery.AgentID, delivery.TurnID, answerStopGrace)
+					if killer, ok := turn.(interface{ Kill() error }); ok {
+						_ = killer.Kill()
+					} else {
+						_ = turn.Cancel()
+					}
+					rearm()
+					continue
+				}
 				// Partial streaming output is not an adapter event, but it proves
 				// the harness is alive.
 				if lo, ok := turn.(interface{ LastOutput() time.Time }); ok {
@@ -2139,6 +2176,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				continue
 			}
 			forward(event)
+			// An answer that was just journaled armed the answer-stop grace:
+			// re-arm the deadline watcher so the grace is what it waits by.
+			rearm()
 		}
 		var err error
 		exit, err = turn.Wait()
@@ -2165,6 +2205,15 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	// A turn the supervisor ended on purpose without the agent being stopped (the owner's restart of the local supervisor, or the server's
 	// turn interrupt) is reported interrupted, not cancelled. An answer that arrived first wins, and so does a stop of the agent.
 	interruptReason := ""
+	// The answer-stop grace fired and the harness still would not end: the
+	// turn is answered, not interrupted and not cancelled. Its own exit code
+	// belongs to the kill, not to the work; the evidence names the grace.
+	if graceFired && !exit.TerminalEvent {
+		exit.TerminalEvent = true
+		exit.CancelIntent = false
+		exit.ExitCode = 0
+		exit.ErrorEvent = fmt.Sprintf("the harness did not end within %s after its final answer; the supervisor ended the turn as answered", answerStopGrace)
+	}
 	if requested, ours := c.settleTurnInterrupt(delivery, turn, exit); requested && ours {
 		interruptReason = turnInterruptedOnRequest
 	}

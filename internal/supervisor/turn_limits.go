@@ -18,7 +18,19 @@ const (
 
 	defaultTurnIdle = 30 * time.Minute
 	defaultTurnMax  = 90 * time.Minute
+
+	// defaultAnswerStopGrace bounds how long a turn keeps its harness process
+	// after the turn's final answer is in. The answer is the turn's work; a
+	// harness that will not end after it is not doing the work any more, and
+	// the idle watchdog must not be the thing that notices (an answer resets
+	// the idle deadline). The supervisor ends the turn as answered at the
+	// deadline, with or without the harness's cooperation.
+	defaultAnswerStopGrace = 60 * time.Second
 )
+
+// answerStopGrace is the answer-stop grace, as a variable so the tests can
+// shorten it. See defaultAnswerStopGrace.
+var answerStopGrace = defaultAnswerStopGrace
 
 // TurnLimits are the stall deadlines enforced by Client.runTurn for one turn.
 // A zero field disables that deadline.

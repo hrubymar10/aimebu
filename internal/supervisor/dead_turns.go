@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
 
 // lostExit is the exit a turn gets when the supervisor that ran it died and nothing else proves how it ended. It is the exit a drain
@@ -42,6 +43,10 @@ func (c *Client) settleDeadTurns(ctx context.Context, includeLegacy bool) (int, 
 	if err != nil {
 		return 0, err
 	}
+	answered, err := c.Journal.AnsweredRunningTurns(ctx)
+	if err != nil {
+		return 0, err
+	}
 	settled := 0
 	settle := func(turnID string) error {
 		err := c.Journal.RecordExitInfo(ctx, turnID, lostExit())
@@ -54,6 +59,26 @@ func (c *Client) settleDeadTurns(ctx context.Context, includeLegacy bool) (int, 
 		return err
 	}
 	for _, turn := range turns {
+		if answerAt, ok := answered[turn.TurnID]; ok {
+			// The turn's answer is durable but no exit was recorded: the
+			// previous supervisor died between the answer and the exit, or the
+			// harness hung after answering. The turn is settled answered once
+			// its answer-stop grace has run out, never as supervisor_lost —
+			// the work was done. A drain does not wait: its orphan has been on
+			// its own since the crash.
+			if remaining := time.Until(answerAt.Add(answerStopGrace)); includeLegacy || remaining <= 0 {
+				done, err := c.settleAnsweredTurn(ctx, turn)
+				if err != nil {
+					return settled, err
+				}
+				settled += done
+			} else {
+				answer := answerAt
+				candidate := turn
+				telemetry.Go(ctx, func() { c.settleAnsweredTurnAfterGrace(ctx, candidate, answer) })
+			}
+			continue
+		}
 		if turn.Pid <= 0 || turn.Pgid <= 0 || turn.Start == "" {
 			// No identity: today's behaviour. A drain ends the row as it always did; a regular startup leaves it to that path.
 			if !includeLegacy {
@@ -102,6 +127,75 @@ func (c *Client) settleDeadTurns(ctx context.Context, includeLegacy bool) (int, 
 		return settled, err
 	}
 	return settled + n, nil
+}
+
+// answeredExit is the exit of a turn whose harness answered and then never
+// ended its turn: the answer is durable, so the turn is answered, not
+// interrupted, and its process was ended by the supervisor after the
+// answer-stop grace rather than by itself.
+func answeredExit() adapter.ExitInfo {
+	return adapter.ExitInfo{ExitCode: 0, TerminalEvent: true,
+		ErrorEvent: "the harness did not end within the answer-stop grace after its final answer; the supervisor ended the turn as answered"}
+}
+
+// settleAnsweredTurnAfterGrace waits out the answer-stop grace of a turn whose
+// answer this journal already carries and then settles it as answered. It runs
+// off the startup path so a waiting grace never delays the first hello; a
+// shutdown before the deadline leaves the row for the next start or hello.
+func (c *Client) settleAnsweredTurnAfterGrace(ctx context.Context, turn TurnProcess, answerAt time.Time) {
+	remaining := time.Until(answerAt.Add(answerStopGrace))
+	if remaining > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(remaining):
+		}
+	}
+	if _, err := c.settleAnsweredTurn(context.WithoutCancel(ctx), turn); err != nil {
+		c.report("an answered turn could not be settled after its answer-stop grace", err)
+	}
+}
+
+// settleAnsweredTurn checks an answered turn's recorded process identity and
+// settles the turn as answered: a process the system reports gone (or whose
+// pid moved on) proves the turn ended; a live process with the same pid and
+// start time is asked to end and settled only once that end is verified; a
+// lookup that cannot tell proves nothing, so the row is left for the next
+// start or hello. A row without an identity is settled answered too — the
+// answer is durable, and leaving the turn open for ever would block its agent
+// behind a turn that already did its work.
+func (c *Client) settleAnsweredTurn(ctx context.Context, turn TurnProcess) (int, error) {
+	if turn.Pid <= 0 || turn.Pgid <= 0 || turn.Start == "" {
+		return c.recordAnsweredExit(ctx, turn.TurnID)
+	}
+	switch state, start := c.processState(turn.Pid); state {
+	case StartGone:
+		return c.recordAnsweredExit(ctx, turn.TurnID)
+	case StartKnown:
+		if start != turn.Start {
+			// The pid now belongs to a later process: the turn's own process is gone.
+			return c.recordAnsweredExit(ctx, turn.TurnID)
+		}
+		if !c.terminateOrphanGroup(turn.Pid, turn.Pgid, turn.Start) {
+			log.Printf("supervisor: the process of answered turn %s could not be verified ended; the turn is left running for the next check", turn.TurnID)
+			return 0, nil
+		}
+		return c.recordAnsweredExit(ctx, turn.TurnID)
+	default: // StartUnknown
+		log.Printf("supervisor: the process identity of answered turn %s could not be checked (ps could not tell); the turn is left running for the next check", turn.TurnID)
+		return 0, nil
+	}
+}
+
+func (c *Client) recordAnsweredExit(ctx context.Context, turnID string) (int, error) {
+	err := c.Journal.RecordExitInfo(ctx, turnID, answeredExit())
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil // the turn ended while it was being settled; its own exit stands
+	}
+	if err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 // terminateOrphanGroup asks a live process group to end and, within a bounded wait, forces it. It says whether the group's end was

@@ -1791,7 +1791,19 @@ for every harness: 30 minutes idle and a 90-minute cap. Setting either
 variable overrides it for every harness; both are Go
 durations, `0` disables a deadline, and an invalid value fails startup. The
 deadlines apply to the local and remote supervisors alike and stop
-counting once the final answer has been received. A tool that never reports
+counting once the final answer has been received. Once that answer has
+arrived — from the harness's stdout, or from the answer-submit endpoint
+`POST /api/agent/turns/<id>/answer` (commit 2) — a further deadline takes
+over: the answer-stop grace (60 seconds) bounds how long the harness may
+still take to end after its work is done, and at the deadline the supervisor
+ends the turn itself as answered (terminal, exit code 0, no cancel intent,
+with the grace named in the exit's evidence) instead of leaving the agent
+behind a finished turn. A harness that ends within the grace keeps its own
+exit. A supervisor that died between the answer and the exit leaves the turn
+for the next holder, which settles it the same way after the grace measured
+from the answer's own time; the answer and the exit it settles are rows of
+the supervisor's local journal (`turn_start` with an `answer` row and no
+exit), with no new columns. A tool that never reports
 its end keeps the idle deadline suspended, so only `AIMEBU_TURN_MAX` bounds
 a hung tool. On expiry the supervisor logs `stalled` for an idle timeout or
 `turn exceeded the <duration> turn limit` for a wall-clock cap. An idle
