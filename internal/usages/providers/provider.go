@@ -127,6 +127,9 @@ type Credits struct {
 
 type ErrorDetail struct {
 	Fields map[string]string `json:"fields,omitempty"`
+	// RetryAfter is internal back-off metadata parsed from the response's
+	// Retry-After header; it is never serialized or shown as a raw header.
+	RetryAfter time.Duration `json:"-"`
 }
 
 // Snapshot is the internal provider return type — usage data only. The manager

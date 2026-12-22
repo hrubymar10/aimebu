@@ -48,6 +48,8 @@ type ClaudeCodeOptions struct {
 	AuthData []byte
 	URL      string
 	Client   *http.Client
+	// Now overrides the clock used to interpret HTTP-date Retry-After headers.
+	Now func() time.Time
 }
 
 // claudeCodeProvider is read-only: it never refreshes the OAuth token and
@@ -76,6 +78,13 @@ func (p claudeCodeProvider) client() *http.Client {
 		return p.opts.Client
 	}
 	return usageHTTPClient
+}
+
+func (p claudeCodeProvider) now() time.Time {
+	if p.opts.Now != nil {
+		return p.opts.Now()
+	}
+	return claudeNow()
 }
 
 func (p claudeCodeProvider) Fetch(ctx context.Context, store *Store) (Snapshot, error) {
@@ -411,7 +420,10 @@ func (p claudeCodeProvider) fetchUsageOnce(ctx context.Context, creds claudeCred
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-beta", claudeOAuthBetaHeader)
 	req.Header.Set("User-Agent", claudeCodeUserAgent())
-	resp, err := doWithRetry(ctx, p.client(), req, RetryPolicy{MaxRetries: 1})
+	resp, err := doWithRetry(ctx, p.client(), req, RetryPolicy{
+		MaxRetries:           1,
+		RetryableStatusCodes: []int{http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout},
+	})
 	if err != nil {
 		return claudeUsageRaw{}, nil, usageRequestStatus(err), false, fmt.Errorf("Claude usage request failed: %w", err)
 	}
@@ -433,7 +445,9 @@ func (p claudeCodeProvider) fetchUsageOnce(ctx context.Context, creds claudeCred
 		}
 		return claudeUsageRaw{}, jsonShapeDetail("usage", data), StatusScopeMissing, false, fmt.Errorf("Claude usage endpoint rejected the OAuth scope with HTTP %d.", resp.StatusCode)
 	default:
-		return claudeUsageRaw{}, httpStatusDetail("usage", data, resp.StatusCode), StatusFetchError, false, fmt.Errorf("Claude usage endpoint returned HTTP %d.", resp.StatusCode)
+		detail := httpStatusDetail("usage", data, resp.StatusCode)
+		detail = attachRetryAfter(detail, resp.Header.Get("Retry-After"), p.now())
+		return claudeUsageRaw{}, detail, StatusFetchError, false, fmt.Errorf("Claude usage endpoint returned HTTP %d.", resp.StatusCode)
 	}
 	var raw claudeUsageRaw
 	if err := json.Unmarshal(data, &raw); err != nil {

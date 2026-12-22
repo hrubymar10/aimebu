@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -158,25 +159,51 @@ func (p RetryPolicy) wait(ctx context.Context, delay time.Duration) error {
 	return p.sleep(ctx, delay)
 }
 
+const maxRetryAfterSeconds = int64(1<<63-1) / int64(time.Second)
+
 func retryAfterDelay(value string) (time.Duration, bool) {
+	return retryAfterAt(value, time.Now())
+}
+
+// retryAfterAt parses Retry-After delta seconds or an HTTP date against now.
+// Zero, past and malformed values are not usable delays; huge positive values
+// are capped before multiplying into a time.Duration.
+func retryAfterAt(value string, now time.Time) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.Atoi(value); err == nil {
-		if seconds < 0 {
-			return 0, true
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if err == nil {
+		if seconds <= 0 {
+			return 0, false
+		}
+		if seconds > maxRetryAfterSeconds {
+			seconds = maxRetryAfterSeconds
 		}
 		return time.Duration(seconds) * time.Second, true
 	}
-	if when, err := http.ParseTime(value); err == nil {
-		delay := time.Until(when)
-		if delay < 0 {
-			delay = 0
+	if errors.Is(err, strconv.ErrRange) {
+		if strings.HasPrefix(value, "-") {
+			return 0, false
 		}
-		return delay, true
+		return time.Duration(maxRetryAfterSeconds) * time.Second, true
 	}
-	return 0, false
+	when, err := http.ParseTime(value)
+	if err != nil || !when.After(now) {
+		return 0, false
+	}
+	return when.Sub(now), true
+}
+
+func attachRetryAfter(detail *ErrorDetail, header string, now time.Time) *ErrorDetail {
+	if detail == nil {
+		detail = &ErrorDetail{}
+	}
+	if delay, ok := retryAfterAt(header, now); ok {
+		detail.RetryAfter = delay
+	}
+	return detail
 }
 
 func capDuration(value, max time.Duration) time.Duration {

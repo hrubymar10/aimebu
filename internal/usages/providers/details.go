@@ -14,7 +14,7 @@ func fieldDetail(path, typ string) *ErrorDetail {
 }
 
 func detailOrNil(detail *ErrorDetail) *ErrorDetail {
-	if detail == nil || len(detail.Fields) == 0 {
+	if detail == nil || (len(detail.Fields) == 0 && detail.RetryAfter == 0) {
 		return nil
 	}
 	return detail

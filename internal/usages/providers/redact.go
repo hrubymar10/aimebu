@@ -28,7 +28,7 @@ func (s Snapshot) Redacted(secrets ...string) Snapshot {
 		for key, value := range s.ErrorDetail.Fields {
 			fields[RedactString(key, secrets...)] = RedactString(value, secrets...)
 		}
-		s.ErrorDetail = &ErrorDetail{Fields: fields}
+		s.ErrorDetail = &ErrorDetail{Fields: fields, RetryAfter: s.ErrorDetail.RetryAfter}
 	}
 	return s
 }
@@ -46,7 +46,7 @@ func (p Profile) Redacted(secrets ...string) Profile {
 		for key, value := range p.ErrorDetail.Fields {
 			fields[RedactString(key, secrets...)] = RedactString(value, secrets...)
 		}
-		p.ErrorDetail = &ErrorDetail{Fields: fields}
+		p.ErrorDetail = &ErrorDetail{Fields: fields, RetryAfter: p.ErrorDetail.RetryAfter}
 	}
 	return p
 }

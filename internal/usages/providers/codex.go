@@ -35,6 +35,8 @@ type CodexOptions struct {
 	AuthData []byte
 	URL      string
 	Client   *http.Client
+	// Now overrides the clock used to interpret HTTP-date Retry-After headers.
+	Now func() time.Time
 }
 
 // codexProvider is read-only: it never refreshes the OAuth token and never
@@ -62,6 +64,13 @@ func (p *codexProvider) client() *http.Client {
 		return p.opts.Client
 	}
 	return usageHTTPClient
+}
+
+func (p *codexProvider) now() time.Time {
+	if p.opts.Now != nil {
+		return p.opts.Now()
+	}
+	return time.Now()
 }
 
 func (p *codexProvider) Fetch(ctx context.Context, store *Store) (Snapshot, error) {
@@ -318,7 +327,9 @@ func (p *codexProvider) fetchUsage(ctx context.Context, creds codexCredentials) 
 	case resp.StatusCode == http.StatusForbidden:
 		return codexUsageRaw{}, jsonShapeDetail("usage", data), StatusScopeMissing, fmt.Errorf("Codex usage endpoint rejected the OAuth scope with HTTP %d.", resp.StatusCode)
 	default:
-		return codexUsageRaw{}, httpStatusDetail("usage", data, resp.StatusCode), StatusFetchError, fmt.Errorf("Codex usage endpoint returned HTTP %d.", resp.StatusCode)
+		detail := httpStatusDetail("usage", data, resp.StatusCode)
+		detail = attachRetryAfter(detail, resp.Header.Get("Retry-After"), p.now())
+		return codexUsageRaw{}, detail, StatusFetchError, fmt.Errorf("Codex usage endpoint returned HTTP %d.", resp.StatusCode)
 	}
 	var raw codexUsageRaw
 	if err := json.Unmarshal(data, &raw); err != nil {

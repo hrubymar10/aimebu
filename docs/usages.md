@@ -151,8 +151,12 @@ other machine-local read a test must not make) off the real machine: a test
 that exercises the path re-enables it and points `security` at a fake.
 
 Both fetchers live in `internal/usages/providers` beside the other providers
-and send one bounded GET per refresh (a second attempt on a transient
-failure, or when Claude answers with an empty body). An access token that has
+and send one bounded GET per refresh (Claude returns a 429 on the first
+response so back-off owns the retry; other transient failures, including
+Codex's 429s, get the shared second attempt, and Claude retries once when it
+answers with an empty body). A numeric or HTTP-date `Retry-After` on a failed
+response is read as internal metadata, never exposed as a raw header, so the
+usage poller can delay its next fetch for that provider. An access token that has
 already expired is never sent: the previous snapshot stays, marked stale, as
 `token_expired`. Failures are classified rather than collapsed into one
 message:
@@ -163,7 +167,7 @@ message:
   no longer works; a missing or unreadable file keeps the previous snapshot,
   marked stale. The message says which CLI to run.
 - `scope_missing` — a `403` that is not a lost login.
-- `fetch_error` / `timeout` — transport failures, `5xx`, undecodable bodies,
+- `fetch_error` / `timeout` — transport failures, HTTP 429, `5xx`, undecodable bodies,
   and Claude's Cloudflare browser challenge (recorded in the error detail as
   `usage.challenge=cloudflare`). The previous snapshot (windows, plan and credits) stays, marked stale.
 
