@@ -133,7 +133,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			c.Switch = &sw
 		}
 		if hasHandoff {
-			if c.Switch == nil && handoffStatus == "started" && switchStartedVisible(handoffCompleted, now) {
+			if c.Switch == nil && switchStartedLineShows(handoffStatus) && switchStartedVisible(handoffCompleted, now) {
 				c.Switch = &AgentSwitch{State: "started", Tool: c.Tool, Variant: c.Variant, Model: c.Model, MachineID: c.MachineID, CompletedAt: handoffCompleted}
 			}
 			if c.Switch != nil {

@@ -39,8 +39,11 @@ type AgentSwitch struct {
 }
 
 func (item *AgentSwitch) setContinuityActions(turnOpen bool) {
-	item.CanCancel = item.State == "draining" && (item.HandoffStatus == "waiting" || item.HandoffStatus == "pending" || item.HandoffStatus == "handing_off" || item.HandoffStatus == "ready" || item.HandoffStatus == "automatic")
-	item.CanContinue = item.CanCancel
+	item.CanCancel = item.State == "draining" && (item.HandoffStatus == "waiting" || item.HandoffStatus == "pending" || item.HandoffStatus == "handing_off" || item.HandoffStatus == "ready" || item.HandoffStatus == "automatic" || item.HandoffStatus == "kept")
+	// A kept switch already continues without a handoff; "continue" would
+	// turn it into an automatic handoff and lose the keep, so it offers no
+	// continue action.
+	item.CanContinue = item.CanCancel && item.HandoffStatus != "kept"
 	item.CanRetry = item.State == "draining" && item.HandoffStatus == "automatic" && !turnOpen
 }
 
@@ -56,7 +59,7 @@ func (s *Store) agentSwitch(ctx context.Context, id string) (*AgentSwitch, error
 			return nil, nil
 		} else if err != nil {
 			return nil, err
-		} else if status != "started" || !switchStartedVisible(completedAt, time.Now()) {
+		} else if !switchStartedLineShows(status) || !switchStartedVisible(completedAt, time.Now()) {
 			return nil, nil
 		}
 		if err := s.readDB.QueryRowContext(ctx, `SELECT tool,variant,model,machine_id FROM agent WHERE id=?`, id).Scan(&item.Tool, &item.Variant, &item.Model, &item.MachineID); err != nil {
@@ -294,13 +297,13 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 					} else {
 						continue
 					}
-				case "ready", "automatic":
+				case "ready", "automatic", "kept":
 				case "cancelled", "started":
 					continue
 				default:
 					return ErrInvalidTransition
 				}
-				if handoffStatus == "ready" || handoffStatus == "automatic" {
+				if handoffStatus == "ready" || handoffStatus == "automatic" || handoffStatus == "kept" {
 					if desired != "not_accepting" {
 						if _, err := tx.Exec(`UPDATE agent SET desired='not_accepting',desired_rev=desired_rev+1 WHERE id=?`, item.id); err != nil {
 							return err
@@ -422,7 +425,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 							return err
 						}
 					}
-					if _, err := tx.Exec(`UPDATE switch_handoff SET status='started',completed_at=? WHERE agent_id=? AND status IN ('ready','automatic')`, timestamp(), item.id); err != nil {
+					if _, err := tx.Exec(`UPDATE switch_handoff SET status=CASE WHEN status='kept' THEN 'kept_started' ELSE 'started' END,completed_at=? WHERE agent_id=? AND status IN ('ready','automatic','kept')`, timestamp(), item.id); err != nil {
 						return err
 					}
 					if _, err := tx.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, item.id); err != nil {

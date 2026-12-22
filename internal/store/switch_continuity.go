@@ -65,6 +65,14 @@ func switchStartedVisible(completedAt string, now time.Time) bool {
 	return cardLineVisible(completedAt, now)
 }
 
+// switchStartedLineShows says whether a switch_handoff status shows the started card line: an ordinary cutover ("started")
+// and a kept switch's confirmed cutover ("kept_started") both carry the completed time and show their line while
+// switchStartedVisible lasts. Every card builder that synthesizes the started line from a switch_handoff row decides with
+// this, so a kept switch keeps its "Session kept" card on every path that shows an ordinary one.
+func switchStartedLineShows(status string) bool {
+	return status == "started" || status == "kept_started"
+}
+
 // SwitchHandoffBody is written by the outgoing agent or assembled from room history.
 type SwitchHandoffBody struct {
 	CurrentTask   string `json:"current_task"`
@@ -85,8 +93,14 @@ func formatSwitchHandoffBody(body SwitchHandoffBody) string {
 }
 
 // BeginAgentSwitchWithContinuity retains the outgoing session until its one
-// handoff turn settles or the fallback path is chosen.
-func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant, model, provider string, effort *string, machineID, checkoutPath, launcherID string, rev int64) (AgentCard, error) {
+// handoff turn settles or the fallback path is chosen. A freshSession request
+// (an explicit session plan, or a machine whose supervisor cannot resume a
+// session under another model) always takes the handoff path; otherwise a
+// model-only switch of a harness that can resume under another model, with a
+// started native handle and context room under the new model's window, is
+// recorded as kept: no handoff turn runs, and the cutover resumes the native
+// session the new model.
+func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant, model, provider string, effort *string, machineID, checkoutPath, launcherID string, rev int64, freshSession bool) (AgentCard, error) {
 	var prior string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired FROM agent WHERE id=?`, id).Scan(&prior); err != nil {
 		return AgentCard{}, err
@@ -98,25 +112,89 @@ func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant,
 	if _, err := tx.BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider, effort, machineID, checkoutPath, launcherID, rev); err != nil {
 		return AgentCard{}, err
 	}
+	// The keep decision reads the target the way the switch stored it: an empty machine is the agent's own.
+	if machineID == "" {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(machine_id,'') FROM agent WHERE id=?`, id).Scan(&machineID); err != nil {
+			return AgentCard{}, err
+		}
+	}
+	keep, err := tx.switchKeepDecision(id, tool, variant, machineID, checkoutPath, model, freshSession)
+	if err != nil {
+		return AgentCard{}, err
+	}
 	now := time.Now().UTC()
 	status := "waiting"
 	if prior != "active" {
 		status = "automatic"
 	}
+	if keep {
+		status = "kept"
+	}
 	if _, err := tx.Exec(`INSERT INTO switch_handoff(agent_id,room_id,status,requested_at,overall_deadline,prior_desired) VALUES (?,?,?,?,?,?)`, id, roomID, status, now.Format(timestampLayout), now.Add(switchOverallWindow).Format(timestampLayout), prior); err != nil {
 		return AgentCard{}, err
 	}
-	if prior == "active" {
+	switch {
+	case keep:
+		// The agent stays not-accepting (BeginAgentSwitchToLauncher set it) and
+		// drains: the cutover resumes the native session under the new model, so
+		// no handoff turn runs and desired does not go back to active.
+	case prior == "active":
 		if err := tx.guardActiveWorktree(id); err != nil {
 			return AgentCard{}, err
 		}
 		if _, err := tx.Exec(`UPDATE agent SET desired='active',desired_rev=desired_rev+1 WHERE id=?`, id); err != nil {
 			return AgentCard{}, err
 		}
-	} else if err := tx.switchAutomaticHandoff(id, roomID, "The outgoing agent was not accepting turns."); err != nil {
-		return AgentCard{}, err
+	default:
+		if err := tx.switchAutomaticHandoff(id, roomID, "The outgoing agent was not accepting turns."); err != nil {
+			return AgentCard{}, err
+		}
 	}
 	return tx.agentCardByID(id)
+}
+
+// switchKeepCapableTool names the harness whose CLI resumes a native session
+// under a different model: Claude Code takes --resume with --model, and Codex
+// resumes a thread with exec resume and a model override.
+func switchKeepCapableTool(tool string) bool {
+	return tool == "claude" || tool == "codex"
+}
+
+// switchKeepDecision decides whether this switch can keep the native session:
+// it must not have been forced fresh, it must change the model only (same
+// tool, variant, machine and checkout), the harness must resume a session
+// under another model, the current generation must have a started native
+// handle to resume, and the context must sit under the new model's window.
+// The caller passes the target machine already resolved to the agent's own
+// when the request left it empty, and an empty checkout path when the switch
+// keeps the current checkout.
+func (tx *Tx) switchKeepDecision(id, tool, variant, machineID, checkoutPath, newModel string, freshSession bool) (bool, error) {
+	if freshSession {
+		return false, nil
+	}
+	var currentTool, currentVariant, currentMachine string
+	var generation int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,variant,COALESCE(machine_id,''),generation FROM agent WHERE id=?`, id).Scan(&currentTool, &currentVariant, &currentMachine, &generation); err != nil {
+		return false, err
+	}
+	if tool != currentTool || variant != currentVariant || machineID != currentMachine || checkoutPath != "" {
+		return false, nil
+	}
+	if !switchKeepCapableTool(tool) {
+		return false, nil
+	}
+	var handle, started sql.NullString
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT native_session_id,native_session_started_at FROM session WHERE agent_id=? AND generation=?`, id, generation).Scan(&handle, &started)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if !handle.Valid || !started.Valid {
+		return false, nil
+	}
+	blocked, err := tx.switchWindowBlocksKeep(id, newModel)
+	return !blocked, err
 }
 
 func (tx *Tx) switchAutomaticHandoff(agentID, roomID, reason string) error {
@@ -250,7 +328,7 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 		if state != "draining" {
 			return ErrInvalidTransition
 		}
-		if status != "waiting" && status != "pending" && status != "handing_off" && status != "automatic" && status != "ready" {
+		if status != "waiting" && status != "pending" && status != "handing_off" && status != "automatic" && status != "ready" && status != "kept" {
 			return ErrInvalidTransition
 		}
 		switch action {
@@ -280,6 +358,11 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 				}
 			}
 		case "continue":
+			if status == "kept" {
+				// A kept switch continues without a handoff by design; turning it
+				// into an automatic handoff would lose the keep.
+				return ErrInvalidTransition
+			}
 			if turnID != "" {
 				if _, err := tx.Exec(`UPDATE turn SET exec='killed',settle='settled',ended_at=? WHERE id=? AND exec='pending'`, timestamp(), turnID); err != nil {
 					return err
@@ -380,7 +463,7 @@ func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID
 		}
 		if err == nil {
 			out.HandoffStatus = status
-			out.CanCancel = switchState == "draining" && (status == "waiting" || status == "pending" || status == "handing_off" || status == "automatic" || status == "ready")
+			out.CanCancel = switchState == "draining" && (status == "waiting" || status == "pending" || status == "handing_off" || status == "automatic" || status == "ready" || status == "kept")
 			out.CanContinue = out.CanCancel
 			out.CanRetry = switchState == "draining" && status == "automatic"
 			if out.CanRetry && turnID != "" {

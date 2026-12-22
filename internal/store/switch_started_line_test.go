@@ -64,3 +64,60 @@ func TestStartedSwitchCardLineExpires(t *testing.T) {
 		t.Fatalf("a failed switch: %+v %v", card.Switch, err)
 	}
 }
+
+// A kept switch's confirmed cutover (kept_started) shows the same started card line an ordinary cutover does. These pin
+// the two builders the switch advance's own read path does not cover: the room's agent list, and a transaction that reads
+// the card back after the agent_switch row is gone (the control card the advance returns and the dispatcher sends to the
+// room).
+func TestKeptStartedShowsOnTheRoomAgentsList(t *testing.T) {
+	s, _, room, agent := continuityFixture(t, false)
+	ctx := context.Background()
+	at := time.Now().UTC()
+	if _, err := s.db.Exec(`INSERT OR REPLACE INTO switch_handoff(agent_id,room_id,status,requested_at,overall_deadline,completed_at) VALUES (?,?,?,?,?,?)`,
+		agent.ID, room.ID, "kept_started", at.Format(timestampLayout), at.Add(15*time.Minute).Format(timestampLayout), at.Format(timestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	states, err := s.AgentRoomStates(ctx, room.ID, "usr_switch_cont", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID != agent.ID {
+			continue
+		}
+		if state.Card.Switch == nil || state.Card.Switch.State != "started" || state.Card.Switch.HandoffStatus != "kept_started" || state.Card.Switch.CompletedAt == "" {
+			t.Fatalf("the room's agent list must show the kept switch's card line: %+v", state.Card.Switch)
+		}
+		return
+	}
+	t.Fatalf("the agent is not in its room's list")
+}
+
+func TestKeptStartedShowsOnTheTransactionalCard(t *testing.T) {
+	s, _, room, agent := continuityFixture(t, false)
+	ctx := context.Background()
+	at := time.Now().UTC()
+	if _, err := s.db.Exec(`INSERT OR REPLACE INTO switch_handoff(agent_id,room_id,status,requested_at,overall_deadline,completed_at) VALUES (?,?,?,?,?,?)`,
+		agent.ID, room.ID, "kept_started", at.Format(timestampLayout), at.Add(15*time.Minute).Format(timestampLayout), at.Format(timestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Tx(ctx, func(tx *Tx) error {
+		card, err := tx.agentCardByID(agent.ID)
+		if err != nil {
+			return err
+		}
+		if card.Switch == nil || card.Switch.State != "started" || card.Switch.HandoffStatus != "kept_started" || card.Switch.CompletedAt == "" {
+			t.Errorf("a transaction card read after the switch row is gone must still show the kept switch's line: %+v", card.Switch)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

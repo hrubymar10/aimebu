@@ -48,6 +48,49 @@ const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.to
 	FROM usage_record u JOIN turn t ON t.id=u.turn_id
 	WHERE u.agent_id=? AND u.partial=0 AND t.generation=(SELECT generation FROM agent WHERE id=?) ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`
 
+// baseModelSlug strips the long-context suffix a harness report may append to a model name (Claude Code reports a
+// long-context variant as "<model>[1m]") so a report of the long-context variant still matches the base model's window
+// wherever the store matches a report's window to a model by name. Pricing is not normalized: it prices exact model
+// names, so a long-context report keeps its own row and its own price.
+func baseModelSlug(model string) string {
+	return strings.TrimSuffix(model, "[1m]")
+}
+
+// switchWindowBlocksKeep decides the window half of a kept switch: the agent's latest complete report says how much
+// context the session carries, and the newest window any report of this agent naming the target model observed (a
+// long-context report name matches its base model) says how much the new model holds. A model no report has ever named
+// has no known window, and an unknown window keeps the session; a session at or over 90% of a known window takes the
+// fresh path instead.
+func (tx *Tx) switchWindowBlocksKeep(agentID, model string) (bool, error) {
+	var used sql.NullInt64
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT u.context_used FROM usage_record u JOIN turn t ON t.id=u.turn_id
+		WHERE u.agent_id=? AND u.partial=0 AND u.context_used IS NOT NULL AND t.generation=(SELECT generation FROM agent WHERE id=?)
+		ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`, agentID, agentID).Scan(&used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT model,context_window FROM usage_record
+		WHERE agent_id=? AND partial=0 AND context_window IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 200`, agentID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	target := baseModelSlug(model)
+	for rows.Next() {
+		var reported sql.NullString
+		var window int64
+		if err := rows.Scan(&reported, &window); err != nil {
+			return false, err
+		}
+		if reported.Valid && baseModelSlug(reported.String) == target {
+			return used.Valid && used.Int64*10 >= window*9, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 // latestUsageJoin is latestUsageSQL as a join for a query that lists agents under the alias a: the newest complete record of the
 // agent's current process generation, with its context and, when the harness's configuration named one on that report, the
 // compaction threshold. The agent card (AgentRoomStates) and the list_agents tool both read the record through this one

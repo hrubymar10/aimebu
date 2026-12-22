@@ -2188,7 +2188,7 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(serverSwitchKey{}) != nil {
 			tx.TrustSwitchActor()
 		}
-		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, req.Effort, targetID, path, launcherID, req.Rev)
+		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, req.Effort, targetID, path, launcherID, req.Rev, false)
 		if err != nil {
 			return "", err
 		}

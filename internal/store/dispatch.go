@@ -351,7 +351,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			return nil
 		}
 		var continuityBlocksNormal bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM switch_handoff h JOIN agent_switch sw ON sw.agent_id=h.agent_id WHERE h.agent_id=? AND sw.state='draining' AND h.status IN ('waiting','pending','handing_off','ready','automatic'))
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM switch_handoff h JOIN agent_switch sw ON sw.agent_id=h.agent_id WHERE h.agent_id=? AND sw.state='draining' AND h.status IN ('waiting','pending','handing_off','ready','automatic','kept'))
 			OR EXISTS(SELECT 1 FROM team_flow_migration_agent ma JOIN team_flow_migration m ON m.id=ma.migration_id WHERE ma.agent_id=? AND m.state='draining')`, agentID, agentID).Scan(&continuityBlocksNormal); err != nil {
 			return err
 		}

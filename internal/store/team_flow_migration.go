@@ -1335,7 +1335,7 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 				path = ""
 			}
 			card, err := tx.BeginAgentSwitchWithContinuity(a.agentID, actorID, roomID, target.Tool, target.Variant,
-				target.Model, target.Provider, nil, target.MachineID, path, target.LauncherID, a.desiredRev)
+				target.Model, target.Provider, nil, target.MachineID, path, target.LauncherID, a.desiredRev, true)
 			if err != nil {
 				return nil, err
 			}
@@ -1393,7 +1393,7 @@ func (tx *Tx) applyFlowMigration(id, projectID, actorID, fromKey, toKey string, 
 					path = ""
 				}
 				_, err := tx.BeginAgentSwitchWithContinuity(a.agentID, actorID, roomID, target.Tool, target.Variant,
-					target.Model, target.Provider, nil, target.MachineID, path, target.LauncherID, started.DesiredRev)
+					target.Model, target.Provider, nil, target.MachineID, path, target.LauncherID, started.DesiredRev, true)
 				if err != nil {
 					return nil, err
 				}

@@ -34,7 +34,7 @@ func beginContinuity(t *testing.T, s *Store, room Room, agent Agent) AgentCard {
 	var card AgentCard
 	err := s.Tx(context.Background(), func(tx *Tx) error {
 		var err error
-		card, err = tx.BeginAgentSwitchWithContinuity(agent.ID, "usr_switch_cont", room.ID, "claude", "native", "haiku", "anthropic", nil, "", "", "", 0)
+		card, err = tx.BeginAgentSwitchWithContinuity(agent.ID, "usr_switch_cont", room.ID, "claude", "native", "haiku", "anthropic", nil, "", "", "", 0, true)
 		return err
 	})
 	if err != nil {
@@ -157,7 +157,7 @@ func TestSwitchContinuityWaitFallbackAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitchWithContinuity(agent.ID, "usr_switch_cont", room.ID, "claude", "native", "haiku", "anthropic", nil, "", "", "", current.DesiredRev)
+		_, err := tx.BeginAgentSwitchWithContinuity(agent.ID, "usr_switch_cont", room.ID, "claude", "native", "haiku", "anthropic", nil, "", "", "", current.DesiredRev, true)
 		return err
 	}); err != nil {
 		t.Fatal(err)

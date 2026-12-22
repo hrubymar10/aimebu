@@ -976,7 +976,7 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 			FROM switch_handoff WHERE agent_id=?`, id).
 			Scan(&status, &source, &raw, &deadline, &overall, &completed, &turnOpen)
 		if handoffErr == nil {
-			if card.Switch == nil && status == "started" && switchStartedVisible(completed, time.Now()) {
+			if card.Switch == nil && switchStartedLineShows(status) && switchStartedVisible(completed, time.Now()) {
 				card.Switch = &AgentSwitch{State: "started", Tool: card.Tool, Variant: card.Variant, Model: card.Model, MachineID: card.MachineID, CompletedAt: completed}
 			}
 			if card.Switch != nil {
