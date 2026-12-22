@@ -77,14 +77,27 @@ export function staleReason(profile, time) {
   if (kind !== 'rate_limited' && kind !== 'fetch_failed') return '';
   const at = profile.retry_at ? new Date(profile.retry_at) : null;
   const retry = at && !Number.isNaN(at.getTime()) ? `, retrying at ${time(at)}` : '';
-  return `${kind === 'rate_limited' ? 'Rate limited by the provider' : 'Last fetch failed'}${retry}`;
+  const status = httpStatus(profile);
+  const why = kind === 'rate_limited' ? 'Rate limited by the provider' : `Last fetch failed${status ? ` (HTTP ${status})` : ''}`;
+  return `${why}${retry}`;
+}
+
+// The HTTP status a failed fetch reported, from the server's error_detail
+// ("<provider>.http_status": "http_429"); 0 when it named none.
+export function httpStatus(profile) {
+  const fields = profile.error_detail?.fields || {};
+  const entry = Object.entries(fields).find(([key, value]) => key.endsWith('.http_status') && /^http_\d+$/.test(value));
+  return entry ? Number(entry[1].slice(5)) : 0;
 }
 
 export function profileStatusLine(profile, time) {
   const refreshed = profile.last_refresh_at ? `Updated ${time(new Date(profile.last_refresh_at))}` : '';
   // A refused Keychain read is its own state, not a bare "auth missing": the row says so in the server's own first phrase.
   const keychain = typeof profile.error === 'string' && profile.error.startsWith('keychain:') ? profile.error.split('. ')[0] : '';
-  const detail = profile.status === 'token_expired' ? 'Stale – token expired' : profile.stale ? 'Stale snapshot' : profile.status === 'ok' ? '' : (keychain || (profile.status || 'No snapshot').replaceAll('_', ' '));
+  // A backing-off row names its cause and its next try right in the label: the stale line that also carries them is hidden while the last
+  // snapshot is young enough to pass as fresh.
+  const backing = profile.status === 'backing_off' ? ['backing off', staleReason(profile, time)].filter(Boolean).join(': ') : '';
+  const detail = profile.status === 'token_expired' ? 'Stale – token expired' : backing ? backing : profile.stale ? 'Stale snapshot' : profile.status === 'ok' ? '' : (keychain || (profile.status || 'No snapshot').replaceAll('_', ' '));
   return detail && refreshed ? `${detail} · ${refreshed}` : detail + refreshed;
 }
 

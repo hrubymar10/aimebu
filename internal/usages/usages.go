@@ -169,6 +169,7 @@ type Reader struct {
 	// stopped being live, so a stored refresh whose list of inactive profiles
 	// was read before the switch does not drop it (see refreshStored).
 	handedOff   map[string]handedProfile
+	pollLog     map[string]time.Time
 	history     map[string][]HistoryPoint
 	historyPath string
 	now         func() time.Time
@@ -208,6 +209,7 @@ func New(cacheDir string) (*Reader, error) {
 		activePrint:        map[string]string{},
 		backoff:            map[string]backoffState{},
 		handedOff:          map[string]handedProfile{},
+		pollLog:            map[string]time.Time{},
 		history:            map[string][]HistoryPoint{},
 		historyPath:        historyPathFor(cacheDir),
 		now:                time.Now,
@@ -589,6 +591,14 @@ func (r *Reader) refreshLocalOne(ctx context.Context, i int) {
 		p.Credits = previous.Credits
 		p.LastRefreshAt = previous.LastRefreshAt
 		p.Stale = len(previous.Windows) > 0
+		// A login that is simply absent is the quiet state of a provider the
+		// host does not use, not a failed poll: only a poll that went out with
+		// a login logs its failure.
+		if p.HasCredentials {
+			r.logPollFailureLocked(key, "local", p)
+		}
+	} else {
+		delete(r.pollLog, key+"\x00local")
 	}
 	r.response.Providers[i].Profiles[0] = p
 	r.recordHistoryLocked(key, p, historySeries(key, p, names))

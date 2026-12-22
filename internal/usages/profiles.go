@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -405,7 +406,53 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 	} else {
 		delete(r.backoff, storeKey)
 	}
+	if fetchErr != nil {
+		r.logPollFailureLocked(key, sp.Name, profile)
+	} else {
+		delete(r.pollLog, storeKey)
+	}
 	r.setStoredLocked(i, profile)
+}
+
+// pollFailureLogInterval is the least time between two log lines about one
+// profile's failed usage polls, so a long outage cannot flood the log while
+// every failure stays visible on the next line after the interval passes.
+const pollFailureLogInterval = 5 * time.Minute
+
+// logPollFailureLocked logs one rate-limited line per failed usage poll, with
+// the login and the failure's class. Callers hold r.mu.
+func (r *Reader) logPollFailureLocked(key, name string, p Profile) {
+	at := key + "\x00" + name
+	now := r.now()
+	if last, ok := r.pollLog[at]; ok && now.Sub(last) < pollFailureLogInterval {
+		return
+	}
+	r.pollLog[at] = now
+	log.Printf("usages: %s/%s: usage poll failed: %s", key, name, pollFailureCause(p))
+}
+
+// pollFailureCause names why a usage poll failed, from the class the snapshot
+// already carries (its error kind, or its status when unclassified) and the
+// HTTP status when the provider reported one. It is always a class, never a
+// token or a provider response body.
+func pollFailureCause(p Profile) string {
+	kind := p.ErrorKind
+	if kind == "" {
+		kind = p.Status
+	}
+	if kind == "" {
+		kind = "unknown"
+	}
+	if p.ErrorDetail != nil {
+		for key, value := range p.ErrorDetail.Fields {
+			if strings.HasSuffix(key, ".http_status") && strings.HasPrefix(value, "http_") {
+				if code := strings.TrimPrefix(value, "http_"); code != "" {
+					return kind + " (HTTP " + code + ")"
+				}
+			}
+		}
+	}
+	return kind
 }
 
 func stillInactive(list []StoredProfile, sp StoredProfile) bool {
