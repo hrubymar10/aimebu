@@ -746,6 +746,32 @@ func (s *Store) AdvanceRoomClosures(ctx context.Context, grace time.Duration) ([
 	return controls, failures, nil
 }
 
+// RoomClosePermissionAllowed reports whether the actor may close or reopen the
+// room (the check RoomClosePermission runs inside its own transactions), for a
+// refusal text that can name the action the caller can take. It writes nothing.
+func (s *Store) RoomClosePermissionAllowed(ctx context.Context, id, actor string) (bool, error) {
+	var projectID, kind string
+	err := s.db.QueryRowContext(ctx, `SELECT project_id,kind FROM room WHERE id=?`, id).Scan(&projectID, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	allowed := false
+	err = s.Tx(ctx, func(tx *Tx) error {
+		if err := tx.roomClosePermission(projectID, id, kind, actor); err != nil {
+			if errors.Is(err, ErrForbidden) {
+				return nil
+			}
+			return err
+		}
+		allowed = true
+		return nil
+	})
+	return allowed, err
+}
+
 func (s *Store) ReopenRoom(ctx context.Context, id, actor string, rev int64) (Room, error) {
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var projectID, kind, lifecycle, key, title, purpose string

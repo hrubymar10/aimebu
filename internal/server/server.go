@@ -1148,8 +1148,11 @@ func (s *Server) roomAccess(w http.ResponseWriter, r *http.Request, id string) (
 	return room, true
 }
 
-// requireOpenRoom refuses a write to a closing or closed room with the same
-// refusal a message post returns.
+// requireOpenRoom refuses a write to a closing or closed room. The message
+// post's text names the reopen when the room's close permission lets the
+// caller reopen it (after the close finishes, for a closing room) and
+// otherwise says to ask whoever may reopen it; a reaction route never reaches
+// the closed branch, because it checks through requireReactionRoom first.
 func (s *Server) requireOpenRoom(w http.ResponseWriter, r *http.Request, roomID string) bool {
 	state, err := s.Store.RoomLifecycle(r.Context(), roomID)
 	if err != nil {
@@ -1157,10 +1160,49 @@ func (s *Server) requireOpenRoom(w http.ResponseWriter, r *http.Request, roomID 
 		return false
 	}
 	if state != "open" {
-		apiError(w, 409, "room_"+state, "room is "+state)
+		var reopen bool
+		if state == "closing" || state == "closed" {
+			if reopen, err = s.Store.RoomClosePermissionAllowed(r.Context(), roomID, userID(r)); err != nil {
+				fail(w, err)
+				return false
+			}
+		}
+		switch {
+		case state == "closing" && reopen:
+			apiError(w, 409, "room_closing", "room is closing; wait for the close to finish, then reopen it to post")
+		case state == "closing":
+			apiError(w, 409, "room_closing", "room is closing; ask whoever may reopen it once it has closed")
+		case state == "closed" && reopen:
+			apiError(w, 409, "room_closed", "room is closed; reopen it to post")
+		case state == "closed":
+			apiError(w, 409, "room_closed", "room is closed; ask its owner or a peer to reopen it")
+		default:
+			apiError(w, 409, "room_"+state, "room is "+state)
+		}
 		return false
 	}
 	return true
+}
+
+// requireReactionRoom lets a reaction through while the room closes: a
+// reaction is only an acknowledgement, and it also stops the silent-turn wake,
+// exactly what a room's closing turns still need. A closed room takes no
+// acknowledgement, so its refusal says so instead of pointing at an action.
+func (s *Server) requireReactionRoom(w http.ResponseWriter, r *http.Request, roomID string) bool {
+	state, err := s.Store.RoomLifecycle(r.Context(), roomID)
+	if err != nil {
+		fail(w, err)
+		return false
+	}
+	if state == "open" || state == "closing" {
+		return true
+	}
+	if state == "closed" {
+		apiError(w, 409, "room_closed", "room is closed; no acknowledgement is needed")
+		return false
+	}
+	apiError(w, 409, "room_"+state, "room is "+state)
+	return false
 }
 
 func (s *Server) openAgentDM(w http.ResponseWriter, r *http.Request) {
@@ -2260,7 +2302,7 @@ func (s *Server) reactions(w http.ResponseWriter, r *http.Request) {
 	if !s.roomWriteAccess(w, r, room) {
 		return
 	}
-	if !s.requireOpenRoom(w, r, room.ID) {
+	if !s.requireReactionRoom(w, r, room.ID) {
 		return
 	}
 	emoji := r.PathValue("emoji")

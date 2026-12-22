@@ -70,8 +70,8 @@ func TestClosedRoomRefusesReactionWrites(t *testing.T) {
 			t.Errorf("%s: decode refusal: %v", label, err)
 			return
 		}
-		if resp.StatusCode != http.StatusConflict || body["error"] != "room_closed" || body["message"] != "room is closed" {
-			t.Errorf("%s status=%d body=%v, want 409 room_closed \"room is closed\"", label, resp.StatusCode, body)
+		if resp.StatusCode != http.StatusConflict || body["error"] != "room_closed" || body["message"] != "room is closed; no acknowledgement is needed" {
+			t.Errorf("%s status=%d body=%v, want 409 room_closed \"room is closed; no acknowledgement is needed\"", label, resp.StatusCode, body)
 		}
 	}
 	reactions := func(messageID string) []map[string]string {
