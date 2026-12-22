@@ -42,40 +42,18 @@ type answerMeta struct {
 	agents       map[string]*agentMeta
 	missingRooms map[string]bool
 	leads        map[string]leadDirectory
-	// responderRoles and roundTokens serve the dispatcher round commit path:
-	// the responder's role key and the dispatcher's addressing tokens depend
-	// only on agent, role, project and room ownership, none of which an answer
-	// commit writes, so one answer sees one value per key.
-	responderRoles map[string]string
-	roundTokens    map[dispatcherTokenKey]map[string]bool
+	// roundTokens serves the dispatcher round commit path: the dispatcher's
+	// addressing tokens depend only on agent, role, project and room
+	// ownership, none of which an answer commit writes, so one answer sees
+	// one value per key.
+	roundTokens map[dispatcherTokenKey]map[string]bool
 }
 
 type dispatcherTokenKey struct{ dispatcherID, roomID string }
 
 func newAnswerMeta() *answerMeta {
 	return &answerMeta{rooms: map[string]*roomMeta{}, agents: map[string]*agentMeta{}, missingRooms: map[string]bool{}, leads: map[string]leadDirectory{},
-		responderRoles: map[string]string{}, roundTokens: map[dispatcherTokenKey]map[string]bool{}}
-}
-
-// responderRoleKey is the responder's role key for the worker-completion rule:
-// cached per answer, or read fresh for a nil cache or the sweep.
-func (m *answerMeta) responderRoleKey(tx *Tx, agentID string) (string, error) {
-	if m == nil {
-		tx.store.dispatcherRoleLoads.Add(1)
-		var roleKey string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?),'')`, agentID).Scan(&roleKey)
-		return roleKey, err
-	}
-	if roleKey, ok := m.responderRoles[agentID]; ok {
-		return roleKey, nil
-	}
-	tx.store.dispatcherRoleLoads.Add(1)
-	var roleKey string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE((SELECT r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?),'')`, agentID).Scan(&roleKey); err != nil {
-		return "", err
-	}
-	m.responderRoles[agentID] = roleKey
-	return roleKey, nil
+		roundTokens: map[dispatcherTokenKey]map[string]bool{}}
 }
 
 // roundTokensFor caches the dispatcher's round addressing tokens per

@@ -453,8 +453,27 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 	if err != nil {
 		return err
 	}
-	replies := make([]dispatcherReplyRef, 0, len(round.expected))
+	// Every qualifying reply is a causal seed, completing or not: the lead's
+	// reply and the advance checks link against the round's whole evidence.
 	seeds := map[string]bool{round.assignmentID: true}
+	for _, responder := range round.expected {
+		for _, ref := range repliesByResponder[responder] {
+			seeds[ref.messageID] = true
+		}
+	}
+	// A project lead's linked plain reply closes the round even before every
+	// expected responder has completed: the lead answered, so the dispatcher
+	// is not stalled waiting on it. Judged before the completeness return so
+	// an outstanding responder cannot hide it.
+	leadReply, err := tx.dispatcherLeadReplyAfter(round, seeds)
+	if err != nil {
+		return err
+	}
+	if leadReply {
+		_, err := tx.Exec(`UPDATE dispatcher_round SET canceled_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, now.UTC().Format(timestampLayout), assignmentID)
+		return err
+	}
+	replies := make([]dispatcherReplyRef, 0, len(round.expected))
 	var completeSeq int64
 	for _, responder := range round.expected {
 		refs := repliesByResponder[responder]
@@ -475,18 +494,32 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 		if refs[completing].seq > completeSeq {
 			completeSeq = refs[completing].seq
 		}
-		for _, ref := range refs {
-			seeds[ref.messageID] = true
+	}
+	// Once every expected responder has completed, the first later dispatcher
+	// message in the round room ends the round whatever it is: a declared
+	// successor whose recipients overlap the older round's supersedes it, any
+	// other message — a nonoverlapping successor, a plain acknowledgement, an
+	// unrelated handoff — cancels it. The lead accepted that an unrelated
+	// same-room message after completion can suppress a genuine stall alert.
+	ended, superseded, err := tx.dispatcherSameRoomAdvanceAfter(round, completeSeq)
+	if err != nil {
+		return err
+	}
+	if ended {
+		stamp := now.UTC().Format(timestampLayout)
+		set := "canceled_at=?"
+		if superseded {
+			set = "superseded_at=?"
 		}
+		_, err := tx.Exec(`UPDATE dispatcher_round SET `+set+` WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, assignmentID)
+		return err
 	}
 	// A dispatcher action after the replies advances the round only with assignment-specific causal linkage: a linked
 	// next assignment supersedes it, and a handoff, explicit outcome or report/escalation to the lead cancels it when
 	// the message replies to the assignment or one of the round's replies, or its originating turn was woken by the
-	// assignment or one of those replies. A later dispatcher message in the same room that creates a new round after
-	// every expected responder had at least one qualifying reply supersedes the round whatever its recipients, even
-	// without that linkage. An interim acknowledgement reply keeps the round open, and unrelated messages
+	// assignment or one of those replies. An interim acknowledgement reply keeps the round open, and unrelated messages
 	// — including handoffs and lead reports about other work in any room — leave it open.
-	advanced, superseded, err := tx.dispatcherAdvancedAfter(round, seeds, completeSeq)
+	advanced, superseded, err := tx.dispatcherAdvancedAfter(round, seeds)
 	if err != nil {
 		return err
 	}
@@ -498,6 +531,20 @@ func (tx *Tx) noticeDispatcherStall(assignmentID, dispatcherID, projectID string
 		}
 		_, err := tx.Exec(`UPDATE dispatcher_round SET `+set+` WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, assignmentID)
 		return err
+	}
+	// Another incomplete declared round by the same dispatcher in the same room is a recorded wait, including one
+	// issued before the completing reply: the completed round does not alert while the other still owes a reply, and
+	// the wait is durable — the notice is not created at all, not softened. One set-wise query over the open-round
+	// index finds such a round; its completing-reply probe mirrors responderRoundReplies' linkage (an explicit
+	// reply_to the assignment, or a mention-only reply whose originating turn consumed that assignment note alone in
+	// this room) with the targeting carried by the outcome and targets_json, since a handoff outcome targets its
+	// coordinator without a prose mention and a mention lists its target.
+	waiting, err := tx.dispatcherSameRoomIncompleteRoundWait(round)
+	if err != nil {
+		return err
+	}
+	if waiting {
+		return nil
 	}
 	// A lead's hold order is a durable wait while it applies: the dispatcher is not stalled, it is waiting as ordered.
 	held, err := tx.dispatcherLeadHoldActive(projectID, dispatcherID, now)
@@ -560,11 +607,7 @@ func (tx *Tx) dispatcherRoundReplies(meta *answerMeta, round dispatcherRound) (m
 	}
 	result := make(map[string][]dispatcherReplyRef, len(round.expected))
 	for _, responder := range round.expected {
-		roleKey, err := meta.responderRoleKey(tx, responder)
-		if err != nil {
-			return nil, err
-		}
-		refs, err := tx.responderRoundReplies(round, responder, tokens, roleKey == "worker")
+		refs, err := tx.responderRoundReplies(round, responder, tokens)
 		if err != nil {
 			return nil, err
 		}
@@ -573,7 +616,7 @@ func (tx *Tx) dispatcherRoundReplies(meta *answerMeta, round dispatcherRound) (m
 	return result, nil
 }
 
-func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tokens map[string]bool, worker bool) ([]dispatcherReplyRef, error) {
+func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tokens map[string]bool) ([]dispatcherReplyRef, error) {
 	// Explicit replies to the assignment message, every one of them.
 	bySeq := make(map[int64]dispatcherReplyRef)
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.id,m.no,m.seq,COALESCE(m.outcome,''),
@@ -592,7 +635,7 @@ func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tok
 			return nil, err
 		}
 		reply.agentID = responder
-		reply.completes = !worker || handoff || outcome != ""
+		reply.completes = handoff || outcome != ""
 		bySeq[reply.seq] = reply
 	}
 	if err := rows.Err(); err != nil {
@@ -632,7 +675,7 @@ func (tx *Tx) responderRoundReplies(round dispatcherRound, responder string, tok
 			return nil, err
 		}
 		reply.agentID = responder
-		reply.completes = !worker || handoff || outcome != ""
+		reply.completes = handoff || outcome != ""
 		if _, seen := bySeq[reply.seq]; seen {
 			continue
 		}
@@ -688,28 +731,57 @@ func replyTargetsDispatcher(body, targetsJSON, outcome, dispatcherID string, tok
 	return false
 }
 
+// dispatcherSameRoomAdvanceAfter reads the first dispatcher message in the
+// round room after the round's last completing reply and reports whether one
+// ends the round, and whether that end is a supersession: a declared
+// successor whose expected recipients overlap the older round's supersedes it,
+// any other message — a nonoverlapping successor, a plain acknowledgement, an
+// unrelated handoff — cancels it. One indexed query over
+// message(room_id, author_id, seq) left-joining dispatcher_round on the
+// assignment key keeps the check bounded; earliest-later-message precedence is
+// deliberate, the first evidence that the dispatcher advanced.
+func (tx *Tx) dispatcherSameRoomAdvanceAfter(round dispatcherRound, completeSeq int64) (bool, bool, error) {
+	var successorID, successorJSON string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT m.id,COALESCE(dr.expected_json,'')
+		FROM message m LEFT JOIN dispatcher_round dr ON dr.assignment_message_id=m.id
+		WHERE m.room_id=? AND m.author_kind='agent' AND m.author_id=? AND m.seq>?
+		ORDER BY m.seq LIMIT 1`, round.roomID, round.dispatcherID, completeSeq).Scan(&successorID, &successorJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if successorJSON == "" {
+		return true, false, nil
+	}
+	var successorExpected []string
+	if json.Unmarshal([]byte(successorJSON), &successorExpected) != nil {
+		return true, false, nil
+	}
+	for _, old := range round.expected {
+		for _, next := range successorExpected {
+			if strings.EqualFold(old, next) {
+				return true, true, nil
+			}
+		}
+	}
+	return true, false, nil
+}
+
 // dispatcherAdvancedAfter walks the dispatcher's committed messages after the assignment in complete paginated chunks —
 // no cap on the total history — and returns whether one advanced the round and whether that advance was a linked next
 // assignment (supersession rather than cancellation). An advance needs assignment-specific causal linkage: a linked
 // next assignment, or a handoff, explicit outcome or report/escalation to the lead whose message replies to the
 // assignment or one of the round's qualifying replies, or whose originating turn was woken by the assignment or one of
-// those replies without evidence of another round. The exception is a later dispatcher message in the same room that
-// creates a new round: posted after completeSeq (every expected responder of this round had at least one qualifying
-// reply by then) it supersedes the round whatever its recipients, with or without linkage. An interim acknowledgement
+// those replies without evidence of another round. The same-room end of a completed round is judged by
+// dispatcherSameRoomAdvanceAfter before the walk; here only linked actions in any room count. An interim acknowledgement
 // reply keeps the round open, and unrelated messages — including handoffs
 // and lead reports about other work, in the round room or any other — leave it open.
-func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bool, completeSeq int64) (bool, bool, error) {
+func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bool) (bool, bool, error) {
 	leads, err := tx.projectLeadDirectory(round.projectID)
 	if err != nil {
 		return false, false, err
-	}
-	// A lead's plain reply closes the round too: a lead answered, so the dispatcher is not stalled waiting on it.
-	leadReply, err := tx.dispatcherLeadReplyAfter(round, seeds)
-	if err != nil {
-		return false, false, err
-	}
-	if leadReply {
-		return true, false, nil
 	}
 	after := round.assignmentSeq
 	for {
@@ -751,7 +823,7 @@ func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bo
 			if err != nil {
 				return false, false, err
 			}
-			if isNew && (linked || turnLinked || (m.roomID == round.roomID && m.seq > completeSeq)) {
+			if isNew && (linked || turnLinked) {
 				return true, true, nil
 			}
 			action := m.outcome != "" || m.handoffNote || leads.targeted(m.targetsJSON, m.body)
@@ -765,6 +837,58 @@ func (tx *Tx) dispatcherAdvancedAfter(round dispatcherRound, seeds map[string]bo
 		after = messages[len(messages)-1].seq
 	}
 	return false, false, nil
+}
+
+// dispatcherSameRoomIncompleteRoundWait reports whether another open declared round of the same dispatcher in the
+// round's room still owes a reply, whichever round was issued first: one such round is the recorded wait that keeps a
+// completed round from alerting. One set-wise query over the dispatcher_round_open partial index walks each round's
+// expected responders with json_each and probes a completing reply (a handoff note or a nonempty outcome) with the
+// same linkage responderRoundReplies uses, so no candidate round is fetched and re-probed reply by reply.
+func (tx *Tx) dispatcherSameRoomIncompleteRoundWait(round dispatcherRound) (bool, error) {
+	var waiting bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(
+		SELECT 1 FROM dispatcher_round r2
+		JOIN message am ON am.id=r2.assignment_message_id
+		WHERE r2.dispatcher_id=? AND r2.room_id=? AND r2.assignment_message_id<>?
+			AND r2.superseded_at IS NULL AND r2.canceled_at IS NULL AND r2.alerted_at IS NULL
+			AND json_valid(r2.expected_json) AND json_array_length(r2.expected_json)>0
+			AND EXISTS (
+				SELECT 1 FROM json_each(r2.expected_json) je
+				WHERE NOT EXISTS (
+					SELECT 1 FROM message m
+					WHERE m.room_id=r2.room_id AND m.author_kind='agent' AND m.author_id=je.value
+						AND (COALESCE(m.outcome,'')<>'' OR EXISTS (SELECT 1 FROM note hn WHERE hn.message_id=m.id AND hn.wake_reason='handoff'))
+						AND (
+							m.reply_to=r2.assignment_message_id
+							OR (
+								COALESCE(m.reply_to,'')=''
+								AND m.seq>am.seq
+								AND EXISTS (SELECT 1 FROM json_each(m.targets_json) t WHERE lower(t.value)=lower(?))
+								AND EXISTS (
+									SELECT 1 FROM outbox o
+									JOIN turn_note tn ON tn.turn_id=o.turn_id
+									JOIN note n ON n.id=tn.note_id
+									WHERE o.id=m.source_out_id
+										AND n.message_id=r2.assignment_message_id
+										AND n.agent_id=je.value
+										AND n.room_id=r2.room_id
+										AND NOT EXISTS (
+											SELECT 1 FROM turn_note tn2
+											JOIN note n2 ON n2.id=tn2.note_id
+											JOIN message am2 ON am2.id=n2.message_id
+											JOIN dispatcher_round dr3 ON dr3.assignment_message_id=am2.id
+											WHERE tn2.turn_id=o.turn_id AND am2.id<>r2.assignment_message_id AND am2.room_id=r2.room_id
+										)
+								)
+							)
+						)
+				)
+			)
+	)`, round.dispatcherID, round.roomID, round.assignmentID, round.dispatcherID).Scan(&waiting)
+	if err != nil {
+		return false, err
+	}
+	return waiting, nil
 }
 
 // dispatcherLeadReplyAfter reports a project lead's reply to the round after its assignment: an explicit reply to the
@@ -1163,11 +1287,13 @@ func (tx *Tx) recordDispatcherCommit(meta *answerMeta, turn answerTurn, item ans
 	return tx.advanceOlderDispatcherRounds(meta, turn, item, message)
 }
 
-// advanceOlderDispatcherRounds marks rounds this dispatcher message explicitly supersedes (a linked next assignment,
-// or any new round in the same room posted after every expected responder of the older round had at least one
-// qualifying reply, whatever its recipients) or cancels (a handoff, explicit outcome or report/escalation to the lead
-// tied to the round by assignment-specific causal linkage). Interim acknowledgement replies, unrelated messages and
-// independent overlapping assignments leave older rounds open; the sweep also re-checks these conditions.
+// advanceOlderDispatcherRounds marks rounds this dispatcher message ends once the older round is complete: a later
+// same-room message ends a completed round whatever it is (an overlapping declared successor supersedes it, any other
+// message cancels it), a linked next assignment in any room supersedes it, and a handoff, explicit outcome or
+// report/escalation to the lead tied to the round by assignment-specific causal linkage cancels it. A round with an
+// outstanding responder stays open even after a linked successor; interim acknowledgement replies, unrelated
+// cross-room messages and independent overlapping assignments leave older rounds open, and the sweep re-checks every
+// condition, including the same-room end for ordinary messages this early-returning commit path never sees.
 func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, item answer.Message, message Message) error {
 	var projectID string
 	if meta != nil {
@@ -1264,21 +1390,52 @@ func (tx *Tx) advanceOlderDispatcherRounds(meta *answerMeta, turn answerTurn, it
 		}
 		linked := seeds[message.ReplyTo]
 		turnLinked := evidence.consumed(seeds)
+		// A later dispatcher message in the same room ends a completed round
+		// whatever it is: an overlapping declared successor supersedes it, any
+		// other message — a nonoverlapping successor, an unlinked handoff or
+		// lead report — cancels it. A round with an outstanding responder
+		// stays open even after a linked successor; the sweep reevaluates the
+		// successor once the last responder completes.
+		completeAfter := complete && r.roomID == message.RoomID && message.Seq > completeSeq
 		if newAssignment {
-			if linked || turnLinked || (r.roomID == message.RoomID && complete && message.Seq > completeSeq) {
+			if completeAfter {
+				end := "canceled_at"
+				if overlapsExpected(expected, item.ExpectsReplies) {
+					end = "superseded_at"
+				}
+				if _, err := tx.Exec(`UPDATE dispatcher_round SET `+end+`=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, r.id); err != nil {
+					return err
+				}
+				continue
+			}
+			if (linked || turnLinked) && complete {
 				if _, err := tx.Exec(`UPDATE dispatcher_round SET superseded_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, r.id); err != nil {
 					return err
 				}
 			}
 			continue
 		}
-		if (handoff || report) && (linked || turnLinked) {
+		if (handoff || report) && ((linked || turnLinked) || completeAfter) {
 			if _, err := tx.Exec(`UPDATE dispatcher_round SET canceled_at=? WHERE assignment_message_id=? AND superseded_at IS NULL AND canceled_at IS NULL AND alerted_at IS NULL`, stamp, r.id); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// overlapsExpected reports whether a successor assignment's declared
+// recipients overlap an older round's: one shared responder supersedes the
+// older round, none cancels it.
+func overlapsExpected(old, next []string) bool {
+	for _, a := range old {
+		for _, b := range next {
+			if strings.EqualFold(a, b) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (tx *Tx) messageHasHandoffNote(messageID string) bool {
@@ -1405,14 +1562,14 @@ func dispatcherStallBody(round dispatcherRound, replies []dispatcherReplyRef, di
 		for _, r := range replies {
 			replyRefs = append(replyRefs, fmt.Sprintf("#%d @%s", r.no, safeReplyRef(r.agentID)))
 		}
-		return fmt.Sprintf("dispatcher @%s stalled in #%s after expected replies to assignment #%d (message %s); expected %s; replies %s; settled idle without advancing or recording a wait",
+		return fmt.Sprintf("dispatcher @%s stalled in #%s after expected replies to assignment #%d (message %s); expected %s; replies %s; settled idle without advancing or recording a wait. To record a wait, keep a declared assignment open in this room, ask a blocking question, or obtain a lead hold.",
 			safeReplyRef(dispatcherID), safeReplyRef(round.roomID), round.assignmentNo, safeReplyRef(round.assignmentID),
 			strings.Join(expected, ", "), strings.Join(replyRefs, ", "))
 	}
 	for _, r := range replies {
 		replyRefs = append(replyRefs, fmt.Sprintf("message %s from @%s in #%s", safeReplyRef(r.messageID), safeReplyRef(r.agentID), safeReplyRef(round.roomID)))
 	}
-	return fmt.Sprintf("dispatcher @%s stalled in #%s after expected replies to assignment message %s in #%s; expected %s; replies %s; settled idle without advancing or recording a wait",
+	return fmt.Sprintf("dispatcher @%s stalled in #%s after expected replies to assignment message %s in #%s; expected %s; replies %s; settled idle without advancing or recording a wait. To record a wait, keep a declared assignment open in this room, ask a blocking question, or obtain a lead hold.",
 		safeReplyRef(dispatcherID), safeReplyRef(noticeRoom), safeReplyRef(round.assignmentID), safeReplyRef(round.roomID),
 		strings.Join(expected, ", "), strings.Join(replyRefs, ", "))
 }

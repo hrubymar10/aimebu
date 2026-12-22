@@ -406,39 +406,38 @@ func TestDispatcherStallOverlappingSupersessionAndIndependentRounds(t *testing.T
 	f.reply(t, f.workers[2], b, "B done")
 	f.reply(t, f.workers[0], a, "A partial")
 	f.sweep(t)
-	// Only B is complete, so only B alerts; A remains open.
+	// B is complete, but A — another incomplete declared round by the same
+	// dispatcher in the same room — records a wait, so B alerts nothing.
 	f.sweep(t)
-	if got := f.events(t); got != 1 {
-		t.Fatalf("events after B complete = %d, want 1", got)
-	}
-	var bodyB string
-	if err := f.s.db.QueryRow(`SELECT body FROM message WHERE author_kind='system' AND body LIKE 'dispatcher @%stalled%' ORDER BY created_at DESC LIMIT 1`).Scan(&bodyB); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(bodyB, "round B") && !strings.Contains(bodyB, fmt.Sprintf("#%d", b.No)) {
-		// Body does not carry prose body; it carries assignment number.
-		if !strings.Contains(bodyB, fmt.Sprintf("#%d", b.No)) {
-			t.Fatalf("B alert not for assignment #%d: %q", b.No, bodyB)
-		}
-	}
-	// An unrelated dispatcher message does not clear A.
+	f.expectNoNotice(t)
+	// An unrelated dispatcher message after B's completion cancels B, and once
+	// w2 completes A the wait has cleared, so A alerts.
 	f.dispatcherMessage(t, f.room.ID, "ordinary status note without a link", "", "")
 	f.reply(t, f.workers[1], a, "A rest done")
 	f.sweep(t)
-	if got := f.events(t); got != 2 {
-		t.Fatalf("events after A complete despite unrelated message = %d, want 2", got)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after A complete = %d, want 1 (A alerts; B was canceled by the note)", got)
+	}
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) {
+		t.Fatalf("the alert is not for assignment #%d: %q", a.No, message.Body)
+	}
+	var bCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled == "" {
+		t.Fatalf("B canceled_at=%q err=%v; the unrelated same-room message ends the completed round", bCanceled, err)
 	}
 
-	// Supersession: a linked next assignment supersedes the older open round without alerting it.
+	// A linked successor assignment posted before the older round completes
+	// supersedes it once its last responder completes, and never alerts it.
 	c := f.assignment(t, "@stall-w1 @stall-w2 round C", []string{f.workers[0].ID, f.workers[1].ID}, "")
 	f.reply(t, f.workers[0], c, "C partial")
 	next := f.assignment(t, "@stall-w3 @stall-w4 round D", []string{f.workers[2].ID, f.workers[3].ID}, c.ID)
-	f.reply(t, f.workers[1], c, "C late reply must not alert superseded round")
+	f.reply(t, f.workers[1], c, "C late reply must not alert the superseded round")
 	f.reply(t, f.workers[2], next, "D partial")
 	f.reply(t, f.workers[3], next, "D done")
 	f.sweep(t)
-	if got := f.events(t); got != 3 {
-		t.Fatalf("events after superseding round D = %d, want 3 (A/B/D; C superseded)", got)
+	if got := f.events(t); got != 2 {
+		t.Fatalf("events after superseding round D = %d, want 2 (A/D; C superseded)", got)
 	}
 	var superseded string
 	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, c.ID).Scan(&superseded); err != nil || superseded == "" {
@@ -458,19 +457,21 @@ func TestDispatcherStallOverlappingSupersessionAndIndependentRounds(t *testing.T
 	}
 }
 
-func TestDispatcherStallLinkedAdvancesCancelAndAckKeepsOpen(t *testing.T) {
+func TestDispatcherStallLinkedAdvancesAndAckEndsCompletedRound(t *testing.T) {
 	f := newStallFixture(t)
-	// An interim acknowledgement — a bare dispatcher reply to the assignment — keeps the round open: the sweep alerts
-	// the settled idle dispatcher instead of treating the ack as progress.
+	// A bare dispatcher acknowledgement after every expected responder has
+	// completed ends the round like any later same-room message: the round is
+	// canceled and never alerts, even though the ack advanced nothing.
 	a := f.assignment(t, "@stall-w1 @stall-w2 task A", []string{f.workers[0].ID, f.workers[1].ID}, "")
 	f.reply(t, f.workers[0], a, "A done")
 	f.reply(t, f.workers[1], a, "A done")
 	ack := f.dispatcherMessage(t, f.room.ID, "ack, picking this up", a.ID, "")
 	_ = ack
 	f.sweep(t)
-	message, _ := f.expectNotice(t)
-	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) || !strings.Contains(message.Body, f.workers[0].ID) {
-		t.Fatalf("ack round should still alert with its assignment and replies: %q", message.Body)
+	f.expectNoNotice(t)
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("ack after completion canceled_at=%q err=%v", aCanceled, err)
 	}
 
 	// A handoff outcome replying to a round reply is causally linked and cancels the round.
@@ -513,12 +514,12 @@ func TestDispatcherStallLinkedAdvancesCancelAndAckKeepsOpen(t *testing.T) {
 		t.Fatalf("turn-linked cross-room report canceled_at=%q err=%v", dCanceled, err)
 	}
 	var events int
-	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&events); err != nil || events != 1 {
-		t.Fatalf("events for linked advances = %d, %v; want 1 (only the ack round)", events, err)
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=?`, dispatcherStallEventKind).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("events for linked advances = %d, %v; want 0 (the ack and the linked messages end every round before a sweep can alert it)", events, err)
 	}
 }
 
-func TestDispatcherStallUnrelatedHandoffsAndReportsLeaveRoundsOpen(t *testing.T) {
+func TestDispatcherStallUnlinkedHandoffsEndSameRoomAndLeaveCrossRoom(t *testing.T) {
 	f := newStallFixture(t)
 	rounds := func(name string) Message {
 		t.Helper()
@@ -526,27 +527,29 @@ func TestDispatcherStallUnrelatedHandoffsAndReportsLeaveRoundsOpen(t *testing.T)
 		f.reply(t, f.workers[0], a, name+" done")
 		return a
 	}
-	// A same-room handoff with no causal link to the round leaves it open: the sweep alerts.
+	// A same-room handoff posted after the round completed ends it like any
+	// later same-room message: canceled, never alerted, however unlinked.
 	a := rounds("unlinked handoff")
 	f.dispatcherMessage(t, f.room.ID, "handing other work off", "", "done")
 	f.sweep(t)
-	f.expectNotice(t) // the unlinked same-room handoff must not clear the round
+	f.expectNoNotice(t) // the unlinked same-room handoff ends the completed round
 	var aCanceled string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled != "" {
-		t.Fatalf("unlinked handoff canceled_at=%q err=%v", aCanceled, err)
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("unlinked same-room handoff canceled_at=%q err=%v", aCanceled, err)
 	}
-	// The commit path is held to the same linkage rule: an unlinked committed handoff leaves an open round alone.
+	// The commit path is held to the same rule: an unlinked committed handoff
+	// in the round room ends a completed round.
 	b := rounds("unlinked committed handoff")
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handoff note for other work","handoff":true}]}`, f.room.ID)
 	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
 		t.Fatalf("unlinked committed handoff receipt=%+v", receipt)
 	}
 	f.sweep(t)
-	if got := f.events(t); got != 2 {
-		t.Fatalf("events after unlinked committed handoff = %d, want 2", got)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after unlinked committed handoff = %d, want 0", got)
 	}
 	var bCanceled string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled != "" {
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled == "" {
 		t.Fatalf("unlinked committed handoff canceled_at=%q err=%v", bCanceled, err)
 	}
 	// A cross-room handoff or lead report woken by something other than the round leaves it open.
@@ -568,8 +571,8 @@ func TestDispatcherStallUnrelatedHandoffsAndReportsLeaveRoundsOpen(t *testing.T)
 	f.dispatcherTurnMessage(t, other.ID, "@stall-lead unrelated progress report", "", distraction, "")
 	f.dispatcherMessage(t, other.ID, "unrelated handoff", "", "done")
 	f.sweep(t)
-	if got := f.events(t); got != 3 {
-		t.Fatalf("events after unlinked cross-room report and handoff = %d, want 3", got)
+	if got := f.events(t); got != 1 {
+		t.Fatalf("events after unlinked cross-room report and handoff = %d, want 1", got)
 	}
 	var cCanceled string
 	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, c.ID).Scan(&cCanceled); err != nil || cCanceled != "" {
@@ -591,8 +594,19 @@ func TestDispatcherStallDurableWaitsAndUnrelatedAttention(t *testing.T) {
 	if _, err := f.s.db.Exec(`UPDATE command_job SET state='done' WHERE id='job_stall_1'`); err != nil {
 		t.Fatal(err)
 	}
+	// The ask and the card live in another room: a later same-room dispatcher
+	// message would end the completed round before the waits clear (the plan's
+	// same-room end), and these checks are about waits and attention, not the
+	// round's room.
+	other, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "waits room", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), other.ID, "agent", f.dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
 	// Blocking ask inbox item is another durable wait, after wake it alerts.
-	ask, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "Need a decision"})
+	ask, err := f.s.InsertMessage(context.Background(), Message{RoomID: other.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "Need a decision"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,13 +614,13 @@ func TestDispatcherStallDurableWaitsAndUnrelatedAttention(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,message_id,requester_kind,requester_id,kind,options_json,state,rev,created_at)
-		VALUES ('inbox_stall_ask',?,?,?,'agent',?,'question','["A","B"]','open',0,?)`, f.project.ID, f.room.ID, ask.ID, f.dispatcher.ID, timestamp()); err != nil {
+		VALUES ('inbox_stall_ask',?,?,?,'agent',?,'question','["A","B"]','open',0,?)`, f.project.ID, other.ID, ask.ID, f.dispatcher.ID, timestamp()); err != nil {
 		t.Fatal(err)
 	}
 	f.sweep(t)
 	f.expectNoNotice(t)
 	// An unrelated attention card (a needs_attention message from dispatcher) and a nonblocking item do not suppress.
-	if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "FYI not blocking", NeedsAttention: true}); err != nil {
+	if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: other.ID, AuthorKind: "agent", AuthorID: f.dispatcher.ID, Body: "FYI not blocking", NeedsAttention: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.db.Exec(`UPDATE inbox_item SET state='resolved' WHERE id='inbox_stall_ask'`); err != nil {
@@ -900,17 +914,21 @@ func TestDispatcherExpectsRepliesWritePathSupersession(t *testing.T) {
 		t.Fatalf("round B receipt=%+v", receipt)
 	}
 	bID := receipt.MessageIDs[0]
-	var aSuperseded, bSuperseded string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, aID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
-		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	// A round with an outstanding responder stays open even after a linked
+	// successor: A has no replies yet, so the linked B does not erase the wait
+	// at commit time.
+	var aSuperseded string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, aID).Scan(&aSuperseded); err != nil || aSuperseded != "" {
+		t.Fatalf("A superseded_at=%q err=%v; want open while a responder is outstanding", aSuperseded, err)
 	}
-	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, bID).Scan(&bSuperseded); err != nil || bSuperseded != "" {
-		t.Fatalf("B superseded_at=%q err=%v", bSuperseded, err)
-	}
-	// Replies to both: only B may alert because A was superseded on the write path.
+	// Once A's last responder completes, the sweep reevaluates the linked
+	// successor and supersedes A; only B may alert.
 	f.reply(t, f.workers[0], Message{ID: aID}, "A done")
 	f.reply(t, f.workers[1], Message{ID: bID}, "B done")
 	f.sweep(t)
+	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, aID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
+		t.Fatalf("A superseded_at=%q err=%v after the sweep", aSuperseded, err)
+	}
 	message, _ := f.expectNotice(t)
 	if !strings.Contains(message.Body, "assignment message") && !strings.Contains(message.Body, fmt.Sprintf("#%d", 1)) {
 		// Same room notice prints #N; query the assignment number to check B specifically.
@@ -929,9 +947,10 @@ func TestDispatcherExpectsRepliesWritePathSupersession(t *testing.T) {
 }
 
 // A later dispatcher assignment in the same room, posted after every expected responder of the older round had at
-// least one qualifying reply, supersedes the older round on the sweep path without any causal linkage between the
-// two assignments (crab's third false-alert sequence: the reassignment went to a different worker).
-func TestDispatcherStallSameRoomReassignmentAfterAllRepliesSupersedes(t *testing.T) {
+// least one qualifying reply, ends the older round on the sweep path without any causal linkage between the
+// two assignments (crab's third false-alert sequence: the reassignment went to a different worker). The recipients
+// do not overlap, so the older round is canceled rather than superseded.
+func TestDispatcherStallSameRoomReassignmentAfterAllRepliesEndsRound(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 @stall-w2 round A", []string{f.workers[0].ID, f.workers[1].ID}, "")
 	f.reply(t, f.workers[0], a, "A done from w1")
@@ -939,12 +958,12 @@ func TestDispatcherStallSameRoomReassignmentAfterAllRepliesSupersedes(t *testing
 	// A plain reassignment: same room, new round, no reply_to, no consumed notes.
 	b := f.assignment(t, "@stall-w3 round B takes over", []string{f.workers[2].ID}, "")
 	f.sweep(t)
-	var aSuperseded string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
-		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("A canceled_at=%q err=%v", aCanceled, err)
 	}
 	if got := f.events(t); got != 0 {
-		t.Fatalf("events after same-room reassignment = %d, want 0 (A superseded, B incomplete)", got)
+		t.Fatalf("events after same-room reassignment = %d, want 0 (A canceled, B incomplete)", got)
 	}
 	// B still alerts on its own once its responder has replied and the dispatcher stays idle.
 	f.reply(t, f.workers[2], b, "B done")
@@ -955,9 +974,9 @@ func TestDispatcherStallSameRoomReassignmentAfterAllRepliesSupersedes(t *testing
 	}
 }
 
-// The same reassignment through the real answer commit path, with no reply_to and no consumed notes, supersedes the
-// completed older round at commit time.
-func TestDispatcherStallCommitPathReassignmentAfterAllRepliesSupersedes(t *testing.T) {
+// The same reassignment through the real answer commit path, with no reply_to and no consumed notes, ends the
+// completed older round at commit time; without recipient overlap the end is a cancellation.
+func TestDispatcherStallCommitPathReassignmentAfterAllRepliesEndsRound(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 round A", []string{f.workers[0].ID}, "")
 	f.reply(t, f.workers[0], a, "A done")
@@ -965,18 +984,18 @@ func TestDispatcherStallCommitPathReassignmentAfterAllRepliesSupersedes(t *testi
 	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
 		t.Fatalf("round B receipt=%+v", receipt)
 	}
-	var aSuperseded string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
-		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("A canceled_at=%q err=%v", aCanceled, err)
 	}
 	if got := f.events(t); got != 0 {
 		t.Fatalf("events after commit-path reassignment = %d, want 0", got)
 	}
 }
 
-// A duplicate correction reply that lands after the reassignment must not resurrect the superseded round: the
+// A duplicate correction reply that lands after the reassignment must not resurrect the canceled round: the
 // ordering predicate counts each responder's earliest qualifying reply, so the sweep and the commit path agree.
-func TestDispatcherStallLateDuplicateReplyAfterReassignmentStillSupersedes(t *testing.T) {
+func TestDispatcherStallLateDuplicateReplyAfterReassignmentStillEndsRound(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 round A", []string{f.workers[0].ID}, "")
 	f.reply(t, f.workers[0], a, "A done")
@@ -984,12 +1003,12 @@ func TestDispatcherStallLateDuplicateReplyAfterReassignmentStillSupersedes(t *te
 	if receipt, _ := f.commitAnswer(t, f.dispatcher, raw); receipt.Result != "committed" {
 		t.Fatalf("round B receipt=%+v", receipt)
 	}
-	// The late duplicate arrives after B exists; it must not stop the supersession or re-open the alert.
+	// The late duplicate arrives after B exists; it must not stop the cancellation or re-open the alert.
 	f.reply(t, f.workers[0], a, "A duplicate correction")
 	f.sweep(t)
-	var aSuperseded string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded == "" {
-		t.Fatalf("A superseded_at=%q err=%v", aSuperseded, err)
+	var aCanceled string
+	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
+		t.Fatalf("A canceled_at=%q err=%v", aCanceled, err)
 	}
 	if got := f.events(t); got != 0 {
 		t.Fatalf("events after late duplicate = %d, want 0 (sweep and commit agree)", got)
@@ -1020,8 +1039,10 @@ func TestDispatcherStallNextAssignmentInAnotherRoomKeepsRoundOpen(t *testing.T) 
 	}
 }
 
-// A new same-room assignment posted before the older round's replies were all in leaves the older round open:
-// parallel work stays independent, and the completed older round still alerts.
+// A new same-room assignment posted before the older round's replies were all in records a wait for the completed
+// older round: another incomplete declared round by the same dispatcher in the same room is a recorded wait,
+// including one issued before the completing reply, so round A stays open and alerts nothing while round B still
+// owes its reply.
 func TestDispatcherStallBeforeRepliesSameRoomReassignmentKeepsRoundOpen(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 @stall-w2 round A", []string{f.workers[0].ID, f.workers[1].ID}, "")
@@ -1034,8 +1055,8 @@ func TestDispatcherStallBeforeRepliesSameRoomReassignmentKeepsRoundOpen(t *testi
 	if err := f.s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aSuperseded); err != nil || aSuperseded != "" {
 		t.Fatalf("A superseded_at=%q err=%v; want open before all replies", aSuperseded, err)
 	}
-	if got := f.events(t); got != 1 {
-		t.Fatalf("events = %d, want 1 (A alerts, B incomplete)", got)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events = %d, want 0 (B incomplete records the wait for A)", got)
 	}
 }
 
@@ -1123,7 +1144,7 @@ func TestDispatcherRoundCommitLookupCountsStayFlatAcrossRounds(t *testing.T) {
 			raw: func(f *stallFixture, round Message) string {
 				return fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing off","reply_to":%q,"handoff":true}]}`, f.room.ID, round.ID)
 			},
-			want: [4]int64{1, 1, 1, 1},
+			want: [4]int64{1, 1, 0, 1},
 			wantStates: func(n int) (total, canceled, superseded, open int) {
 				return n, 1, 0, n - 1
 			},
@@ -1133,7 +1154,7 @@ func TestDispatcherRoundCommitLookupCountsStayFlatAcrossRounds(t *testing.T) {
 			raw: func(f *stallFixture, round Message) string {
 				return fmt.Sprintf(`{"messages":[{"room":%q,"body":"@stall-w2 next batch","expects_replies":[%q]}]}`, f.room.ID, f.workers[1].ID)
 			},
-			want: [4]int64{1, 1, 1, 1},
+			want: [4]int64{1, 1, 0, 1},
 			wantStates: func(n int) (total, canceled, superseded, open int) {
 				return n + 1, 0, 0, n + 1
 			},
@@ -1245,11 +1266,21 @@ func TestDispatcherStallMigrationMatchesFreshSchemaAndPreservesEditedBody(t *tes
 
 func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
 	f := newStallFixture(t)
-	// The first dispatcherStallSweepLimit rounds each have a responder message that is not a qualifying reply (it is a
-	// reply to a side thread), so they stay open and keep passing the candidate prefilter; the later rounds are
-	// complete. A bounded sweep must still reach the complete ones instead of starving behind the same oldest window,
-	// so the rounds get explicit, ordered created_at stamps.
-	side, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[2].ID, Body: "side thread root"})
+	// The incomplete batch lives in another room: in the round's own room an
+	// incomplete declared round records a wait that suppresses a completed
+	// round's alert, which would hide the rotation this test exercises. Each
+	// of the first dispatcherStallSweepLimit rounds there has a responder
+	// message that is not a qualifying reply (it is a reply to a side thread),
+	// so they stay open and keep passing the candidate prefilter; the later
+	// rounds are complete. A bounded sweep must still reach the complete ones
+	// instead of starving behind the same oldest window, so the rounds get
+	// explicit, ordered created_at stamps.
+	ctx := context.Background()
+	sideRoom, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "stall side batch", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	side, err := f.s.InsertMessage(ctx, Message{RoomID: sideRoom.ID, AuthorKind: "agent", AuthorID: f.workers[2].ID, Body: "side thread root"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1257,8 +1288,8 @@ func TestDispatcherStallSweepCoverageRotatesThroughAllRounds(t *testing.T) {
 	stampIncomplete := now.Add(-2 * time.Hour).Format(timestampLayout)
 	stampComplete := now.Add(-time.Hour).Format(timestampLayout)
 	for i := 0; i < dispatcherStallSweepLimit; i++ {
-		a := f.assignment(t, fmt.Sprintf("@stall-w1 stalled batch %d", i), []string{f.workers[0].ID}, "")
-		if _, err := f.s.InsertMessage(context.Background(), Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "noise", ReplyTo: side.ID}); err != nil {
+		a := f.assignmentIn(t, sideRoom.ID, fmt.Sprintf("@stall-w1 stalled batch %d", i), []string{f.workers[0].ID}, "")
+		if _, err := f.s.InsertMessage(ctx, Message{RoomID: sideRoom.ID, AuthorKind: "agent", AuthorID: f.workers[0].ID, Body: "noise", ReplyTo: side.ID}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.s.db.Exec(`UPDATE dispatcher_round SET created_at=? WHERE assignment_message_id=?`, stampIncomplete, a.ID); err != nil {
@@ -1354,34 +1385,38 @@ func TestDispatcherStallBatchedResponderNotesLeaveRoundsIndependent(t *testing.T
 	f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher vote yes", a, b)
 	f.sweep(t)
 	f.expectNoNotice(t)
-	// An explicit reply completes exactly its own round.
+	// An explicit reply completes exactly its own round — but B, another
+	// incomplete declared round by the same dispatcher in the same room,
+	// records a wait, so the completed A alerts nothing yet.
 	f.reply(t, f.workers[0], a, "A answered")
 	f.sweep(t)
-	message, _ := f.expectNotice(t)
-	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) {
-		t.Fatalf("notice after the explicit A reply lacks assignment #%d: %q", a.No, message.Body)
-	}
-	var bEvents int
-	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`,
-		dispatcherStallEventKind, b.ID).Scan(&bEvents); err != nil || bEvents != 0 {
-		t.Fatalf("B events while only explicitly answered A is complete = %d, %v; want 0", bEvents, err)
-	}
+	f.expectNoNotice(t)
 	f.reply(t, f.workers[0], b, "B answered")
 	f.sweep(t)
+	// With no incomplete round left, both completed rounds alert independently.
+	var aEvents int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`,
+		dispatcherStallEventKind, a.ID).Scan(&aEvents); err != nil || aEvents != 1 {
+		t.Fatalf("A events after both rounds completed = %d, %v; want 1", aEvents, err)
+	}
+	var bEvents int
 	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.assignment_message_id')=?`,
 		dispatcherStallEventKind, b.ID).Scan(&bEvents); err != nil || bEvents != 1 {
 		t.Fatalf("B events after its own explicit reply = %d, %v; want 1", bEvents, err)
 	}
 }
 
-func TestDispatcherStallCommittedReplyToOneLeavesBatchedRoundOpen(t *testing.T) {
+func TestDispatcherStallCommittedReplyToOneClosesBatchedRounds(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
 	aReply := f.reply(t, f.workers[0], a, "A done")
 	bReply := f.reply(t, f.workers[1], b, "B done")
 	// The dispatcher's turn consumed both replies' notes, but its committed handoff explicitly replies to A's reply
-	// only: explicit reply linkage takes precedence, so B stays open and alerts instead of closing on the shared turn.
+	// only: explicit reply linkage closes A. B is complete too, and the handoff is a later same-room dispatcher
+	// message, so per the plan's same-room end ("independent completed rounds remain independently alertable only
+	// until a later message in their room ends them") it closes B as well; the batched turn's ambiguity decides
+	// nothing once the same-room end applies.
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing A off","handoff":true,"reply_to":%q}]}`, f.room.ID, aReply.ID)
 	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{aReply, bReply}); receipt.Result != "committed" {
 		t.Fatalf("linked committed handoff receipt=%+v", receipt)
@@ -1391,37 +1426,30 @@ func TestDispatcherStallCommittedReplyToOneLeavesBatchedRoundOpen(t *testing.T) 
 		t.Fatalf("explicitly answered A canceled_at=%q err=%v", aCanceled, err)
 	}
 	f.sweep(t)
-	message, _ := f.expectNotice(t)
-	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
-		t.Fatalf("notice should be for the still-open B assignment #%d: %q", b.No, message.Body)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended by the same-room handoff)", got)
 	}
-	var bCanceled string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled != "" {
-		t.Fatalf("B canceled_at=%q err=%v; an explicit reply to A must not close B", bCanceled, err)
-	}
+	assertRoundCanceled(t, f, b, true, "B after the later same-room handoff")
 }
 
-func TestDispatcherStallSweepReplyToOneLeavesBatchedRoundOpen(t *testing.T) {
+func TestDispatcherStallSweepReplyToOneClosesBatchedRounds(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 sweep task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 sweep task B", []string{f.workers[1].ID}, "")
 	aReply := f.reply(t, f.workers[0], a, "A done")
 	bReply := f.reply(t, f.workers[1], b, "B done")
-	// Same rule on the sweep path: the report explicitly replying to A's reply closes only A.
+	// Same rule on the sweep path: the report explicitly replying to A's reply closes A, and B — complete and
+	// followed by a later same-room dispatcher message — is closed by the same-room end as well.
 	f.agentTurnMessage(t, f.dispatcher, f.room.ID, "handing A off after the report", "done", aReply.ID, aReply, bReply)
 	f.sweep(t)
 	var aCanceled string
 	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, a.ID).Scan(&aCanceled); err != nil || aCanceled == "" {
 		t.Fatalf("explicitly answered A canceled_at=%q err=%v", aCanceled, err)
 	}
-	message, _ := f.expectNotice(t)
-	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
-		t.Fatalf("notice should be for the still-open B assignment #%d: %q", b.No, message.Body)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended by the same-room report)", got)
 	}
-	var bCanceled string
-	if err := f.s.db.QueryRow(`SELECT COALESCE(canceled_at,'') FROM dispatcher_round WHERE assignment_message_id=?`, b.ID).Scan(&bCanceled); err != nil || bCanceled != "" {
-		t.Fatalf("B canceled_at=%q err=%v; an explicit reply to A must not close B", bCanceled, err)
-	}
+	assertRoundCanceled(t, f, b, true, "B after the later same-room report")
 }
 
 func TestDispatcherStallCommitParityForMentionOnlyReplies(t *testing.T) {
@@ -1466,48 +1494,75 @@ func assertRoundAlerted(t *testing.T, f *stallFixture, assignment Message, label
 	}
 }
 
-func TestDispatcherStallBatchedMentionOnlyConsumptionAdvancesNeither(t *testing.T) {
+func TestDispatcherStallBatchedHandoffEndsCompletedRounds(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
-	// Two independently valid mention-only replies, one per assignment, consumed by one dispatcher turn: the turn's
-	// evidence spans both rounds, so the committed handoff must advance neither.
+	// Two mention-only replies, one per assignment, consumed by one dispatcher turn: the turn's evidence spans both
+	// rounds, so batched ambiguity advances neither — but both parts completed, and the handoff is a later same-room
+	// dispatcher message, so the plan's same-room end closes both completed rounds whatever the turn's evidence.
 	replyA := f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher A done", a)
 	replyB := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing the batch off","handoff":true}]}`, f.room.ID)
 	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{replyA, replyB}); receipt.Result != "committed" {
 		t.Fatalf("batched mention-only handoff receipt=%+v", receipt)
 	}
-	assertRoundCanceled(t, f, a, false, "A after batched mention-only consumption")
-	assertRoundCanceled(t, f, b, false, "B after batched mention-only consumption")
+	assertRoundCanceled(t, f, a, true, "A after the same-room batched handoff")
+	assertRoundCanceled(t, f, b, true, "B after the same-room batched handoff")
+	f.sweep(t)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended before they could alert)", got)
+	}
+}
+
+// The batched-ambiguity guard itself, out from under the same-room end: a cross-room handoff whose turn consumed the
+// replies of two rounds advances neither, and the completed rounds alert on their own.
+func TestDispatcherStallCrossRoomBatchedHandoffAdvancesNeither(t *testing.T) {
+	f := newStallFixture(t)
+	other, err := f.s.CreateRoom(context.Background(), Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "other room", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AddMember(context.Background(), other.ID, "agent", f.dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
+	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
+	replyA := f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher A done", a)
+	replyB := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing the batch off elsewhere","handoff":true}]}`, other.ID)
+	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{replyA, replyB}); receipt.Result != "committed" {
+		t.Fatalf("cross-room batched handoff receipt=%+v", receipt)
+	}
+	assertRoundCanceled(t, f, a, false, "A after the cross-room batched handoff")
+	assertRoundCanceled(t, f, b, false, "B after the cross-room batched handoff")
 	f.sweep(t)
 	if got := f.events(t); got != 2 {
-		t.Fatalf("events after sweep = %d, want 2", got)
+		t.Fatalf("events after sweep = %d, want 2 (ambiguous turn evidence advances neither)", got)
 	}
 	assertRoundAlerted(t, f, a, "A after its stall alert")
 	assertRoundAlerted(t, f, b, "B after its stall alert")
 }
 
-func TestDispatcherStallMixedReplyBatchAdvancesNeither(t *testing.T) {
+func TestDispatcherStallMixedReplyBatchEndsCompletedRounds(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
-	// A direct reply to A plus a mention-only reply for B in one dispatcher turn: the explicit reply completes A, the
-	// mention-only reply completes B, and the batched turn must not advance both.
+	// A direct reply to A plus a mention-only reply for B in one dispatcher turn: the explicit reply closes A, and B —
+	// completed by its mention reply's done outcome and followed by a later same-room dispatcher message — is closed by
+	// the same-room end as well.
 	aReply := f.reply(t, f.workers[0], a, "A done")
 	bMention := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing the batch off","handoff":true}]}`, f.room.ID)
 	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{aReply, bMention}); receipt.Result != "committed" {
 		t.Fatalf("mixed batch handoff receipt=%+v", receipt)
 	}
-	assertRoundCanceled(t, f, a, false, "A after mixed batch consumption")
-	assertRoundCanceled(t, f, b, false, "B after mixed batch consumption")
+	assertRoundCanceled(t, f, a, true, "A after the mixed batch")
+	assertRoundCanceled(t, f, b, true, "B after the same-room batched handoff")
 	f.sweep(t)
-	if got := f.events(t); got != 2 {
-		t.Fatalf("events after sweep = %d, want 2", got)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended before they could alert)", got)
 	}
-	assertRoundAlerted(t, f, a, "A after its stall alert")
-	assertRoundAlerted(t, f, b, "B after its stall alert")
 }
 
 func TestDispatcherStallExplicitReplyBeatsBatchedConsumption(t *testing.T) {
@@ -1515,40 +1570,39 @@ func TestDispatcherStallExplicitReplyBeatsBatchedConsumption(t *testing.T) {
 	a := f.assignment(t, "@stall-w1 task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 task B", []string{f.workers[1].ID}, "")
 	aReply := f.reply(t, f.workers[0], a, "A done")
-	// The dispatcher's turn consumed only B's mention-only reply, but its committed handoff explicitly replies to A's
-	// reply: explicit reply linkage resolves A, and the turn-only consumption must not close B with it.
+	// The dispatcher's turn consumed only B's mention reply, but its committed handoff explicitly replies to A's
+	// reply: explicit reply linkage closes A even though the turn's evidence alone would have been ambiguous for A
+	// (it names B's round too). B is completed by its mention reply's done outcome, and the handoff is a later
+	// same-room dispatcher message, so the same-room end closes B as well.
 	bMention := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher B done", b)
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"handing A off","handoff":true,"reply_to":%q}]}`, f.room.ID, aReply.ID)
 	if receipt, _ := f.commitAnswerWithNotes(t, f.dispatcher, raw, []Message{bMention}); receipt.Result != "committed" {
 		t.Fatalf("explicit-reply handoff receipt=%+v", receipt)
 	}
 	assertRoundCanceled(t, f, a, true, "explicitly answered A")
-	assertRoundCanceled(t, f, b, false, "B after an explicit reply to A only")
+	assertRoundCanceled(t, f, b, true, "B after the later same-room handoff")
 	f.sweep(t)
-	if got := f.events(t); got != 1 {
-		t.Fatalf("events after sweep = %d, want 1", got)
-	}
-	message, _ := f.expectNotice(t)
-	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
-		t.Fatalf("notice should name the still-open B assignment #%d: %q", b.No, message.Body)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended before they could alert)", got)
 	}
 }
 
-func TestDispatcherStallSweepBatchedMentionOnlyConsumptionAdvancesNeither(t *testing.T) {
+func TestDispatcherStallSweepBatchedHandoffEndsCompletedRounds(t *testing.T) {
 	f := newStallFixture(t)
 	a := f.assignment(t, "@stall-w1 sweep task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 sweep task B", []string{f.workers[1].ID}, "")
-	// Sweep-path parity for the batched mention-only case: the committed dispatcher message the sweep judges spans
-	// both rounds through its turn's consumed notes, so neither round may advance.
+	// Sweep-path parity: the committed dispatcher message the sweep judges spans both rounds through its turn's
+	// consumed notes, so batched ambiguity advances neither — and both parts completed, so the same-room end closes
+	// both completed rounds whatever the turn's evidence.
 	replyA := f.workerTurnMessage(t, f.workers[0], f.room.ID, "@stall-dispatcher sweep A done", a)
 	replyB := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher sweep B done", b)
 	f.agentTurnMessage(t, f.dispatcher, f.room.ID, "handing the batch off", "done", "", replyA, replyB)
 	f.sweep(t)
-	assertRoundCanceled(t, f, a, false, "A after batched mention-only consumption on the sweep path")
-	assertRoundCanceled(t, f, b, false, "B after batched mention-only consumption on the sweep path")
+	assertRoundCanceled(t, f, a, true, "A after the same-room batched report on the sweep path")
+	assertRoundCanceled(t, f, b, true, "B after the same-room batched report on the sweep path")
 	f.sweep(t)
-	if got := f.events(t); got != 2 {
-		t.Fatalf("events after sweep = %d, want 2", got)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended before they could alert)", got)
 	}
 }
 
@@ -1557,20 +1611,17 @@ func TestDispatcherStallSweepExplicitReplyBeatsBatchedConsumption(t *testing.T) 
 	a := f.assignment(t, "@stall-w1 sweep task A", []string{f.workers[0].ID}, "")
 	b := f.assignment(t, "@stall-w2 sweep task B", []string{f.workers[1].ID}, "")
 	aReply := f.reply(t, f.workers[0], a, "A done")
-	// Sweep-path parity for the precedence case: the explicit reply resolves A, and the turn-only consumption of B's
-	// mention-only reply must not close B with it.
+	// Sweep-path parity for the precedence case: the explicit reply closes A even though the turn's evidence alone
+	// would have been ambiguous for A, and B — completed by its mention reply's done outcome, followed by a later
+	// same-room dispatcher message — is closed by the same-room end as well.
 	bMention := f.workerTurnMessage(t, f.workers[1], f.room.ID, "@stall-dispatcher sweep B done", b)
 	f.agentTurnMessage(t, f.dispatcher, f.room.ID, "handing A off", "done", aReply.ID, bMention)
 	f.sweep(t)
 	assertRoundCanceled(t, f, a, true, "explicitly answered A on the sweep path")
-	assertRoundCanceled(t, f, b, false, "B after an explicit reply to A only on the sweep path")
+	assertRoundCanceled(t, f, b, true, "B after the later same-room report on the sweep path")
 	f.sweep(t)
-	if got := f.events(t); got != 1 {
-		t.Fatalf("events after sweep = %d, want 1", got)
-	}
-	message, _ := f.expectNotice(t)
-	if !strings.Contains(message.Body, fmt.Sprintf("#%d", b.No)) {
-		t.Fatalf("notice should name the still-open B assignment #%d: %q", b.No, message.Body)
+	if got := f.events(t); got != 0 {
+		t.Fatalf("events after sweep = %d, want 0 (both completed rounds ended before they could alert)", got)
 	}
 }
 
@@ -1736,8 +1787,10 @@ func TestDispatcherStallLeadHoldOrderIsARecordedWait(t *testing.T) {
 	f.expectNotice(t)
 }
 
-// A non-worker role's plain qualifying answer completes the round: the role filter is for workers, not every agent.
-func TestDispatcherStallReviewerPlainAnswerCompletes(t *testing.T) {
+// A plain reply is interim whatever the responder's role: a reviewer's plain
+// answer leaves the round open, and only the reviewer's handoff or nonempty
+// outcome completes its part and lets the round alert.
+func TestDispatcherStallReviewerPlainAnswerIsInterim(t *testing.T) {
 	f := newStallFixture(t)
 	if _, err := f.s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_stall_reviewer','stall-reviewer','Reviewer','body','reviewer')`); err != nil {
 		t.Fatal(err)
@@ -1756,7 +1809,13 @@ func TestDispatcherStallReviewerPlainAnswerCompletes(t *testing.T) {
 	a := f.assignment(t, "@stall-reviewer review this", []string{reviewer.ID}, "")
 	f.plainReply(t, reviewer, a, "Review complete; no blocking findings.")
 	f.sweep(t)
-	f.expectNotice(t)
+	f.expectNoNotice(t) // the plain reviewer reply is interim, it does not complete the round
+	f.reply(t, reviewer, a, "handing the reviewed patch back")
+	f.sweep(t)
+	message, _ := f.expectNotice(t)
+	if !strings.Contains(message.Body, fmt.Sprintf("#%d", a.No)) {
+		t.Fatalf("notice lacks the assignment #%d: %q", a.No, message.Body)
+	}
 }
 
 // A round that moved with a reassigned track keeps the assignment message's

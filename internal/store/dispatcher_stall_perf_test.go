@@ -101,7 +101,11 @@ func TestDispatcherRoundCommitManyRoundsAndNotesStayFast(t *testing.T) {
 	if handoffDuration > hangGuard {
 		t.Errorf("handoff round commit took %s over %d rounds and 60000 notes, over the %s hang guard", handoffDuration, rounds, hangGuard)
 	}
-	if want := [4]int64{0, 1, 1, 1}; handoffCounts != want {
+	// The role lookup is gone from the reply classification: responderRoundReplies takes no role key and
+	// reply.completes = handoff || outcome != "" applies regardless of role (the plan's "a plain response from an
+	// expected worker or reviewer is interim regardless of role"), so dispatcherRoundReplies no longer calls
+	// meta.responderRoleKey and the role counter stays at 0 on both commit shapes.
+	if want := [4]int64{0, 1, 0, 1}; handoffCounts != want {
 		t.Errorf("handoff lookup counts [handoff,token,role,turn]=%v, want %v", handoffCounts, want)
 	}
 	assignmentBody := "@stall-w2 next batch"
@@ -113,7 +117,7 @@ func TestDispatcherRoundCommitManyRoundsAndNotesStayFast(t *testing.T) {
 	if assignmentDuration > hangGuard {
 		t.Errorf("new-assignment round commit took %s over %d rounds and 60000 notes, over the %s hang guard", assignmentDuration, rounds, hangGuard)
 	}
-	if want := [4]int64{1, 1, 1, 1}; assignmentCounts != want {
+	if want := [4]int64{1, 1, 0, 1}; assignmentCounts != want {
 		t.Errorf("new-assignment lookup counts [handoff,token,role,turn]=%v, want %v", assignmentCounts, want)
 	}
 	t.Logf("round commit timings: handoff=%s new-assignment=%s; lookup counts: handoff=%v new-assignment=%v", handoffDuration, assignmentDuration, handoffCounts, assignmentCounts)
