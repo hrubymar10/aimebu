@@ -297,3 +297,58 @@ func TestAcceptedAnswerKeepsAcceptingStepUsage(t *testing.T) {
 		t.Fatalf("answer=%q", answer)
 	}
 }
+
+// TestAcceptedSubmitStillEmitsTheFinalAnswerEvent: after aimebu_submit_answer is accepted OpenCode stops, and the
+// adapter emits the recorded tool input as the turn's EventFinalAnswer on the way out (opencode.go's run: submitted
+// becomes the candidate and the terminal emit sends it). That stdout event is the replay the supervisor must drop
+// behind the endpoint-accepted answer; this test guards the adapter side of that sequence — the exact bytes and the
+// exact emission — so the supervisor's replay rule keeps matching what OpenCode actually sends.
+func TestAcceptedSubmitStillEmitsTheFinalAnswerEvent(t *testing.T) {
+	type m = map[string]any
+	root := t.TempDir()
+	// The accepted tool input is the answer the model sent, the same object the toolbox POSTed to the endpoint;
+	// the replayed event must be byte-identical to it (opencode.go keeps state.input as is).
+	args := m{"messages": []any{m{"room": "room_1", "body": "answer"}}}
+	input, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := adaptertest.ConversationStream(t, root,
+		m{"type": "step_start", "sessionID": testSession},
+		m{"type": "tool_use", "sessionID": testSession, "part": m{"tool": "aimebu_submit_answer", "callID": "sub_1",
+			"state": m{"status": "completed", "input": json.RawMessage(input), "output": agenttools.AnswerAccepted}}},
+		m{"type": "step_start", "sessionID": testSession},
+		m{"type": "step_finish", "sessionID": testSession, "part": m{"reason": "stop", "cost": 0.01, "tokens": m{"input": 5, "output": 2}}},
+	)
+	path, _ := script(t, root, "cat "+stream+"\n")
+	turn, err := (&Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(), spec(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range turn.Events() {
+			if event.Kind == adapter.EventFinalAnswer {
+				answers = append(answers, string(event.Answer))
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = turn.Cancel()
+		t.Fatal("the turn never ended after the accepted submit")
+	}
+	exit, err := turn.Wait()
+	if err != nil || !exit.TerminalEvent || exit.ExitCode != 0 || exit.CancelIntent {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+	if len(answers) != 1 {
+		t.Fatalf("got %d final answer events (%q), want exactly one with the accepted input's bytes", len(answers), answers)
+	}
+	if answers[0] != string(input) {
+		t.Fatalf("the replayed answer %q is not the accepted tool input %q", answers[0], input)
+	}
+}
