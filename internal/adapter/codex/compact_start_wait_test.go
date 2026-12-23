@@ -31,3 +31,17 @@ func TestAwaitCompactStartKeepsTheStartFailure(t *testing.T) {
 		t.Fatalf("error = %v, want the start's own failure", err)
 	}
 }
+
+// The start's own error can be the kill the caller's deadline sent (the
+// process's stdin closed under it), observed before the deadline has reached
+// this context: a deadline already due is the same event read from the clock,
+// and it wins over the start's error.
+func TestAwaitCompactStartReportsADueDeadlineOverTheStartFailure(t *testing.T) {
+	w := &codexWarmSession{exited: closedChan(), compactDone: make(chan struct{})}
+	started := make(chan error, 1)
+	started <- errors.New("write |1: file already closed")
+	err := w.awaitCompactStart(dueDeadlineContext(), started, make(chan struct{}))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want the due deadline", err)
+	}
+}

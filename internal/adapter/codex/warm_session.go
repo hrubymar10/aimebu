@@ -135,7 +135,7 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 		// The caller's context can already be done here (its deadline killed
 		// the process): the context's own cause is what the caller classifies,
 		// so it wins over the exit.
-		if err := ctx.Err(); err != nil {
+		if err := contextCause(ctx); err != nil {
 			return err
 		}
 		return adapter.ErrWarmGone
@@ -158,7 +158,7 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 	select {
 	case reply, ok := <-response:
 		if !ok {
-			if err := ctx.Err(); err != nil {
+			if err := contextCause(ctx); err != nil {
 				return err
 			}
 			return adapter.ErrWarmGone
@@ -176,7 +176,7 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 		w.mu.Unlock()
 		return ctx.Err()
 	case <-w.exited:
-		if err := ctx.Err(); err != nil {
+		if err := contextCause(ctx); err != nil {
 			return err
 		}
 		return adapter.ErrWarmGone
@@ -327,7 +327,7 @@ func (w *codexWarmSession) awaitCompaction(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("Codex did not report the compaction: %w", ctx.Err())
 	case <-w.exited:
-		if err := ctx.Err(); err != nil {
+		if err := contextCause(ctx); err != nil {
 			return fmt.Errorf("Codex did not report the compaction: %w", err)
 		}
 		return adapter.ErrWarmGone
@@ -480,4 +480,43 @@ func (w *codexWarmSession) Kill() error {
 		return fmt.Errorf("warm Codex process did not end after kill")
 	}
 	return w.confirmed()
+}
+
+// causeSettle is how long a wait that has observed the process's end gives a
+// caller's cancel to reach the context the wait is on. The exec watcher kills
+// the process the moment the caller's context is done, and a parent's cancel
+// reaches a child a moment after the parent's own Done closes (cancel marks
+// the parent first, closes its Done, then cancels its children), so the
+// process can be reaped and seen ended while the waiting context is not yet
+// marked. Under load that moment can span the whole kill; the settle keeps the
+// context's cause ahead of the process's end whenever the end was the
+// context's doing.
+const causeSettle = 10 * time.Millisecond
+
+// contextCause reports the waiting context's cause when the context is done,
+// when its deadline is already due, or when its cancel lands within
+// causeSettle, and nil when the context is still live and the process's end is
+// its own.
+func contextCause(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A due deadline is read from the clock: the deadline the caller armed and
+	// the kill it sends are the same event, and the clock says so before the
+	// context's own Err does.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	done := ctx.Done()
+	if done == nil {
+		return nil
+	}
+	timer := time.NewTimer(causeSettle)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-timer.C:
+	}
+	return nil
 }
