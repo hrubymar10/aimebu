@@ -67,7 +67,7 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
   const view = switchView({ switchable, enabled: state.enabled, owner: state.owner, configured, profile, hasActive, eligible });
   const stale = staleAge(profile.last_refresh_at, refreshSec);
   const failed = store.removeFailed.value[`${tool}/${profile.profile_name}`], status = failed ? `Could not delete: ${failed}` : profileStatusLine(profile, time), credits = profile.credits ? creditsText(profile.credits) : '';
-  const { use, installAnyway, rename, remove } = profileActions({ store, tool, profile, affected });
+  const { use, installAnyway, rename, remove } = profileActions({ store, tool, profile, affected, hidden: (state.affected_hidden || {})[tool] || {} });
   const reason = stale ? staleReason(profile, time) : '';
   const badge = expiryBadge(token);
   const managed = manage && switchable && state.enabled && state.owner && configured;

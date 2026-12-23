@@ -166,7 +166,7 @@ async function main() {
           { id: 'agt_worker_three', role: 'worker', room: { id: 'room_two', name: 'Beta' } },
           { id: 'agt_researcher', role: 'researcher', room: { id: 'room_unnamed', name: '' } },
           { id: 'agt_unassigned', role: 'worker', room: null },
-        ], claude: [{ id: 'agt_other_tool', role: 'worker', room: { id: 'room_other', name: 'Other tool' } }] } });
+        ], claude: [{ id: 'agt_other_tool', role: 'worker', room: { id: 'room_other', name: 'Other tool' } }] }, affected_hidden: { codex: { agents: 0, projects: 0 }, claude: { agents: 0, projects: 0 } } });
         window.__usages.load();
       });
       await page.waitForSelector(`${cardOf('codex')} .usages-b-switch`);

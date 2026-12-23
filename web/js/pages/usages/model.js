@@ -52,7 +52,13 @@ export function impactGroups(affected) {
     return `${name}: ${counts.join(', ')}`;
   });
 }
-export const impactText = affected => (affected.length ? `Switching will affect ${impactGroups(affected).join('; ')}.` : 'No affected agents.');
+// The hidden projects' share of a confirm dialog: one tally line without names or ids, the same numbers the collapsed card counts.
+export const hiddenImpact = (hidden = {}) => (!(hidden.agents > 0) ? '' : `${countWord(hidden.agents, 'agent')} in ${countWord(hidden.projects || 0, 'project')} not visible to you`);
+export const impactText = (affected, hidden = {}) => {
+  const behind = hiddenImpact(hidden);
+  if (!affected.length) return behind ? `Switching will affect ${behind}.` : 'No affected agents.';
+  return `Switching will affect ${impactGroups(affected).join('; ')}${behind ? `, and ${behind}` : ''}.`;
+};
 
 // A provider can be switched on once it has credentials, or if it is one of the two the server can read itself.
 export const canEnable = (provider, configured) => provider.enabled || configured || ['codex', 'claude-code'].includes(provider.provider_name);
