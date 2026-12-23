@@ -468,6 +468,10 @@ type Frame struct {
 	// frame): the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, the OpenCode native
 	// adapter). An older server sends none and the supervisor resumes as before.
 	NativeSessionCWD string `json:"native_session_cwd,omitempty"`
+	// NativeSessionRecreated, on a native_session_started frame, says the harness recreated the session it was delivered (the stored
+	// session directory was gone): the server records the fresh handle and directory in place of the lost ones. A report without the
+	// marker for a differing handle is refused as before.
+	NativeSessionRecreated bool `json:"native_session_recreated,omitempty"`
 	// ImportLegacySession asks a native supervisor to copy the imported v1 session into this agent's isolated runtime before resume.
 	ImportLegacySession bool `json:"import_legacy_session,omitempty"`
 	// ForkSession says this turn resumes NativeSessionHandle as a copy: the harness saves it under a new id, which the turn reports as its
@@ -757,14 +761,14 @@ type CapabilityReport struct {
 
 func DeliverFrame(d Delivery) Frame {
 	agent := d.Agent
-	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
+	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
 }
 func (f Frame) Delivery() Delivery {
 	agent := adapter.AgentSpec{}
 	if f.Agent != nil {
 		agent = *f.Agent
 	}
-	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
+	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
 }
 
 type HelloAgent struct {
