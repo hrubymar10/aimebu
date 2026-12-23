@@ -1,5 +1,6 @@
 // Package freespace reports how much room is left on a volume. The levels
-// themselves live in the global disk settings (internal/store).
+// themselves are the fixed built-in defaults or a per-volume override
+// (`machine_disk_threshold`, internal/store).
 package freespace
 
 import (
