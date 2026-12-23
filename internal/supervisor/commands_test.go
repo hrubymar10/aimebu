@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -128,6 +129,19 @@ func waitCommandExitWithin(t *testing.T, sink chan protocol.CommandExit, limit t
 	}
 }
 
+// waitCommandReleased waits until the runner lets a reported job go: the supervisor holds a job until its end frame was written, so a
+// test that read the end from the sink waits out the write before asserting on the runner or starting another command.
+func waitCommandReleased(t *testing.T, c *Client, jobID string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for c.runner().has(jobID) {
+		if time.Now().After(deadline) {
+			t.Fatal("the job was not released after its end was reported")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // A long command runs outside the turn, in the agent's checkout: its end carries the exit code, the tail of its output (redacted) and the
 // journal holds the evidence.
 func TestCommandRunsOutsideATurnAndReportsItsEnd(t *testing.T) {
@@ -210,6 +224,7 @@ func TestCommandCancelKillsTheProcessGroup(t *testing.T) {
 	if !exit.Killed || exit.TimedOut {
 		t.Fatalf("a cancel is not a timeout: %+v", exit)
 	}
+	waitCommandReleased(t, c, "cmd_cancel")
 	if c.commands.has("cmd_cancel") {
 		t.Fatal("the job is still held as running")
 	}
@@ -344,6 +359,7 @@ func TestAdoptedCommandIsReachedByCancelStopAndTimeout(t *testing.T) {
 			if commandProcessAlive(pid) {
 				t.Fatal("the adopted process is still running")
 			}
+			waitCommandReleased(t, c, "cmd_adopted")
 			if c.runner().has("cmd_adopted") {
 				t.Fatal("the job is still held")
 			}
@@ -372,9 +388,216 @@ func TestAdoptedCommandWithAReusedPidIsLost(t *testing.T) {
 		exit.Reason != protocol.CommandEndLostInSwap {
 		t.Fatalf("exit %+v", exit)
 	}
+	waitCommandReleased(t, c, "cmd_reused")
 	if c.runner().has("cmd_reused") {
 		t.Fatal("the job is still held")
 	}
+}
+
+// A cancel that lands while a job's end is being written finds the job still held: it is answered ok and signals nothing — the process
+// was already reaped, so its pid may belong to another process by now — and the job is let go once the write returned. On a supervisor
+// that released the job before reporting (the old order) the same cancel answers not_running, the server closes the job as an inferred
+// lost, and the real end that follows is dropped.
+func TestCancelDuringTheEndReportIsAnsweredOkAndSignalsNothing(t *testing.T) {
+	c, j, _ := commandTestClient(t)
+	checkout := t.TempDir()
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	c.commandSink = func(exit protocol.CommandExit) {
+		entered <- struct{}{}
+		<-release
+	}
+	// The command forks a child that outlives it and stays in the process group: a kill of the group would kill it, so a live child
+	// after the cancel proves the reaped group was not signalled.
+	script := fmt.Sprintf("sleep 300 & echo $! > %s; sleep 0.2", filepath.Join(checkout, "group_child.pid"))
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_gap", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: script, TimeoutSeconds: 300})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	<-entered
+	// The hold itself is not asserted here: on a supervisor that released the job before reporting (the old order) this same sequence
+	// reaches the cancel, so the red is the cancel's answer, not an internal flag.
+	child := waitGroupChildPid(t, checkout)
+	if !commandProcessAlive(child) {
+		t.Fatal("the group child died before the cancel")
+	}
+	if ack := c.commandCancel("cmd_gap"); ack.Result != "ok" {
+		t.Fatalf("a cancel during the end report must be answered ok: %+v", ack)
+	}
+	// A wrong kill would take the group down within the grace of a signal delivery: the child staying alive for the whole bounded
+	// window is the proof that nothing was signalled.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !commandProcessAlive(child) {
+			t.Fatal("the cancel signalled the reaped job's process group")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	unblock()
+	waitCommandReleased(t, c, "cmd_gap")
+	if ended, err := j.HasCommandExit(t.Context(), "cmd_gap"); err != nil || !ended {
+		t.Fatalf("the end must stay journaled: ended=%v err=%v", ended, err)
+	}
+}
+
+// The hold a cancel waits on is the end frame's write, not the journal: while the write is still in progress the cancel does not answer
+// at all — on the old order it answered at once and the server read a still-running row — and once the write returned, the answer goes
+// out. The red is the early answer, not the ok.
+func TestCancelDuringTheEndReportWaitsForTheEndWrite(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	c.commandSink = func(exit protocol.CommandExit) {
+		entered <- struct{}{}
+		<-release
+	}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_wait", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: t.TempDir(), Cmd: "sleep 0.2", TimeoutSeconds: 300})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	<-entered
+	ackCh := make(chan protocol.Frame, 1)
+	go func() { ackCh <- c.commandCancel("cmd_wait") }()
+	// The end frame's write is still blocked: a cancel that answers here reads a row the end has not landed in yet.
+	select {
+	case ack := <-ackCh:
+		t.Fatalf("the cancel answered while the end frame was still being written: %+v", ack)
+	case <-time.After(300 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case ack := <-ackCh:
+		if ack.Result != "ok" {
+			t.Fatalf("the cancel must still be answered ok once the write returned: %+v", ack)
+		}
+	case <-time.After(commandEndWriteWait + 5*time.Second):
+		t.Fatal("the cancel never answered after the end frame's write returned")
+	}
+	waitCommandReleased(t, c, "cmd_wait")
+}
+
+// waitGroupChildPid reads the pid the command's script wrote for its surviving child, waiting until the file has it.
+func waitGroupChildPid(t *testing.T, checkout string) int {
+	t.Helper()
+	path := filepath.Join(checkout, "group_child.pid")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil {
+				t.Fatalf("group child pid %q: %v", data, err)
+			}
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command never wrote its group child's pid")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The bounded wait has a timeout branch: when the end frame's write never returns within it (a stalled write), the cancel still
+// answers ok after the wait instead of hanging, and the end is not dropped — the write, however late, still lands and releases the
+// job, and the row the server holds stays an inferred one the real end replaces (store's
+// TestAgentStopCancelOfAQueuedJobGivesWayToTheRealEndInPlace, server's TestInferredLostGivesWayToTheRealEndInPlace). The red here is
+// a hang: the answer must arrive while the write is still blocked.
+func TestCancelDuringAStalledEndWriteStillAnswersAndKeepsTheEnd(t *testing.T) {
+	c, j, _ := commandTestClient(t)
+	c.endWriteWaitOverride = 400 * time.Millisecond
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	c.commandSink = func(exit protocol.CommandExit) {
+		entered <- struct{}{}
+		<-release // the end frame's write never returns on its own
+	}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_stalled", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: t.TempDir(), Cmd: "sleep 0.2", TimeoutSeconds: 300})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	<-entered
+	ackCh := make(chan protocol.Frame, 1)
+	go func() { ackCh <- c.commandCancel("cmd_stalled") }()
+	// The cancel waits first: an answer this early would be the unbounded read, not the timeout branch.
+	select {
+	case ack := <-ackCh:
+		t.Fatalf("the cancel answered before its wait ran: %+v", ack)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// The write stays blocked past the wait: the answer must still go out (no hang).
+	select {
+	case ack := <-ackCh:
+		if ack.Result != "ok" {
+			t.Fatalf("the cancel must still be answered ok after the wait ran out: %+v", ack)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancel hung behind the stalled end frame's write")
+	}
+	// The end is not dropped: the write, released late, still lands, the end stays journaled, and the job is let go.
+	unblock()
+	waitCommandReleased(t, c, "cmd_stalled")
+	if ended, err := j.HasCommandExit(t.Context(), "cmd_stalled"); err != nil || !ended {
+		t.Fatalf("the end must stay journaled after the stalled write returned: ended=%v err=%v", ended, err)
+	}
+}
+
+// The adopted path holds its job the same way: a cancel that lands while finishAdoptedCommand writes the end is answered ok (the
+// journal already has the end or is about to), before the adopted pid's ownership check, and signals nothing.
+func TestCancelDuringAnAdoptedEndReportIsAnsweredOk(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	c.commandSink = func(exit protocol.CommandExit) {
+		entered <- struct{}{}
+		<-release
+	}
+	// A live pid whose journaled start time is wrong: the adopted pid's own guard (markNotOurs) would refuse the kill, and the
+	// ending claim must answer the cancel before that check is even reached.
+	pid := startLivingForeignProcess(t)
+	job := &commandJob{spec: protocol.CommandSpec{JobID: "cmd_gap_adopted", AgentID: "agt_one", Generation: 1, TimeoutSeconds: 300},
+		pid: pid, pidStart: "Thu Jan  1 00:00:00 1970", logPath: filepath.Join(t.TempDir(), "cmd_gap_adopted.log"), adopted: true}
+	job.started = time.Now()
+	if !c.runner().putNew("cmd_gap_adopted", job) {
+		t.Fatal("the adopted job was not held")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.finishAdoptedCommand(t.Context(), job, protocol.CommandExit{JobID: "cmd_gap_adopted", AgentID: "agt_one", Generation: 1, Lost: true})
+	}()
+	<-entered
+	if ack := c.commandCancel("cmd_gap_adopted"); ack.Result != "ok" {
+		t.Fatalf("a cancel during an adopted end report must be answered ok: %+v", ack)
+	}
+	unblock()
+	<-done
+	waitCommandReleased(t, c, "cmd_gap_adopted")
+}
+
+// startLivingForeignProcess starts a process this supervisor did not start and leaves its reaping to the test: a stand-in pid for an
+// adopted command whose process now belongs to someone else.
+func startLivingForeignProcess(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("sleep", "300")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	return cmd.Process.Pid
 }
 
 // Reconciling runs with every connection: a command this supervisor runs itself is not adopted a second time, and its end is reported once,

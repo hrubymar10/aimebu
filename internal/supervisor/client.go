@@ -249,6 +249,7 @@ type Client struct {
 	commands             *commandRunner                                         // long commands this supervisor runs outside turns (see commands.go)
 	guardPending         map[string]chan protocol.Frame                         // worktree ownership checks asked of the server while holding the worktree lock
 	commandSink          func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server
+	endWriteWaitOverride time.Duration                                          // tests shorten commandEndWriteWait here; zero is the default
 	stallSink            func(protocol.CommandStall)                            // tests see each command's stall report as it is sent to the server
 	CommandStallInterval time.Duration                                          // tests shorten the stall watchdog's poll here; zero is the default
 	kaRenewEvery         time.Duration                                          // tests shorten protocol.KeepAliveScopeRenewEvery here; zero is the default

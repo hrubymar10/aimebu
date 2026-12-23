@@ -33,6 +33,9 @@ const (
 	commandLogMaxBytes = 10 << 20
 	// commandKillGrace is how long a cancelled or timed-out command gets after SIGTERM before it is SIGKILLed.
 	commandKillGrace = 8 * time.Second
+	// commandEndWriteWait is how long a cancel of an ending job waits for the job's end frame write to return before its answer goes
+	// out: the frame write itself is bounded by 5 s, the extra second covers the margin around it.
+	commandEndWriteWait = 6 * time.Second
 	// commandWaitPoll is how often a job this supervisor adopted after a restart is checked for its exit marker.
 	commandWaitPoll = 2 * time.Second
 	// commandMarkerPoll is how often a container command's own exit marker is checked while it runs.
@@ -99,6 +102,12 @@ type commandJob struct {
 	adopted bool
 	// notOurs is set when a kill finds an adopted job's pid owned by another process: its watcher then reports it lost.
 	notOurs bool
+	// ending says the job's end has been journaled and is being written to the server: the process was already reaped, so a cancel,
+	// a stop or a late timeout must signal nothing, and the job stays held (its claim) until the end frame was sent. endWritten,
+	// created at markEnding and closed at endReported, lets a cancel answer wait for that write to return, so the server reads the
+	// end frame before the cancel result.
+	ending     bool
+	endWritten chan struct{}
 	// detachable says the command runs without this process (CommandLogger): a session of its own, its own log writer and exit marker.
 	// A supervisor that exits leaves it running for its replacement to adopt. detached says this process let go of it: nothing of it is
 	// reported or journaled here any more.
@@ -141,9 +150,57 @@ func (j *commandJob) isDetached() bool {
 	return j.detached
 }
 
+// markEnding takes the end report's claim on the job: the exit is already journaled, the end frame is being written, and the job is
+// let go only once that write returned (failed or not — the journal replays a failed write). While it holds, the job is not leavable,
+// so a retiring supervisor waits for the write instead of leaving an end it has already reported to a replacement.
+func (j *commandJob) markEnding() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ending = true
+	if j.endWritten == nil {
+		j.endWritten = make(chan struct{})
+	}
+}
+
+func (j *commandJob) isEnding() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.ending
+}
+
+// endReported closes the claim: the end frame's write returned, so a cancel answered after this reads the row the end already
+// landed in.
+func (j *commandJob) endReported() {
+	j.mu.Lock()
+	ch := j.endWritten
+	j.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+// waitEndingWritten waits for the end frame's write to return, at most the given timeout (the frame write's own timeout plus a
+// margin). A job that is not ending, or whose claim was never taken, returns at once.
+func (j *commandJob) waitEndingWritten(timeout time.Duration) {
+	j.mu.Lock()
+	ch := j.endWritten
+	j.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+	}
+}
+
 // leavable says the job does not hold a retiring supervisor: it runs without this process (see detachable), or it is a predecessor's this
-// process only watches.
+// process only watches. A job whose end is being written holds the supervisor until the write returned (at most the 5 s frame-write
+// timeout): its end was already journaled, and leaving it now would let a replacement adopt and report what this process is reporting.
 func (j *commandJob) leavable() bool {
+	if j.isEnding() {
+		return false
+	}
 	return j.detachable || j.adopted
 }
 
@@ -745,8 +802,14 @@ func (c *Client) finishCommand(ctx context.Context, job *commandJob, exit protoc
 	if err := c.Journal.RecordCommandExit(context.WithoutCancel(ctx), exit); err != nil {
 		c.report("a command's end could not be journaled", fmt.Errorf("job %s: %w", exit.JobID, err))
 	}
-	c.runner().take(exit.JobID, job)
+	// The job is held until its end frame was written: taking it here would open the window a cancel falls into (it would answer
+	// not_running while the end is still on the wire, and the server would then drop the real end for an inferred lost). The end is
+	// journaled first, the frame sent second, the job released third; a failed send still releases, the journal replays it.
+	job.markEnding()
 	c.reportCommand(exit)
+	// The end frame's write returned: a cancel answered from here on reads the row the end already landed in, not a still-running one.
+	job.endReported()
+	c.runner().take(exit.JobID, job)
 }
 
 // recordCommandEnd journals one end and sends it; the journal keeps it until the server acknowledges it.
@@ -774,6 +837,11 @@ func (c *Client) reportCommand(exit protocol.CommandExit) {
 func (c *Client) commandKill(jobID string, timedOut bool) {
 	job := c.runner().get(jobID)
 	if job == nil {
+		return
+	}
+	if job.isEnding() {
+		// The process was already reaped: its pid may belong to another process by now, and its end is on the wire. A late timeout or a
+		// stop that lands here signals nothing.
 		return
 	}
 	if job.adopted && !c.sameCommandProcess(job) {
@@ -828,11 +896,22 @@ func stopUnjournaled(job *commandJob, cmd *exec.Cmd) {
 	}
 }
 
-// commandCancel answers a CommandCancel frame: the process is signalled, and its end arrives as a CommandEnded frame like any other.
+// commandCancel ends one running command: the process is signalled, and its end arrives as a CommandEnded frame like any other. A job
+// whose end is already being written (finishCommand holds it until then) has had its process reaped: it is answered ok and signalled
+// never, the real end follows on the wire.
 func (c *Client) commandCancel(jobID string) protocol.Frame {
 	result := protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: jobID, JobID: jobID}
-	if !c.runner().has(jobID) {
+	job := c.runner().get(jobID)
+	if job == nil {
 		result.Result, result.Message = protocol.CommandCancelNotRunning, "no such command is running here"
+		return result
+	}
+	if job.isEnding() {
+		// The end frame is on the wire: wait for its write to return before answering, so the server reads the end first and the cancel
+		// result describes the ended row instead of a running one. The write is bounded (commandEndWriteWait covers its own timeout),
+		// and on a stalled write the answer still goes out after it.
+		job.waitEndingWritten(c.endWriteWait())
+		result.Result = "ok"
 		return result
 	}
 	go func() {
@@ -841,6 +920,14 @@ func (c *Client) commandCancel(jobID string) protocol.Frame {
 	}()
 	result.Result = "ok"
 	return result
+}
+
+// endWriteWait is how long a cancel of an ending job waits for the end frame's write; tests shorten it (endWriteWaitOverride).
+func (c *Client) endWriteWait() time.Duration {
+	if c.endWriteWaitOverride > 0 {
+		return c.endWriteWaitOverride
+	}
+	return commandEndWriteWait
 }
 
 // commandLogTail answers a CommandLogRead frame with the end of one job's log, bounded.
@@ -980,13 +1067,19 @@ func (c *Client) finishAdoptedCommand(ctx context.Context, job *commandJob, exit
 		exit.LogBytes, exit.TailTruncated, exit.Tail = written, truncated, adapter.RedactSecrets(tail)
 	}
 	exit.StartedAt = job.started.UTC().Format(commandTimeLayout)
-	if !c.runner().take(exit.JobID, job) {
-		return
-	}
+	// The same hold as finishCommand: the job stays claimed while its end is written, so a cancel in between is answered ok instead of
+	// not_running, and the job is let go once the write returned. HasCommandExit is checked under the claim, so an end journaled by the
+	// process that ran the command is dropped here and not reported twice.
+	job.markEnding()
 	if ended, err := c.Journal.HasCommandExit(ctx, exit.JobID); err == nil && ended {
+		job.endReported()
+		c.runner().take(exit.JobID, job)
 		return // already ended and journaled by the process that ran it
 	}
 	c.recordCommandEnd(context.WithoutCancel(ctx), exit)
+	// The end frame's write returned: a cancel answered from here on reads the row the end already landed in.
+	job.endReported()
+	c.runner().take(exit.JobID, job)
 }
 
 // killAgentCommands ends the commands one agent has running: a stopped agent has nothing of its own left on the machine. Each kill waits up

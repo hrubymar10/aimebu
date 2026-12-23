@@ -2267,7 +2267,15 @@ and the turn limits do not apply to it.
   line grows the log.
 - **Journal and restart.** `command_start` is written once the process
   exists, `command_exit` when it ends, replayed until the server acknowledges
-  it. The wrapper writes its exit code to `<log>.exit` before it exits, so a
+  it. The job is held until its end frame was written: the end is journaled
+  first, the frame sent second, and the job let go third, so a cancel that
+  arrives in between finds the job still held and is answered `ok` with
+  nothing signalled — the process was already reaped, and the answer goes out
+  only once the end frame's write returned, so the server reads the end before
+  the cancel result and never answers the cancel from a still-`running` row. A supervisor that
+  retires while a job is being reported waits up to the 5 s frame-write
+  timeout for it, and releases it even when the write failed: the journal
+  replays the end. The wrapper writes its exit code to `<log>.exit` before it exits, so a
   supervisor that restarts (and cannot wait for a process it did not start)
   still learns the real exit code; a job whose process is gone and left no
   marker is reported `lost`, never guessed at. With every connection the
