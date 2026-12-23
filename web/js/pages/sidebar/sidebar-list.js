@@ -1,6 +1,7 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../../ui.js';
 import { moveHost } from '../mount-host.js';
 import { previewText } from '../../preview.js';
+import { EntityText } from '../../components/entity-text.js';
 import { formDialog } from '../../dialogs.js';
 import { roomSilenced, mutedNow } from '../../room-notify.js';
 import { formatDateTime } from '../../time.js';
@@ -124,6 +125,7 @@ function Row({ view, store, ctx, preview, onToggle }) {
     members = room.member_count || 0;
   const isActive = ctx.active === room.id, type = roomType(room), status = roomStatus(room), counted = !tracksStatus(room);
   const unread = view.unread;
+  const previewLine = preview ? previewText(room.last_message_body) : '';
   const classes = ['room-item', isActive ? 'active' : '', room.kind === 'dm' ? 'dm' : '', unread > 0 ? 'has-unread' : '', attention > 0 ? 'has-attention' : '', room.lifecycle === 'closed' ? 'archived' : '', room.lifecycle === 'closing' ? 'closing' : '', controls && manual ? 'project-draggable' : ''].filter(Boolean).join(' ');
   const select = () => store.onSelect(store.rooms.get(room.id) || room);
   const label = `${view.collapsible && view.folded ? 'Expand' : 'Collapse'} ${room.title}`;
@@ -152,7 +154,7 @@ function Row({ view, store, ctx, preview, onToggle }) {
     ${!hasProjectStatus && attentionBadge}
     ${view.mention && html`<span class="room-item-mention" role="img" title="You were mentioned" aria-label="You were mentioned"></span>`}
     ${unread > 0 && html`<span class="room-item-unread" role="img" title=${`${unread} unread ${unread === 1 ? 'message' : 'messages'}`} aria-label=${`${unread} unread messages`}>${unreadDisplay(unread)}</span>`}
-    </div>${hasProjectStatus && html`<div class="project-status-line"><${ProjectStatus} counts=${statusCounts} id=${`project-status-${room.id}`} projectName=${projectName} folded=${view.folded} onOpen=${target => { if (!statusCounts.needs && !statusCounts.waiting) { select(); return; } if (view.folded) store.toggleCollapsed(room.id); if (target) store.onSelect(store.rooms.get(target.id) || target); }} /><span class="project-badge-group">${healthBadge}${memberBadge}${attentionBadge}</span></div>`}${preview && html`<div class="room-item-preview">${previewText(room.last_message_body) || (room.user_message_count > 0 ? html`<span class="room-item-attachment" role="img" title="Attachment" aria-label="Attachment"><span class="icon-mask icon-mask-paperclip" aria-hidden="true"></span>Attachment</span>` : room.message_count > 0 ? 'Only system messages' : 'No messages yet')}</div>`}</div>
+    </div>${hasProjectStatus && html`<div class="project-status-line"><${ProjectStatus} counts=${statusCounts} id=${`project-status-${room.id}`} projectName=${projectName} folded=${view.folded} onOpen=${target => { if (!statusCounts.needs && !statusCounts.waiting) { select(); return; } if (view.folded) store.toggleCollapsed(room.id); if (target) store.onSelect(store.rooms.get(target.id) || target); }} /><span class="project-badge-group">${healthBadge}${memberBadge}${attentionBadge}</span></div>`}${preview && html`<div class="room-item-preview">${previewLine ? html`<${EntityText} text=${previewLine} context=${{ rooms: store.rooms }} />` : (room.user_message_count > 0 ? html`<span class="room-item-attachment" role="img" title="Attachment" aria-label="Attachment"><span class="icon-mask icon-mask-paperclip" aria-hidden="true"></span>Attachment</span>` : room.message_count > 0 ? 'Only system messages' : 'No messages yet')}</div>`}</div>
     ${room.lifecycle === 'closed' && !archivedProject && html`<${GlyphButton} name="reopen" label=${`Reopen ${room.title}`} className="row-btn reopen-room" disabled=${reopening} onClick=${reopen} />`}</div>`;
   return row;
 }

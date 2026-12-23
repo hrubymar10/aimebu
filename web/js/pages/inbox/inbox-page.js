@@ -4,6 +4,7 @@ import { relativeTime, absoluteTime, clockTime } from '../../time.js';
 import { IconButton } from '../../components/icon-button.js';
 import { AnswerControls } from '../../components/answer-controls.js';
 import { InlineMarkdown, Markdown } from '../../markdown-leaf.js';
+import { renderEntityRefs } from '../../entity-refs.js';
 import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
@@ -20,8 +21,8 @@ function AnswerIsland({ item, store, pending }) {
 }
 
 // The rest of a long question, rendered like a chat message's Markdown (lists, code, links) under the one-line heading.
-function QuestionBody({ source }) {
-  return html`<${Markdown} source=${source} className="inbox-question-body md-rendered" />`;
+function QuestionBody({ source, context }) {
+  return html`<${Markdown} source=${source} className="inbox-question-body md-rendered" onFill=${node => renderEntityRefs(node, context)} />`;
 }
 
 function Raw({ item, pending }) {
@@ -58,10 +59,11 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   const button = (label, onClick, classes = 'btn', extra = {}) => html`<button type="button" class=${classes} disabled=${pending} onClick=${onClick} ...${extra}>${label}</button>`;
   // The card's header names the room once (the group eyebrow used to repeat the project for a room named after it), who asked, and when.
   const roomTitle = rooms.get(item.room_id)?.title || 'Room';
+  const refContext = { rooms, entities: item.entities, mentions: item.mentions, commands: item.running_commands, agents: item.requester_id ? [{ id: item.requester_id, name: item.requester_name }] : [] };
   const meta = html`<p class="inbox-card-meta">${roomTitle}${item.requester_name ? ` · ${item.requester_name}` : ''}${item.created_at ? html` · <time dateTime=${item.created_at} data-time-tip=${absoluteTime(item.created_at)}>${relativeTime(item.created_at)}</time>` : ''}</p>`;
   const head = html`<div class="inbox-card-top">${selectable && html`<label class="inbox-select"><input type="checkbox" checked=${checked} aria-label="Select for Retry all" onChange=${event => store.toggleSelect(item.id, event.currentTarget.checked)} /></label>`}${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
     ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}</div>
-    <${Raw} item=${item} pending=${pending} /><${InlineMarkdown} source=${question.title} />${question.body && html`<${QuestionBody} source=${question.body} />`}`;
+    <${Raw} item=${item} pending=${pending} /><${InlineMarkdown} source=${question.title} fillKey=${item.rev} onFill=${node => renderEntityRefs(node, refContext)} />${question.body && html`<${QuestionBody} source=${question.body} context=${refContext} />`}`;
   const wrap = body => html`<article class=${`inbox-card${store.flashID.value === item.id ? ' message-flash' : ''}`} data-inbox-id=${item.id} data-rev=${item.rev} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending || undefined}>${head}${body}</article>`;
   if (kind === 'usage_alert') {
     return wrap(html`${item.window && html`<${UsageChart} item=${item} store=${store} />`}${rights.owner && openUsages && button('Open Usages', () => openUsages(item), 'btn btn-primary')}${button('Dismiss', () => store.dismiss(item), 'btn', { 'aria-label': 'Dismiss usage alert', title: 'Dismiss usage alert' })}`);

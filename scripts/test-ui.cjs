@@ -2507,7 +2507,8 @@ async function main() {
     assert.deepEqual(shortRules.align, ['md-th md-align-center', 'md-th md-align-right', 'md-th md-align-left', 'md-th md-align-left']);
     const rules = await first.evaluate(async () => {
       const { renderMarkdown, renderRaw, copyText } = await import('/js/markdown.js');
-      const render = source => { const host = document.createElement('div'); host.append(renderMarkdown(source)); return host; };
+      const { renderEntityRefs } = await import('/js/entity-refs.js');
+      const render = source => { const host = document.createElement('div'); host.append(renderMarkdown(source)); renderEntityRefs(host, {}); return host; };
       const upper = render('See HTTPS://Example.com/Path now');
       const auto = render('see https://example.com/a_b_c?x=1#frag, and (https://example.org/p) or <https://bad.test/"x> end. https://example.net/.');
       const ref = render('see #42 and #0 and a#7 and https://x.test/p#42 and `#9` and [t](https://y.test/#5)');

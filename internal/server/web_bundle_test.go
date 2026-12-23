@@ -515,7 +515,6 @@ func TestAcceptsGzip(t *testing.T) {
 // The rc.8 E6 web batch on master 5294116b measures 654,276 entry bytes and
 // 1,384,851 across scripts (the base alone measures 653,372 and 1,383,856);
 // both ceilings go to the next 1024 above the measure (entry 655,360 = 640 x 1024).
-const entryCeiling = 655_360
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -567,7 +566,14 @@ const entryCeiling = 655_360
 // (entry 654,646, within its ceiling), 1,222 bytes over 1,386,496, so the
 // all-scripts ceiling goes to the next 1024 above the measure (1,388,544 =
 // 1,356 x 1024).
-const allScriptsCeiling = 1_388_544
+// The one entity-reference registry (entity-refs.js plus its Preact leaf
+// and surface wiring) measures 658,577 entry bytes and 1,389,906 across
+// scripts (base measured 654,276 and 1,385,835), so both ceilings go to the
+// next 1024 above the measure: entry 659,456 = 644 x 1024, all scripts
+// 1,390,592 = 1,358 x 1024. The registry replaces four per-site patterns and
+// their highlighter passes in the same change.
+const entryCeiling = 659_456
+const allScriptsCeiling = 1_390_592
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

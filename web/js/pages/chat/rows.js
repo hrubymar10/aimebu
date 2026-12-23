@@ -8,8 +8,7 @@ import { fillVisualPlan, hasVisualPlan, VISUAL_PLAN_ROOT } from '../../visual-pl
 import { AnswerControls, AnswerHistory } from '../../components/answer-controls.js';
 import { copyText } from '../../markdown.js';
 import { Markdown } from '../../markdown-leaf.js';
-import { highlightMentions } from '../../mentions-highlight.js';
-import { renderRoomRefs } from '../../room-refs-highlight.js';
+import { renderEntityRefs } from '../../entity-refs.js';
 import { roomRefSegments } from '../../room-refs-text.js';
 import { Receipts } from '../../read-receipts.js';
 import { usageOpenID } from '../../message-usage.js';
@@ -180,7 +179,7 @@ const Quote = ({ quote }) => html`<button type="button" class="row-btn quote" ti
 function NoticeBody({ message, view, host }) {
   // Short notices render safe inline Markdown and in-app links; raw mode keeps the source text as written.
   if (view.raw) return html`<span class="chat-msg-body">${message.body}</span>`;
-  return html`<${Markdown} source=${message.body} inline as="span" className="chat-msg-body" fillKey=${view.bodyKey} onFill=${node => { highlightMentions(node, host.mentionIndex); renderRoomRefs(node, message.entities, host.roomOrdinals); }} />`;
+  return html`<${Markdown} source=${message.body} inline as="span" className="chat-msg-body" fillKey=${view.bodyKey} onFill=${node => renderEntityRefs(node, host.refContext(message))} />`;
 }
 
 function SystemMessagePopup({ message, view, host, title, preview, link = false }) {
@@ -200,12 +199,12 @@ function SystemMessagePopup({ message, view, host, title, preview, link = false 
   // A plain-text preview renders the ids-are-truth tokens its line carries, under the same rules as any drawn body: the segments
   // room-refs-text.js splits become Preact anchors from the entities table, with the highlighter's ordinals, and no raw write here.
   // Raw mode keeps the source text as written; a summary preview arrives as markup (its own anchor) and is passed through.
-  const refPreview = typeof preview === 'string' && !view.raw ? roomRefSegments(preview, message.entities, host.roomOrdinals) : null;
+  const refPreview = typeof preview === 'string' && !view.raw ? roomRefSegments(preview, message.entities, host.roomOrdinals, host.refContext(message)) : null;
   // The disclosure is the row's quiet icon button (the bug glyph's convention: an SVG mask with a tooltip and a name, no text link),
   // so a long notice reads like the other system lines; it opens the same dialog, from the keyboard too.
   return html`<span class="system-popup-trigger"><span class="system-notice-preview">${refPreview
-    ? refPreview.map(segment => segment.href ? html`<a class="room-ref" href=${segment.href} title=${segment.title}>${segment.text}</a>`
-      : segment.plain ? html`<span class="room-ref room-ref-plain">${segment.text}</span>` : segment.text)
+    ? refPreview.map(segment => segment.href ? html`<a class=${segment.className || 'room-ref'} href=${segment.href} title=${segment.title} data-no=${segment.no}>${segment.text}</a>`
+      : segment.kind ? html`<span class=${segment.className} title=${segment.title || undefined}>${segment.text}</span>` : segment.text)
     : preview}</span>${link
     ? html`<button type="button" class="row-btn quiet-glyph system-popup-link" title="Show the whole notice" aria-label="Show the whole notice" ref=${show} onClick=${open}><span class="icon-mask icon-mask-chevron-right" aria-hidden="true"></span></button>`
     : html`<button type="button" class="row-btn system-popup-show" ref=${show} onClick=${open}>Show</button>`}

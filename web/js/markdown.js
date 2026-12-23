@@ -16,7 +16,6 @@ function setGlyph(button, name, label) {
 
 const URL_TAIL = /[.,;:!?'"*_~]$/;
 const urlStart = (source, i) => i === 0 || /[\s(]/.test(source[i - 1]);
-const refStart = (source, i) => i === 0 || !/[\w&=/#]/.test(source[i - 1]);
 function bareURL(source, i) {
   const match = source.slice(i).match(/^https?:\/\/[^\s<>"]+/i);
   if (!match) return null;
@@ -82,10 +81,6 @@ function appendInline(parent, source, depth = 0, inLink = false) {
     if (!inLink && urlStart(source, i) && /^https?:\/\//i.test(source.slice(i, i + 8))) {
       const found = bareURL(source, i);
       if (found) { const link = document.createElement('a'); link.href = found.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = found.value; parent.append(link); i += found.value.length; continue; }
-    }
-    if (!inLink && source[i] === '#' && refStart(source, i)) {
-      const ref = source.slice(i).match(/^#([1-9]\d*)\b/);
-      if (ref) { const link = document.createElement('a'); link.className = 'msg-ref'; link.href = `#${ref[1]}`; link.dataset.no = ref[1]; link.textContent = ref[0]; parent.append(link); i += ref[0].length; continue; }
     }
     if (source.startsWith('<u>', i)) {
       const end = source.indexOf('</u>', i + 3);

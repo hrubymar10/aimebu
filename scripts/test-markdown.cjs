@@ -161,7 +161,8 @@ globalThis.document = { createElement: tag => new Element(tag), createTextNode: 
   // What was already better in v2 stays so.
   assert.equal(html('~~gone~~ <u>under</u>'), '<p><del>gone</del> <u>under</u></p>');
   assert.equal(html('#### four'), '<h4>four</h4>');
-  assert.equal(html('(#42) and (https://x.test/p)'), '<p>(<a class="msg-ref" href="#42">#42</a>) and (<a href="https://x.test/p">https://x.test/p</a>)</p>');
+  // A message number is plain Markdown here: the surface's entity-reference pass (entity-refs.js) turns it into a link.
+  assert.equal(html('(#42) and (https://x.test/p)'), '<p>(#42) and (<a href="https://x.test/p">https://x.test/p</a>)</p>');
   assert.equal(html('a\\@b'), '<p>a<span class="md-escaped">@</span>b</p>');
   assert.equal(html('> one\n> two'), '<blockquote>one\ntwo</blockquote>');
   console.log('markdown test passed');

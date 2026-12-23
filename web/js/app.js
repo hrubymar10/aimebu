@@ -67,7 +67,13 @@ const bootView = document.querySelector('#boot-view');
 // The shell's standing status pieces (the startup card, the toast and the connection dot) are Preact
 // in the static hosts of index.html; app.js only drives them (web/js/pages/shell/status.js).
 const shellStatus = mountShellStatus(document.querySelector('#shell-status-host'), document.querySelector('#connection-host'));
-function showToast(message) { shellStatus.toast(message); }
+function liveEntityContext() {
+  try {
+    const commands = agents.cards instanceof Map ? [...agents.cards.values()].flatMap(card => card.running_commands || []) : [];
+    return { rooms: sidebar.rooms, agents: agents.cards instanceof Map ? [...agents.cards.values()] : [], commands };
+  } catch { return {}; }
+}
+function showToast(message) { shellStatus.toast(message, liveEntityContext()); }
 function setStartupState(state) {
   const busy = state === 'loading';
   for (const child of appView.children) if (child.id !== 'shell-status-host' && !child.classList.contains('topbar')) child.inert = busy;

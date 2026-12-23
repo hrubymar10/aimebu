@@ -14,9 +14,8 @@ import { QuickCommands } from './quick-commands.js';
 import { Picker } from './picker.js';
 import { MacroAutocomplete } from './macros.js';
 import { MentionAutocomplete, MentionIndex } from './mentions.js';
-import { highlightMentions } from './mentions-highlight.js';
 import { RoomRefAutocomplete, RoomRefIndex, roomOrdinals } from './room-refs.js';
-import { renderRoomRefs } from './room-refs-highlight.js';
+import { renderEntityRefs } from './entity-refs.js';
 import { EmojiAutocomplete } from './emoji-suggest.js';
 import { Notice } from './notice.js';
 import { enterSends } from './enter-key.js';
@@ -160,7 +159,7 @@ export class Chat {
     this.quickCommands = new QuickCommands(this.formatting.input, () => this.archiveRoom(), () => this.spawnCallback?.(),
       () => this.canArchiveRoom(), () => this.canSpawnAgent());
     this.macroAutocomplete = new MacroAutocomplete(this.formatting.input);
-    this.notice = new Notice(this.form, 'composer-notice'); this.threadNotice = new Notice(this.threadForm, 'thread-notice'); this.mentionAutocomplete = new MentionAutocomplete(this.formatting.input); this.threadMentionAutocomplete = new MentionAutocomplete(this.threadFormatting.input); this.mentionIndex = null; this.mentionLogins = []; this.mentionLoginsRoom = ''; this.mentionLoginsAt = 0; this.mentionLoginsSeq = (this.mentionLoginsSeq || 0) + 1;
+    this.notice = new Notice(this.form, 'composer-notice', () => this.refContext()); this.threadNotice = new Notice(this.threadForm, 'thread-notice', () => this.refContext()); this.mentionAutocomplete = new MentionAutocomplete(this.formatting.input); this.threadMentionAutocomplete = new MentionAutocomplete(this.threadFormatting.input); this.mentionIndex = null; this.mentionLogins = []; this.mentionLoginsRoom = ''; this.mentionLoginsAt = 0; this.mentionLoginsSeq = (this.mentionLoginsSeq || 0) + 1;
     this.roomRefAutocomplete = new RoomRefAutocomplete(this.formatting.input); this.threadRoomRefAutocomplete = new RoomRefAutocomplete(this.threadFormatting.input); this.roomRefIndex = null; this.roomRefSignature = ''; this.roomOrdinals = new Map(); this.roomOrdinalKey = '';
     this.emojiAutocomplete = new EmojiAutocomplete(this.formatting.input); this.threadEmojiAutocomplete = new EmojiAutocomplete(this.threadFormatting.input);
     this.replyInPicker = new Picker(this.formatting.input, 'reply-in-menu', index => this.chooseReplyIn(index));
@@ -552,7 +551,14 @@ export class Chat {
   showWindow() { this.list.dataset.hasOlder = String(this.hasMoreOlder); this.latestButton.hidden = false; }
   showReply(message) { const entry = this.threadList.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`); entry?.scrollIntoView({ block: 'center' }); this.flash(message.id); }
   showRow(message) { const row = this.nodes.get(message.id); row?.scrollIntoView({ block: 'center' }); this.scrollAnchor?.update(); this.flash(message.id, true); }
-  renderBody(element, message) { element.replaceChildren(); if (this.raw) element.append(renderRaw(message.body)); else { element.append(renderMarkdown(message.body)); highlightMentions(element, this.mentionIndex); renderRoomRefs(element, message.entities, this.roomOrdinals); expandShortcodes(element); } if (message.attachments?.length) this.renderAttachments(element, message.attachments); }
+  // The context the one entity-reference registry resolves against: only what this client already holds (the message's entities and
+  // mentions, the rooms of the sidebar, the room's live agents, the loaded messages and the mention index); no fetch, no guess.
+  refContext(message, extra) {
+    let rooms = [];
+    try { rooms = this.visibleRooms ? this.visibleRooms() : (this.room ? [this.room] : []); } catch { rooms = this.room ? [this.room] : []; }
+    return { entities: message?.entities, mentions: message?.mentions, rooms, agents: this.agents ? [...this.agents.values()] : [], messages: this.store?.messages, commands: this.commands, mentionIndex: this.mentionIndex, ordinals: this.roomOrdinals, ...extra };
+  }
+  renderBody(element, message) { element.replaceChildren(); if (this.raw) element.append(renderRaw(message.body)); else { element.append(renderMarkdown(message.body)); renderEntityRefs(element, this.refContext(message)); expandShortcodes(element); } if (message.attachments?.length) this.renderAttachments(element, message.attachments); }
   renderAttachments(element, attachments) {
     // Drawn into a fragment and moved in: the wrapper takes no part in the layout (the strip is the box the page's styles see), and the body's own fill stays the only writer of `element`.
     const fragment = document.createDocumentFragment();
@@ -826,7 +832,7 @@ export class Chat {
     return { kind: 'none', answered, key: '' };
   }
   answer(item, value) { return this.inbox.answer(item, value); }
-  highlight(element) { if (!this.raw) highlightMentions(element, this.mentionIndex); }
+  highlight(element) { if (!this.raw) renderEntityRefs(element, this.refContext()); }
   updateThreadNewMarker() {
     const count = this.threadNewReplyIDs.size;
     setLatest(this.threadNewButton, newRepliesLabel(count), count);

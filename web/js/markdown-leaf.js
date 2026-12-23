@@ -10,4 +10,4 @@ export function Markdown({ source, className = '', inline = false, as = 'div', o
   return html`<${as} class=${className} ref=${host}></${as}>`;
 }
 
-export const InlineMarkdown = ({ source }) => html`<${Markdown} source=${source} inline as="h3" />`;
+export const InlineMarkdown = ({ source, onFill, fillKey }) => html`<${Markdown} source=${source} inline as="h3" onFill=${onFill} fillKey=${fillKey} />`;

@@ -6,6 +6,7 @@
 // so the pieces keep their ids, classes and fixed positions and the CSS and
 // the page tests read them unchanged.
 import { html, render, signal } from '../../ui.js';
+import { EntityText } from '../../components/entity-text.js';
 
 const StartupStatus = ({ state }) => {
   const value = state.value, busy = value === 'loading';
@@ -15,7 +16,7 @@ const StartupStatus = ({ state }) => {
   </div>`;
 };
 
-const AppToast = ({ toast }) => html`<p id="app-toast" role="status" hidden=${!toast.value}>${toast.value}</p>`;
+const AppToast = ({ toast, context }) => html`<p id="app-toast" role="status" hidden=${!toast.value}><${EntityText} text=${toast.value} context=${context.value} /></p>`;
 
 const ConnectionDot = ({ label }) => html`<span
   id="connection"
@@ -28,16 +29,18 @@ const ConnectionDot = ({ label }) => html`<span
 export function mountShellStatus(statusHost, connectionHost) {
   const startupState = signal('ready');
   const toast = signal('');
+  const toastContext = signal(null);
   const connection = signal('Disconnected');
   let toastTimer;
-  render(html`<${StartupStatus} state=${startupState} /><${AppToast} toast=${toast} />`, statusHost);
+  render(html`<${StartupStatus} state=${startupState} /><${AppToast} toast=${toast} context=${toastContext} />`, statusHost);
   render(html`<${ConnectionDot} label=${connection} />`, connectionHost);
   return {
     // 'loading' shows the spinner card, 'timeout' shows it with Retry, 'ready' hides it.
     startup(state) { startupState.value = state; },
     // The toast shows a message for five seconds; a newer message replaces it and restarts the timer.
-    toast(message) {
+    toast(message, context) {
       clearTimeout(toastTimer);
+      toastContext.value = context || null;
       toast.value = message;
       if (message) toastTimer = setTimeout(() => { toast.value = ''; }, 5000);
     },

@@ -8,7 +8,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const read = name => fs.readFileSync(path.join(__dirname, '..', 'web', 'js', name), 'utf8');
-const source = read('room-refs-text.js').replace(/^export /gm, '') + '\n' +
+const source = read('entity-refs.js').replace(/^export /gm, '') + '\n' +
+  read('room-refs-text.js').replace(/^import .*$/gm, '').replace(/^export /gm, '') + '\n' +
   read('room-notify.js').replace(/^export /gm, '') + '\n' +
   read('inbox-notifications.js').replace(/^import .*$/gm, '').replace(/^export /gm, '') +
   '\nglobalThis.api = { InboxNotifications, notificationSnippet, roomRefsText };';

@@ -1065,6 +1065,20 @@
   box-shadow: inset 0 0 0 1px rgba(17, 24, 39, 0.22);
 }
 
+/* Resolved agent, user and command ids from the entity-reference registry: a chip like a mention, with a command's label monospaced. */
+.entity-ref {
+  color: var(--accent);
+  background: var(--accent-dim);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  font-weight: 500;
+}
+
+.entity-ref-command {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
 .agent-profile-link {
   cursor: pointer;
 }
