@@ -754,7 +754,12 @@ Content
   Agents can list active global records, and propose changes or removals of
   any profile note for a member of their project; they may revise or remove
   shared notes they wrote, with revision
-  checks. Agent-tool stale revisions return the current record.
+  checks. A stale revision on project or task memory returns the current
+  record. For a global scope (`user_profile`, `agent_shared_notes`) an
+  agent-tool stale revision answers 409 `stale_rev` with the agent-visible
+  accepted record as `current` (another agent's waiting text, action and
+  proposal room are cleared); a waiting add has no accepted record and
+  answers 409 `stale_rev` without `current`.
   A review read for profile or shared notes returns the approved text,
   proposed text, action, author, calling room, and source message to an
   authorized approver. Its Inbox card
