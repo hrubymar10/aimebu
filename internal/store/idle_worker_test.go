@@ -273,6 +273,42 @@ func TestIdleWorkerKeepsQuietBeforeTheInterval(t *testing.T) {
 	expectNoIdleNotice(t, s, one)
 }
 
+// The sweep compares the cutoff it formats from its clock, as a string, against the worker's UTC-stored turn end, so the clock's
+// zone must not reach the comparison: the same instant seen from a zone ahead of UTC (CET) puts the cutoff in the future and
+// notices a freshly ended turn on the first sweep.
+func TestIdleWorkerSweepClockAheadOfUTCNoticesAFreshTurnBeforeTheInterval(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 5)
+	cet := time.FixedZone("CET", 60*60)
+	if err := s.SweepIdleWorkers(context.Background(), idleNow.In(cet)); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 0 {
+		t.Fatalf("idle notices under a CET sweep clock = %d, want 0", got)
+	}
+}
+
+// The mirror case: with a wall clock behind UTC (EST) the formatted cutoff lands in the past, so a turn that ended after it clears
+// the comparison and the worker is noticed long after its interval. A turn past the interval is noticed by the fixed sweep here;
+// on the parent, where the EST clock pushed the cutoff two hours into the past, the same turn still clears the comparison and the
+// sweep stays quiet.
+func TestIdleWorkerSweepClockBehindUTCDueTurnIsNoticed(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	est := time.FixedZone("EST", -5*60*60)
+	if err := s.SweepIdleWorkers(context.Background(), idleNow.In(est)); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 1 {
+		t.Fatalf("idle notices under an EST sweep clock = %d, want 1", got)
+	}
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff")
+}
+
 // Repeated sweeps do not wake twice, while a later stretch reuses the line until the worker writes again.
 func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
 	t.Parallel()
@@ -463,6 +499,123 @@ func TestIdleWorkerDoneAndFailedHandoffsAreQuiet(t *testing.T) {
 			idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_"+outcome, outcome)
 			expectNoIdleNotice(t, s, one)
 		})
+	}
+}
+
+// idleLaterTurn records the worker's later settled normal turn, the one that becomes the sweep's anchor after the handoff turn,
+// woken by the named notes: the waker agent authors each note's message, except a command_finished note, which a system line
+// authors. It marks every note the turn consumed done, the way a settling turn ends its in_turn notes, so the sweep's queued-note
+// guard does not hold the notice back. No reasons is a turn woken by nothing at all.
+func idleLaterTurn(t *testing.T, s *Store, worker, waker Agent, sessionID, roomID string, minutesAgo int, wakeReasons ...string) Turn {
+	t.Helper()
+	turn := settleIdleTurn(t, s, worker, sessionID, roomID, minutesAgo)
+	for _, reason := range wakeReasons {
+		authorKind, authorID := "agent", waker.ID
+		if reason == "command_finished" {
+			authorKind, authorID = "system", "system"
+		}
+		// OnlyTargets is empty so the message addresses nobody: an agent-authored message with no targets of its own is a
+		// broadcast, whose auto note would collide with the manual one; the addressing predicates read the note's wake reason
+		// and author, never the body or the targets.
+		message, err := s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: authorKind, AuthorID: authorID, Body: "check the state", OnlyTargets: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		note, err := s.InsertNote(context.Background(), Note{AgentID: worker.ID, MessageID: message.ID, RoomID: roomID, WakeReason: reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=? AND state IN ('queued','dispatched','in_turn')`, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+// A done, failed or legacy handoff ended the work, and a later normal turn that posts nothing must not lose it: a later turn woken
+// by a group tag, a broadcast, a system note or by nothing consumed no address, so the worker stays quiet for good.
+func TestIdleWorkerFinishedHandoffStaysQuietThroughALaterEmptyTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome string
+		woken   []string
+	}{
+		{"done handoff, group-woken later turn", "done", []string{"group"}},
+		{"done handoff, broadcast-woken later turn", "done", []string{"broadcast"}},
+		{"done handoff, later turn woken by a system note", "done", []string{"command_finished"}},
+		{"done handoff, later turn woken by nothing", "done", nil},
+		{"failed handoff, group-woken later turn", "failed", []string{"group"}},
+		{"legacy handoff, group-woken later turn", "", []string{"group"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, room, one, lead := wakeFixture(t)
+			idleSpawner(t, s, one, lead)
+			turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+			idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_finished_"+strconv.Itoa(len(tc.woken)), tc.outcome)
+			idleLaterTurn(t, s, one, lead, "ses_one", room.ID, 30, tc.woken...)
+			expectNoIdleNotice(t, s, one)
+		})
+	}
+}
+
+// A later turn that consumed a mention from another agent reopened the work a done handoff had ended. Two sweeps make the stretch
+// exact: before the address the finished handoff keeps the worker quiet, after it the worker is noticed once, with the plain
+// no-handoff line that names its last message (the handoff report) — not a second stretch on top of the quiet one.
+func TestIdleWorkerDoneHandoffReaddressedByAMentionNotices(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	handoff := idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_readdr_done", "done")
+	expectNoIdleNotice(t, s, one)
+	idleLaterTurn(t, s, one, lead, "ses_one", room.ID, 30, "mention")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff, last message #"+strconv.Itoa(int(handoff.No)))
+}
+
+// The same reopening for a legacy handoff, one with no outcome that only drew a handoff wake note.
+func TestIdleWorkerLegacyHandoffReaddressedByAMentionNotices(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	handoff := idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_readdr_legacy", "")
+	expectNoIdleNotice(t, s, one)
+	idleLaterTurn(t, s, one, lead, "ses_one", room.ID, 30, "mention")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff, last message #"+strconv.Itoa(int(handoff.No)))
+}
+
+// A partial handoff one turn back is still the work's state: a later empty turn does not hide it, and the notice names that
+// handoff instead of saying the worker never handed off.
+func TestIdleWorkerPartialHandoffSurvivesALaterEmptyTurn(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	handoff := idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_partial_later", "partial")
+	idleLaterTurn(t, s, one, lead, "ses_one", room.ID, 30, "group")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z after a partial handoff #"+strconv.Itoa(int(handoff.No)))
+}
+
+// A reopened stretch notices once, like any other: after a done handoff and a later in-person address reopen the work, a repeat
+// sweep stays quiet — the reopening does not arm a second notice on top of the first.
+func TestIdleWorkerReopenedHandoffNoticedOncePerStretch(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	handoff := idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_readdr_once", "done")
+	expectNoIdleNotice(t, s, one)
+	idleLaterTurn(t, s, one, lead, "ses_one", room.ID, 30, "mention")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff, last message #"+strconv.Itoa(int(handoff.No)))
+	if err := s.SweepIdleWorkers(context.Background(), idleNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 1 {
+		t.Fatalf("idle notices after a repeat sweep over a reopened stretch = %d, want 1", got)
 	}
 }
 
