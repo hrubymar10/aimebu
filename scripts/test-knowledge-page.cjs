@@ -500,18 +500,20 @@ async function main() {
       await page.close();
     }
     // A waiting edit opens the same review from Settings and from a room's memory link.
-    // The accepted and proposed Markdown, both diff layouts, and the decision payload stay visible and guarded by the revision.
+    // The accepted version renders Markdown, the proposed version shows its raw text (an unclosed marker must not swallow the rest),
+    // both diff layouts, and the decision payload stay visible and guarded by the revision.
     {
-      const pending = record('g1', 'New **line**\nkeep', { scope: 'user_profile', scope_id: 'usr_1', scope_label: 'owner', approved_body: 'Old **line**\nkeep', pending_action: 'update', author_kind: 'agent', author_id: 'agt_1', author_name: 'zoe', calling_room_id: 'r1', calling_room_title: 'Fix login', source_message_id: 'msg_1', rev: 3 });
+      const pending = record('g1', 'AIMEBU_API *routes\nkeep', { scope: 'user_profile', scope_id: 'usr_1', scope_label: 'owner', approved_body: 'Old **line**\nkeep', pending_action: 'update', author_kind: 'agent', author_id: 'agt_1', author_name: 'zoe', calling_room_id: 'r1', calling_room_title: 'Fix login', source_message_id: 'msg_1', rev: 3 });
       const route = `${PROFILE}/g1/review`;
       const page = await mount({ auto: { ...base(), [`GET ${PROFILE}`]: { records: [pending], can_edit: true, cap_bytes: 2048 }, [`GET ${route}`]: pending, [`POST ${route}`]: {} } });
       await opened(page, 'user_profile');
       assert.equal(await page.$eval('.knowledge-review', button => button.textContent), 'Review update');
       await page.click('.knowledge-review');
       await page.waitForSelector('.memory-review-content');
-      assert.deepEqual(await page.$$eval('.memory-review-versions strong', nodes => nodes.map(node => node.textContent)), ['line', 'line'], 'both versions render Markdown');
+      assert.deepEqual(await page.$$eval('.memory-review-versions section:first-child strong', nodes => nodes.map(node => node.textContent)), ['line'], 'the accepted version renders Markdown');
+      assert.equal(await page.$eval('.memory-review-versions section:last-child .memory-review-raw', node => node.textContent), 'AIMEBU_API *routes\nkeep', 'the proposed version shows its raw text, markers included');
       assert.deepEqual(await page.$$eval('.memory-review-line', nodes => nodes.map(node => [node.className, node.querySelector('code').textContent])), [
-        ['memory-review-line is-remove', 'Old **line**'], ['memory-review-line is-add', 'New **line**'], ['memory-review-line is-same', 'keep']]);
+        ['memory-review-line is-remove', 'Old **line**'], ['memory-review-line is-add', 'AIMEBU_API *routes'], ['memory-review-line is-same', 'keep']]);
       await page.$eval('.memory-review-layout button:last-child', button => button.click());
       assert.equal(await page.$$eval('.memory-review-split-row', rows => rows.length), 2);
       await page.$eval('.memory-review-reason textarea', field => { field.value = 'Use the accepted wording'; field.dispatchEvent(new Event('input', { bubbles: true })); });
