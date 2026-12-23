@@ -499,7 +499,7 @@ func TestHandbookSectionUpdatedMigrationBackfillsAndReplays(t *testing.T) {
 	if replayed := readStamps("project_handbook", "project_id=?", "prj_hb_mig"); len(replayed) != len(wantCurrent) || replayed["current_state"] != wantCurrent["current_state"] || replayed["timeline"] != wantCurrent["timeline"] {
 		t.Fatalf("replayed stamps=%v want=%v", replayed, wantCurrent)
 	}
-	if version := LatestSchemaVersion(); version != 227 {
-		t.Fatalf("latest schema version=%d want 227", version)
+	if version := LatestSchemaVersion(); version != 228 {
+		t.Fatalf("latest schema version=%d want 228", version)
 	}
 }

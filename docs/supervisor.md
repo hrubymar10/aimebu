@@ -2304,11 +2304,18 @@ and the turn limits do not apply to it.
   killed if the machine turns out to run it, and if it had already finished,
   its reported end replaces the cancel.
 - **Inferred ends give way to evidence.** When the server ends a job on its
-  own inference (cancelled before its start was confirmed, or `failed` as
-  never started), the machine's own evidence still corrects it: a late
+  own inference (cancelled before its start was confirmed, `failed` as never
+  started, or `lost` because the supervisor answered a cancel with
+  `not_running`, stopped listing the job in its report, or named it in no
+  hello), the machine's own evidence still corrects it: a late
   `command_started` makes a job inferred never started `running`, and a
-  reported `command_ended` replaces either inference with the real outcome
-  (and wakes the agent). A real end is never replaced.
+  reported `command_ended` replaces any inferred end with the real outcome.
+  The replacement rewrites the job's one completion note in place — the note
+  the inference already woke the agent with, so there is exactly one wake and
+  the note never stays a false statement — appends the real
+  `command_finished` event, and posts no cancel notice. A real end is never
+  replaced, and a machine-reported `lost` is as final as any other reported
+  end.
 - **Reconciliation on hello.** A supervisor's hello lists the commands it
   still runs (`command_open`) and the ends it still owes (`command_exits`).
   The server makes a `queued` job the machine runs `running`, and ends the
@@ -2340,8 +2347,10 @@ that is older than two minutes, as `lost` with an unknown exit code: the agent
 is woken with the usual note and the slot is freed. The sweep is additive: a
 supervisor that does not announce the report (an older build) is never swept,
 and a report from one that did not announce it is ignored. A `command_ended`
-that arrives late for a job already closed as `lost` is acknowledged and
-changes nothing.
+that arrives late for a job the sweep closed as `lost` replaces the inference
+with the real outcome and rewrites the completion note in place; one that
+arrives for a `lost` the machine itself reported is acknowledged and changes
+nothing.
 
 ## Agent output
 

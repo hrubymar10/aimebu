@@ -355,9 +355,9 @@ func (s *Store) MarkSupervisorInstanceGoneBy(ctx context.Context, machineID, jou
 			return err
 		}
 		for _, job := range open {
-			result := CommandResult{State: "lost", Error: "the machine's supervisor no longer knows this command, so its end will never be reported"}
+			result := CommandResult{State: "lost", Error: "the machine's supervisor no longer knows this command, so its end will never be reported", Inferred: true}
 			if job.State == "queued" {
-				result = CommandResult{State: "failed", Error: commandNeverStarted}
+				result = CommandResult{State: "failed", Error: commandNeverStarted, Inferred: true}
 			}
 			if _, err := finishCommand(tx, job.ID, result); err != nil {
 				return err

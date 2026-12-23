@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -964,20 +965,73 @@ func TestCancelOfAJobTheSupervisorDoesNotKnowClosesItAsLost(t *testing.T) {
 	if commandNotes(t, f, agent.ID) != 1 {
 		t.Fatal("the owner must be woken")
 	}
-	// The command had just ended when the supervisor said it was not running: its end arrives late, is acknowledged without an error, and
-	// neither wakes the agent a second time nor takes the slot back.
+	// The command had just ended when the supervisor said it was not running: its end arrives late, replaces the inferred lost with the
+	// real outcome, rewrites the one completion note in place and wakes the agent no second time.
 	writeCommandFrame(t, conn, commandEndedFrame(jobs[0], jobs[0].Generation, 0))
 	waitCommandAck(t, conn, jobs[0].JobID)
-	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), jobs[0].JobID); job.State != "lost" {
-		t.Fatalf("a late end must not reopen the job: %+v", job)
+	job, _ = f.db.CommandJobByAnyAgent(t.Context(), jobs[0].JobID)
+	if job.State != "done" || job.ExitCode == nil || *job.ExitCode != 0 {
+		t.Fatalf("a late end must replace the inferred lost with the real outcome: %+v", job)
 	}
 	if commandNotes(t, f, agent.ID) != 1 {
 		t.Fatal("a late end must not wake the agent again")
+	}
+	// A replay of the cancel call (the same request key) finds the job terminal first: it returns the live row instead of hunting for a
+	// supervisor answer that will never come, and the machine sees no second cancel frame.
+	retryBody, _ := json.Marshal(map[string]any{})
+	retry, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/commands/"+jobs[0].JobID+"/cancel", bytes.NewReader(retryBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Header.Set("Authorization", "Bearer "+key)
+	retry.Header.Set("Content-Type", "application/json")
+	retry.Header.Set("Idempotency-Key", "cancel-new")
+	resp, err = http.DefaultClient.Do(retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"state":"done"`) {
+		t.Fatalf("the retry must return the live terminal row: %d %s", resp.StatusCode, body)
 	}
 	answer, run := f.startCommandCall(t, conn, key, "after-free")
 	writeCommandFrame(t, conn, commandStartedFrame(run))
 	if call := waitCommandCall(t, answer); call.status != 201 {
 		t.Fatalf("the freed slot must take a command: %d %s", call.status, call.body)
+	}
+}
+
+// A `lost` the machine itself reported is as final as any other reported end: the row reads inferred=false and a later end for the job
+// changes nothing and wakes nobody.
+func TestMachineReportedLostStaysTerminal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, key, "gone")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	lost := commandEndedFrame(run, run.Generation, 1)
+	lost.CommandExit.Lost = true
+	writeCommandFrame(t, conn, lost)
+	waitCommandAck(t, conn, run.JobID)
+	job, err := f.db.CommandJobByAnyAgent(t.Context(), run.JobID)
+	if err != nil || job.State != "lost" || job.Inferred {
+		t.Fatalf("a machine-reported lost must not read inferred: %+v err=%v", job, err)
+	}
+	late := commandEndedFrame(run, run.Generation, 0)
+	late.CommandExit.Lost = false
+	writeCommandFrame(t, conn, late)
+	waitCommandAck(t, conn, run.JobID)
+	if job, _ = f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "lost" || job.Inferred {
+		t.Fatalf("a later end must not replace a machine-reported lost: %+v", job)
+	}
+	if commandNotes(t, f, agent.ID) != 1 {
+		t.Fatal("the replacement must not wake the agent again")
 	}
 }
 
@@ -1048,12 +1102,13 @@ func TestLeadOrDispatcherCancelsAnotherAgentsCommand(t *testing.T) {
 	_ = owner
 }
 
-// A lead cancelling a job its supervisor does not know closes it as lost and the room is still told who cancelled it.
-func TestLeadCancelOfAGhostJobPostsTheNotice(t *testing.T) {
+// A lead cancelling a job its supervisor does not know closes it as lost, wakes its owner and posts no notice: an inferred lost is not
+// a cancel kill, and a cancelled job that really finished (its late end replaces the inference) keeps only its completion note.
+func TestLeadCancelOfAGhostJobPostsNoNotice(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "ghostowner")
+	owner, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "ghostowner")
 	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "ghostlead")
 	conn := f.dialCommandMachine(t, nil, nil)
 	answer, run := f.startCommandCall(t, conn, ownerKey, "ghost-notice")
@@ -1073,8 +1128,11 @@ func TestLeadCancelOfAGhostJobPostsTheNotice(t *testing.T) {
 	if got := <-status; got != 200 {
 		t.Fatalf("lead cancel %d", got)
 	}
-	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "lost" {
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "lost" || !job.Inferred {
 		t.Fatalf("job %+v", job)
+	}
+	if commandNotes(t, f, owner.ID) != 1 {
+		t.Fatal("the owner must be woken once")
 	}
 	msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
 	if err != nil {
@@ -1082,10 +1140,9 @@ func TestLeadCancelOfAGhostJobPostsTheNotice(t *testing.T) {
 	}
 	for _, m := range msgs {
 		if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by ghostlead") {
-			return
+			t.Fatal("an inferred lost must not post a cancel notice")
 		}
 	}
-	t.Fatal("no notice naming the lead")
 }
 
 // dialReportingMachine connects a supervisor whose hello says whether it sends command reports.

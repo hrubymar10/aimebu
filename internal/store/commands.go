@@ -35,19 +35,14 @@ const (
 	CommandUnconfirmedMax    = 10 * time.Minute
 )
 
-// An end the server infers, rather than one the machine reported, is recorded with one of these errors. The machine's own evidence (a late
-// start, a reported end) still corrects it, so an inference never hides what really happened.
+// An end the server infers, rather than one the machine reported, is recorded with one of these errors and the row's inferred flag set.
+// The machine's own evidence (a late start, a reported end) still corrects it, so an inference never hides what really happened.
 const (
 	commandNeverStarted = "the machine never started this command"
 	// CommandCancelledBeforeStart is the error of a job cancelled before its machine confirmed its start: the server closed the row
 	// itself (a cancel_command of a queued job, or a stop with cancel_commands), and the machine's own evidence may still replace it.
 	CommandCancelledBeforeStart = "cancelled before the machine confirmed its start"
 )
-
-// commandEndInferred says whether a job's end was inferred by the server, so the machine's own report may still replace it.
-func commandEndInferred(job CommandJob) bool {
-	return (job.State == "failed" && job.Error == commandNeverStarted) || (job.State == "cancelled" && job.Error == CommandCancelledBeforeStart)
-}
 
 // CommandJob is one long command an agent started outside its turn. It runs under the supervisor in the agent's own checkout, and its
 // completion wakes the agent with a note.
@@ -78,6 +73,12 @@ type CommandJob struct {
 	CreatedAt      string `json:"created_at"`
 	// CheckoutPath is where the agent works; the job's log is written beneath it, in the git-excluded runtime state the agent can open.
 	CheckoutPath string `json:"-"`
+	// Inferred says the server recorded this job's end on its own inference, not on the machine's report: only an inferred end gives
+	// way to the machine's evidence. Not shown to an agent.
+	Inferred bool `json:"-"`
+	// NoteMessageID is the completion note the end woke the agent with, kept so a replacement of an inferred lost can rewrite that
+	// one note in place instead of posting a second one. Not shown to an agent.
+	NoteMessageID string `json:"-"`
 }
 
 // RunningCommand is a long command (run_command) still running, as the room views show it to a person: enough to say what is
@@ -100,14 +101,15 @@ type RunningCommand struct {
 }
 
 const commandColumns = `id,agent_id,generation,machine_id,project_id,room_id,label,cmd,cwd,timeout_seconds,
-	state,exit_code,log_path,visible_log_path,visible_cwd,log_bytes,tail_truncated,COALESCE(error,''),COALESCE(started_at,''),COALESCE(ended_at,''),created_at,COALESCE(journal_id,'')`
+	state,exit_code,log_path,visible_log_path,visible_cwd,log_bytes,tail_truncated,COALESCE(error,''),COALESCE(started_at,''),COALESCE(ended_at,''),created_at,COALESCE(journal_id,''),inferred,COALESCE(note_message_id,'')`
 
 func scanCommand(row interface{ Scan(...any) error }) (CommandJob, error) {
 	var job CommandJob
 	var exitCode sql.NullInt64
 	err := row.Scan(&job.ID, &job.AgentID, &job.Generation, &job.MachineID, &job.ProjectID, &job.RoomID,
 		&job.Label, &job.Cmd, &job.Cwd, &job.TimeoutSeconds, &job.State, &exitCode, &job.LogPath,
-		&job.VisibleLogPath, &job.VisibleCwd, &job.LogBytes, &job.TailTruncated, &job.Error, &job.StartedAt, &job.EndedAt, &job.CreatedAt, &job.JournalID)
+		&job.VisibleLogPath, &job.VisibleCwd, &job.LogBytes, &job.TailTruncated, &job.Error, &job.StartedAt, &job.EndedAt, &job.CreatedAt, &job.JournalID,
+		&job.Inferred, &job.NoteMessageID)
 	if err != nil {
 		return CommandJob{}, err
 	}
@@ -379,10 +381,11 @@ func (s *Store) RecordCommandStarted(ctx context.Context, id, journalID, started
 		if owner.String != "" && owner.String != journalID {
 			return ErrForbidden
 		}
-		// A job inferred never started that the machine says it did start is running after all.
+		// A job inferred never started that the machine says it did start is running after all: the inference is withdrawn, so its row
+		// no longer reads inferred.
 		if _, err := tx.Exec(`UPDATE command_job SET state='running',started_at=COALESCE(started_at,?),visible_log_path=?,
-			visible_cwd=?,error=NULL,ended_at=NULL WHERE id=? AND (state='queued' OR (state='failed' AND error=?))`,
-			startedAt, visibleLogPath, visibleCwd, id, commandNeverStarted); err != nil {
+			visible_cwd=?,error=NULL,ended_at=NULL,inferred=0 WHERE id=? AND (state='queued' OR (state='failed' AND inferred=1))`,
+			startedAt, visibleLogPath, visibleCwd, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE command_job SET started_at=COALESCE(started_at,?),
@@ -450,11 +453,11 @@ func (tx *Tx) CancelCommand(id string) (CommandJob, error) {
 		return job, nil
 	}
 	endedAt := timestamp()
-	if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=? WHERE id=?`,
+	if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=?,inferred=1 WHERE id=?`,
 		CommandCancelledBeforeStart, endedAt, id); err != nil {
 		return CommandJob{}, err
 	}
-	job.State, job.Error, job.EndedAt = "cancelled", CommandCancelledBeforeStart, endedAt
+	job.State, job.Error, job.EndedAt, job.Inferred = "cancelled", CommandCancelledBeforeStart, endedAt, true
 	_, err = tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
 		AgentID: job.AgentID, PayloadJSON: payloadJSON(map[string]string{"job_id": job.ID, "label": job.Label,
 			"state": "cancelled", "not_woken": "cancelled_before_start"})})
@@ -585,8 +588,12 @@ func scanCommandRows(rows *sql.Rows) ([]CommandJob, error) {
 
 // CancelAgentQueuedCommands cancels, inside the caller's transaction, every queued job of an agent whose stop was accepted with
 // cancel_commands: a start that was never confirmed cannot be killed by the machine (it knows no job yet), so the server closes the row
-// itself, the way CancelCommand does. A late start is still killed: the machine's answer to a job the store already ended fails the row
-// only if it was still open, and the running jobs the machine does know are killed by the stop control as usual.
+// itself, the way CancelCommand does — including `inferred=1`, because the machine may have started the command all the same, so the
+// caller also sends its machine a cancel and a real end the machine reports replaces this row. The reason is the caller's: an agent
+// stop writes `agent_stopped`, the cancel path's callers write CommandCancelledBeforeStart, and only the cancelled-before-start rows
+// read inferred=1 from the migration 228 backfill, so every reason this writes must stay inferable. A late start is still killed: the
+// machine's answer to a job the store already ended fails the row only if it was still open, and the running jobs the machine does know
+// are killed by the stop control as usual.
 func (tx *Tx) CancelAgentQueuedCommands(agentID, reason string) error {
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,project_id,room_id,label FROM command_job WHERE agent_id=? AND state='queued' ORDER BY created_at,id`, agentID)
 	if err != nil {
@@ -608,7 +615,7 @@ func (tx *Tx) CancelAgentQueuedCommands(agentID, reason string) error {
 		return err
 	}
 	for _, job := range jobs {
-		if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=? WHERE id=? AND state='queued'`,
+		if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=?,inferred=1 WHERE id=? AND state='queued'`,
 			reason, timestamp(), job.id); err != nil {
 			return err
 		}
@@ -700,6 +707,12 @@ type CommandResult struct {
 	// CancelKill says the reported end was a kill by a cancel_command (cancelled or cancelled_unconfirmed, not a timeout, a
 	// supervisor replacement or a refused start): only such an end posts a pending cancel attribution's notice.
 	CancelKill bool
+	// Inferred says the server recorded this end on its own inference, not on the machine's report: only an inferred end gives way to
+	// the machine's evidence. Not shown to an agent.
+	Inferred bool `json:"-"`
+	// NoteMessageID is the completion note the end woke the agent with, kept so a replacement of an inferred lost can rewrite that one
+	// note in place instead of posting a second one. Not shown to an agent.
+	NoteMessageID string `json:"-"`
 }
 
 // RecordCommandCancel stores, inside the caller's transaction, the caller of a cancel_command the supervisor answered ok for another
@@ -746,8 +759,16 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 	}
 	terminal := job.State == "done" || job.State == "cancelled" || job.State == "cancelled_unconfirmed" || job.State == "timed_out" ||
 		job.State == "lost" || job.State == "failed"
-	if terminal && !(commandEndInferred(job) && result.Reported) {
-		return job, nil // a replayed report of an end already recorded changes nothing, and an inference never replaces another end
+	if terminal && !(job.Inferred && result.Reported) {
+		return job, nil // a replayed report of an end already recorded changes nothing, and a real end is never replaced
+	}
+	// What the row said before this end: an inferred end woke the agent with a note that misstates what happened (a lost whose exit is
+	// unknown, a never-started that really ran), and the real end must not leave that note standing beside a second one — it rewrites
+	// the one note in place instead. An inferred end that posted no note (a cancelled-before-start, a refused start) falls through to
+	// the normal path and wakes with a fresh note, as before.
+	amendNoteID := ""
+	if job.Inferred {
+		amendNoteID = job.NoteMessageID
 	}
 	if result.State == "" {
 		result.State = "done"
@@ -755,9 +776,9 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 	if result.EndedAt == "" {
 		result.EndedAt = timestamp()
 	}
-	if _, err := tx.Exec(`UPDATE command_job SET state=?,exit_code=?,ended_at=?,log_bytes=?,tail_truncated=?,error=?,
+	if _, err := tx.Exec(`UPDATE command_job SET state=?,exit_code=?,ended_at=?,log_bytes=?,tail_truncated=?,error=?,inferred=?,
 		started_at=COALESCE(started_at,?) WHERE id=?`, result.State, nullableExitCode(result.ExitCode), result.EndedAt, result.LogBytes,
-		result.TailTruncated, nullableString(result.Error), nullableString(result.StartedAt), id); err != nil {
+		result.TailTruncated, nullableString(result.Error), result.Inferred, nullableString(result.StartedAt), id); err != nil {
 		return CommandJob{}, err
 	}
 	if job.StartedAt == "" {
@@ -782,6 +803,31 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 	}
 	if notWoken != "" {
 		payload["not_woken"] = notWoken
+		if amendNoteID != "" {
+			// The note the inference woke nobody with still stands in the room: keep it truthful under the real end.
+			if err := tx.amendCommandNote(amendNoteID, job, result); err != nil {
+				return CommandJob{}, err
+			}
+		}
+		if _, err := tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
+			AgentID: job.AgentID, PayloadJSON: payloadJSON(payload)}); err != nil {
+			return CommandJob{}, err
+		}
+		return job, nil
+	}
+	if amendNoteID != "" {
+		// The inferred lost already woke the agent once with a note that said its exit was unknown: the real end rewrites that note to
+		// the real outcome and appends the truthful event, waking nobody again — exactly one wake for the job.
+		if err := tx.amendCommandNote(amendNoteID, job, result); err != nil {
+			return CommandJob{}, err
+		}
+		var noteNo int64
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT no FROM message WHERE id=?`, amendNoteID).Scan(&noteNo); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return CommandJob{}, err
+		}
+		if noteNo != 0 {
+			payload["message_no"] = fmt.Sprint(noteNo)
+		}
 		if _, err := tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
 			AgentID: job.AgentID, PayloadJSON: payloadJSON(payload)}); err != nil {
 			return CommandJob{}, err
@@ -797,12 +843,24 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 		WakeReason: "command_finished"}); err != nil {
 		return CommandJob{}, err
 	}
+	if _, err := tx.Exec(`UPDATE command_job SET note_message_id=? WHERE id=?`, message.ID, id); err != nil {
+		return CommandJob{}, err
+	}
+	job.NoteMessageID = message.ID
 	payload["message_no"] = fmt.Sprint(message.No)
 	if _, err := tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
 		AgentID: job.AgentID, PayloadJSON: payloadJSON(payload)}); err != nil {
 		return CommandJob{}, err
 	}
 	return job, nil
+}
+
+// amendCommandNote rewrites one command completion note in place, the way an answer settle rewrites its own system notice: the body
+// becomes the real end's note and edited_at records the correction.
+func (tx *Tx) amendCommandNote(noteID string, job CommandJob, result CommandResult) error {
+	_, err := tx.Exec(`UPDATE message SET body=?,edited_at=? WHERE id=? AND room_id=? AND author_kind='system'`,
+		commandNoteBody(job, result.Tail), timestamp(), noteID, job.RoomID)
+	return err
 }
 
 // consumeCommandCancel removes any pending cancel attribution for the job in the same transaction as its end. The notice is posted
@@ -1129,9 +1187,9 @@ func (s *Store) ReconcileMachineCommands(ctx context.Context, machineID, journal
 				// Its run request may still be in flight on the connection this hello replaces: the sweep decides once the window has passed.
 				continue
 			}
-			result := CommandResult{State: "lost", Error: "the machine's supervisor no longer knows this command, so its end will never be reported"}
+			result := CommandResult{State: "lost", Error: "the machine's supervisor no longer knows this command, so its end will never be reported", Inferred: true}
 			if job.State == "queued" {
-				result = CommandResult{State: "failed", Error: commandNeverStarted}
+				result = CommandResult{State: "failed", Error: commandNeverStarted, Inferred: true}
 			}
 			if _, err := finishCommand(tx, job.ID, result); err != nil {
 				return err
@@ -1151,9 +1209,10 @@ func (s *Store) ReconcileMachineCommands(ctx context.Context, machineID, journal
 			switch {
 			case job.State == "cancelled":
 				kill = append(kill, job)
-			case job.State == "failed" && job.Error == commandNeverStarted:
-				// Inferred never started, yet the machine runs it: it is running after all, and its end will be reported.
-				if _, err := tx.Exec(`UPDATE command_job SET state='running',error=NULL,ended_at=NULL,
+			case job.State == "failed" && job.Inferred:
+				// Inferred never started, yet the machine runs it: it is running after all, and its end will be reported. The inference
+				// is withdrawn, so its row no longer reads inferred.
+				if _, err := tx.Exec(`UPDATE command_job SET state='running',error=NULL,ended_at=NULL,inferred=0,
 					started_at=COALESCE(started_at,?) WHERE id=?`, nullableString(openByID[id].StartedAt), id); err != nil {
 					return err
 				}
@@ -1218,7 +1277,7 @@ func (s *Store) FailUnconfirmedCommand(ctx context.Context, id string) (CommandJ
 		if err != nil || job.State != "queued" {
 			return err
 		}
-		job, err = finishCommand(tx, id, CommandResult{State: "failed", Error: commandNeverStarted})
+		job, err = finishCommand(tx, id, CommandResult{State: "failed", Error: commandNeverStarted, Inferred: true})
 		return err
 	})
 	return job, err
@@ -1269,5 +1328,31 @@ func (tx *Tx) PostSystemNotice(roomID, body string) error {
 		return nil
 	}
 	_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body})
+	return err
+}
+
+// ensureCommandInferredColumns adds command_job.inferred and command_job.note_message_id (migration 228): inferred says the server, not
+// the machine, recorded the job's end, so only an inferred end gives way to the machine's evidence; note_message_id keeps the completion
+// note the end woke the agent with, so a replacement of an inferred lost rewrites that one note in place. The backfill marks the
+// never-started `failed` and the cancelled-before-start `cancelled` ends by their error text; older `lost` rows cannot be told apart and
+// stay final. Replaying the migration cannot add a column an earlier run already added.
+func ensureCommandInferredColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, decl string }{
+		{"inferred", "INTEGER NOT NULL DEFAULT 0"},
+		{"note_message_id", "TEXT"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('command_job') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present == 0 {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE command_job ADD COLUMN `+column.name+` `+column.decl); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE command_job SET inferred=1
+		WHERE (state='failed' AND error='the machine never started this command')
+		   OR (state='cancelled' AND error='cancelled before the machine confirmed its start')`)
 	return err
 }

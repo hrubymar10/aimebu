@@ -1385,7 +1385,8 @@ Execution
   label?, cmd, cwd, timeout_seconds,
   state[queued|running|done|cancelled|cancelled_unconfirmed|timed_out|lost|
   failed], exit_code?, log_path, visible_log_path?, visible_cwd?, log_bytes,
-  tail_truncated, error?, started_at?, ended_at?, created_at, journal_id?) — one long
+  tail_truncated, error?, inferred, note_message_id?, started_at?, ended_at?,
+  created_at, journal_id?) — one long
   command an agent starts **outside its turn** (migration 121; `journal_id`,
   migration 140, is the supervisor instance that holds the job, set when it
   is created): it runs under
@@ -1396,8 +1397,22 @@ Execution
   most 2 per agent (`queued` or `running`); `cwd` stays inside the checkout;
   `timeout_seconds` defaults to 3600 and is capped at 21600. `failed` is a job
   the machine refused to start (the tool call itself says why, so nothing
-  wakes); `lost` is one whose end a supervisor restart could not learn, or whose
-  supervisor answered a cancel that it runs no such command;
+  wakes); `inferred` (migration 228) says the server recorded the end on its
+  own inference, not on the machine's report: the cancel path's `not_running`
+  branch, the `command_report` sweep and the hello reconcile each close a job
+  they hold as `running` as `lost` with it set, as do the never-started
+  `failed` and the cancelled-before-start `cancelled` ends, including the
+  ones the stop with `cancel_commands` closes (the migration
+  backfills the flag for existing rows of those two; older `lost` rows cannot
+  be told apart and stay terminal). Only an inferred end gives way to the
+  machine's evidence: a reported `command_ended` replaces it — state, exit
+  code and error — and rewrites the job's one completion note in place
+  (`note_message_id`), so the agent is woken once and the note never stays a
+  false statement; a machine-reported end, including a reported `lost`, and
+  every other terminal state stay final. `lost` is one whose end a supervisor
+  restart could not learn (an inferred end: a cancel answered `not_running`, a
+  report that stopped listing it, a hello that named it in no open list), or
+  one the machine itself reported lost (final);
   `cancelled_unconfirmed` is a cancel in a container that could not be
   confirmed gone. A running job that its supervisor's latest `command_report`
   (§4.1) does not list also ends `lost`, with an unknown exit.
@@ -1409,8 +1424,11 @@ Execution
   end; that transaction posts the room notice naming the actor only when the
   end reports a cancel kill, never when the job ended on its own. If the job's
   end was already recorded as a cancel kill when the `ok` result arrives, the
-  cancel path posts the notice itself and writes no row. A job that ends
-  `lost` posts no notice.
+  cancel path posts the notice itself and writes no row. A cancel the
+  supervisor answers `not_running` posts no notice: an inferred `lost` is not
+  a cancel kill, and a cancelled job that really finished (its late end
+  replaces the inference) keeps only its real end's completion note. A job
+  that ends `lost` posts no notice.
 - **outbox**(id, turn_id, answer_rev, idx, agent_id, room_id, body,
   visual_plan_json?, appendix_pages_json?,
   reply_to?, thread_root?, ask_json?, needs_attention,
@@ -2441,7 +2459,10 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   check and the stop cannot slip past. Repeating the stop with
   `cancel_commands:true` accepts it: the queued jobs are closed `cancelled`
   (`cancelled before the machine confirmed its start`, a `command_finished`
-  event with reason `agent_stopped` that wakes nobody) and the running ones
+  event with reason `agent_stopped` that wakes nobody; the machine may have
+  started a job all the same, so each closed row reads `inferred` and a real
+  end the machine reports replaces it, the same as the cancel path) and the
+  running ones
   are left to the stop's machine kill as usual. A bulk scope Stop
   (`POST /api/rooms/{room}/control` or `POST /api/projects/{project}/control`
   with `action:"stop"`) applies the same guard to each agent inside the

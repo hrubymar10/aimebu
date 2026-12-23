@@ -435,15 +435,12 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 	}
 	if result.Result == protocol.CommandCancelNotRunning {
 		// The machine runs no such command, so its end will never be reported: the job is lost, and its agent is woken and freed of it.
+		// The end is an inferred one — the machine's evidence may still replace it — and it posts no cancel notice: a cancelled job that
+		// really finished (the end arrives late and replaces this inference) keeps only its real end's completion note.
 		stored, _, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
-			lost, err := tx.FinishCommand(job.ID, store.CommandResult{State: "lost", Error: commandUnknownToSupervisor})
+			lost, err := tx.FinishCommand(job.ID, store.CommandResult{State: "lost", Error: commandUnknownToSupervisor, Inferred: true})
 			if err != nil {
 				return "", err
-			}
-			if lost.State == "lost" {
-				if err := postCommandCancelNoticeInTx(tx, caller, job); err != nil {
-					return "", err
-				}
 			}
 			data, err := json.Marshal(lost)
 			return string(data), err
@@ -838,7 +835,7 @@ func (s *Server) sweepLostCommands(ctx context.Context) error {
 		if err != nil || created.After(snapshot.at.Add(-commandReportGrace)) {
 			continue // too young for this report to speak for it
 		}
-		if _, err := s.Store.FinishCommand(ctx, job.ID, store.CommandResult{State: "lost", Error: commandUnreported}); err != nil {
+		if _, err := s.Store.FinishCommand(ctx, job.ID, store.CommandResult{State: "lost", Error: commandUnreported, Inferred: true}); err != nil {
 			return err
 		}
 	}

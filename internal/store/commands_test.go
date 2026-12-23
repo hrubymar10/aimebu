@@ -660,3 +660,178 @@ func TestCommandStallWithoutWakeWhenTheRoomIsClosed(t *testing.T) {
 		t.Fatalf("not_woken=%q err=%v", reason, err)
 	}
 }
+
+// A job the server closed as an inferred lost (a cancel answered not_running, the report sweep, the hello reconcile) gives way to the
+// machine's real end: the row takes the real outcome, the one completion note is rewritten in place (still one note, still one wake),
+// the truthful command_finished event is appended, and a replay of the reported end changes nothing. A lost the machine itself reported
+// stays final.
+func TestInferredLostGivesWayToTheRealEndInPlace(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	newJob := func(key string) CommandJob {
+		job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, MachineID: "mch_wake", ProjectID: project.ID, RoomID: room.ID,
+			Cmd: "true", CheckoutPath: "/tmp/wake"}, RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: key, Digest: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RecordCommandStarted(ctx, job.ID, "", timestamp(), "/tmp/wake/.aimebu/commands/"+job.ID+".log", "."); err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	notes := func() int64 {
+		var count int64
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE room_id=? AND wake_reason='command_finished'`, room.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	events := func() int64 {
+		var count int64
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE room_id=? AND kind='command_finished'`, room.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	inferred := newJob("inferred-lost")
+	if _, err := s.FinishCommand(ctx, inferred.ID, CommandResult{State: "lost", Error: "the machine's supervisor no longer knows this command, so its end will never be reported", Inferred: true}); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := s.CommandJobByAnyAgent(ctx, inferred.ID); job.State != "lost" || !job.Inferred {
+		t.Fatalf("the inference is not recorded as one: %+v", job)
+	}
+	if notes() != 1 || events() != 1 {
+		t.Fatalf("the inferred lost woke once: notes=%d events=%d", notes(), events())
+	}
+	noteID := lastMessageID(t, s, room.ID)
+	body := messageBody(t, s, noteID)
+	if !strings.Contains(body, "was lost") {
+		t.Fatalf("the inferred note says something else: %q", body)
+	}
+	code := 0
+	if job, err := s.FinishCommand(ctx, inferred.ID, CommandResult{State: "done", ExitCode: &code, Reported: true, Tail: "all done"}); err != nil || job.State != "done" {
+		t.Fatalf("the real end must replace the inference: %+v err=%v", job, err)
+	}
+	job, _ := s.CommandJobByAnyAgent(ctx, inferred.ID)
+	if job.State != "done" || job.Inferred || job.ExitCode == nil || *job.ExitCode != 0 || job.NoteMessageID == "" {
+		t.Fatalf("the replaced row: %+v", job)
+	}
+	if notes() != 1 || events() != 2 {
+		t.Fatalf("the replacement must wake nobody again: notes=%d events=%d", notes(), events())
+	}
+	amended := messageBody(t, s, noteID)
+	if strings.Contains(amended, "was lost") || !strings.Contains(amended, "finished") {
+		t.Fatalf("the note was not rewritten in place: %q", amended)
+	}
+	if amended == body {
+		t.Fatal("the note body did not change")
+	}
+	// A replay of the reported end changes nothing.
+	other := 7
+	if job, _ := s.FinishCommand(ctx, inferred.ID, CommandResult{State: "failed", ExitCode: &other, Reported: true}); job.State != "done" || *job.ExitCode != 0 {
+		t.Fatalf("a replay must not replace a real end: %+v", job)
+	}
+	if notes() != 1 || events() != 2 {
+		t.Fatalf("a replay must add nothing: notes=%d events=%d", notes(), events())
+	}
+	// The lost the machine itself reported is final: its report is recorded (Reported:true) and nothing replaces it.
+	machineLost := newJob("machine-lost")
+	if _, err := s.FinishCommand(ctx, machineLost.ID, CommandResult{State: "lost", Error: "gone", Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := s.CommandJobByAnyAgent(ctx, machineLost.ID); job.State != "lost" || job.Inferred {
+		t.Fatalf("a machine-reported lost must not read inferred: %+v", job)
+	}
+	if job, _ := s.FinishCommand(ctx, machineLost.ID, CommandResult{State: "done", ExitCode: &code, Reported: true}); job.State != "lost" {
+		t.Fatalf("a real end must never replace a machine-reported lost: %+v", job)
+	}
+	_ = project
+	_ = worker
+}
+
+// A never-started `failed` the server inferred gives way the same way: the real end rewrites the "was never started" note in place and
+// wakes nobody again. A refused start (FailCommandStart) is the machine's own answer, not an inference, and stays final.
+func TestInferredNeverStartedGivesWayToTheRealEndInPlace(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, MachineID: "mch_wake", ProjectID: project.ID,
+		RoomID: room.ID, Cmd: "true", CheckoutPath: "/tmp/wake"}, RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: "never-amend", Digest: "never-amend"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FailUnconfirmedCommand(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := s.CommandJobByAnyAgent(ctx, job.ID)
+	if stored.State != "failed" || !stored.Inferred || stored.NoteMessageID == "" {
+		t.Fatalf("the inferred never-started end: %+v", stored)
+	}
+	code := 3
+	if job, err := s.FinishCommand(ctx, stored.ID, CommandResult{State: "failed", ExitCode: &code, Error: "exit status 3", Reported: true}); err != nil || job.State != "failed" || *job.ExitCode != 3 {
+		t.Fatalf("the real end must replace the inference: %+v err=%v", job, err)
+	}
+	var notes int64
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE room_id=? AND wake_reason='command_finished'`, room.ID).Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	if notes != 1 {
+		t.Fatalf("the replacement must wake nobody again: notes=%d", notes)
+	}
+	body := messageBody(t, s, stored.NoteMessageID)
+	if !strings.Contains(body, "(exit 3)") {
+		t.Fatalf("the note was not rewritten with the real outcome: %q", body)
+	}
+}
+
+// The queued jobs a stop with cancel_commands closes read inferred too: the machine may have started one all the same, so its real end
+// replaces the stop's `cancelled` row (whatever reason the stop wrote). The stop's closure posted no note (the event says not_woken), so
+// the replacement wakes the agent exactly once with the real outcome.
+func TestAgentStopCancelOfAQueuedJobGivesWayToTheRealEndInPlace(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	notes := func() int64 {
+		var count int64
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE room_id=? AND wake_reason='command_finished'`, room.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	newJob := func(key string) CommandJob {
+		job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, MachineID: "mch_wake", ProjectID: project.ID,
+			RoomID: room.ID, Cmd: "true", CheckoutPath: "/tmp/wake"}, RequestKey{ActorKind: "agent", ActorID: worker.ID,
+			Kind: "command_run", Key: key, Digest: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	for _, reason := range []string{CommandCancelledBeforeStart, "agent_stopped"} {
+		before := notes()
+		job := newJob("stop-cancel-" + reason)
+		if err := s.Tx(ctx, func(tx *Tx) error { return tx.CancelAgentQueuedCommands(worker.ID, reason) }); err != nil {
+			t.Fatal(err)
+		}
+		stored, _ := s.CommandJobByAnyAgent(ctx, job.ID)
+		if stored.State != "cancelled" || stored.Error != reason || !stored.Inferred {
+			t.Fatalf("a queued job the stop closed must read inferred for reason %q: %+v", reason, stored)
+		}
+		if notes() != before {
+			t.Fatalf("the stop's closure must wake nobody (reason %q): notes=%d", reason, notes()-before)
+		}
+		code := 5
+		if job, err := s.FinishCommand(ctx, stored.ID, CommandResult{State: "done", ExitCode: &code, Reported: true}); err != nil ||
+			job.State != "done" || job.ExitCode == nil || *job.ExitCode != 5 || job.Error != "" {
+			t.Fatalf("the real end must replace the stop's closure: %+v err=%v", job, err)
+		}
+		if notes() != before+1 {
+			t.Fatalf("the replacement must wake the agent exactly once (reason %q): notes=%d", reason, notes()-before)
+		}
+		body := messageBody(t, s, lastMessageID(t, s, room.ID))
+		if !strings.Contains(body, "finished (exit 5") || strings.Contains(body, "was cancelled") {
+			t.Fatalf("the replacement note must carry the real outcome (reason %q): %q", reason, body)
+		}
+	}
+}
