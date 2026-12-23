@@ -372,8 +372,8 @@ func TestAnswerSubmitStdoutReplayWithDifferentBytesDropsTheReplay(t *testing.T) 
 	submitAnswer(t, client, conn, "req-1", turnID, endpoint)
 	waitAnswerSubmitResult(t, frames, "committed")
 	first := waitAnswerFrame(t, frames)
-	// The stdout answer replays the same message in the harness's own bytes: the coercion the toolbox applied before
-	// the submit dropped the null fields the model sent, so the digests differ.
+	// The stdout answer replays the same message in the harness's own bytes: it omits the endpoint candidate's
+	// `appendix_pages` (null there) and orders its keys differently, so the digests differ.
 	stdout := `{"messages":[{"ask":null,"attachments":null,"body":"done","force":null,"handoff":true,"needs_attention":null,"open_questions":null,"outcome":"done","proposed_answers":null,"room":"room_x","visual_plan":null}]}`
 	sumA, sumB := sha256.Sum256([]byte(endpoint)), sha256.Sum256([]byte(stdout))
 	if hex.EncodeToString(sumA[:]) == hex.EncodeToString(sumB[:]) {

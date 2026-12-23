@@ -1954,7 +1954,13 @@ revision (0 normal, 1 correction), same idle-watchdog reset and answer-stop grac
 result sent only once the server's receipt for that revision has arrived. The tool's result follows the receipt:
 the settled results (`committed`, `held`, `correction_requested`, `superseded`) succeed, a different second
 candidate is a conflict and fails the call (the first durable candidate wins), and the same digest replays
-idempotently. A supervisor without the flag is not routed: the endpoint answers unrouted and the tool succeeds
+idempotently. A harness that answers on stdout after an accepted submit replays the recorded answer: the replay
+is dropped without a journal write and sends no second answer frame even when its bytes differ from the
+submitted candidate's (an argument coercion rewrote the call before the submit reached the endpoint); a
+differing replay is only logged, with both digests — the submitted candidate stands, and the turn still ends as
+the harness's own exit says. A
+supervisor without the flag is
+not routed: the endpoint answers unrouted and the tool succeeds
 at once as it does today, with the answer travelling on stdout. A turn whose supervisor is not connected at all
 is a different case: nothing was sent and nothing recorded, so the endpoint answers 503 with `Retry-After`, the
 tool retries within a short bound and then fails the call — the harness may submit the same candidate again once

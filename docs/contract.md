@@ -4021,7 +4021,11 @@ CLI takes that same lock before opening the database to snapshot it.
   the supervisor treats the candidate exactly like a final answer seen on
   stdout — it journals it under the turn's answer revision (0 normal, 1
   correction), ends the turn's idle watchdog and arms the answer-stop grace,
-  and sends the ordinary `answer` frame; the result goes out only after the
+  and sends the ordinary `answer` frame; a final answer the harness still
+  writes on stdout after an accepted submit is a replay of the recorded
+  candidate: it is dropped without a journal write and sends no second
+  `answer` frame, even when its bytes differ (a differing replay is only
+  logged, with both digests), and the result goes out only after the
   server's `receipt` for that revision arrives, and the server answers the
   tool call only after verifying that result against that receipt (same
   digest, same result). The first durable candidate wins: a second,
