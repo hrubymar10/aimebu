@@ -2788,6 +2788,53 @@ func TestWarmClaimWaitEndsEarlyOnADropOrAStop(t *testing.T) {
 	}
 }
 
+// A claim's wait is cut by the connection it was made on dropping, even when a reconnect replaces it before the next poll: the new connection
+// never carried the claim and will not answer it, and the claim must not sit out its whole window (with currentConn non-nil at every poll, an
+// unreachable-only check would never cut it). The end is counted as an unconfirmed one, like a dropped connection with no reconnect.
+func TestWarmClaimWaitEndsEarlyWhenItsConnectionDropsAndReconnects(t *testing.T) {
+	// The window is far longer than the test, so done closing proves the cut ended the wait rather than the window running out; the waits
+	// below are only deadlock guards, not a budget for the cut's work (the race detector and a busy machine can stall a goroutine for
+	// seconds).
+	const claimWindow = time.Hour
+	const deadlockGuard = 2 * time.Minute
+	oldClaim := warmClaimWait
+	warmClaimWait = claimWindow
+	t.Cleanup(func() { warmClaimWait = oldClaim })
+	h := newWarmHarness(t)
+	h.c.warmClaim = nil // the claim goes out on the connection and waits for its real ack
+	seen := make(chan struct{}, 1)
+	conn := claimSeenConn(t, h.c, seen)
+	reconnected := drainMachineConn(t)
+	h.spawn("agt_a")
+	done := make(chan struct{})
+	go func() { defer close(done); h.run("agt_a", nil) }()
+	select {
+	case <-seen:
+	case <-time.After(deadlockGuard):
+		t.Fatal("the claim never went out")
+	}
+	// The old connection is dropped and the new one takes its place in one step under the lock, so currentConn is never nil at a poll: the
+	// drop and the reconnect fall inside one claimCutEvery tick.
+	conn.CloseNow()
+	h.c.mu.Lock()
+	h.c.currentConn = reconnected
+	h.c.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(deadlockGuard):
+		t.Fatal("the claim's wait did not end when its connection dropped and another took its place")
+	}
+	if h.idle("agt_a") {
+		t.Fatal("a process whose claim went out on a dropped connection was kept")
+	}
+	h.c.warmUnkeptMu.Lock()
+	count := len(h.c.warmUnkept)
+	h.c.warmUnkeptMu.Unlock()
+	if count != 1 {
+		t.Fatalf("a claim cut by its dropped connection is one unconfirmed end: %d", count)
+	}
+}
+
 // A warm claim that went unanswered on a live connection (its wait ran out, the confirmation did not arrive in time, or the connection dropped
 // meanwhile) ends the process and is only logged, like the same failure with no connection at all. A server that answered and refused the
 // claim is still reported as a warning at once.

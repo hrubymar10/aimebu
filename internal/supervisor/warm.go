@@ -1409,12 +1409,16 @@ const claimCutEvery = 100 * time.Millisecond
 
 // claimWarm tells the server how many processes (warm and pings) the supervisor has running, counting the one about to be kept, and waits for its
 // answer. It takes no slot lock: the count is the supervisor's own atomics, not a walk of the slots (which a caller holding one slot's lock could not do
-// without waiting for another's). The wait ends early when it can no longer be answered at all — the supervisor began stopping, or the connection
-// is gone — so a stop or a drop does not sit out the window; a stop-cut claim reports errWarmClaimStopped, a dropped connection
+// without waiting for another's). The wait ends early when it can no longer be answered at all — the supervisor began stopping, or the connection it
+// went out on ended (its done channel closed, or a different connection now in currentConn) — so a stop or a drop does not sit out the window, even
+// when a reconnect replaces the connection before the next check; a stop-cut claim reports errWarmClaimStopped, a dropped connection
 // errMachineDisconnected (an unconfirmed end, like one that ran out the window).
 func (c *Client) claimWarm() error {
 	ctx, cancel := context.WithTimeout(context.Background(), warmClaimWait)
 	defer cancel()
+	c.mu.Lock()
+	conn, connDone := c.currentConn, c.connDone
+	c.mu.Unlock()
 	cut := make(chan struct{})
 	defer close(cut)
 	go func() {
@@ -1424,11 +1428,14 @@ func (c *Client) claimWarm() error {
 			select {
 			case <-cut:
 				return
+			case <-connDone:
+				cancel()
+				return
 			case <-tick.C:
 				c.mu.Lock()
-				stopping, unreachable := c.stopping, c.currentConn == nil
+				stopping, current, currentDone := c.stopping, c.currentConn, c.connDone
 				c.mu.Unlock()
-				if stopping || unreachable {
+				if stopping || current == nil || current != conn || currentDone != connDone {
 					cancel()
 					return
 				}

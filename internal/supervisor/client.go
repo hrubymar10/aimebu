@@ -171,6 +171,10 @@ type Client struct {
 	reviewerAgents      sync.Map          // agent id -> bool: whether its last delivery named it a reviewer, for the git guard of its run_command jobs (see noteReviewer)
 	telemetryEnv        map[string]string // the reporting variables the agent-tools bridge is started with (SetTelemetryEnv)
 	currentConn         *websocket.Conn
+	// connDone is closed when the connection in currentConn ends; each connection gets a fresh one, both guarded by mu. A warm claim captures it
+	// (and the connection itself) when it starts, so a drop cuts the claim even when a reconnect replaces currentConn before its next poll (see
+	// claimWarm). It is nil when there is no connection.
+	connDone chan struct{}
 	// serverWorktreeGuarded says the current connection's hello_ack advertised supports_worktree_guard: the server answers
 	// the worktree_guard frame. It is read beside the connection state, so a guard never queries across a reconnect.
 	serverWorktreeGuarded bool
@@ -599,6 +603,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	}
 	c.mu.Lock()
 	c.currentConn = conn
+	c.connDone = make(chan struct{})
 	c.serverWorktreeGuarded = ack.SupportsWorktreeGuard
 	stoppedTurns := []adapter.Turn{}
 	present := make(map[string]bool, len(ack.Desired))
@@ -670,6 +675,10 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		c.mu.Lock()
 		if c.currentConn == conn {
 			c.currentConn = nil
+			if c.connDone != nil {
+				close(c.connDone)
+				c.connDone = nil
+			}
 		}
 		c.mu.Unlock()
 	}()

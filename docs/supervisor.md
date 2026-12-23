@@ -1558,10 +1558,11 @@ processes it has running, warm and pings, including that one) and keeps the proc
 `warm_claim_ack`; with the socket down, no answer within 20 s, a stale connection, or a count the server could not
 save (it answers only after the count is in the database, and memory is never ahead of what was saved), the process
 is ended instead and the next turn runs cold. The wait is not sat out when it can no longer be answered at all: a
-supervisor that begins stopping, or whose connection is gone, cuts it short (a stop-cut claim is the stop's own
-planned end and reports nothing; a dropped connection is an unconfirmed end like one that ran out the window), so a
-shutdown never holds to the whole window. An end because the answer was not confirmed (no connection, a dropped
-connection, or no answer within 20 s) is only logged for the first two within an hour on that machine; from the third
+supervisor that begins stopping, or the connection the claim went out on ending (even if a reconnect has replaced
+it), cuts it short (a stop-cut claim is the stop's own planned end and reports nothing; a dropped connection is an
+unconfirmed end like one that ran out the window), so a shutdown never holds to the whole window. An end because the
+answer was not confirmed (no connection, a dropped connection, or no answer within 20 s) is only logged for the
+first two within an hour on that machine; from the third
 within an hour on the machine it is a warning under `a warm process is not kept repeatedly within an hour` (its own
 once-a-day report), while a claim the server answered and refused is reported as a warning at once. The agent's slot is not locked while the answer is waited for (a stop
 or a spawn on the loop that reads the server's frames needs it): the process stays the slot's busy one meanwhile,
