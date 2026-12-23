@@ -131,6 +131,9 @@ type turnWatch struct {
 	// busy says a tool process is running that the harness has not announced (see toolProber): like an announced tool it suspends the
 	// idle deadline, and it is cleared by the harness's next output or by the process ending.
 	busy bool
+	// probeAt is when the next tool-process probe is due. It runs 30s after the last output (and every 30s while a tool runs), then backs
+	// off to every 60s while no tool runs, so a mostly idle prober harness is not polled as often as a busy one.
+	probeAt time.Time
 	// ackDue is the deadline for a warm prompt acknowledgement, zero when
 	// this attempt has no acknowledgement to wait for or has received one. It
 	// bounds silence before the acknowledgement: any output the watch sees
@@ -140,7 +143,17 @@ type turnWatch struct {
 }
 
 func newTurnWatch(limits TurnLimits, now time.Time) *turnWatch {
-	return &turnWatch{limits: limits, started: now, last: now, tools: map[string]int{}}
+	w := &turnWatch{limits: limits, started: now, last: now, tools: map[string]int{}}
+	w.probeAt = now.Add(w.probeDelay(toolProbeSilentPoll))
+	return w
+}
+
+// probeDelay clamps a probe interval to the idle limit when that is shorter (tests set very short idle limits).
+func (w *turnWatch) probeDelay(interval time.Duration) time.Duration {
+	if w.limits.Idle > 0 && w.limits.Idle < interval {
+		return w.limits.Idle
+	}
+	return interval
 }
 
 // expectPromptAck arms the prompt-acknowledgement deadline for a turn that
@@ -188,6 +201,8 @@ func (w *turnWatch) touch(at time.Time) {
 	if at.After(w.last) {
 		w.last = at
 		w.deferAck(at)
+		w.busy = false
+		w.probeAt = at.Add(w.probeDelay(toolProbeSilentPoll))
 	}
 }
 
@@ -195,6 +210,7 @@ func (w *turnWatch) observe(tools []adapter.ToolEvent, now time.Time) {
 	w.last = now
 	w.deferAck(now)
 	w.busy = false
+	w.probeAt = now.Add(w.probeDelay(toolProbeSilentPoll))
 	for _, tool := range tools {
 		if !tool.Done {
 			w.tools[tool.ID]++
@@ -230,16 +246,26 @@ func (w *turnWatch) idleDue(now time.Time) bool {
 	return w.limits.Idle > 0 && len(w.tools) == 0 && !now.Before(w.last.Add(w.limits.Idle))
 }
 
-// setBusy records what the process probe saw. When the tool process ends the harness is given a fresh idle period to say something.
+// setBusy records what the process probe saw and schedules the next probe. When the tool process ends the harness is given a fresh idle
+// period to say something.
 func (w *turnWatch) setBusy(active bool, now time.Time) {
 	if w.busy && !active {
 		w.last = now
+		w.probeAt = now.Add(w.probeDelay(toolProbeIdlePoll))
+	} else if active {
+		w.probeAt = now.Add(w.probeDelay(toolProbeSilentPoll))
+	} else {
+		w.probeAt = now.Add(w.probeDelay(toolProbeIdlePoll))
 	}
 	w.busy = active
 }
 
-// toolProbePoll is how often a running tool process is looked at again while it suspends the idle deadline.
-const toolProbePoll = 30 * time.Second
+const (
+	// toolProbeSilentPoll is the first probe delay after the harness's last output, and the poll interval while a tool process runs.
+	toolProbeSilentPoll = 30 * time.Second
+	// toolProbeIdlePoll is the poll interval after a probe found no tool running: a silent idle prober is checked less often.
+	toolProbeIdlePoll = 60 * time.Second
+)
 
 // toolProber is implemented by a turn of a harness that reports a tool call only once it has finished (OpenCode, Vibe), so that a long
 // silent command is not mistaken for a hung harness. since is when the harness last wrote anything: a process that began after it is

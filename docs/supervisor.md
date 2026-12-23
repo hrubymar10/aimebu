@@ -1821,23 +1821,25 @@ Claude Code's `tool_use` / `tool_result` blocks. OpenCode and Vibe report a
 tool call only once it has finished (OpenCode's `--format json` emits a `tool_use`
 part when its state is completed or error, and Vibe's streaming output writes only
 completed entries), so neither has an event for a tool's start. For these two the
-supervisor looks at the process table instead, when the idle deadline falls due and
-again every 30 seconds while it holds: a live process under the harness that began
-after the harness last wrote anything (less two seconds, the resolution of a
-process's age) is a tool call in flight, and suspends the idle deadline like an
-announced tool. A helper the harness started earlier, such as a person's own MCP
-server, began before the last output and does not count. When the process ends the
-harness gets one fresh idle period. The process table is read with `ps`, on Linux
-and macOS. A **Docker turn** runs its tools in a container that is shared by every
+supervisor looks at the process table instead while the turn is silent: 30 seconds
+after the last output and then every 30 seconds while the probe says busy, backing
+off to every 60 seconds while it says idle, as well as at the idle deadline: a live
+process under the harness that began after the harness last wrote anything (less two
+seconds, the resolution of a process's age) is a tool call in flight, and suspends
+the idle deadline like an announced tool. A helper the harness started earlier,
+such as a person's own MCP server, began before the last output and does not count.
+When the process ends the harness gets one fresh idle period. The process table is
+read with `ps`, on Linux and macOS. A **Docker turn** runs its tools in a container that is shared by every
 agent, out of reach of the harness's process tree on the host, so there the
 launcher is asked instead, when it has harness-docker's `turn_activity` feature
 (its `HARNESS_DOCKER_PRINT_FEATURES=1` answer, read once per turn with the
 `forward_env` check): the turn's launcher is started with
 `HARNESS_DOCKER_REPORT_EXEC_ID=1`, prints `HARNESS_DOCKER_EXEC_ID=<container>:<session>`
 on stderr before the harness starts (the adapter takes that line out of the
-agent's output log), and at the same moments as above (when the idle deadline
-falls due, then every 30 seconds, or every idle limit if that is shorter, while
-the answer is busy) the supervisor runs
+agent's output log), and at the same moments as above (30 seconds after the last
+output, then every 30 seconds while the answer is busy, backing off to every 60
+seconds while idle, and at the idle deadline, or every idle limit if that is
+shorter) the supervisor runs
 `HARNESS_DOCKER_PROBE=<id> HARNESS_DOCKER_SINCE=<last output, unix seconds> <launcher>`
 (5-second limit, under the turn's context so a cancelled or ended turn
 interrupts it, no forwarded variable, no agent key). `busy`, and `starting`
@@ -1847,6 +1849,12 @@ do not, so the deadline keeps its old meaning rather than a guess. A Docker
 launcher without `turn_activity` is not asked, and there a long silent command
 still waits for `AIMEBU_TURN_IDLE` (`AIMEBU_TURN_MAX` bounds a hung tool in
 every case). Claude, Codex and Pi announce a tool's start, so they need neither.
+A probe that flips from not busy to busy emits one activity frame with a synthetic
+start (a stable opaque id, `probe:<turn_id>`); a flip back to idle, or the next
+output, emits its finish. A missed finish is bounded by the turn's end or
+`AIMEBU_TURN_MAX`, and a supervisor without synthetic starts behaves exactly as
+before. These starts and finishes are ordinary event semantics (no open-set
+semantics), so mixed supervisor/server versions agree.
 `AIMEBU_TURN_MAX` is a
 wall-clock cap for the whole turn, tools included. `AIMEBU_TURN_ACK` bounds
 silence before a warm harness process acknowledges that it read the turn's
@@ -2048,10 +2056,12 @@ tool then says the file cannot be saved, as it does when the machine is offline.
 The server can also **detect compaction loops** on an active agent. A supervisor that announces
 `supports_tool_progress` in `hello` sends the native tool events of an activity frame in its `tools`
 field (a completed tool carries `done:true`) and replays journaled completed-tool activity in
-chronological order with usage and compaction events after a reconnect. The server keeps only the
-completed count (`tools_done`) in its progress events, never tool names or arguments, and scopes the
-count to a durable machine progress-capability epoch so an older supervisor's compactions cannot
-become negative evidence. When the guard pauses an agent it records a `compaction_loop` recovery
+chronological order with usage and compaction events after a reconnect. The server keeps the
+completed count (`tools_done`) for its progress events and each turn's running-tool count (starts
+minus finishes by id, cleared when the turn ends) for Health's stuck flag and `agent_output`, never
+tool names or arguments, and scopes the completed count to a durable machine progress-capability
+epoch so an older supervisor's compactions cannot become negative evidence. When the guard pauses an
+agent it records a `compaction_loop` recovery
 item and requests a `turn_interrupt` with `requeue` disposition; every refusal or failure (no
 `supports_turn_interrupt`, `not_running`, `unsupported_mode`, a failed send or timeout) leaves the
 pause, recovery item and queued notes in place, records the outcome on the item, and never falls back
@@ -2544,7 +2554,11 @@ directory as `stderr.log`, with rotated backups `conversation.log.1` to `.3`.
   - The `agent_output` tool (`GET /api/agent/agents/{id}/output`, see
     [the API](api.md)) reads a worker's latest turns (1–10, 32 KiB) for an
     active lead, or for the flow's coordinator for an agent it manages;
-    a turn the reader may not read is replaced by one `withheld` line.
+    a turn the reader may not read is replaced by one `withheld` line. Its answer
+    carries `turn_ids` (one id per shown turn, display order; withheld turns
+    contribute none) and, while the newest shown turn is running with an open
+    tool, one trailing `in flight: <tool> since <time>` line; a harness that
+    announces starts gives the tool's name, a probing turn says `tool`.
 - **A new toolbox tool.** Every route under `/api/agent/` is classified in
   `toolRoomReads` (`internal/server/agent_tool_room_reads_test.go`), and the
   test there fails for a route that is not. A route whose answer carries

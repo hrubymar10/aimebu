@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
@@ -504,6 +505,11 @@ func (t *probedTurn) ToolProcessSince(time.Time) bool {
 
 func runProbedTurn(t *testing.T, running bool) (*probedTurn, *Journal, <-chan struct{}) {
 	t.Helper()
+	return runProbedTurnLimits(t, running, 80*time.Millisecond, 0)
+}
+
+func runProbedTurnLimits(t *testing.T, running bool, idle, max time.Duration) (*probedTurn, *Journal, <-chan struct{}) {
+	t.Helper()
 	ctx := context.Background()
 	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
@@ -514,7 +520,7 @@ func runProbedTurn(t *testing.T, running bool) (*probedTurn, *Journal, <-chan st
 		t.Fatal(err)
 	}
 	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
-	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(80 * time.Millisecond), Max: durationPtr(0)}
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(idle), Max: durationPtr(max)}
 	turn := &probedTurn{events: make(chan adapter.Event), done: make(chan struct{}), probes: make(chan struct{}, 16)}
 	turn.running.Store(running)
 	client.active["agent"] = "turn-probe"
@@ -567,5 +573,209 @@ func TestRunTurnWithoutToolProcessIsKilledAsIdle(t *testing.T) {
 	exits, err := journal.PendingExits(context.Background())
 	if err != nil || len(exits) != 1 || !exits[0].Exit.LimitStall {
 		t.Fatalf("exits=%+v %v", exits, err)
+	}
+}
+
+type probeActivity struct {
+	Source string
+	Tools  []adapter.ToolEvent
+}
+
+func readProbeActivity(t *testing.T, journal *Journal, turnID string) []probeActivity {
+	t.Helper()
+	rows, err := journal.db.Query(`SELECT source_event_id,payload_json FROM journal_event WHERE turn_id=? AND kind='activity' ORDER BY rowid`, turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []probeActivity
+	for rows.Next() {
+		var item probeActivity
+		var payload string
+		if err := rows.Scan(&item.Source, &payload); err != nil {
+			t.Fatal(err)
+		}
+		var event adapter.Event
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			t.Fatal(err)
+		}
+		item.Tools = event.Tools
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func waitProbeActivity(t *testing.T, journal *Journal, turnID string, want func([]probeActivity) bool) []probeActivity {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := readProbeActivity(t, journal, turnID)
+		if want(got) {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe activity = %+v", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func hasProbeActivity(events []probeActivity, done bool) bool {
+	for _, event := range events {
+		for _, tool := range event.Tools {
+			if tool.ID == "probe:turn-probe" && tool.Done == done {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A tool process that the harness cannot announce becomes a synthetic activity start with id probe:<turn_id>, and its end becomes the
+// matching finish with a distinct source event id. Health sees the tool in flight through that start/finish pair.
+func TestProbeEmitsSyntheticActivityStartAndFinish(t *testing.T) {
+	turn, journal, finished := runProbedTurnLimits(t, true, 200*time.Millisecond, 0)
+	started := waitProbeActivity(t, journal, "turn-probe", func(events []probeActivity) bool { return hasProbeActivity(events, false) })
+	turn.running.Store(false)
+	both := waitProbeActivity(t, journal, "turn-probe", func(events []probeActivity) bool { return hasProbeActivity(events, true) })
+	if len(both) < 2 || both[0].Source == both[len(both)-1].Source {
+		t.Fatalf("synthetic activity events = %+v (started=%+v)", both, started)
+	}
+	select {
+	case <-finished:
+		t.Fatal("the turn ended before its idle kill")
+	default:
+	}
+}
+
+// A tool that starts between the last scheduled probe and the idle deadline must still be seen at the deadline. With the real 30 minute
+// idle limit the poll can fall after the deadline (here the 29m30s probe is the last, its next poll at 30m30s); the deadline timer must
+// probe again rather than kill the harness with the tool running.
+func TestProbeRunsAtIdleDeadlineBetweenPolls(t *testing.T) {
+	ctx := context.Background()
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { journal.Close() })
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-probe", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeTurnClock()
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(30 * time.Minute), Max: durationPtr(0)}
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	turn := &probedTurn{events: make(chan adapter.Event), done: make(chan struct{}), probes: make(chan struct{}, 16)}
+	client.active["agent"] = "turn-probe"
+	client.running["agent"] = turn
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-probe", Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "opencode"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+	defer turn.Cancel()
+	probeAfter := func(d time.Duration) {
+		t.Helper()
+		if !clock.waitArmed(5 * time.Second) {
+			t.Fatal("the turn's watchdog never armed its next deadline")
+		}
+		clock.advance(d)
+		select {
+		case <-turn.probes:
+		case <-finished:
+			t.Fatal("the turn ended before the expected probe")
+		case <-time.After(5 * time.Second):
+			t.Fatal("the tool process was not probed when due")
+		}
+	}
+	// Probes at 30s and then every 60s while idle: the 30th probe is at 29m30s, just before the 30m idle deadline.
+	probeAfter(30 * time.Second)
+	for i := 0; i < 29; i++ {
+		probeAfter(60 * time.Second)
+	}
+	if !clock.waitArmed(5 * time.Second) {
+		t.Fatal("the idle deadline was not armed after the last probe")
+	}
+	turn.running.Store(true)
+	clock.advance(30 * time.Second)
+	select {
+	case <-turn.probes:
+	case <-finished:
+		t.Fatal("a turn whose tool started after the last probe was killed at the idle deadline")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle deadline did not probe the tool process")
+	}
+	select {
+	case <-finished:
+		t.Fatal("the turn was killed after the deadline probe found its tool running")
+	default:
+	}
+	events := waitProbeActivity(t, journal, "turn-probe", func(events []probeActivity) bool { return hasProbeActivity(events, false) })
+	if !hasProbeActivity(events, false) {
+		t.Fatalf("the deadline probe did not emit a synthetic start: %+v", events)
+	}
+}
+
+// A harness that exits while a probed tool is still marked running never has another probe to finish it: the turn's end emits the missing
+// synthetic finish so server-side tools_running cannot stay open past the turn.
+func TestProbeFinishIsEmittedWhenTheTurnEnds(t *testing.T) {
+	turn, journal, finished := runProbedTurnLimits(t, true, 200*time.Millisecond, 0)
+	waitProbeActivity(t, journal, "turn-probe", func(events []probeActivity) bool { return hasProbeActivity(events, false) })
+	_ = turn.Cancel()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not end")
+	}
+	events := readProbeActivity(t, journal, "turn-probe")
+	if !hasProbeActivity(events, false) || !hasProbeActivity(events, true) {
+		t.Fatalf("turn end dropped the probe finish: %+v", events)
+	}
+}
+
+// A wall-clock kill while a probed tool runs is the other way a finish can be missed; the turn's exit still emits it, before the max limit can
+// leave tools_running open forever.
+func TestProbeFinishIsEmittedWhenMaxLimitKillsABusyTurn(t *testing.T) {
+	turn, journal, finished := runProbedTurnLimits(t, true, 200*time.Millisecond, 700*time.Millisecond)
+	defer turn.Cancel()
+	waitProbeActivity(t, journal, "turn-probe", func(events []probeActivity) bool { return hasProbeActivity(events, false) })
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("busy turn did not hit the max limit")
+	}
+	events := readProbeActivity(t, journal, "turn-probe")
+	if !hasProbeActivity(events, false) || !hasProbeActivity(events, true) {
+		t.Fatalf("max limit dropped the probe finish: %+v", events)
+	}
+	exits, err := journal.PendingExits(context.Background())
+	if err != nil || len(exits) != 1 || !exits[0].Exit.LimitStall {
+		t.Fatalf("exits=%+v %v", exits, err)
+	}
+}
+
+// The prober is asked every 30s while silent and while busy, and backs off to every 60s once a probe finds no tool; output schedules the
+// next silent probe 30s after it.
+func TestTurnWatchProbeSchedule(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	w := newTurnWatch(TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute}, base)
+	if want := base.Add(30 * time.Second); !w.probeAt.Equal(want) {
+		t.Fatalf("first probe at %v, want %v", w.probeAt, want)
+	}
+	w.observe(nil, base.Add(10*time.Second))
+	if want := base.Add(40 * time.Second); !w.probeAt.Equal(want) {
+		t.Fatalf("probe after output at %v, want %v", w.probeAt, want)
+	}
+	activeAt := base.Add(40 * time.Second)
+	w.setBusy(true, activeAt)
+	if want := activeAt.Add(30 * time.Second); !w.probeAt.Equal(want) {
+		t.Fatalf("busy probe at %v, want %v", w.probeAt, want)
+	}
+	w.setBusy(false, base.Add(70*time.Second))
+	if want := base.Add(130 * time.Second); !w.probeAt.Equal(want) || !w.last.Equal(base.Add(70*time.Second)) {
+		t.Fatalf("idle probe at %v last=%v", w.probeAt, w.last)
 	}
 }

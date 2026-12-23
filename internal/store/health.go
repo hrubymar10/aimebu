@@ -28,6 +28,13 @@ type HealthAgent struct {
 	Desired   string       `json:"-"`
 }
 
+// runningToolsSQL is the number of tools a turn has in flight according to its newest normalized supervisor_activity event. A turn with a
+// tool running is not called stuck while the tool is silent: the supervisor's synthetic activity start/finish keeps this current.
+func runningToolsSQL(turnExpr string) string {
+	return `COALESCE((SELECT CAST(COALESCE(json_extract(e.payload_json,'$.tools_running'),0) AS INTEGER) FROM event e
+		WHERE e.turn_id=` + turnExpr + ` AND e.kind='supervisor_activity' ORDER BY e.seq DESC LIMIT 1),0)`
+}
+
 // HealthForUser reads all visible agents and their durable health evidence in
 // one snapshot. Private rooms only contribute when the user is a participant.
 //
@@ -42,6 +49,7 @@ func (s *Store) HealthForUser(ctx context.Context, userID string, now time.Time,
 		COALESCE((SELECT t.started_at FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1),''),
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)
 			AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),''),
+		`+runningToolsSQL(`(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)`)+`,
 		COALESCE(p.detected_at,''),COALESCE(p.reset_at,''),
 		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),
 		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),
@@ -64,10 +72,11 @@ func (s *Store) HealthForUser(ctx context.Context, userID string, now time.Time,
 	for rows.Next() {
 		var item HealthAgent
 		var rooms, started, lastEvent, detected, reset string
+		var runningTools int
 		var blocked, heldPeople, recoveryPeople, recoveryHeld bool
 		var heldID, heldManagerID, heldManagerSlug, recoveryID, recoveryManagerID, recoveryManagerSlug string
 		if err := rows.Scan(&item.ID, &item.Name, &item.MachineID, &item.Desired, &blocked, &rooms,
-			&started, &lastEvent, &detected, &reset,
+			&started, &lastEvent, &runningTools, &detected, &reset,
 			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug,
 			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug, &recoveryHeld); err != nil {
 			return nil, err
@@ -81,7 +90,7 @@ func (s *Store) HealthForUser(ctx context.Context, userID string, now time.Time,
 			last = lastEvent
 		}
 		if started != "" {
-			if at, err := time.Parse(time.RFC3339Nano, last); err == nil && now.Sub(at) > stuckAfter {
+			if at, err := time.Parse(time.RFC3339Nano, last); err == nil && now.Sub(at) > stuckAfter && runningTools == 0 {
 				item.Flags = append(item.Flags, HealthFlag{Code: "stuck", Since: last})
 			}
 		}
@@ -110,9 +119,11 @@ func (s *Store) AgentHealth(ctx context.Context, agentID string, now time.Time, 
 	}
 	flags := []HealthFlag{}
 	var started, lastEvent string
+	var runningTools int
 	err := s.readDB.QueryRowContext(ctx, `SELECT COALESCE(t.started_at,''),COALESCE((SELECT MAX(e.created_at) FROM event e
-		WHERE e.turn_id=t.id AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),'')
-		FROM turn t WHERE t.agent_id=? AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1`, agentID).Scan(&started, &lastEvent)
+		WHERE e.turn_id=t.id AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),''),
+		`+runningToolsSQL(`t.id`)+`
+		FROM turn t WHERE t.agent_id=? AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1`, agentID).Scan(&started, &lastEvent, &runningTools)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -121,7 +132,7 @@ func (s *Store) AgentHealth(ctx context.Context, agentID string, now time.Time, 
 		if lastEvent > last {
 			last = lastEvent
 		}
-		if at, parseErr := time.Parse(time.RFC3339Nano, last); parseErr == nil && now.Sub(at) > stuckAfter {
+		if at, parseErr := time.Parse(time.RFC3339Nano, last); parseErr == nil && now.Sub(at) > stuckAfter && runningTools == 0 {
 			flags = append(flags, HealthFlag{Code: "stuck", Since: last})
 		}
 	}

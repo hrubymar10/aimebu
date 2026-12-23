@@ -2114,9 +2114,14 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 		watch.clearAcknowledgedPrompt(turn)
 		deadline, _, ok := watch.next()
-		if watch.busy {
-			// A tool process holds the idle deadline off: look at it again soon, not at the (suspended) deadline.
-			if poll := now().Add(min(toolProbePoll, max(limits.Idle, time.Millisecond))); !ok || poll.Before(deadline) {
+		if _, probe := turn.(toolProber); probe {
+			// Prober harnesses need a timer even while no idle deadline applies: the probe suspends the idle kill when a tool process is
+			// running, and stops checking often once the harness is idle.
+			poll := watch.probeAt
+			if poll.IsZero() {
+				poll = now().Add(watch.probeDelay(toolProbeSilentPoll))
+			}
+			if !ok || poll.Before(deadline) {
 				deadline, ok = poll, true
 			}
 		}
@@ -2226,6 +2231,28 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			}
 		}
 	}
+	probeSeq := 0
+	probeOpen := false
+	probeID := "probe:" + delivery.TurnID
+	probeNonce := fmt.Sprintf("%x", time.Now().UnixNano())
+	emitProbe := func(done bool) {
+		if journalErr != nil {
+			return
+		}
+		probeSeq++
+		forward(adapter.Event{
+			Kind:          adapter.EventActivity,
+			SourceEventID: fmt.Sprintf("%s:%s:%d", probeID, probeNonce, probeSeq),
+			Summary:       "tool probe",
+			Tools:         []adapter.ToolEvent{{ID: probeID, Done: done}},
+		})
+	}
+	finishProbe := func() {
+		if probeOpen {
+			emitProbe(true)
+			probeOpen = false
+		}
+	}
 	var exit adapter.ExitInfo
 	var retryUntil time.Time // when the wait for a container that is being replaced is over; zero until the first such failure
 	for {
@@ -2241,10 +2268,15 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				}
 				event = e
 				worked = worked || event.Kind != adapter.EventProcessExit
+				wasBusy := watch.busy
 				watch.observe(event.Tools, now())
+				if wasBusy && !watch.busy {
+					finishProbe()
+				}
 				if event.Kind == adapter.EventFinalAnswer {
 					// The answer is in; whatever the harness does while exiting is
 					// no longer a stall of the work itself.
+					finishProbe()
 					watch = newTurnWatch(TurnLimits{}, now())
 				}
 				rearm()
@@ -2257,6 +2289,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 					graceArmed = true
 					graceDeadline = now().Add(answerStopGrace)
 				}
+				finishProbe()
 				watch = newTurnWatch(TurnLimits{}, now())
 				answerAccepted = nil
 				rearm()
@@ -2283,12 +2316,25 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				// Partial streaming output is not an adapter event, but it proves
 				// the harness is alive.
 				if lo, ok := turn.(interface{ LastOutput() time.Time }); ok {
+					wasBusy := watch.busy
 					watch.touch(lo.LastOutput())
+					if wasBusy && !watch.busy {
+						finishProbe()
+					}
 				}
-				// A harness that announces no tool start (OpenCode, Vibe) shows a long command only as a process under it: ask when the
-				// idle deadline is due, and again while one runs, so that an end is noticed.
-				if prober, ok := turn.(toolProber); ok && (watch.busy || watch.idleDue(now())) {
-					watch.setBusy(prober.ToolProcessSince(watch.last), now())
+				// A harness that announces no tool start (OpenCode, Vibe) shows a long command only as a process under it. Probe 30s
+				// after its last output and every 30s while a tool runs, backing off to 60s while idle; a change of state becomes a
+				// synthetic activity start/finish for probe:<turn_id> so Health knows a tool is running without storing its name.
+				if prober, ok := turn.(toolProber); ok && (!now().Before(watch.probeAt) || watch.idleDue(now())) {
+					active := prober.ToolProcessSince(watch.last)
+					wasBusy := watch.busy
+					watch.setBusy(active, now())
+					if !wasBusy && active {
+						probeOpen = true
+						emitProbe(false)
+					} else if wasBusy && !active {
+						finishProbe()
+					}
 				}
 				watch.clearAcknowledgedPrompt(turn)
 				deadline, reason, ok := watch.next()
@@ -2341,6 +2387,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 		var err error
 		exit, err = turn.Wait()
+		finishProbe()
 		if err != nil {
 			c.report("waiting for a turn failed", fmt.Errorf("%s: %w", turnLabel(delivery), err))
 		}

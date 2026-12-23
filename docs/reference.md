@@ -766,7 +766,9 @@ the host.
 that it is ignored.
 Set `AIMEBU_STUCK_MINUTES` to a whole number from 1 to 1440 to change the
 stuck-turn threshold (default 10 minutes). The server compares the running
-turn's latest activity or usage event with that threshold.
+turn's latest activity or usage event with that threshold, and a running
+tool (an announced start or a probing turn's busy answer) keeps the turn from
+counting as stuck until it finishes or the turn ends.
 
 Set `AIMEBU_BASE_DRIFT_MIN` (default 5; 0 turns it off) to the number of
 commits a room worktree must be behind the tip of its base ref before the

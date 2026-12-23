@@ -54,6 +54,7 @@ func agentRoomStatesQuery() string {
 		EXISTS(SELECT 1 FROM usage_record WHERE agent_id=a.id AND cost_est IS NOT NULL AND source='estimated'),
 		rt.id IS NOT NULL,COALESCE(rt.started_at,''),
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.turn_id=rt.id AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),''),
+		` + runningToolsSQL("rt.id") + `,
 		pl.agent_id IS NOT NULL,pl.reset_at,COALESCE(pl.detected_at,''),
 		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),COALESCE(held_i.created_at,''),
 		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),COALESCE(rec_i.created_at,''),
@@ -108,13 +109,14 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		var cost sql.NullFloat64
 		var estimated bool
 		var started, lastEvent, detected string
+		var runningTools int
 		var reset sql.NullString
 		var spawnRefusal string
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.EffortPreference,
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error,
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &handoffCompleted, &turnOpen, &c.WokenBy,
 			&hasUsage, &input, &output, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
-			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected,
+			&hasRunning, &started, &lastEvent, &runningTools, &hasLimit, &reset, &detected,
 			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug, &heldCreatedAt,
 			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug, &recoveryCreatedAt,
 			&recoveryHeld,
@@ -193,7 +195,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			if lastEvent > last {
 				last = lastEvent
 			}
-			if at, err := time.Parse(time.RFC3339Nano, last); err == nil && now.Sub(at) > stuckAfter {
+			if at, err := time.Parse(time.RFC3339Nano, last); err == nil && now.Sub(at) > stuckAfter && runningTools == 0 {
 				st.Flags = append(st.Flags, HealthFlag{Code: "stuck", Since: last})
 			}
 		}

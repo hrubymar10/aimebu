@@ -903,8 +903,11 @@ provider-limit hold. `GET /api/health` returns the same
 flags for every agent in a room visible to the caller, with `room_ids` for
 room badges and one entry per agent for the overall count. Machine offline
 uses the server's current supervisor connection, not its last heartbeat.
-An agent is stuck when a running turn has no server-recorded activity or
-usage for longer than `AIMEBU_STUCK_MINUTES` (default 10). The UI refreshes
+An agent is stuck when a running turn has no server-recorded activity or usage
+for longer than `AIMEBU_STUCK_MINUTES` (default 10) and no tool is known
+running: an announced tool start (Claude, Codex, Pi) or a probing turn's busy
+answer (OpenCode, Vibe) suspends the flag until its finish or the turn's end.
+The UI refreshes
 time-derived flags every 30 seconds. It reads limit guard state once at sign-in,
 on guard events, and every 30 seconds while the Health panel is open. The top-bar health list shows one plain
 sentence per flag ("Ada looks stuck", "An answer to Bert could not be delivered",
