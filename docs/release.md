@@ -139,7 +139,12 @@ with `go run`: they need no node, so `make test-full` and `make gate`'s full lan
 none). The binaries under test run natively on the host OS. The web unit tests still run in Docker (`make test-web`), and
 the UI lane of the gate (`make test-ui`) still uses the host's node and Chromium. `make test-release` builds and renders its formula from a temporary
 directory and leaves `dist/` alone; `RELEASE_VERIFY_ONLY=1` checks existing
-files in `dist/`. `make test-full`
+files in `dist/`, or in `$AIMEBU_RELEASE_DIST` when set (absolute, or relative
+to the caller's working directory, including from a checkout subdirectory);
+the standalone check uses the same directory's `aimebu` binary. The release
+scripts accept the update checker's tag grammar: one to five digits per
+number, no leading zeros, and only `alpha.N`, `beta.N` or `rc.N` prerelease
+suffixes. `make test-full`
 also runs those release and standalone checks in a clean disposable checkout,
 so a stale `dist/` cannot mask a missing scratch path, and
 the three-browser e2e smoke. It needs Docker; the full and gate targets hold

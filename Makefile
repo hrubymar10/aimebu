@@ -112,8 +112,9 @@ test-upgrade: ## Smoke an upgrade from the previous release tag to HEAD
 test-release: ## Check release archives and the standalone server
 	@set -e; tag=$${RELEASE_TAG:-$$(sh scripts/previous-tag.sh HEAD)}; \
 		if [ "$${RELEASE_VERIFY_ONLY:-0}" = 1 ]; then \
-			go run ./scripts/releasecheck "$$tag" --verify-only; \
-			go run ./scripts/standalonecheck dist/aimebu; \
+			dist="$${AIMEBU_RELEASE_DIST:-dist}"; \
+			AIMEBU_RELEASE_DIST="$$dist" go run ./scripts/releasecheck "$$tag" --verify-only; \
+			go run ./scripts/standalonecheck "$$dist/aimebu"; \
 		else \
 			scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
 			AIMEBU_RELEASE_DIST="$$scratch" go run ./scripts/releasecheck "$$tag"; \

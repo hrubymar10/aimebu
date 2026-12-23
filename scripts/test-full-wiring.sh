@@ -17,6 +17,11 @@ make -C "$root" -n test-release > "$tmp/release-plan"
 for check in 'scripts/releasecheck' 'scripts/standalonecheck'; do
     grep -F "$check" "$tmp/release-plan" >/dev/null || { echo "test-release omits $check" >&2; exit 1; }
 done
+make -C "$root" -n test-release RELEASE_VERIFY_ONLY=1 > "$tmp/verify-plan"
+grep -F 'standalonecheck "$dist/aimebu"' "$tmp/verify-plan" >/dev/null || { echo "verify-only does not check the custom dist's aimebu" >&2; exit 1; }
+if grep -F 'standalonecheck dist/aimebu' "$tmp/verify-plan" >/dev/null; then
+    echo "verify-only still hardcodes dist/aimebu" >&2; exit 1
+fi
 
 # The full-suite release wrapper must use a clean checkout and remove it even
 # when a local dist/ exists. Stub only the expensive make test-release leaf.

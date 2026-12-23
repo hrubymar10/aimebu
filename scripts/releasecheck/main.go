@@ -2,7 +2,7 @@
 //
 // usage: go run ./scripts/releasecheck <tag> [--verify-only]
 //
-// Without --verify-only it first runs scripts/release-build.sh. The archives are read from $AIMEBU_RELEASE_DIST, or dist/.
+// Without --verify-only it first runs scripts/release-build.sh. The archives are read from $AIMEBU_RELEASE_DIST (absolute, or relative to the working directory), or dist/.
 package main
 
 import (
@@ -19,16 +19,20 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/updatecheck"
 )
 
-var (
-	tagPattern      = regexp.MustCompile(`^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$`)
-	checksumPattern = regexp.MustCompile(`^([0-9a-f]{64})  (aimebu_\S+\.tar\.gz)$`)
-)
+var checksumPattern = regexp.MustCompile(`^([0-9a-f]{64})  (aimebu_\S+\.tar\.gz)$`)
+
+func validTag(tag string) bool {
+	_, ok := updatecheck.ParseTag(tag)
+	return ok
+}
 
 func main() {
 	args := os.Args[1:]
-	if len(args) < 1 || len(args) > 2 || !tagPattern.MatchString(args[0]) || (len(args) == 2 && args[1] != "--verify-only") {
+	if len(args) < 1 || len(args) > 2 || !validTag(args[0]) || (len(args) == 2 && args[1] != "--verify-only") {
 		fmt.Fprintln(os.Stderr, "usage: scripts/releasecheck <tag> [--verify-only]")
 		os.Exit(2)
 	}
@@ -56,9 +60,38 @@ func repoRoot() (string, error) {
 	}
 }
 
+func releaseDist(root string) (string, error) {
+	dist := os.Getenv("AIMEBU_RELEASE_DIST")
+	if dist == "" {
+		return filepath.Join(root, "dist"), nil
+	}
+	if filepath.IsAbs(dist) {
+		return filepath.Clean(dist), nil
+	}
+	return filepath.Abs(dist)
+}
+
+func withEnv(env []string, name, value string) []string {
+	prefix := name + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+value)
+}
+
 func run(root, command string, args ...string) (string, error) {
+	return runWithEnv(root, nil, command, args...)
+}
+
+func runWithEnv(root string, env []string, command string, args ...string) (string, error) {
 	cmd := exec.Command(command, args...)
 	cmd.Dir = root
+	if env != nil {
+		cmd.Env = env
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -141,13 +174,15 @@ func check(tag string, verifyOnly bool) error {
 	if err != nil {
 		return err
 	}
-	dist := os.Getenv("AIMEBU_RELEASE_DIST")
-	if dist == "" {
-		dist = filepath.Join(root, "dist")
+	dist, err := releaseDist(root)
+	if err != nil {
+		return err
 	}
+	distEnv := withEnv(os.Environ(), "AIMEBU_RELEASE_DIST", dist)
 	if !verifyOnly {
 		cmd := exec.Command(filepath.Join(root, "scripts/release-build.sh"), tag)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = root, os.Stdout, os.Stderr
+		cmd.Env = distEnv
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("scripts/release-build.sh failed: %v", err)
 		}
@@ -237,7 +272,7 @@ func check(tag string, verifyOnly bool) error {
 	}
 
 	formula := filepath.Join(dist, "aimebu.rb")
-	if _, err := run(root, "go", "run", "./scripts/renderhomebrew", tag, formula); err != nil {
+	if _, err := runWithEnv(root, distEnv, "go", "run", "./scripts/renderhomebrew", tag, formula); err != nil {
 		return err
 	}
 	rendered, err := os.ReadFile(formula)

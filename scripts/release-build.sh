@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 1 ] || [[ ! "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+# Same release tag grammar as updatecheck.ParseTag: one to five digits per
+# number, no leading zeros, and only alpha, beta or rc prereleases.
+number='(0|[1-9][0-9]{0,4})'
+tag_pattern="^v${number}\.${number}\.${number}(-(alpha|beta|rc)\.${number})?$"
+if [ "$#" -ne 1 ] || [[ ! "$1" =~ $tag_pattern ]]; then
     echo "usage: scripts/release-build.sh vMAJOR.MINOR.PATCH[-alpha.N|-beta.N|-rc.N]" >&2
     exit 2
 fi

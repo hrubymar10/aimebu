@@ -2,7 +2,7 @@
 //
 // usage: go run ./scripts/renderhomebrew <tag> <output.rb>
 //
-// It reads dist/checksums.txt (or $AIMEBU_RELEASE_DIST/checksums.txt) and the four archives, and fills packaging/homebrew/aimebu.rb.tmpl.
+// It reads dist/checksums.txt (or $AIMEBU_RELEASE_DIST/checksums.txt, a relative path resolved from the working directory) and the four archives, and fills packaging/homebrew/aimebu.rb.tmpl.
 package main
 
 import (
@@ -13,16 +13,22 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/updatecheck"
 )
 
 var (
-	tagPattern      = regexp.MustCompile(`^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$`)
 	checksumPattern = regexp.MustCompile(`^([0-9a-f]{64})  \*?(\S+)$`)
 	placeholder     = regexp.MustCompile(`@[A-Z_0-9]+@`)
 )
 
+func validTag(tag string) bool {
+	_, ok := updatecheck.ParseTag(tag)
+	return ok
+}
+
 func main() {
-	if len(os.Args) != 3 || !tagPattern.MatchString(os.Args[1]) {
+	if len(os.Args) != 3 || !validTag(os.Args[1]) {
 		fmt.Fprintln(os.Stderr, "usage: scripts/renderhomebrew <tag> <output.rb>")
 		os.Exit(2)
 	}
@@ -41,6 +47,11 @@ func render(tag, output string) error {
 	dist := os.Getenv("AIMEBU_RELEASE_DIST")
 	if dist == "" {
 		dist = filepath.Join(root, "dist")
+	} else if !filepath.IsAbs(dist) {
+		dist, err = filepath.Abs(dist)
+		if err != nil {
+			return err
+		}
 	}
 	raw, err := os.ReadFile(filepath.Join(dist, "checksums.txt"))
 	if err != nil {
