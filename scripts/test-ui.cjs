@@ -9401,7 +9401,17 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
         const syncProject = await api('POST', '/api/projects', { name: 'Sync project', folder: syncRepo });
         const syncHome = (await api('GET', `/api/projects/${syncProject.id}/rooms`)).find(room => room.kind === 'home');
         const quiet = await api('POST', `/api/projects/${syncProject.id}/rooms`, { title: 'Quiet', parent_id: syncHome.id, worktree: { enabled: false, base_ref: '' } });
-        await api('POST', `/api/rooms/${syncHome.id}/messages`, { body: 'Read in both tabs' });
+        const syncSeed = spawnSync('python3', ['-c', `
+import sqlite3, sys
+db, room = sys.argv[1:]
+con = sqlite3.connect(db)
+with con:
+    seq = con.execute("SELECT value FROM seq_counter WHERE id=1").fetchone()[0] + 1
+    con.execute('INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,created_at) VALUES (?,?,?,?,?,?,?,?)', ('msg_sync_read_1', seq, room, 'agent', 'sync-agent', 'Read in both tabs', '[]', '2026-01-01T00:00:00.000000000Z'))
+    con.execute('UPDATE seq_counter SET value=? WHERE id=1', (seq,))
+`, path.join(tmp, 'server', 'aimebu.sqlite'), syncHome.id], { encoding: 'utf8' });
+        if (syncSeed.status !== 0) throw new Error(`sync seed failed: ${syncSeed.stderr}`);
+        await api('POST', `/api/rooms/${syncHome.id}/read`, {});
         await gotoPage(pageB, `${origin}#${quiet.id}`); await appReady(pageB);
         await pageB.waitForFunction(id => !!document.querySelector(`[data-room-id="${id}"] .room-item-name`), {}, syncHome.id);
         const bubble = () => pageB.evaluate(id => document.querySelector(`[data-room-id="${id}"] > .room-item .room-item-unread`)?.textContent || '', syncHome.id);
