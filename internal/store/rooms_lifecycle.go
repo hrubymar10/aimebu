@@ -747,7 +747,7 @@ func (s *Store) AdvanceRoomClosures(ctx context.Context, grace time.Duration) ([
 }
 
 // RoomClosePermissionAllowed reports whether the actor may close or reopen the
-// room (the check RoomClosePermission runs inside its own transactions), for a
+// room (the check roomClosePermission runs inside its own transactions), for a
 // refusal text that can name the action the caller can take. It writes nothing.
 func (s *Store) RoomClosePermissionAllowed(ctx context.Context, id, actor string) (bool, error) {
 	var projectID, kind string

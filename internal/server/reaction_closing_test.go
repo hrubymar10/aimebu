@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"testing"
@@ -145,11 +147,13 @@ func TestReactionAcceptedWhileRoomClosing(t *testing.T) {
 	}, http.StatusConflict, "room_closed", "room is closed; reopen it to post")
 
 	// A people DM between the owner and a project operator: the owner may
-	// reopen it and reads the reopen action. Posting to a people DM needs
-	// both human members present (PeopleDMWriteAllowed), so every caller the
-	// route lets through is a member, hence a peer, hence may reopen; the
-	// may-not-reopen wording is driven by the close-permission check, which
-	// the store-level assertions below exercise with a non-member operator.
+	// reopen it and reads the reopen action. The route refuses a caller who
+	// is not a chat member before the lifecycle check (UserRoomAccess admits
+	// only chat members for kind dm), so only the reopen-allowed texts are
+	// reachable over HTTP on a people DM; the close-permission check that
+	// drives the may-not-reopen wording is asserted below with a non-member
+	// operator, and its texts are covered in
+	// TestRequireOpenRoomRefusalTextsPerCaller.
 	hash, params, err := auth.HashPassword("dm-operator password", f.srv.Auth.Policy)
 	if err != nil {
 		t.Fatal(err)
@@ -165,8 +169,8 @@ func TestReactionAcceptedWhileRoomClosing(t *testing.T) {
 	if _, err := f.exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, f.project.ID, operator.ID, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	// A second operator who never joined the chat: the permission predicate
-	// behind the may-not-reopen wording refuses them.
+	// A second operator who never joined the chat: the close-permission
+	// predicate behind the may-not-reopen wording refuses them.
 	hashB, paramsB, err := auth.HashPassword("dm-bystander password", f.srv.Auth.Policy)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +218,7 @@ func TestReactionAcceptedWhileRoomClosing(t *testing.T) {
 	expectPost("owner post in closed people dm", func() *http.Response {
 		return f.request(http.MethodPost, "/api/rooms/"+dm.ID+"/messages", map[string]any{"body": "too late"}, true)
 	}, http.StatusConflict, "room_closed", "room is closed; reopen it to post")
-	// The may-not-reopen wording is driven by the close-permission check. A
+	// The close-permission check that drives the may-not-reopen wording: a
 	// project operator who is not a member of the chat is no peer, so the
 	// check refuses them; the owner and the operator-as-member (a peer) pass.
 	allowed, err := f.db.RoomClosePermissionAllowed(t.Context(), dm.ID, bystander.ID)
@@ -238,4 +242,138 @@ func reactionKinds(items []map[string]string) map[string]int {
 		out[item["emoji"]+"/"+item["member_kind"]]++
 	}
 	return out
+}
+
+// TestRequireOpenRoomRefusalTextsPerCaller covers the two may-not-reopen
+// message-post texts and the people-DM route reality. No person caller
+// reaches them over HTTP: on a task room every caller past roomWriteAccess is
+// an owner or operator (a viewer is refused 403 there) and both pass
+// roomClosePermission; on a people DM UserRoomAccess admits only chat
+// members, all of whom are the owner or a peer. So the may-not-reopen texts
+// are asserted directly through requireOpenRoom with a caller the
+// close-permission check denies — a project viewer on the task room and the
+// operator who never joined the chat on the people DM — while the same
+// operator's HTTP post shows the route refusing them 403 at roomAccess
+// before the lifecycle check.
+func TestRequireOpenRoomRefusalTextsPerCaller(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	if f.room.Restricted {
+		t.Fatalf("seeded task room restricted=%v, want an unrestricted room", f.room.Restricted)
+	}
+	ownerUser, err := f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectPost := func(label string, resp *http.Response, wantCode int, wantError, wantMessage string) {
+		t.Helper()
+		defer resp.Body.Close()
+		var body map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("%s: decode refusal: %v", label, err)
+		}
+		if resp.StatusCode != wantCode || body["error"] != wantError || body["message"] != wantMessage {
+			t.Fatalf("%s status=%d body=%v, want %d %s %q", label, resp.StatusCode, body, wantCode, wantError, wantMessage)
+		}
+	}
+	// The may-not-reopen texts through requireOpenRoom directly. A project
+	// viewer on the task room passes roomAccess (the room is unrestricted)
+	// but is refused by roomWriteAccess over HTTP; requireOpenRoom itself
+	// only reads the close permission, so the direct call with the viewer as
+	// the request's user exercises the denied branch in both states.
+	viewerCookie, viewerCSRF := registerSecondUser(t, f, "task-viewer")
+	viewerUser, err := f.db.UserByLogin(t.Context(), "task-viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, f.project.ID, viewerUser.ID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	// The viewer's HTTP post on the open task room shows where the route
+	// refuses them, before any lifecycle wording.
+	expectPost("viewer post in open task room", f.requestAs(t, viewerCookie, viewerCSRF, http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]any{"body": "hello"}),
+		http.StatusForbidden, "forbidden", "project owner or operator required")
+	if _, _, err := f.db.BeginRoomClose(t.Context(), f.room.ID, ownerUser.ID, f.room.LifecycleRev, false); err != nil {
+		t.Fatal(err)
+	}
+	expectRequire := func(label, actorID, roomID string, wantCode int, wantError, wantMessage string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/rooms/"+roomID+"/messages", nil).
+			WithContext(auth.ContextWithUserID(context.Background(), actorID))
+		if f.srv.requireOpenRoom(rec, req, roomID) {
+			t.Fatalf("%s: requireOpenRoom accepted the write, want a refusal", label)
+		}
+		var body map[string]string
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("%s: decode requireOpenRoom refusal: %v", label, err)
+		}
+		if rec.Code != wantCode || body["error"] != wantError || body["message"] != wantMessage {
+			t.Fatalf("%s status=%d body=%v, want %d %s %q", label, rec.Code, body, wantCode, wantError, wantMessage)
+		}
+	}
+	expectRequire("viewer requireOpenRoom in closing task room", viewerUser.ID, f.room.ID,
+		http.StatusConflict, "room_closing", "room is closing; ask whoever may reopen it once it has closed")
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance room closure: failures=%v err=%v", failures, err)
+	}
+	expectRequire("viewer requireOpenRoom in closed task room", viewerUser.ID, f.room.ID,
+		http.StatusConflict, "room_closed", "room is closed; ask its owner or a peer to reopen it")
+
+	// The operator-non-peer people DM: the bystander operator is a project
+	// operator but not a chat member, so the route refuses the post before
+	// the lifecycle check can answer with the may-not-reopen wording.
+	bystanderCookie, bystanderCSRF := registerSecondUser(t, f, "dm-bystander")
+	bystander, err := f.db.UserByLogin(t.Context(), "dm-bystander")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, f.project.ID, bystander.ID, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	hash, params, err := auth.HashPassword("dm-operator password", f.srv.Auth.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var operator store.User
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		operator, err = tx.CreateUser(store.User{Login: "dm-operator", PWHash: hash, PWParams: params})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, f.project.ID, operator.ID, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	dm, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "dm",
+		DMKey: "users:" + ownerUser.ID + ":" + operator.ID, Title: "owner, dm-operator", CreatedBy: ownerUser.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AddMember(t.Context(), dm.ID, "user", ownerUser.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AddMember(t.Context(), dm.ID, "user", operator.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.InsertMessage(t.Context(), store.Message{RoomID: dm.ID, AuthorKind: "user", AuthorID: ownerUser.ID, Body: "dm target"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.db.BeginRoomClose(t.Context(), dm.ID, ownerUser.ID, dm.LifecycleRev, false); err != nil {
+		t.Fatal(err)
+	}
+	expectPost("non-peer operator post in closing people dm", f.requestAs(t, bystanderCookie, bystanderCSRF, http.MethodPost, "/api/rooms/"+dm.ID+"/messages", map[string]any{"body": "too late"}),
+		http.StatusForbidden, "forbidden", "forbidden")
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance dm closure: failures=%v err=%v", failures, err)
+	}
+	expectPost("non-peer operator post in closed people dm", f.requestAs(t, bystanderCookie, bystanderCSRF, http.MethodPost, "/api/rooms/"+dm.ID+"/messages", map[string]any{"body": "too late"}),
+		http.StatusForbidden, "forbidden", "forbidden")
+	// The closed operator-non-peer people-DM text belongs to requireOpenRoom,
+	// not to the route's refusal: call it directly with the bystander as the
+	// request's user.
+	expectRequire("bystander requireOpenRoom in closed people dm", bystander.ID, dm.ID,
+		http.StatusConflict, "room_closed", "room is closed; ask its owner or a peer to reopen it")
 }
