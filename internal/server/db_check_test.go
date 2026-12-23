@@ -72,8 +72,144 @@ func TestDBCheckIntervalSetting(t *testing.T) {
 	}
 }
 
+// steppedClock is a fake clock the test drives: a wait on it parks the
+// scheduler until the test advances the clock, so the scheduler under test can
+// never run ahead of the test's reads. fakeClock (supervisor_handover_test.go)
+// advances itself, which its own tests want — a signalled child process needs
+// a moment of real time to be reaped — and which is exactly what let the
+// scheduler here spin through several ticks and move the clock past the start
+// delay before the test's first read under load.
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+	// parked is broadcast whenever a wait parks in After, so the test's
+	// Advance can block until the scheduler is waiting on the clock.
+	parked sync.Cond
+	// release is the wait the scheduler is currently parked in, with the
+	// duration it asked for; nil when the scheduler is not waiting on the
+	// clock. Advance fires it.
+	release chan struct{}
+	due     time.Duration
+}
+
+func newSteppedClock(now time.Time) *steppedClock {
+	c := &steppedClock{now: now}
+	c.parked.L = &c.mu
+	return c
+}
+
+// After parks the caller until the test advances the clock, then returns the
+// wait's channel, already fired at the advanced time.
+func (c *steppedClock) After(d time.Duration) <-chan time.Time {
+	release := make(chan struct{})
+	c.mu.Lock()
+	c.release = release
+	c.due = d
+	c.parked.Broadcast()
+	c.mu.Unlock()
+	<-release
+	fired := make(chan time.Time, 1)
+	fired <- c.Now()
+	return fired
+}
+
+// Advance fires the wait the scheduler is parked in, moving the clock by that
+// wait's duration, and returns the new time. It blocks until a wait is
+// outstanding, so the test can step the scheduler one wait at a time and read
+// the clock in between without the scheduler moving it.
+func (c *steppedClock) Advance() time.Time {
+	c.mu.Lock()
+	for c.release == nil {
+		c.parked.Wait()
+	}
+	c.mu.Unlock()
+	c.advance()
+	return c.Now()
+}
+
+// TryAdvance is Advance without the wait: it reports whether there was a wait
+// to fire. Shutdown uses it to nudge the scheduler while its context is
+// already ending, where there may be nothing left to nudge.
+func (c *steppedClock) TryAdvance() bool {
+	c.mu.Lock()
+	if c.release == nil {
+		c.mu.Unlock()
+		return false
+	}
+	c.mu.Unlock()
+	return c.advance()
+}
+
+// advance moves the clock by the outstanding wait's duration and releases it.
+// It reports whether there was one.
+func (c *steppedClock) advance() bool {
+	c.mu.Lock()
+	if c.release == nil {
+		c.mu.Unlock()
+		return false
+	}
+	c.now = c.now.Add(c.due)
+	release := c.release
+	c.release = nil
+	c.due = 0
+	c.mu.Unlock()
+	release <- struct{}{}
+	return true
+}
+
+func (c *steppedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) elapsed(since time.Time) time.Duration { return c.Now().Sub(since) }
+
+// stopScheduler cancels the scheduler and waits for its loop to notice the
+// ended context. The loop is parked in its next wait, and each nudge fires one
+// wait: Run's own select between the ended context and a fired tick is the
+// scheduler's, so a nudge can be spent on a final tick before the loop
+// returns, and the test nudges until it does. A nudge spent on a tick starts
+// one more check, so the test's runs channel is drained alongside, keeping
+// such a check's send from parking on the buffer nobody else empties.
+func stopScheduler(t *testing.T, clock *steppedClock, done <-chan struct{}, cancel context.CancelFunc, runs <-chan struct{}) {
+	t.Helper()
+	cancel()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if runs != nil {
+			select {
+			case <-runs:
+			default:
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the scheduler kept running after its context ended")
+		}
+		clock.TryAdvance()
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waitIdle waits until the check in flight, if any, has fully finished —
+// including the deferred running.Store that ends it — so the next Advance
+// cannot be consumed by a skipped tick: a wake that lands while the previous
+// check's store has not run yet fails the scheduler's CompareAndSwap and the
+// tick spawns nothing, which would strand the test's next read on a run that
+// never comes.
+func waitIdle(checker *dbChecker) {
+	for checker.running.Load() {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestDBCheckSchedulerRunsAfterTheStartDelayThenEveryInterval(t *testing.T) {
-	clock := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	clock := newSteppedClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	begin := clock.Now()
 	runs := make(chan struct{}, 16)
 	checker := (&Server{}).newDBChecker(time.Hour)
@@ -85,29 +221,34 @@ func TestDBCheckSchedulerRunsAfterTheStartDelayThenEveryInterval(t *testing.T) {
 		checker.Run(ctx)
 		close(done)
 	}()
+	// The clock moves only when the test advances it, so each check runs
+	// exactly one wait after the previous one: between the advances the
+	// scheduler is parked and the reads below cannot see it run ahead. Each
+	// advance comes only after the previous check has fully finished, so a
+	// wake cannot be spent on a skipped tick.
+	clock.Advance()
 	<-runs
 	if got := clock.elapsed(begin); got != dbCheckStartDelay {
 		t.Fatalf("first check at %s, want %s", got, dbCheckStartDelay)
 	}
+	waitIdle(checker)
+	clock.Advance()
 	<-runs
 	if got := clock.elapsed(begin); got != dbCheckStartDelay+time.Hour {
 		t.Fatalf("second check at %s, want one interval later", got)
 	}
+	waitIdle(checker)
+	clock.Advance()
 	<-runs
 	if got := clock.elapsed(begin); got != dbCheckStartDelay+2*time.Hour {
 		t.Fatalf("third check at %s, want one interval later", got)
 	}
 	// Shutdown stops the loop at its next wait.
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scheduler kept running after its context ended")
-	}
+	stopScheduler(t, clock, done, cancel, runs)
 }
 
 func TestDBCheckSchedulerSkipsATickWhileTheCheckIsStillRunning(t *testing.T) {
-	clock := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	clock := newSteppedClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	begin := clock.Now()
 	release := make(chan struct{})
 	var runs atomic.Int64
@@ -123,13 +264,20 @@ func TestDBCheckSchedulerSkipsATickWhileTheCheckIsStillRunning(t *testing.T) {
 		checker.Run(ctx)
 		close(done)
 	}()
-	// The first check is held open while three more ticks come due: each is
-	// skipped rather than queued behind it, and the clock only moves when a
-	// tick has been waited out.
-	deadline := time.Now().Add(30 * time.Second)
+	// The first wait is the start delay; it starts the check the test holds
+	// open. Three more waits come due while it runs: each is skipped rather
+	// than queued behind it, and the clock only moves when the test advances
+	// it. Each advance returns only once the clock is fired, and the
+	// scheduler parks on its next wait only after it decided to skip, so the
+	// steps cannot race the skip.
+	clock.Advance()
 	for clock.elapsed(begin) < dbCheckStartDelay+3*time.Hour {
+		clock.Advance()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for runs.Load() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the scheduler stopped ticking at %s", clock.elapsed(begin))
+			t.Fatalf("the held check never started; the clock is at %s", clock.elapsed(begin))
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -137,12 +285,7 @@ func TestDBCheckSchedulerSkipsATickWhileTheCheckIsStillRunning(t *testing.T) {
 		t.Fatalf("%d checks ran while the first was held, want 1", got)
 	}
 	close(release)
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scheduler kept running after its context ended")
-	}
+	stopScheduler(t, clock, done, cancel, nil)
 }
 
 // corruptDatabaseCopy writes a database of its own, closes it, and damages its
