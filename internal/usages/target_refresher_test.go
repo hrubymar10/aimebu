@@ -802,6 +802,71 @@ func TestTokenRefresherUnknownOutcomeNeverRespendsEvenAfterARestart(t *testing.T
 	}
 }
 
+func TestTokenRefresherTerminalAccountAlertLogsOnceUntilItsDetailChanges(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	runner := &scriptedRunner{fn: func(int, string) (refreshRunResult, error) {
+		return refreshRunResult{Started: true, Output: "timeout"}, errors.New("killed")
+	}}
+	h := newRefreshHarness(t, runner)
+	h.addProfile("claude", "main", true, claudeFull("a", "r1", now.Add(10*time.Minute)))
+	ctx := context.Background()
+
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	linesForAccount := func() int {
+		n := 0
+		prefix := "usages: token refresh " + AccountNeedsReloginSoon + " account=claude/main:"
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+
+	if err := h.r.RefreshDue(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	if runner.callCount() != 1 || h.r.AccountStates()["claude/main"] != AccountNeedsReloginSoon {
+		t.Fatalf("setup: calls=%d states=%v", runner.callCount(), h.r.AccountStates())
+	}
+	for i := 0; i < 3; i++ {
+		h.clock.now = h.clock.now.Add(2 * time.Hour)
+		if err := h.r.RefreshDue(ctx); err != nil {
+			t.Fatalf("tick %d: %v", i, err)
+		}
+	}
+	if got := linesForAccount(); got != 1 {
+		t.Fatalf("terminal account log lines over 4 ticks = %d, want 1; logs:\n%s", got, logs.String())
+	}
+	if runner.callCount() != 1 {
+		t.Fatalf("the terminal account was refreshed again: calls=%d", runner.callCount())
+	}
+
+	entry, ok := h.r.stateStore().account("claude", tokenHash("claude", "r1"))
+	if !ok {
+		t.Fatal("terminal account entry missing from the state store")
+	}
+	entry.Detail = "the outcome is still unknown after a restart"
+	if err := h.r.stateStore().setAccount(entry); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		h.clock.now = h.clock.now.Add(2 * time.Hour)
+		if err := h.r.RefreshDue(ctx); err != nil {
+			t.Fatalf("changed-detail tick %d: %v", i, err)
+		}
+	}
+	if got := linesForAccount(); got != 2 {
+		t.Fatalf("terminal account log lines after a detail change = %d, want 2; logs:\n%s", got, logs.String())
+	}
+	if runner.callCount() != 1 {
+		t.Fatalf("the terminal account was refreshed again after the detail change: calls=%d", runner.callCount())
+	}
+}
+
 func TestTokenRefresherClaudeInvalidGrantIsTerminalAndNeverWipes(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	runner := &scriptedRunner{fn: func(call int, dir string) (refreshRunResult, error) {
