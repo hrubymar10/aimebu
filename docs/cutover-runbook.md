@@ -57,10 +57,30 @@ this page is the operational order and rollback path.
    an older copy fails, startup
    logs a warning and continues with the verified new backup. A fresh database
    needs no schema backup. These automatic
-   copies contain the database only, and `prune -a` preserves them. To recover
-   from a bad migration, restore the newest verified copy with
-   `aimebu restore server/backups/aimebu-pre-migrate-<from>-to-<to>-<timestamp>.sqlite`.
-   To start once without a backup (for example to free space first), set
+   copies contain the database only, and `prune -a` preserves them. They are
+   standalone raw SQLite files, not `aimebu backup` tar archives, so `aimebu
+   restore` does not accept them. To recover from a bad migration, stop the
+   server and supervisor, move the current database and its `-wal`/`-shm`
+   sidecars aside, and copy the newest verified snapshot over
+   `server/aimebu.sqlite`; the next start migrates the restored database:
+
+   ```sh
+   root="$HOME/.aimebu"
+   backup="$root/server/backups/aimebu-pre-migrate-<from>-to-<to>-<timestamp>.sqlite"
+   stamp="$(date +%Y%m%d-%H%M%S)"
+   mv "$root/server/aimebu.sqlite" "$root/server/aimebu.sqlite.bad-$stamp"
+   for sidecar in -wal -shm; do
+     [ ! -e "$root/server/aimebu.sqlite$sidecar" ] || mv "$root/server/aimebu.sqlite$sidecar" "$root/server/aimebu.sqlite.bad-$stamp$sidecar"
+   done
+   cp -p "$backup" "$root/server/aimebu.sqlite"
+   ```
+
+   Adjust `root` for a custom `AIMEBU_CONFIG_DIR`. Moving the sidecars keeps
+   SQLite from replaying pages left by the failed migration into the restored
+   file. The snapshot and its `.verified` record stay in `server/backups/`;
+   attachments, credentials and agent runtime files are not part of these
+   copies and stay as they are. To start once without a backup (for example
+   to free space first), set
    `AIMEBU_SKIP_PREMIGRATE_BACKUP=1`; startup logs a warning and migrates
    unprotected. See
    [`backupBeforeMigration`](../internal/store/migration_backup.go),
