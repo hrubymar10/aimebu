@@ -6393,6 +6393,12 @@ async function main() {
       await first.waitForFunction(() => document.querySelector('#room-icon')?.textContent === '⇄' && !document.querySelector('.agent-chat-offers'), {}, {});
       const chatID = await first.evaluate(() => location.hash.slice(1));
       await first.waitForSelector(`[data-room-id="${chatID}"] .room-item-name`); // listed before the faults go in: they fail the reads that would list it
+      // The faults and the click go in one synchronous move. Any event the page handles between the faults and the click (the join's own
+      // fallout: the membership event, the system line about it, the read-cursor move) reads the faked chats list or the faked messages; its
+      // handler fails, the event stream closes the socket for a resync, and the resync re-opens the open chat, whose messages fail the faked
+      // 404 the same way — the chat leaves the list before the click could happen, which is exactly the flake this step once lost to. A click
+      // served in the same synchronous block as the faults leaves no window for that; the fallout that arrives later lands on a selection that
+      // already owns the room, and the page is reloaded before the step reads the lists again.
       await first.evaluate(id => {
         const real = window.fetch; window.__fetchBeforeFault = real;
         const fail = status => Promise.resolve(new Response(JSON.stringify({ error: 'fault', message: 'faked by the smoke' }), { status, headers: { 'Content-Type': 'application/json' } }));
@@ -6402,9 +6408,13 @@ async function main() {
           if (method === 'GET' && url.pathname === '/api/agent-dms') return fail(403);
           return real(input, options);
         };
+        // A synchronous DOM click, not domClick: domClick's stability wait is exactly the window this block closes. The row was just waited
+        // for, and with no time between the faults and the click nothing can move the row out from under it.
+        const row = document.querySelector(`[data-room-id="${id}"] .room-item-name`);
+        if (!row) throw new Error(`the chat row vanished before the faults and the click: [data-room-id="${id}"] .room-item-name`);
+        row.click();
       }, chatID);
       try {
-        await domClick(first, `[data-room-id="${chatID}"] .room-item-name`);
         await first.waitForFunction(() => !document.querySelector('#app-toast').hidden && document.querySelector('#app-toast').textContent.endsWith(' no longer exists.'), { timeout: 10000 });
         await first.waitForFunction(id => location.hash.slice(1) !== id && !document.querySelector('#app-view').classList.contains('no-room'), { timeout: 10000 }, chatID);
         assert.ok(await first.$(`[data-room-id="${roomID}"] .room-item-name`), 'the project beside the vanished chat is still listed');
