@@ -1840,10 +1840,19 @@ generated from a project setting and carried by the harness itself.
     justification=<refusal>)` per pattern. Codex matches literal command prefixes only, so a glob is translated into its literal leading
     tokens and a pattern that starts with `*` is skipped there (documented in the generated file's comment; the file is removed when the
     setting is emptied). A pattern with no `*` becomes all of its words and therefore matches a little more broadly than the glob did. The
-    guard applies to a native Codex turn; a Docker turn runs with the container's own `CODEX_HOME`, which this machine cannot write, so it
-    carries no rules file. A warm Codex reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed
-    guard ends that process. If the `codex` binary is installed a test runs `codex execpolicy check -r <file> <tokens>` against the generated
-    file.
+    guard applies to a native Codex turn. A Docker turn carries no rules file, and the gap is not closed from here: on a Docker turn the
+    container's `CODEX_HOME` is the person's real home (the shared mount), and the host adapter does not write guard rules there — writing
+    them would change what the person's own Codex sessions may run; the container's system layer (`/etc/codex`) is inside the image and not
+    writable by the adapter; the project layer (`<repo>/.codex`) is trust-gated by the user configuration and not used. `--ignore-user-config`
+    does not help: it empties the user layer's config but keeps the layer's folder, whose `rules/*.rules` codex still loads, and `forbidden`
+    rules also hold under `--dangerously-bypass-approvals-and-sandbox` — so the reason is only that nothing writes a rules file into the
+    container's folders. No flag or environment variable names a rules path either (`--ignore-rules` only turns the loading off). What a
+    Docker Codex turn still gets is everything the launch environment carries: the main-checkout guard's
+    reference-transaction hook and its git shim (`CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the shim reaches the container as
+    `HARNESS_DOCKER_PATH_PREPEND`) and the commit guard's two hooks with the container's own server endpoint (`commitGuardURL`,
+    internal/adapter/commitguard.go, resolved through `DockerMCPAt`), both riding the same injected `GIT_CONFIG_*` git config. A warm Codex
+    reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed guard ends that process. If the
+    `codex` binary is installed a test runs `codex execpolicy check -r <file> <tokens>` against the generated file.
   - **Claude Code:** `Bash(<pattern>)` entries appended to the normal turn's existing `--disallowedTools` value, so a denied bash call never
     starts. A changed setting changes that argument, which ends a warm process through its fingerprint.
 - **Verified offline only.** These carriers are asserted by unit tests only (the generated configuration, the generated extension and rules
