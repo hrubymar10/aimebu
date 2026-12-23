@@ -478,3 +478,65 @@ func TestRecallFindsOnlyTheProfilesOfTheProjectsMembers(t *testing.T) {
 		t.Fatalf("recall must return the member's profile and not the stranger's: %v", profiles)
 	}
 }
+
+func TestGlobalKnowledgeInactiveEditSkipsActiveCap(t *testing.T) {
+	t.Parallel()
+	s, project, _, _ := knowledgeFixture(t)
+	ctx := context.Background()
+	// Owner-written shared notes are active at once. Park a small note first, then fill most of the
+	// shared-notes cap around it, so the parked note's own bytes stay out of the active total.
+	parked, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "user", "usr_owner", "", 0, strings.Repeat("c", 600), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{strings.Repeat("a", 1700), strings.Repeat("b", 1700)} {
+		if _, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "user", "usr_owner", "", 0, body, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.SetGlobalKnowledgeActive(ctx, "agent_shared_notes", "global", "usr_owner", parked.ID, parked.Rev, false); err != nil {
+		t.Fatal(err)
+	}
+	// Editing the parked note leaves it inactive, so the edit must not count against the active cap:
+	// the accepted bytes of the two active notes plus this body would be over the cap.
+	edited, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "user", "usr_owner", parked.ID, parked.Rev+1, strings.Repeat("é", 1000), false)
+	if err != nil {
+		t.Fatalf("inactive edit refused by the active cap: %v", err)
+	}
+	if edited.Active {
+		t.Fatal("an edit of a deactivated note must not activate it")
+	}
+}
+
+func TestGlobalMemoryPendingBudgetCountsOwnProposal(t *testing.T) {
+	t.Parallel()
+	s, project, _, agent := knowledgeFixture(t)
+	ctx := context.Background()
+	if _, err := s.SetProjectMemoryEnabled(ctx, project.ID, "usr_owner", true); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "peer", ProjectID: project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-peer", CreatedBy: "usr_owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An agent proposes a profile note for a project member and the owner approves it.
+	note, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, "", 0, "first note", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetGlobalKnowledgeActive(ctx, "user_profile", "usr_owner", "usr_owner", note.ID, note.Rev, true); err != nil {
+		t.Fatal(err)
+	}
+	// The same agent leaves a pending update that fills its own budget to the cap (2048 bytes).
+	heavy := strings.Repeat("é", 1024)
+	pending, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, note.ID, note.Rev+1, heavy, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second agent replaces the waiting proposal with a body that alone is over the pending budget.
+	// The first agent's waiting bytes must not be subtracted from the second agent's budget.
+	_, err = s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", peer.ID, note.ID, pending.Rev, strings.Repeat("é", 1100), false)
+	if !errors.Is(err, ErrKnowledgeLimit) {
+		t.Fatalf("peer pending budget bypassed through another agent's waiting bytes: %v", err)
+	}
+}
