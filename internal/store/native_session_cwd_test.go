@@ -148,8 +148,8 @@ func TestOpencodeRecreatedReportReplacesTheLostSession(t *testing.T) {
 	}
 }
 
-// A marked report without a delivered handle — an older server build, or a
-// turn delivered with no stored session — cannot replace a stored handle.
+// A marked report without a delivered handle — an older server build —
+// cannot replace a stored handle.
 func TestRecreatedReportWithoutADeliveredHandleConflicts(t *testing.T) {
 	t.Parallel()
 	s, f, _ := recoveryFixture(t, false)

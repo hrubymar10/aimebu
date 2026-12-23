@@ -997,8 +997,9 @@ Roles, agents
   replaces the stored handle and directory when the turn's dispatch recorded
   the handle that is still stored, overwriting the replaced directory; any
   other differing handle is still `conflict`, including a marked report from a
-  dispatch that recorded no handle (an older server build, or a turn delivered
-  with no stored session). The exit reset keeps a handle the turn itself
+  dispatch that recorded no handle (an older server build); a marked report
+  into a session that has no stored handle is accepted like any first report.
+  The exit reset keeps a handle the turn itself
   reported, while the notice and the context-delivery clear still apply.
   NULL — a session from before the column
   existed, or a handle never reported — resumes as before. A missing or broken
