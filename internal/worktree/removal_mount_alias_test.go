@@ -184,3 +184,94 @@ func TestSameRealLocationJudgesMountAliasIdentity(t *testing.T) {
 		t.Fatal("an unresolvable side must never pass")
 	}
 }
+
+// Ensure and Inspect judge the worktree's Git common directory by filesystem identity, not spelling: a worktree whose
+// registration is spelled through a mount alias of the project root must be accepted as the same repository, while a
+// worktree that really belongs to another repository is still refused with path_exists.
+func TestEnsureAndInspectJudgeCommonDirByMountAliasIdentity(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_common_alias", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := adminEntryDirForTest(t, root, item.Path)
+	mountSpelling := filepath.Join(filepath.Dir(root), "mount-"+filepath.Base(root))
+	if err := os.MkdirAll(mountSpelling, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(mountSpelling) })
+	// The mount-spelled Git directory must be a working repository for git to answer from the worktree, so it starts as a
+	// copy of the real one; the fixture then rewrites the pointers to the mount spelling and the seam declares the two
+	// copies one object.
+	if err := os.CopyFS(filepath.Join(mountSpelling, ".git"), os.DirFS(filepath.Join(root, ".git"))); err != nil {
+		t.Fatal(err)
+	}
+	mountSpellingFixture(t, root, mountSpelling, item.Path, admin)
+	mountAliasPair(t, filepath.Join(root, ".git"), filepath.Join(mountSpelling, ".git"))
+	rootCommon, err := commonDir(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathCommon, err := commonDir(ctx, item.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootCommon == pathCommon {
+		t.Fatalf("fixture did not spell the path's common directory through the mount alias: both %q", rootCommon)
+	}
+	again, err := Ensure(ctx, root, "room_common_alias", "")
+	if err != nil || again.Path != item.Path {
+		t.Fatalf("Ensure refused a worktree whose common directory is spelled through a mount alias: result=%+v err=%v", again, err)
+	}
+	inspected, err := Inspect(ctx, root, "room_common_alias", item.BaseRef)
+	if err != nil || inspected.State != "ready" {
+		t.Fatalf("Inspect refused a worktree whose common directory is spelled through a mount alias: result=%+v err=%v", inspected, err)
+	}
+}
+
+// A worktree that genuinely belongs to another repository is still refused by Ensure and Remove, with path_exists.
+func TestEnsureAndRemoveRefuseAWorktreeOfAnotherRepository(t *testing.T) {
+	root := repoFixture(t)
+	other := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_common_other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherItem, err := Ensure(ctx, other, "room_common_other_side", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherAdmin := adminEntryDirForTest(t, other, otherItem.Path)
+	// Point this worktree's .git at the other repository's admin entry, and that admin entry's gitdir back at this
+	// worktree, so the worktree path reports the other repository's common directory.
+	if err := os.WriteFile(filepath.Join(item.Path, ".git"), []byte("gitdir: "+otherAdmin+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherAdmin, "gitdir"), []byte(filepath.Join(item.Path, ".git")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(ctx, root, "room_common_other", ""); testWorktreeErrorCode(err) != "path_exists" {
+		t.Fatalf("Ensure error=%v code=%q, want path_exists", err, testWorktreeErrorCode(err))
+	}
+	if _, err := Remove(ctx, root, "room_common_other", item.BaseRef, true); testWorktreeErrorCode(err) != "path_exists" {
+		t.Fatalf("Remove error=%v code=%q, want path_exists", err, testWorktreeErrorCode(err))
+	}
+}
+
+// realLocationOf fails closed on a dangling symlink: os.Stat reports it missing, but the name exists and cannot be
+// stated, so the path is unresolvable rather than a missing tail with a parent that may agree.
+func TestRealLocationOfRefusesADanglingSymlink(t *testing.T) {
+	root := t.TempDir()
+	dangling := filepath.Join(root, "dangling")
+	if err := os.Symlink(filepath.Join(root, "outside", "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := realLocationOf(dangling); ok {
+		t.Fatal("realLocationOf accepted a dangling symlink")
+	}
+	if sameRealLocation(dangling, filepath.Join(root, "outside", "missing")) {
+		t.Fatal("sameRealLocation accepted a dangling symlink on one side")
+	}
+}

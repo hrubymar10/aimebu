@@ -304,8 +304,9 @@ func realLocationOf(path string) (realLocation, bool) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return realLocation{}, false
 		}
-		if _, lerr := os.Lstat(current); lerr == nil {
-			// The name exists but cannot be stated: a dangling symlink. Refuse it rather than treat it as a missing name.
+		if _, lerr := os.Lstat(current); lerr == nil || !errors.Is(lerr, os.ErrNotExist) {
+			// The name exists but cannot be stated (a dangling symlink), or its state cannot be read at all: refuse it rather
+			// than treat it as a missing name. Only an Lstat that agrees the name is absent may walk to the parent.
 			return realLocation{}, false
 		}
 		parent, name := filepath.Split(current)

@@ -659,7 +659,7 @@ func ensure(ctx context.Context, root, roomID, baseRef string, guard Guard, guar
 			// reported as its own problem and not as a branch this room does not use.
 			rootCommon, rootErr := commonDir(ctx, root)
 			pathCommon, pathErr := commonDir(ctx, path)
-			if rootErr != nil || pathErr != nil || rootCommon != pathCommon {
+			if rootErr != nil || pathErr != nil || !sameRealLocation(rootCommon, pathCommon) {
 				return Result{}, problem("path_exists", "worktree path belongs to another repository")
 			}
 			if guarded {
@@ -1004,7 +1004,7 @@ func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force
 		// outright and nothing in it is reclaimed (the same precedence Ensure applies).
 		rootCommon, rootErr := commonDir(ctx, root)
 		pathCommon, pathErr := commonDir(ctx, path)
-		if rootErr != nil || pathErr != nil || rootCommon != pathCommon {
+		if rootErr != nil || pathErr != nil || !sameRealLocation(rootCommon, pathCommon) {
 			return Result{}, problem("path_exists", "worktree path belongs to another repository")
 		}
 		// otherBranch names a real local branch a closed-room worktree's HEAD is attached to that is not the room's, and
@@ -1207,7 +1207,7 @@ func InspectWithBase(ctx context.Context, root, roomID, baseRef, baseCommit stri
 	}
 	rootCommon, rootErr := commonDir(ctx, root)
 	pathCommon, pathErr := commonDir(ctx, path)
-	if rootErr != nil || pathErr != nil || rootCommon != pathCommon {
+	if rootErr != nil || pathErr != nil || !sameRealLocation(rootCommon, pathCommon) {
 		return Result{}, problem("path_exists", "worktree path belongs to another repository")
 	}
 	result.State = "ready"
