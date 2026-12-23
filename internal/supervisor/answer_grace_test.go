@@ -192,7 +192,14 @@ func TestSettleDeadTurnsEndsAnAnsweredTurnAsAnswered(t *testing.T) {
 	if _, err := journal.RecordAnswer(ctx, "turn-answered", 0, digest, []byte(`{"messages":[]}`), true); err != nil {
 		t.Fatal(err)
 	}
-	// The deadline is long past: the grace ends at once.
+	// Backdate the answer so its stop grace is provably spent before
+	// settleDeadTurns runs: RecordAnswer stamps the current time, and on a
+	// fast host settleDeadTurns can otherwise land inside the grace and take
+	// the asynchronous path instead of settling synchronously here.
+	if _, err := journal.db.ExecContext(ctx, `UPDATE answer SET created_at=? WHERE turn_id=?`,
+		time.Now().UTC().Add(-time.Minute).Format("2006-01-02T15:04:05.000000000Z"), "turn-answered"); err != nil {
+		t.Fatal(err)
+	}
 	oldGrace := answerStopGrace
 	answerStopGrace = time.Millisecond
 	t.Cleanup(func() { answerStopGrace = oldGrace })
