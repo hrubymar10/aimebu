@@ -496,3 +496,176 @@ func TestAgentMemoryCurationAndRoomOverrideAPI(t *testing.T) {
 		t.Fatalf("null did not clear override: %+v", room)
 	}
 }
+
+func TestAgentMemoryStaleRevHidesOtherAgentsPendingState(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	author, authorKey := f.createToolAgentNamed(t, "role_worker_default", "memory-author")
+	peer, peerKey := f.createToolAgentNamed(t, "role_worker_default", "memory-peer")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, seat := range []struct{ session, agent string }{{"ses_stale_author", author.ID}, {"ses_stale_peer", peer.ID}} {
+			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history','now')`, seat.session, seat.agent); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,?,0,?,1,'normal','running','now')`, "trn_"+seat.session, seat.agent, seat.session, f.room.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	// The author proposes a profile note for a project member and the owner approves it.
+	resp = f.toolPost(t, "/api/agent/memory", authorKey, "", map[string]string{"scope": "user_profile", "scope_key": owner.ID, "body": "accepted note"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("propose note: %d", resp.StatusCode)
+	}
+	var note store.KnowledgeRecord
+	if err := json.NewDecoder(resp.Body).Decode(&note); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp = f.request("POST", "/api/global-memory/user_profile/"+note.ID+"/review?scope_key="+owner.ID, map[string]any{"action": "approve", "rev": note.Rev}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("approve note: %d", resp.StatusCode)
+	}
+	// The approval bumps the revision once; the author leaves a pending update from its running turn's room.
+	put := func(key, path string, body any) *http.Response {
+		t.Helper()
+		data, _ := json.Marshal(body)
+		req, err := http.NewRequest(http.MethodPut, f.http.URL+path, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		out, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	resp = put(authorKey, "/api/agent/memory/"+note.ID+"?scope=user_profile&scope_key="+owner.ID, map[string]any{"rev": note.Rev + 1, "body": "proposed top-up"})
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("pending update: %d", resp.StatusCode)
+	}
+	// A second agent revises the note against a stale revision. The stale answer must show only the
+	// agent-visible accepted record: the other agent's proposed text, waiting action and proposal
+	// room are not the revising agent's to read.
+	resp = put(peerKey, "/api/agent/memory/"+note.ID+"?scope=user_profile&scope_key="+owner.ID, map[string]any{"rev": 1, "body": "peer text"})
+	if resp.StatusCode != 409 {
+		t.Fatalf("stale update: %d", resp.StatusCode)
+	}
+	var stale struct {
+		Error   string                `json:"error"`
+		Current store.KnowledgeRecord `json:"current"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if stale.Error != "stale_rev" {
+		t.Fatalf("stale: %+v", stale)
+	}
+	if stale.Current.Body != "accepted note" || stale.Current.PendingAction != "" || stale.Current.ApprovedBody != "" || stale.Current.ProposalRoomID != "" {
+		t.Fatalf("stale answer leaks the waiting proposal: %+v", stale.Current)
+	}
+}
+
+func TestGlobalMemoryListHidesProposalRoomFromNonReviewers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	agent, _ := f.createToolAgent(t, "role_worker_default")
+	targetCookie, targetCSRF := registerSecondUser(t, f, "profiletarget")
+	memberCookie, memberCSRF := registerSecondUser(t, f, "plainmember")
+	target, err := f.db.UserByLogin(t.Context(), "profiletarget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := f.db.UserByLogin(t.Context(), "plainmember")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'viewer'),(?,?,'viewer')`, f.project.ID, target.ID, f.project.ID, member.ID)
+		if err != nil {
+			return err
+		}
+		return tx.AddMember(f.room.ID, "user", member.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	// The installation owner curates the target's accepted profile note (a plain member cannot),
+	// then an agent proposes an update on it from the shared task room.
+	owner, err := f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := f.db.ManageGlobalKnowledge(t.Context(), "user_profile", target.ID, f.project.ID, "user", owner.ID, "", 0, "accepted note", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ManageGlobalKnowledgeWithSource(t.Context(), "user_profile", target.ID, f.project.ID, "agent", agent.ID, note.ID, note.Rev, "proposed top-up", false, "", f.room.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A fellow member who can see the calling room but may not review lists the profiles: the
+	// waiting state is hidden from them, and the proposal room must be hidden with it. The target
+	// still sees their own waiting proposal with its room, because they may review it.
+	for _, who := range []struct {
+		cookie   *http.Cookie
+		csrf     string
+		name     string
+		wantRoom bool
+	}{
+		{memberCookie, memberCSRF, "member", false},
+		{targetCookie, targetCSRF, "target", true},
+	} {
+		resp = userRequest(t, f, who.cookie, who.csrf, "GET", "/api/global-memory/user_profile", nil)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s list: %d", who.name, resp.StatusCode)
+		}
+		var listing struct {
+			Records []store.KnowledgeRecord `json:"records"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		var shown *store.KnowledgeRecord
+		for i := range listing.Records {
+			if listing.Records[i].ID == note.ID {
+				shown = &listing.Records[i]
+			}
+		}
+		if shown == nil {
+			t.Fatalf("%s list misses the note: %+v", who.name, listing.Records)
+		}
+		if who.wantRoom {
+			if shown.PendingAction == "" || shown.ProposalRoomID == "" || shown.ProposalRoomTitle == "" {
+				t.Fatalf("%s list must keep the reviewable proposal: %+v", who.name, shown)
+			}
+			continue
+		}
+		if shown.PendingAction != "" || shown.ApprovedBody != "" || shown.ProposalRoomID != "" || shown.ProposalRoomTitle != "" {
+			t.Fatalf("%s list leaks the waiting proposal: %+v", who.name, shown)
+		}
+	}
+}
