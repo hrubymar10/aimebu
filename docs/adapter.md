@@ -984,8 +984,9 @@ supervisor older than the field ignores it and starts the turn without
 compacting, and the server then settles the request as failed, needing a
 newer supervisor.
 The Claude Code adapter resumes a print-mode session with `-p /compact` and
-waits for either a compaction boundary or an empty successful result. Its
-command and parser have fixture coverage; the paid live path is unverified.
+requires a compaction boundary to confirm it; an empty successful result
+without a boundary is not a confirmed compaction. Its command and parser have
+fixture coverage; the paid live path is unverified.
 Codex resumes the stored thread (`thread/resume` with `excludeTurns`) and
 sends `thread/compact/start`, then waits for the `thread/compacted`
 notification; the notification completes the compaction even when the start
