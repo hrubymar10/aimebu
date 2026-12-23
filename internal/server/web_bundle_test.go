@@ -571,9 +571,13 @@ func TestAcceptsGzip(t *testing.T) {
 // scripts (base measured 654,276 and 1,385,835), so both ceilings go to the
 // next 1024 above the measure: entry 659,456 = 644 x 1024, all scripts
 // 1,390,592 = 1,358 x 1024. The registry replaces four per-site patterns and
-// their highlighter passes in the same change.
+// their highlighter passes in the same change. With each kind one registry
+// entry (pattern, resolver and renderer) and every Markdown host defaulting to
+// the fill, the build measures 652,380 entry bytes and 1,392,081 across
+// scripts: the entry ceiling stands and the all-scripts ceiling goes to the
+// next 1024 above the measure (1,392,640 = 1,360 x 1024).
 const entryCeiling = 659_456
-const allScriptsCeiling = 1_390_592
+const allScriptsCeiling = 1_392_640
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

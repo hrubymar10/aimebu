@@ -59,7 +59,9 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   const button = (label, onClick, classes = 'btn', extra = {}) => html`<button type="button" class=${classes} disabled=${pending} onClick=${onClick} ...${extra}>${label}</button>`;
   // The card's header names the room once (the group eyebrow used to repeat the project for a room named after it), who asked, and when.
   const roomTitle = rooms.get(item.room_id)?.title || 'Room';
-  const refContext = { rooms, entities: item.entities, mentions: item.mentions, commands: item.running_commands, agents: item.requester_id ? [{ id: item.requester_id, name: item.requester_name }] : [] };
+  // The Inbox card holds only the store's fields (store.InboxEntry has no entities, mentions or running_commands): what the
+  // card can resolve from is the sidebar room cards it already gets, so nothing else is invented here.
+  const refContext = { rooms };
   const meta = html`<p class="inbox-card-meta">${roomTitle}${item.requester_name ? ` · ${item.requester_name}` : ''}${item.created_at ? html` · <time dateTime=${item.created_at} data-time-tip=${absoluteTime(item.created_at)}>${relativeTime(item.created_at)}</time>` : ''}</p>`;
   const head = html`<div class="inbox-card-top">${selectable && html`<label class="inbox-select"><input type="checkbox" checked=${checked} aria-label="Select for Retry all" onChange=${event => store.toggleSelect(item.id, event.currentTarget.checked)} /></label>`}${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
     ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}</div>

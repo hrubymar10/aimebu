@@ -139,7 +139,7 @@ const ALLOWED = {
   'code-highlight.js': { tier1: 8, tier2: 8, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'markdown.js': { tier1: 87, tier2: 34, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'mermaid-island.js': { tier1: 6, tier2: 11, section: 'Step 6: chat (message content)', quote: 'mermaid draws its SVG', line: 557 },
-  'entity-refs.js': { tier1: 4, tier2: 6, section: 'Step 6: chat (composer pickers)', quote: 'still raw DOM under the allowlist', line: 587 },
+  'entity-refs.js': { tier1: 4, tier2: 8, section: 'Step 6: chat (composer pickers)', quote: 'still raw DOM under the allowlist', line: 587 },
   'visual-plan.js': { tier1: 1, tier2: 0, section: 'Step 6: chat (message content)', quote: 'fillVisualPlan(root, message)', line: 557 },
   'message-usage.js': { tier1: 3, tier2: 1, section: 'Step 6: chat (row decorators)', quote: 'usage popover is a Preact root at the body', line: 578 },
   'composer.js': { tier1: 17, tier2: 10, section: 'Raw-DOM files the Preact rule allows', quote: 'builds the two composer forms', line: 427 },

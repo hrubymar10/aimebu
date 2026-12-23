@@ -203,8 +203,8 @@ function SystemMessagePopup({ message, view, host, title, preview, link = false 
   // The disclosure is the row's quiet icon button (the bug glyph's convention: an SVG mask with a tooltip and a name, no text link),
   // so a long notice reads like the other system lines; it opens the same dialog, from the keyboard too.
   return html`<span class="system-popup-trigger"><span class="system-notice-preview">${refPreview
-    ? refPreview.map(segment => segment.href ? html`<a class=${segment.className || 'room-ref'} href=${segment.href} title=${segment.title} data-no=${segment.no}>${segment.text}</a>`
-      : segment.kind ? html`<span class=${segment.className} title=${segment.title || undefined}>${segment.text}</span>` : segment.text)
+    ? refPreview.map((segment, i) => segment.tag === 'a' ? html`<a key=${i} class=${segment.className || 'room-ref'} href=${segment.href} title=${segment.title} data-no=${segment.no} data-entity-ref="">${segment.text}</a>`
+      : segment.kind ? html`<span key=${i} class=${segment.className} title=${segment.title || undefined} role=${segment.role || undefined} tabIndex=${segment.tabIndex} data-entity-ref="">${segment.text}</span>` : segment.text)
     : preview}</span>${link
     ? html`<button type="button" class="row-btn quiet-glyph system-popup-link" title="Show the whole notice" aria-label="Show the whole notice" ref=${show} onClick=${open}><span class="icon-mask icon-mask-chevron-right" aria-hidden="true"></span></button>`
     : html`<button type="button" class="row-btn system-popup-show" ref=${show} onClick=${open}>Show</button>`}

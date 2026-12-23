@@ -7,6 +7,7 @@ import { enterSends } from './enter-key.js';
 import { docToMarkdown } from './composer-markdown.js';
 import { looksLikeMarkdown, carriesFormatting } from './composer-paste.js';
 import { renderMarkdown } from './markdown.js';
+import { renderEntityRefs } from './entity-refs.js';
 
 let loading = null;
 // The version in the URL is the start of the vendored file's SHA-256 (see web/vendor/prosemirror/README.md).
@@ -197,6 +198,9 @@ export class ComposerEditor {
   markdownSlice(text, $context) {
     if (!looksLikeMarkdown(text)) return null;
     const fragment = renderMarkdown(text);
+    // Keep a draft token verbatim here: the composer parses Markdown, not a surface that resolves names, but #N must read as
+    // the same anchor the Markdown layer used to emit before the registry took over reference rendering.
+    renderEntityRefs(fragment, { keepUnresolved: true });
     fragment.querySelectorAll?.('.md-copy-btn, input').forEach(node => node.remove());
     return this.PM.DOMParser.fromSchema(this.schema).parseSlice(fragment, { context: $context, preserveWhitespace: false });
   }
@@ -251,6 +255,7 @@ export class ComposerEditor {
   setMarkdown(text) {
     if (!looksLikeMarkdown(text)) { this.setText(text); return; }
     const fragment = renderMarkdown(text);
+    renderEntityRefs(fragment, { keepUnresolved: true });
     fragment.querySelectorAll?.('.md-copy-btn, input').forEach(node => node.remove());
     const doc = this.PM.DOMParser.fromSchema(this.schema).parse(fragment, { preserveWhitespace: false });
     this.setDoc(doc.childCount ? doc : this.schema.nodes.doc.create(null, [this.schema.nodes.paragraph.create()]));

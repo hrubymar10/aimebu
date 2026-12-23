@@ -1,22 +1,160 @@
-// The one entity-reference registry every text surface uses: a kind names its pattern, resolver and renderer. Resolution
-// reads only what the client already holds (a message's entities/mentions, the sidebar's room cards, live agents, the chat
-// store and the composer's mention index): no fetches, no name for anything the reader may not see, and an id that cannot be
-// resolved stays exactly as it was written. The module is pure apart from renderEntityRefs, which rewrites text nodes the
-// Markdown renderer produced (the allowlist names this file) and never throws.
+// The one entity-reference registry every text surface uses: each kind is one entry with its pattern, resolver and renderer
+// descriptor; adding a kind is one KINDS entry (registerEntityRefKind adds it at run time for tests). Resolution reads only
+// what the client already holds (a message's entities/mentions, the sidebar's room cards, live agents, the chat store and
+// the composer's mention index): no fetches, no name for anything the reader may not see, and an id that cannot be resolved
+// stays as it was written. The module is pure apart from renderEntityRefs, which rewrites text nodes the Markdown renderer
+// produced (the allowlist names this file) and never throws.
+function matchGroup(match, name) { return match.groups?.[name] || ''; }
+function describe(entry, resolved) {
+  let render = null;
+  try { render = typeof entry.render === 'function' ? entry.render(resolved) : entry.render; } catch { return null; }
+  if (!render || (render.tag !== 'a' && render.tag !== 'span')) return null;
+  const out = { kind: entry.name, tag: render.tag, className: render.className || '', text: resolved.text };
+  if (render.href !== undefined) out.href = render.href;
+  if (render.title !== undefined) out.title = render.title;
+  if (render.no !== undefined) out.no = String(render.no);
+  if (render.role !== undefined) out.role = render.role;
+  if (render.tabIndex !== undefined) out.tabIndex = render.tabIndex;
+  return out;
+}
+
 const KINDS = [
-  /#(?<hashRoom>room_[A-Za-z0-9]+)/i,
-  /\b(?<wtRoom>room_[A-Za-z0-9]+)-(?<suffix>[A-Za-z0-9][A-Za-z0-9_-]*)/i,
-  /\b(?<room>room_[A-Za-z0-9]+)\b/i,
-  /#(?<number>[1-9]\d{0,17})\b/,
-  /@?(?<agent>agt_[A-Za-z0-9]+)/i,
-  /@?(?<user>usr_[A-Za-z0-9]+)/i,
-  /\b(?<message>msg_[A-Za-z0-9]+)\b/i,
-  /\b(?<command>cmd_[A-Za-z0-9]+)\b/i,
-  /@(?<mention>[a-z][a-z0-9_-]*(?:@[a-z0-9_.-]+)?)/i,
+  {
+    name: 'room',
+    pattern: /#(?<hashRoom>room_[A-Za-z0-9]+)/i,
+    resolve(match, context, ctx) {
+      const id = matchGroup(match, 'hashRoom'), room = findRoom(id, context, true);
+      if (room?.name) {
+        const n = context.ordinals?.get?.(id) || 0;
+        return { text: `#${room.name}${n > 1 ? `-${n}` : ''}`, href: `#${id}`, title: `Open ${room.name}` };
+      }
+      if (ctx.keepUnresolved) return null;
+      return { text: room ? '#private-room' : '#unknown-room', plain: true };
+    },
+    render: resolved => resolved.plain
+      ? { tag: 'span', className: 'room-ref room-ref-plain' }
+      : { tag: 'a', className: 'room-ref', href: resolved.href, title: resolved.title },
+  },
+  {
+    name: 'room',
+    pattern: /\b(?<wtRoom>room_[A-Za-z0-9]+)-(?<suffix>[A-Za-z0-9][A-Za-z0-9_-]*)/i,
+    resolve(match, context) {
+      const roomPart = matchGroup(match, 'wtRoom'), suffix = matchGroup(match, 'suffix');
+      const room = findRoom(roomPart, context, false);
+      if (!room?.name) return null;
+      return { text: suffix ? `${room.name} · ${suffix}` : room.name, href: `#${roomPart}`, title: `Open ${room.name}`, worktree: !!suffix };
+    },
+    render: resolved => ({ tag: 'a', className: resolved.worktree ? 'room-ref room-ref-worktree' : 'room-ref', href: resolved.href, title: resolved.title }),
+  },
+  {
+    name: 'room',
+    pattern: /\b(?<room>room_[A-Za-z0-9]+)\b/i,
+    resolve(match, context) {
+      const id = matchGroup(match, 'room'), room = findRoom(id, context, false);
+      if (!room?.name) return null;
+      return { text: room.name, href: `#${id}`, title: `Open ${room.name}` };
+    },
+    render: resolved => ({ tag: 'a', className: 'room-ref', href: resolved.href, title: resolved.title }),
+  },
+  {
+    name: 'number',
+    pattern: /#(?<number>[1-9]\d{0,17})\b/,
+    resolve(match) {
+      const no = matchGroup(match, 'number');
+      return { text: `#${no}`, href: `#${no}`, no };
+    },
+    render: resolved => ({ tag: 'a', className: 'msg-ref', href: resolved.href, no: resolved.no }),
+  },
+  {
+    name: 'agent',
+    pattern: /@?(?<agent>agt_[A-Za-z0-9]+)/i,
+    resolve(match, context) {
+      const name = agentName(matchGroup(match, 'agent'), context);
+      if (!name) return null;
+      return { text: `@${name.replace(/^@/, '')}`, title: name };
+    },
+    render: resolved => ({ tag: 'span', className: 'entity-ref entity-ref-agent', title: resolved.title }),
+  },
+  {
+    name: 'user',
+    pattern: /@?(?<user>usr_[A-Za-z0-9]+)/i,
+    resolve(match, context) {
+      const name = userName(matchGroup(match, 'user'), context);
+      if (!name) return null;
+      return { text: `@${name.replace(/^@/, '')}`, title: name };
+    },
+    render: resolved => ({ tag: 'span', className: 'entity-ref entity-ref-user', title: resolved.title }),
+  },
+  {
+    name: 'message',
+    pattern: /\b(?<message>msg_[A-Za-z0-9]+)\b/i,
+    resolve(match, context) {
+      const no = messageNo(matchGroup(match, 'message'), context);
+      if (no === null) return null;
+      return { text: `#${no}`, href: `#${no}`, no: String(no) };
+    },
+    render: resolved => ({ tag: 'a', className: 'msg-ref', href: resolved.href, no: resolved.no }),
+  },
+  {
+    name: 'command',
+    pattern: /\b(?<command>cmd_[A-Za-z0-9]+)\b/i,
+    resolve(match, context) {
+      const label = commandLabel(matchGroup(match, 'command'), context);
+      return label ? { text: label, title: label } : null;
+    },
+    render: resolved => ({ tag: 'span', className: 'entity-ref entity-ref-command', title: resolved.title }),
+  },
+  {
+    name: 'mention',
+    pattern: /@(?<mention>[a-z][a-z0-9_-]*(?:@[a-z0-9_.-]+)?)/i,
+    resolve(match, context) {
+      const raw = matchGroup(match, 'mention').replace(/[-_]+$/, ''), tokenText = raw.toLowerCase(), mi = context.mentionIndex;
+      if (!mi || !raw) return null;
+      const kind = mi.resolve(tokenText);
+      if (!kind) return null;
+      const self = mi.isSelf?.(tokenText), profile = kind === 'mention' && mi.opensProfile?.(tokenText);
+      return {
+        text: `@${raw}`,
+        title: profile ? 'Open profile' : self ? 'You' : '',
+        role: profile ? 'button' : '',
+        tabIndex: profile ? 0 : undefined,
+        group: kind === 'group',
+        self: !!self,
+      };
+    },
+    render: resolved => ({
+      tag: 'span',
+      className: resolved.group ? 'mention mention-group' : resolved.self ? 'mention mention-self' : 'mention',
+      title: resolved.title,
+      role: resolved.role,
+      tabIndex: resolved.tabIndex,
+    }),
+  },
 ];
-const TOKEN = new RegExp(KINDS.map(re => re.source).join('|'), 'gi');
+
+// Register one more kind from one entry: pattern, resolver(match, context, ctx) and renderer descriptor or function. A pattern
+// is matched anchored at the scan position (sticky), so it describes the token itself, not where it sits in a sentence.
+export function registerEntityRefKind(entry) {
+  if (!entry || typeof entry.pattern?.source !== 'string' || typeof entry.resolve !== 'function' || !entry.render) {
+    throw new TypeError('an entity-reference kind needs a pattern, a resolve function and a render descriptor');
+  }
+  KINDS.push(entry);
+  return entry;
+}
+
 const GLUE = /[\w&=/#]/;
-const SKIP = 'code, pre, a, .msg-ref, .room-ref, .mention, .entity-ref, .md-escaped, .raw-codeblock';
+const SKIP = 'code, pre, a, .msg-ref, .room-ref, .mention, .entity-ref, [data-entity-ref], .md-escaped, .raw-codeblock';
+let compiled = null;
+function matchers() {
+  if (!compiled || compiled.entries.length !== KINDS.length || compiled.entries.some((entry, index) => entry !== KINDS[index])) {
+    compiled = {
+      entries: KINDS.slice(),
+      regexes: KINDS.map(entry => new RegExp(entry.pattern.source, entry.pattern.flags.replace(/[gy]/g, '') + 'y')),
+      quick: new RegExp(KINDS.map(entry => entry.pattern.source).join('|'), 'i'),
+    };
+  }
+  return compiled;
+}
 
 function list(value) {
   if (!value) return [];
@@ -104,76 +242,43 @@ function commandLabel(id, context) {
 }
 function entityRefContext(extra) { return extra && typeof extra === 'object' ? extra : {}; }
 
-function resolveMatch(match, source, context) {
-  const token = match[0], lower = token.toLowerCase(), groups = match.groups || {};
-  const lib = k => groups[k] || '';
-  try {
-    if (lower.startsWith('#room_')) {
-      const id = lib('hashRoom'), room = findRoom(id, context, true);
-      if (room?.name) {
-        const n = context.ordinals?.get?.(id) || 0;
-        return { kind: 'room', className: 'room-ref', text: `#${room.name}${n > 1 ? `-${n}` : ''}`, href: `#${id}`, title: `Open ${room.name}` };
-      }
-      return { kind: 'room', className: 'room-ref room-ref-plain', text: room ? '#private-room' : '#unknown-room', plain: true };
-    }
-    if (lower.startsWith('room_')) {
-      const roomPart = lib('wtRoom') || lib('room'), suffix = lib('suffix');
-      const room = findRoom(roomPart, context, false);
-      if (!room?.name) return null;
-      const text = suffix ? `${room.name} · ${suffix}` : room.name;
-      return { kind: 'room', className: suffix ? 'room-ref room-ref-worktree' : 'room-ref', text, href: `#${roomPart}`, title: suffix ? `Open ${room.name}` : `Open ${room.name}` };
-    }
-    if (/^#[1-9]/.test(token)) { const no = lib('number'); return { kind: 'number', className: 'msg-ref', text: `#${no}`, href: `#${no}`, no }; }
-    if (/^@?agt_/i.test(token)) {
-      const id = lib('agent'), name = agentName(id, context);
-      if (!name) return null;
-      return { kind: 'agent', className: 'entity-ref entity-ref-agent', text: `@${name.replace(/^@/, '')}`, title: name };
-    }
-    if (/^@?usr_/i.test(token)) {
-      const id = lib('user'), name = userName(id, context);
-      if (!name) return null;
-      return { kind: 'user', className: 'entity-ref entity-ref-user', text: `@${name.replace(/^@/, '')}`, title: name };
-    }
-    if (/^msg_/i.test(token)) {
-      const id = lib('message'), no = messageNo(id, context);
-      if (no === null) return null;
-      return { kind: 'message', className: 'msg-ref', text: `#${no}`, href: `#${no}`, no: String(no) };
-    }
-    if (/^cmd_/i.test(token)) {
-      const id = lib('command'), label = commandLabel(id, context);
-      return label ? { kind: 'command', className: 'entity-ref entity-ref-command', text: label, title: label } : null;
-    }
-    const raw = lib('mention').replace(/[-_]+$/, ''), tokenText = raw.toLowerCase(), mi = context.mentionIndex;
-    if (!mi || !raw) return null;
-    const kind = mi.resolve(tokenText);
-    if (!kind) return null;
-    const self = mi.isSelf?.(tokenText), profile = kind === 'mention' && mi.opensProfile?.(tokenText);
-    return { kind: 'mention', className: kind === 'group' ? 'mention mention-group' : self ? 'mention mention-self' : 'mention', text: `@${raw}`, title: profile ? 'Open profile' : self ? 'You' : '', role: profile ? 'button' : '', tabIndex: profile ? 0 : undefined };
-  } catch { return null; }
-}
-
 // The pieces of a text that carries entity references, each resolved token split out so a caller renders it its own way:
 // named rooms become links (`#title`, or `title · suffix` for a worktree name), plain `#room_` keeps `#private-room` /
 // `#unknown-room`, `#N`/`msg_` become message links, `@slug`/`@login` mentions, and agent/user/command ids become name chips.
-// Unresolvable new kinds stay verbatim inside the surrounding text; null when the source carries no resolved token.
+// Unresolvable new kinds stay verbatim inside the surrounding text; null when the source carries no resolved token. The
+// context option `keepUnresolved` keeps even the plain `#room_` fallback verbatim (the composer's draft parser uses it).
 export function entityRefSegments(body, context) {
   let source;
   try { source = String(body ?? ''); } catch { return null; }
-  if (!source || !/[#@]|(?:room|agt|usr|msg|cmd)_/i.test(source)) return null;
+  if (!source) return null;
   try {
+    const { entries, regexes, quick } = matchers();
+    if (!quick.test(source)) return null;
     const ctx = entityRefContext(context), masked = blanksCode(source), segments = [];
-    let last = 0;
-    TOKEN.lastIndex = 0;
-    for (let match; (match = TOKEN.exec(masked)) !== null;) {
-      const token = match[0], at = match.index;
-      if (token.startsWith('#')) { if (at > 0 && GLUE.test(source[at - 1])) continue; }
-      else if (!token.startsWith('@') && at > 0 && /[\w-]/.test(source[at - 1])) continue;
+    let last = 0, i = 0;
+    while (i < masked.length) {
+      let entry = null, match = null;
+      for (let k = 0; k < entries.length; k++) {
+        regexes[k].lastIndex = i;
+        const found = regexes[k].exec(masked);
+        if (found && found.index === i) { entry = entries[k]; match = found; break; }
+      }
+      if (!match) { i++; continue; }
+      const token = match[0], at = i;
+      if (!token.length) { i++; continue; }
+      if (token.startsWith('#')) {
+        if (at > 0 && GLUE.test(source[at - 1])) { i += token.length; continue; }
+      } else if (!token.startsWith('@') && at > 0 && /[\w-]/.test(source[at - 1])) { i += token.length; continue; }
       let descriptor = null;
-      try { descriptor = resolveMatch(match, source, ctx); } catch { descriptor = null; }
-      if (!descriptor) continue;
+      try {
+        const resolved = entry.resolve(match, ctx, ctx);
+        descriptor = resolved ? describe(entry, resolved) : null;
+      } catch { descriptor = null; }
+      if (!descriptor) { i += token.length; continue; }
       if (at > last) segments.push({ text: source.slice(last, at) });
       segments.push(descriptor);
       last = token.startsWith('@') && descriptor.kind === 'mention' ? at + descriptor.text.length : at + token.length;
+      i += token.length;
     }
     if (!segments.length) return null;
     if (last < source.length) segments.push({ text: source.slice(last) });
@@ -213,13 +318,14 @@ export function renderEntityRefs(root, context) {
         for (const segment of segments) {
           const text = segment.text ?? '';
           if (!segment.kind) { if (text) fragment.append(doc.createTextNode(text)); continue; }
-          const element = doc.createElement(segment.href ? 'a' : 'span');
+          const element = doc.createElement(segment.tag === 'a' ? 'a' : 'span');
           if (segment.className) element.className = segment.className;
           if (segment.href) element.setAttribute('href', segment.href);
           if (segment.title) element.setAttribute('title', segment.title);
           if (segment.no) element.setAttribute('data-no', segment.no);
           if (segment.role) element.setAttribute('role', segment.role);
           if (segment.tabIndex !== undefined) element.tabIndex = segment.tabIndex;
+          element.setAttribute('data-entity-ref', '');
           element.textContent = text;
           fragment.append(element);
         }

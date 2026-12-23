@@ -1,6 +1,7 @@
 import { html, render, useState, useRef, useLayoutEffect } from '../ui.js';
 import { IconButton } from './icon-button.js';
 import { renderMarkdown } from '../markdown.js';
+import { renderEntityRefs } from '../entity-refs.js';
 import { setTouchGestureBusy } from '../swipe-panels.js';
 import { relativeTime, absoluteTime } from '../time.js';
 
@@ -226,7 +227,7 @@ function answerLine(question, index, answer) {
 // A question's description is Markdown, drawn by the one renderer the chat uses.
 function Description({ source }) {
   const host = useRef(null);
-  useLayoutEffect(() => { host.current.replaceChildren(renderMarkdown(source)); }, [source]);
+  useLayoutEffect(() => { host.current.replaceChildren(renderMarkdown(source)); renderEntityRefs(host.current, {}); }, [source]);
   return html`<div class="answer-description" ref=${host}></div>`;
 }
 

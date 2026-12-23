@@ -7,6 +7,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+// The browser modules are concatenated into one classic script: entity-refs.js is the import-free registry (its
+// `export` keywords stripped), room-refs-text.js is its wrapper (stripped of its import and `export`), then the two
+// notifier modules. Registering a kind inside entity-refs.js must not add an import, or this vm composition would break.
 const read = name => fs.readFileSync(path.join(__dirname, '..', 'web', 'js', name), 'utf8');
 const source = read('entity-refs.js').replace(/^export /gm, '') + '\n' +
   read('room-refs-text.js').replace(/^import .*$/gm, '').replace(/^export /gm, '') + '\n' +

@@ -146,7 +146,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `code-highlight.js` | 8 | 8 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `markdown.js` | 87 | 34 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `mermaid-island.js` | 6 | 11 | Step 6: chat (message content): “mermaid draws its SVG” (:557) |
-| `entity-refs.js` | 4 | 6 | Step 6: chat (composer pickers): “still raw DOM under the allowlist” (:587) |
+| `entity-refs.js` | 4 | 8 | Step 6: chat (composer pickers): “still raw DOM under the allowlist” (:587) |
 | `visual-plan.js` | 1 | 0 | Step 6: chat (message content): “fillVisualPlan(root, message)” (:557) |
 | `message-usage.js` | 3 | 1 | Step 6: chat (row decorators): “usage popover is a Preact root at the body” (:578) |
 | `composer.js` | 17 | 10 | Raw-DOM files the Preact rule allows: “builds the two composer forms” (:427) |
@@ -589,16 +589,23 @@ Owner's decision (2026-10-28): continue with the remaining units.
   through Preact from the segments `roomRefSegments` (`room-refs-text.js`) splits — the same entities table and ordinals the highlighter
   reads, with no raw write in the row; a row without a summary renders as before (owner-approved UX finding,
   2026-12).
-- Done for entity references: one registry, `web/js/entity-refs.js`, holds every kind (`#room_<id>`, bare
-  `room_<id>`, worktree `room_<id>-<suffix>`, `#N`, `agt_`/`usr_`, `@slug`/`@login`, `msg_`, `cmd_`) with its pattern, resolver,
-  renderer and verbatim fallback. Chat bodies, notices, the system dialog/preview, sidebar previews, notification snippets,
-  Inbox titles/bodies, composer notices and toasts all resolve through it (`renderEntityRefs` for rendered Markdown, the pure
-  `entityRefSegments`/`entityRefsText` and the Preact `components/entity-text.js` leaf for plain text); resolution reads only
-  what the client holds (a message's entities/mentions, sidebar room cards, live agents, loaded messages, the mention index),
-  fetches nothing, never reveals an unauthorised name and never throws. `#room_` keeps `#<title>` / `#private-room` /
-  `#unknown-room`; a worktree resolves its room and keeps the suffix literally. The old per-site patterns in
+- Done for entity references: one registry, `web/js/entity-refs.js`, keeps every kind (`#room_<id>`, bare
+  `room_<id>`, worktree `room_<id>-<suffix>`, `#N`, `agt_`/`usr_`, `@slug`/`@login`, `msg_`, `cmd_`) as one entry carrying
+  its pattern, resolver and renderer descriptor (with the verbatim fallback and never-throws guards); adding a kind is one
+  `KINDS` entry (`registerEntityRefKind` registers one at run time). Chat bodies, notices, the system dialog/preview, sidebar
+  previews, notification snippets, Inbox titles/bodies, composer notices and toasts all resolve through it
+  (`renderEntityRefs` for rendered Markdown, the pure `entityRefSegments`/`entityRefsText` and the Preact
+  `components/entity-text.js` leaf for plain text); resolution reads only what the client holds (a message's
+  entities/mentions, sidebar room cards, live agents, loaded messages, the mention index), fetches nothing, never reveals an
+  unauthorised name and never throws. `#room_` keeps `#<title>` / `#private-room` / `#unknown-room`; a worktree resolves its
+  room and keeps the suffix literally. The Markdown leaf (`markdown-leaf.js`) defaults its fill to `renderEntityRefs`, so
+  knowledge, handbook and every other leaf consumer keeps `#N` links; the ask description (`answer-controls.js`) and
+  visual-plan markdown blocks apply the same fill, and the composer's draft parser (`composer-editor.js`) applies it with
+  `keepUnresolved` so a typed `#room_` token stays verbatim while `#N` still parses as before. The old per-site patterns in
   `markdown.js`, `room-refs-highlight.js`, `room-refs-text.js` and `mentions-highlight.js` are gone; the two highlight
-  modules are thin wrappers. `scripts/test-entity-refs.cjs` covers every kind, fallbacks, code/glue rules and never-throws.
+  modules are thin wrappers. `scripts/test-entity-refs.cjs` covers every kind, fallbacks, code/glue rules, never-throws and a
+  kind added by one entry; `scripts/test-chat-page.cjs` covers `#N` in an ask description, a visual-plan block and the
+  Markdown leaf default fill.
 - Done for the message calls: `web/js/pages/chat/store.js` holds the room's records and cursors and the calls that load them (the newest page, the live
   refresh, older and newer pages of a history window, a jump, the reactions), each carrying the generation of the open view (a reset, an open and a jump move
   it) and saying nothing and starting nothing once it is gone or the chat is destroyed. `Chat` still draws: it gives the store the DOM work as host methods
