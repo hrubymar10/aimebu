@@ -190,7 +190,7 @@ func registeredLinkedWorktrees(ctx context.Context, root, rootCommon string) (ma
 		}
 		clean := filepath.Clean(path)
 		if canonicalOrphanPath(clean) != root {
-			if common, err := commonDir(ctx, clean); err == nil && common == rootCommon {
+			if common, err := commonDir(ctx, clean); err == nil && sameRealLocation(common, rootCommon) {
 				worktrees[clean] = branch
 			}
 		}
@@ -216,7 +216,7 @@ func inspectOrphan(ctx context.Context, rootCommon, worktreeRoot, path string, r
 	top, topErr := git(ctx, path, "rev-parse", "--show-toplevel")
 	isWorktree := false
 	if topErr == nil && canonicalOrphanPath(top) == canonicalOrphanPath(path) {
-		if common, err := commonDir(ctx, path); err == nil && common == rootCommon {
+		if common, err := commonDir(ctx, path); err == nil && sameRealLocation(common, rootCommon) {
 			isWorktree = true
 		}
 	}
@@ -312,7 +312,7 @@ func inspectOrphanRemoval(ctx context.Context, rootCommon, target string, checkP
 	decision := OrphanRemovalDecision{}
 	top, topErr := git(ctx, target, "rev-parse", "--show-toplevel")
 	if topErr == nil && canonicalOrphanPath(top) == canonicalOrphanPath(target) {
-		if common, err := commonDir(ctx, target); err == nil && common == rootCommon {
+		if common, err := commonDir(ctx, target); err == nil && sameRealLocation(common, rootCommon) {
 			decision.Registered = true
 		}
 	}

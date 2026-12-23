@@ -158,7 +158,7 @@ func validateRoomWorktree(ctx context.Context, root, path, branch string) error 
 	}
 	rootCommon, rootErr := commonDir(ctx, root)
 	pathCommon, pathErr := commonDir(ctx, path)
-	if rootErr != nil || pathErr != nil || rootCommon != pathCommon {
+	if rootErr != nil || pathErr != nil || !sameRealLocation(rootCommon, pathCommon) {
 		return problem("path_exists", "worktree path belongs to another repository")
 	}
 	return nil
