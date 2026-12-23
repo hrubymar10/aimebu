@@ -991,7 +991,16 @@ Roles, agents
   at the turn whose `native_session_started` first reported the handle;
   `RecordNativeSessionStarted` records it beside the handle and every later
   `deliver` of the same session carries it as `native_session_cwd`, so a resume
-  can tell that the checkout moved. NULL — a session from before the column
+  can tell that the checkout moved. A recreated turn's fresh report carries the
+  recreated marker (`native_session_recreated`: the harness recreated the
+  session it was delivered — the stored session directory was gone) and
+  replaces the stored handle and directory when the turn's dispatch recorded
+  the handle that is still stored, overwriting the replaced directory; any
+  other differing handle is still `conflict`, including a marked report from a
+  dispatch that recorded no handle (an older server build, or a turn delivered
+  with no stored session). The exit reset keeps a handle the turn itself
+  reported, while the notice and the context-delivery clear still apply.
+  NULL — a session from before the column
   existed, or a handle never reported — resumes as before. A missing or broken
   native session also starts fresh. The first turn of a
   fresh session receives up to 40 recent messages from rooms the agent is in,
@@ -3958,8 +3967,8 @@ CLI takes that same lock before opening the database to snapshot it.
   workspace and the result carries `{saved:true, path, mime, size}` with the
   path the agent sees (the stdio bridge writes it itself; over the HTTP MCP
   endpoint the server asks the supervisor with `attachment_save`).
-  `attachment_put{room_id,path}` stages one nonempty file for a room the calling agent is a member of. `path` is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). After symlinks are resolved it must lie inside that agent's own checkout or worktree; any other path is rejected. The same 10 MB limit and content checks as a person's upload apply. The returned attachment ID may be used only in that agent's final-answer `attachments` for the same room; a staged file that is never sent expires like a person's unsent upload.   The stdio bridge reads local files; the HTTP toolbox asks the agent's supervisor to read them through a turn-scoped machine frame.
-  `native_session_cwd` rides a started resume whose session recorded the directory it was started in (see **session**); the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, OpenCode native adapter). Every adapter records it; only the OpenCode adapter acts on it today — the others ignore it.
+  `attachment_put{room_id,path}` stages one nonempty file for a room the calling agent is a member of. `path` is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). After symlinks are resolved it must lie inside that agent's own checkout or worktree; any other path is rejected. The same 10 MB limit and content checks as a person's upload apply. The returned attachment ID may be used only in that agent's final-answer `attachments` for the same room; a staged file that is never sent expires like a person's unsent upload. The stdio bridge reads local files; the HTTP toolbox asks the agent's supervisor to read them through a turn-scoped machine frame.
+  `native_session_cwd` rides a started resume whose session recorded the directory it was started in (see **session**); the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, OpenCode native adapter). Every adapter records it; only the OpenCode adapter acts on it today — the others ignore it. `native_session_recreated` rides the recreated turn's own `native_session_started` report: the OpenCode adapter sets it on the fresh session's first event when it started fresh because the stored session directory was lost, the supervisor copies it onto the frame and its journal replay, and the server records the fresh handle and directory in place of the lost ones when the turn's dispatch recorded the handle that is still stored (see **session**); any other differing handle is still `conflict`.
 - S→M `attachment_save{v, req_id, agent_id, turn_id, attachment_id}`; M→S
   `attachment_save_result{v, req_id, agent_id, turn_id, attachment_id,
   details?:{path, mime, size}, code?, message?}`. Sent only when the hello
