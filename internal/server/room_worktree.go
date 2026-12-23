@@ -718,8 +718,9 @@ const closedWorktreeSweepLimit = 4
 // not offered again before every other candidate has had its turn), and reportedErrors keeps a failing room's telemetry to one report per
 // server run, so a removal error that never heals does not call Sentry once a minute for ever. The cursor is a (room, machine) pair: a
 // room id alone offers one machine of a room with several and leaves the others waiting behind the rest of the rotation.
-// loggedKeeps keeps the agent sweep's keep log (removal refusals and guard skips) to one line per (worktree, reason) per server
-// run, so a kept worktree the sweep asks again does not repeat the same line for ever.
+// loggedKeeps keeps the worktree keeps' log (removal refusals and guard skips, agent and closed-room sweeps and re-checks) to
+// one line per (worktree, reason) per server run, so a kept worktree the sweep or re-check asks again does not repeat the same
+// line for ever.
 type worktreeSweepState struct {
 	mu                    sync.Mutex
 	afterRoomID           string
@@ -863,9 +864,10 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 			}
 			// A guard skip on a clean worktree (a queued or running command inside, another owner) is as expected
 			// as a refusal: the row stays as it was, with no record and no notice, and the rotation offers the
-			// pair again after it wraps.
+			// pair again after it wraps. The log line is kept to one per (worktree, reason) per server run, shared
+			// with the re-check, so a recurring skip does not repeat the same line for ever.
 			if guardSkip(err) {
-				log.Printf("closed-room worktree sweep %s: %v", item.RoomID, err)
+				state.logClosedRoomKeepOnce(item, "closed-room worktree sweep", err)
 				continue
 			}
 			// A refusal that says the worktree is not provably safe to remove (another branch at the path, the path occupied,
@@ -974,9 +976,15 @@ func (s *Server) recheckPreservedClosedRoomWorktreesN(ctx context.Context, limit
 			for _, issue := range result.CleanupIssues {
 				log.Printf("closed-room worktree re-check %s: reclaim kept %s (%s: %s)", item.RoomID, issue.Path, issue.Code, issue.Message)
 			}
-			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep,
-			// and so is a guard skip (a queued or running command inside, another owner): the preserved row stays preserved.
-			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil || guardSkip(err) {
+			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep:
+			// the preserved row stays preserved, silent as before.
+			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeCleanupGuard) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil {
+				continue
+			}
+			// A guard skip (a queued or running command inside, another owner) also keeps the preserved row preserved, but
+			// is logged once per (worktree, reason) per server run, shared with the sweep's memory, instead of staying silent.
+			if guardSkip(err) {
+				state.logClosedRoomKeepOnce(item, "closed-room worktree re-check", err)
 				continue
 			}
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)
@@ -994,9 +1002,10 @@ func (s *Server) recheckPreservedClosedRoomWorktreesN(ctx context.Context, limit
 	}
 }
 
-// agentKeepLogCap bounds the agent sweep's once-per-(worktree, reason) keep memory (removal refusals and guard skips): past the
-// cap the memory is dropped and the next pass logs again, so a churn of reasons cannot grow the server's memory without bound.
-const agentKeepLogCap = 1024
+// keepLogCap bounds the once-per-(worktree, reason) keep memory (removal refusals and guard skips, agent and closed-room sweeps
+// and re-checks): past the cap the memory is dropped and the next pass logs again, so a churn of reasons cannot grow the
+// server's memory without bound.
+const keepLogCap = 1024
 
 // logAgentKeepOnce logs one agent worktree's keep — a removal refusal or a guard skip — the first time this server run sees
 // that (worktree, reason) pair and stays quiet for the pair afterwards: the sweep asks a kept worktree again (the hourly
@@ -1004,7 +1013,22 @@ const agentKeepLogCap = 1024
 // drown the host log. The reason text is in the key, so a keep whose cause changes is logged again, and the worktree key
 // carries the agent and machine ids, so same-named worktrees of different agents or machines never share the memory.
 func (state *worktreeSweepState) logAgentKeepOnce(own store.AgentWorktree, err error) {
-	key := own.AgentID + "\x00" + own.MachineID + "\x00" + own.Name + "\x00" + err.Error()
+	key := "agent\x00" + own.AgentID + "\x00" + own.MachineID + "\x00" + own.Name + "\x00" + err.Error()
+	state.logKeepOnce(key, "agent worktree sweep %s: %v", own.Name, err)
+}
+
+// logClosedRoomKeepOnce logs one closed room's worktree keep — a guard skip in the sweep or the re-check — the first time
+// this server run sees that (worktree, reason) pair and stays quiet for the pair afterwards. The sweep and the re-check
+// share the key (the room, machine and path identity plus the reason text), so the same (worktree, reason) is logged once
+// across both, while a changed reason or another worktree is logged again.
+func (state *worktreeSweepState) logClosedRoomKeepOnce(item store.RoomWorktreeInstance, stage string, err error) {
+	key := "room\x00" + item.RoomID + "\x00" + item.MachineID + "\x00" + item.Path + "\x00" + err.Error()
+	state.logKeepOnce(key, "%s %s: %v", stage, item.RoomID, err)
+}
+
+// logKeepOnce logs the line behind key the first time this server run sees that (worktree, reason) pair; the shared memory
+// behind it is bounded by keepLogCap.
+func (state *worktreeSweepState) logKeepOnce(key, format string, args ...any) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.loggedKeeps == nil {
@@ -1013,11 +1037,11 @@ func (state *worktreeSweepState) logAgentKeepOnce(own store.AgentWorktree, err e
 	if state.loggedKeeps[key] {
 		return
 	}
-	if len(state.loggedKeeps) >= agentKeepLogCap {
+	if len(state.loggedKeeps) >= keepLogCap {
 		state.loggedKeeps = map[string]bool{}
 	}
 	state.loggedKeeps[key] = true
-	log.Printf("agent worktree sweep %s: %v", own.Name, err)
+	log.Printf(format, args...)
 }
 
 // sweepAgentError reports one agent's removal error at most once per server run, with the error text in the key so an agent
