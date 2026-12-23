@@ -579,8 +579,13 @@ func TestAcceptsGzip(t *testing.T) {
 // Landed on master with the rc.8 U2 usages card underneath, the two measure
 // 652,879 entry bytes and 1,394,161 across scripts, so the all-scripts ceiling
 // goes to the next 1024 above the measure (1,394,688 = 1,362 x 1024).
+// The rc.8 M2 model-switch kept-session fix (the shared started-line predicate
+// across the three card builders, the kept_started card tests and the rebased
+// docs) measures 653,454 entry bytes and 1,395,113 across scripts on base
+// master 5f5a8b2bc, so the entry ceiling stands and the all-scripts ceiling
+// goes to the next 1024 above the measure (1,395,712 = 1,363 x 1024).
 const entryCeiling = 659_456
-const allScriptsCeiling = 1_394_688
+const allScriptsCeiling = 1_395_712
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
