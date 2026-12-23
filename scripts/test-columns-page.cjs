@@ -252,16 +252,23 @@ async function main() {
     await page.close();
   }
 
-  // The Usages overview stands in for the members column: the handle goes but the column's width stays on the variable, so the overview keeps it.
+  // The Usages overview stands in for the members column: its handle stays and resizes the overview exactly like the members panel's, and the
+  // column's width stays on the variable, so the overview keeps it.
   {
     const page = await mount();
     await drag(page, 'agents', -60); // 320
     await page.evaluate(async () => { const { UsagesPopover } = await import('/js/usages-popover.js'); window.__usagesColumn = new UsagesPopover({ list: async () => ({ providers: [] }) }, () => {}); await window.__usagesColumn.open(); }); // the component portals the overview into the chat while it is open
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
-    assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: true }, 'no members handle while Usages is open');
+    assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: false }, 'the members handle stays while Usages is open');
     const overview = await page.evaluate(() => ({ popover: Math.round(parseFloat(getComputedStyle(document.querySelector('#usages-popover')).width)), variable: document.querySelector('#app-view').style.getPropertyValue('--agents-w'), box: getComputedStyle(document.querySelector('#usages-popover')).boxSizing, display: getComputedStyle(document.querySelector('#usages-popover')).display }));
     assert.deepEqual([overview.popover, overview.variable], [320, '320px'], `the overview has the width of the members column: ${JSON.stringify(overview)}`);
+    // The handle is grabbable over the overview and drags it like the members panel: the pane follows the pointer.
+    await drag(page, 'agents', -60); // 380
+    assert.equal((await aria(page, 'agents')).now, 380, 'the drag over the overview moved the separator like it does over the members panel');
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector('#usages-popover').getBoundingClientRect().width)), 380, 'the overview follows the dragged width');
     await page.evaluate(() => window.__usagesColumn.close());
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: false }, 'and the handle is back with the members panel');
     await page.close();
   }
 
