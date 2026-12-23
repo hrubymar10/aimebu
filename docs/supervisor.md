@@ -826,6 +826,10 @@ through real directories and symlink-free paths and fails closed when the
 registration resolves elsewhere or the admin folder is not a real directory; a
 locked worktree is refused for both force modes and left untouched, and a
 target `.git` pointer resolving outside `<common>/worktrees/` is refused.
+Every path comparison here judges the resolved real locations (symlinks
+resolved on the longest existing prefix), so the same real folder spelled
+through an alias or mount of the project root passes and a path that really
+escapes — through a symlink planted inside — is still refused.
 When no exact entry matches, it cleans stale registrations with `git worktree
 prune --expire=now` only after proving every prunable entry is inside that
 folder, so a person's outside worktree registration is never pruned. The
@@ -895,7 +899,11 @@ a `HEAD` on an unborn branch, a `HEAD` whose ref is not a local branch and a
 of the build output; a proven-clean worktree on another named local branch,
 or detached at a commit a local branch holds, is removed with both branches
 kept. The agent worktree sweep applies the same rules to a stopped agent's
-own worktree.
+own worktree. Its expected refusals are logged once per (worktree, reason) per
+server run — the hourly re-check asks the same preserved refusal again for
+ever, and an hourly line per kept worktree would drown the host log — and a
+refusal whose reason changes is logged again; every other sweep error keeps
+its telemetry report once per run beside the log line.
 The server resends an unconfirmed active spawn after reconnect and
 periodically while the machine remains connected, at most 16 per pass; a
 retry with the same HTTP idempotency key also resends it. Stopped agents are

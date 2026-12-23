@@ -82,7 +82,11 @@ folder when relative) resolves under this project's own
 real directories and symlink-free paths and failing closed when a registration
 points elsewhere or the admin folder is not a real directory; a locked
 worktree is refused for both force modes and left untouched, and a target
-`.git` pointer resolving outside `<common>/worktrees/` is refused. When no exact
+`.git` pointer resolving outside `<common>/worktrees/` is refused. Every path
+comparison here judges the resolved real locations (symlinks resolved on the
+longest existing prefix), so the same real folder spelled through an alias or
+mount of the project root passes and a path that really escapes — through a
+symlink planted inside — is still refused. When no exact
 entry matches, stale registrations are cleaned with `git worktree prune
 --expire=now` only after proving every prunable entry lies inside that folder;
 a person's outside worktree registration is never pruned. The hidden trash is
@@ -213,6 +217,13 @@ sweep the operation's room is the worktree itself, so an old supervisor's
 question exempts nothing and fails closed with the agent's own worktree kept
 until the supervisor is updated; room worktree operations, whose operation's
 room is the owning room, are the ones exempted today.
+
+The agent sweep's expected refusals are
+logged once per (worktree, reason) per server run — the hourly re-check asks
+the same preserved refusal again for ever, and an hourly line per kept
+worktree would drown the host log — and a refusal whose reason changes is
+logged again; every other sweep error keeps its telemetry report once per run
+beside the log line.
 
 The close sweep and the daily cleanup also reclaim regenerable build output
 inside worktrees that stay preserved. When a closed room's worktree is kept

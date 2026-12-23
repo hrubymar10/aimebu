@@ -2656,7 +2656,10 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   resolves under the project's own `.aimebu/worktrees/` folder — failing closed
   if it resolves elsewhere, a locked worktree is refused for both force modes
   and left untouched, or the admin folder is not a real directory, and a
-  target `.git` pointer resolving outside `<common>/worktrees/` is refused —
+  target `.git` pointer resolving outside `<common>/worktrees/` is refused;
+  the comparisons judge resolved real locations, so the same real folder
+  spelled through an alias or mount of the project root passes while a path
+  that really escapes, through a symlink planted inside, is still refused —
   and falls back to `git worktree prune --expire=now` only
   when every prunable entry is provably in that folder, then deletes the hidden
   trash and verifies both paths absent. If deleting the trash fails, the

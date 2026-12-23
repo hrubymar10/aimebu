@@ -35,27 +35,34 @@ func preflightWorktreeRegistration(ctx context.Context, root, common, worktreeRo
 	if pointer, ok, err := targetAdminPointer(target); err != nil {
 		return err
 	} else if ok {
-		if pointer == adminRoot {
+		resolvedAdminRoot, adminResolved := realPathWithLexicalTail(adminRoot)
+		resolvedPointer, pointerResolved := realPathWithLexicalTail(pointer)
+		if pointerResolved && adminResolved && resolvedPointer == resolvedAdminRoot {
 			return problem("unsafe_path", "the worktree's Git admin entry is not a real directory")
 		}
-		if filepath.Dir(pointer) != adminRoot {
+		resolvedParent, parentResolved := realPathWithLexicalTail(filepath.Dir(pointer))
+		if !parentResolved || !adminResolved || resolvedParent != resolvedAdminRoot {
 			return problem("unsafe_path", "the worktree's Git admin entry resolves outside the project's Git worktrees folder")
 		}
+		resolvedWant, wantResolved := realPathWithLexicalTail(want)
 		found := false
 		for _, entry := range entries {
-			if entry.dir == pointer {
-				found = true
-				if entry.worktreePath != want {
-					return problem("unsafe_path", "the worktree's Git admin entry records a gitdir outside the project's worktrees folder")
-				}
-				if !pathUnderRealWorktreeRoot(worktreeRoot, entry.worktreePath) {
-					return problem("unsafe_path", "the worktree's recorded gitdir resolves outside the project's worktrees folder")
-				}
-				if entry.locked {
-					return problem("worktree_remove_failed", "worktree is locked")
-				}
-				break
+			resolvedEntry, entryResolved := realPathWithLexicalTail(entry.dir)
+			if !entryResolved || !pointerResolved || resolvedEntry != resolvedPointer {
+				continue
 			}
+			found = true
+			resolvedRecorded, recordedResolved := realPathWithLexicalTail(entry.worktreePath)
+			if !recordedResolved || !wantResolved || resolvedRecorded != resolvedWant {
+				return problem("unsafe_path", "the worktree's Git admin entry records a gitdir outside the project's worktrees folder")
+			}
+			if !pathUnderRealWorktreeRoot(worktreeRoot, entry.worktreePath) {
+				return problem("unsafe_path", "the worktree's recorded gitdir resolves outside the project's worktrees folder")
+			}
+			if entry.locked {
+				return problem("worktree_remove_failed", "worktree is locked")
+			}
+			break
 		}
 		if !found {
 			return problem("unsafe_path", "the worktree's Git admin entry is missing or not a real directory")
@@ -257,13 +264,51 @@ func scanWorktreeAdminEntries(common string) ([]worktreeAdminEntry, error) {
 }
 
 func exactWorktreeAdminEntries(entries []worktreeAdminEntry, want string) []worktreeAdminEntry {
+	resolvedWant, wantResolved := realPathWithLexicalTail(want)
+	if !wantResolved {
+		return nil
+	}
 	var exact []worktreeAdminEntry
 	for _, entry := range entries {
-		if entry.worktreePath == want {
+		if resolved, ok := realPathWithLexicalTail(entry.worktreePath); ok && resolved == resolvedWant {
 			exact = append(exact, entry)
 		}
 	}
 	return exact
+}
+
+// realPathWithLexicalTail resolves path's longest existing prefix with filepath.EvalSymlinks and keeps the missing tail lexical, so
+// two spellings of one real path compare equal even when a trailing component does not exist (a worktree already moved aside, a
+// stale registration whose folder is gone). It fails closed: a path whose existing prefix cannot be resolved reports not ok, and
+// a missing tail may only hold plain names, never a dot component.
+func realPathWithLexicalTail(path string) (string, bool) {
+	path = filepath.Clean(path)
+	current := path
+	var tail []string
+	for {
+		if _, err := os.Stat(current); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		parent, name := filepath.Split(current)
+		if name == "" {
+			return "", false
+		}
+		tail = append([]string{name}, tail...)
+		current = filepath.Clean(parent)
+	}
+	resolved, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return "", false
+	}
+	for _, name := range tail {
+		if name == "" || name == "." || name == ".." {
+			return "", false
+		}
+		resolved = filepath.Join(resolved, name)
+	}
+	return resolved, true
 }
 
 func targetAdminPointer(target string) (string, bool, error) {
@@ -375,36 +420,20 @@ func checkWorktreePruneSafe(ctx context.Context, root, worktreeRoot string) erro
 	return check()
 }
 
-// pathUnderRealWorktreeRoot reports whether path lies strictly inside worktreeRoot, is lexically under it, and has no existing
-// component that is a symlink. A missing component is fine (a stale registration's worktree is gone); only the existing prefix is
-// checked before returning true.
+// pathUnderRealWorktreeRoot reports whether path's real location lies strictly inside worktreeRoot's real location: both are
+// resolved through symlinks, so two spellings of one real folder (a project root reached through a symlink) compare equal, and a
+// path whose real location escapes the folder — including through a symlink planted inside — is refused. A missing tail stays
+// lexical (a stale registration's worktree is gone), so only the existing prefix resolves; a prefix that cannot be resolved fails
+// closed.
 func pathUnderRealWorktreeRoot(worktreeRoot, path string) bool {
-	worktreeRoot = filepath.Clean(worktreeRoot)
-	path = filepath.Clean(path)
-	rel, err := filepath.Rel(worktreeRoot, path)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	resolvedRoot, rootResolved := realPathWithLexicalTail(worktreeRoot)
+	resolvedPath, pathResolved := realPathWithLexicalTail(path)
+	if !rootResolved || !pathResolved {
 		return false
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	current := worktreeRoot
-	for i, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return false
-		}
-		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-		if err != nil {
-			return false
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return false
-		}
-		if i < len(parts)-1 && !info.IsDir() {
-			return false
-		}
+	rel, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
 	}
 	return true
 }

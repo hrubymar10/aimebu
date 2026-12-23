@@ -718,6 +718,8 @@ const closedWorktreeSweepLimit = 4
 // not offered again before every other candidate has had its turn), and reportedErrors keeps a failing room's telemetry to one report per
 // server run, so a removal error that never heals does not call Sentry once a minute for ever. The cursor is a (room, machine) pair: a
 // room id alone offers one machine of a room with several and leaves the others waiting behind the rest of the rotation.
+// loggedRefusals keeps the agent sweep's refusal log to one line per (worktree, reason) per server run, so the hourly re-check of a
+// preserved row does not repeat the same line for ever.
 type worktreeSweepState struct {
 	mu                    sync.Mutex
 	afterRoomID           string
@@ -729,6 +731,7 @@ type worktreeSweepState struct {
 	preservedAfterAgent   string
 	preservedAfterAgentM  string
 	reportedErrors        map[string]bool
+	loggedRefusals        map[string]bool
 }
 
 func (s *Server) worktreeSweep() *worktreeSweepState {
@@ -991,6 +994,32 @@ func (s *Server) recheckPreservedClosedRoomWorktreesN(ctx context.Context, limit
 	}
 }
 
+// agentRefusalLogCap bounds the agent sweep's once-per-(worktree, reason) refusal memory: past the cap the memory is dropped
+// and the next pass logs again, so a churn of reasons cannot grow the server's memory without bound.
+const agentRefusalLogCap = 1024
+
+// logAgentRefusalOnce logs one agent worktree's refusal the first time this server run sees that (worktree, reason) pair and
+// stays quiet for the pair afterwards: the sweep records a refused row as preserved and the hourly re-check asks it again for
+// ever, and an hourly line per kept worktree would drown the host log. The reason text is in the key, so a refusal whose cause
+// changes is logged again, and the worktree key carries the agent and machine ids, so same-named worktrees of different agents
+// or machines never share the memory.
+func (state *worktreeSweepState) logAgentRefusalOnce(own store.AgentWorktree, err error) {
+	key := own.AgentID + "\x00" + own.MachineID + "\x00" + own.Name + "\x00" + err.Error()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.loggedRefusals == nil {
+		state.loggedRefusals = map[string]bool{}
+	}
+	if state.loggedRefusals[key] {
+		return
+	}
+	if len(state.loggedRefusals) >= agentRefusalLogCap {
+		state.loggedRefusals = map[string]bool{}
+	}
+	state.loggedRefusals[key] = true
+	log.Printf("agent worktree sweep %s: %v", own.Name, err)
+}
+
 // sweepAgentError reports one agent's removal error at most once per server run, with the error text in the key so an agent
 // whose failure changes its cause can be reported again; the log line stays every time.
 func (state *worktreeSweepState) sweepAgentError(ctx context.Context, agentID string, err error) {
@@ -1117,9 +1146,10 @@ func (s *Server) sweepOneAgentWorktree(ctx context.Context, state *worktreeSweep
 		}
 		// A refusal that says the worktree is not provably safe to remove is an expected keep: it is recorded as the agent
 		// worktree's state, so the row leaves the ready rotation until the hourly re-check asks again, and nothing goes to
-		// telemetry — one issue per agent for one expected cause would be noise.
+		// telemetry — one issue per agent for one expected cause would be noise. The re-check asks the same refusal again
+		// every hour, so the log line is kept to one per (worktree, reason) per server run.
 		if refusal := removalRefusal(err); refusal != nil {
-			log.Printf("agent worktree sweep %s: %v", own.Name, err)
+			state.logAgentRefusalOnce(own, err)
 			if recordErr := s.Store.SetAgentWorktreeState(ctx, own.AgentID, "preserved"); recordErr != nil {
 				state.sweepAgentError(ctx, own.AgentID, recordErr)
 			}
