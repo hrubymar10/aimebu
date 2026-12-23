@@ -63,11 +63,11 @@ export class ColumnResize {
     if (name === 'rooms') return !this.app.classList.contains('rooms-collapsed');
     return !this.chat.classList.contains('agents-collapsed') && !this.app.classList.contains('no-room') && !(this.threadOpen() && window.innerWidth < THREAD_BESIDE);
   }
-  // Whether its handle is there to use: the column is present, and the Usages overview is not standing in for the members column.
+  // Whether its handle is there to use: the column is present. The Usages overview stands in for the members column and keeps its width in --agents-w, so the members handle stays over it and resizes it like any other panel; the watcher below re-renders the handles when the overview opens or closes.
   shown(name) {
     if (name === 'thread') return this.threadOpen() && !this.phone();
     if (name !== 'rooms' && !this.popoverWatched) { const popover = this.chat.querySelector('#usages-popover'); if (popover) { this.popoverWatched = true; this.watch(popover, ['hidden']); } }
-    return this.present(name) && (name === 'rooms' || !this.chat.querySelector('#usages-popover:not([hidden])'));
+    return this.present(name);
   }
   // What the gaps take from the chat on a desktop window: a gap at each side of the window and one beside each column that is there.
   chrome(columns) { return 2 * GAP + columns * GAP; }

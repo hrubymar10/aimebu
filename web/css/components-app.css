@@ -2101,7 +2101,7 @@ html.col-grips .col-resizer::after { opacity: 1; }
 .col-resizer[hidden] { display: none; }
 .col-resizer-rooms { grid-column: 1; grid-row: 2; justify-self: end; margin-right: calc(-1 * var(--gap, 6px)); position: relative; }
 .col-resizer-agents { position: absolute; top: 0; bottom: 0; right: var(--agents-w, 260px); }
-.chat:has(> #usages-popover:not([hidden])) .col-resizer-agents, .chat.agents-collapsed .col-resizer-agents { display: none; }
+.chat.agents-collapsed .col-resizer-agents { display: none; }
 html.col-resizing, html.col-resizing * { cursor: col-resize !important; user-select: none !important; }
 @media (max-width: 700px) { .col-resizer { display: none; } }
 
