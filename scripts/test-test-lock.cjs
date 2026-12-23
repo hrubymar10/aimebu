@@ -203,6 +203,13 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   plain.kill();
   assert.equal(spawnSync('sh', [script], { env }).status, 2, 'no command is a usage error');
   assert.equal(spawnSync('sh', [script, '--exclusive', 'true'], { env: { ...env, AIMEBU_TEST_LOCK_SLOTS: 'x' } }).status, 2, 'a bad slot count is a usage error');
+  // One leading -- is the end of options, after --exclusive too: the command itself may begin with -, and -- is never run as the command
+  // (it is on no PATH, so treating it as the command died with 127). A bare -- with no command stays a usage error.
+  assert.equal(spawnSync('sh', [script, '--', 'true'], { env }).status, 0, 'a leading -- is dropped, and the command runs');
+  assert.equal(spawnSync('sh', [script, '--exclusive', '--', 'true'], { env }).status, 0, 'a leading -- is accepted after --exclusive too');
+  const bareDash = spawnSync('sh', [script, '--'], { env, encoding: 'utf8' });
+  assert.equal(bareDash.status, 2, 'a bare -- with no command is a usage error');
+  assert.match(bareDash.stderr, /usage: scripts\/test-lock\.sh \[--exclusive\] \[--\] <command>/, 'the bare -- usage error shows the updated synopsis');
 
   // A slot holder must reject an exclusive child before it can queue behind its own lock.
   const nestedEnv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'nested-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'nested-queue') };
@@ -287,6 +294,9 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     for (let i = 0; i < 2; i++) fs.writeFileSync(path.join(work, 'started-nf.rel' + i), '');
     assert.deepEqual(await Promise.all([...two.map(t => t.done), third.done]), [0, 0, 0]);
     assert.equal(third.out, 'third-ran\n');
+    // The fallback path parses its arguments before it diverges, and it drops one leading -- exactly like the flock path.
+    const nfDash = spawnSync('sh', [script, '--', 'true'], { env: { ...fenv, AIMEBU_TEST_LOCK: path.join(work, 'nflock-dash-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'nflock-dash-queue') } });
+    assert.equal(nfDash.status, 0, 'the fallback path drops a leading -- too');
   } else console.log('test-lock: no working python3 here, skipped the no-flock fallback cases');
 
   // With neither flock nor a working python3 on PATH the script fails fast, before it creates anything, instead of looping forever on

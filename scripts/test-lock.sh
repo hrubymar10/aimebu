@@ -41,7 +41,7 @@
 #     fallback even where flock exists (test-only, like AIMEBU_TEST_LOCK_NOW).
 #
 # The queue directory is world-writable and sticky like /tmp, so callers running as different users can share it.
-# usage: scripts/test-lock.sh [--exclusive] <command> [args...]
+# usage: scripts/test-lock.sh [--exclusive] [--] <command> [args...]
 # make test-web, test-full, test-ui, e2e and gate take the lock themselves; run them without this wrapper.
 # env:   AIMEBU_TEST_LOCK (default /tmp/aimebu-test.lock), AIMEBU_TEST_QUEUE (default /tmp/aimebu-test.queue),
 #        AIMEBU_TEST_LOCK_SLOTS (how many commands hold the lock at once, default 3), AIMEBU_TEST_LOCK_POLL (seconds between tries, default 1),
@@ -53,12 +53,15 @@
 set -u
 mode=slot
 if [ "${1:-}" = --exclusive ]; then mode=excl; shift; fi
+# One leading -- is the end of options, after --exclusive too: the command itself may begin with -, and -- is never run as the command (it is
+# on no PATH, so running it died with 127). A second -- belongs to the command, like a double -- anywhere else.
+if [ "${1:-}" = -- ]; then shift; fi
 if [ "$mode" = excl ] && [ "${AIMEBU_TEST_LOCK_HELD:-}" = slot ]; then
 	echo "nested test lock: this command takes the exclusive lock itself (for example make gate); run it without scripts/test-lock.sh" >&2
 	exit 2
 fi
 if [ $# -eq 0 ]; then
-	echo "usage: scripts/test-lock.sh [--exclusive] <command> [args...]" >&2
+	echo "usage: scripts/test-lock.sh [--exclusive] [--] <command> [args...]" >&2
 	exit 2
 fi
 if [ "${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then

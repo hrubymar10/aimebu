@@ -68,6 +68,9 @@ served across the slots, and prints who holds each slot and your position
 while it waits. Whole-machine runs — `make test-full`, `make test-ui`, `make gate`,
 and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
+One leading `--` is accepted after the flags as the end of options
+(`scripts/test-lock.sh [--exclusive] [--] <command>`), so a command that begins
+with `-` still runs, and a bare `--` with no command is a usage error.
 Run `make test-web`, `make test-full`, `make gate`, `make test-ui` and `make e2e` directly: they take
 the lock themselves (`test-web` around its bundle-ceiling Go test) and must not be wrapped
 in `scripts/test-lock.sh`.
