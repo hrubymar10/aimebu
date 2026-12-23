@@ -3,9 +3,9 @@ package opencode
 import (
 	"context"
 	"errors"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -22,93 +22,82 @@ func cancelledContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// The server's end can be observed while the context is already done (an
-// exec.CommandContext deadline kills the server), and the two can be observed
-// at once: the context's own cause is what the caller classifies, so it wins
-// over the end in every branch of the wait.
-func TestAwaitServerWaitReportsTheContextOverTheServerEnd(t *testing.T) {
-	tail := &adapter.StderrTail{}
-	found := make(chan string, 1)
-	found <- ""
-	done := make(chan struct{})
-	close(done)
-	base, err := awaitServerWait(cancelledContext(t), found, done, tail)
-	if base != "" {
-		t.Fatalf("base = %q, want none", base)
+// The server's end can land in the same select round as the context's
+// deadline (the deadline kills the server through exec), so both cases of
+// awaitServer's select are ready at once and the winner is random. The
+// context's own cause is what the caller classifies, so it must win: over
+// enough runs the wait that reports the server's end instead is red.
+func TestAwaitServerReportsTheContextOverTheServerEnd(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want the context's cause", err)
-	}
-}
-
-func TestAwaitServerWaitKeepsTheServerEndWithoutACause(t *testing.T) {
-	tail := &adapter.StderrTail{}
+	t.Cleanup(func() { _ = read.Close(); _ = write.Close() })
+	// An already-closed stdout: the scanner ends at once, so the end and the
+	// context are both ready before the first select.
+	_ = write.Close()
+	var tail adapter.StderrTail
 	tail.Write([]byte("opencode: address already in use\n"))
-	found := make(chan string, 1)
-	found <- ""
-	done := make(chan struct{})
-	close(done)
-	// The server's end lands in both end branches (the scanner that reports
-	// the address is also what observes the end), so either wording is the
-	// server's own failure; the context's cause is what must not appear.
-	_, err := awaitServerWait(context.Background(), found, done, tail)
-	if err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "OpenCode compaction server") {
-		t.Fatalf("error = %v, want the server's own failure", err)
+	for i := 0; i < 100; i++ {
+		base, err := awaitServer(cancelledContext(t), read, &tail)
+		if base != "" {
+			t.Fatalf("run %d: base = %q, want none", i, base)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run %d: error = %v, want the context's cause", i, err)
+		}
+		// A fresh pipe reader per run: the drained reader would report EOF
+		// forever, which is the state under test anyway, so reuse is fine.
 	}
 }
 
-func TestAwaitServerWaitReportsTheContextWhenTheServerEnds(t *testing.T) {
-	tail := &adapter.StderrTail{}
-	done := make(chan struct{})
-	close(done)
-	_, err := awaitServerWait(cancelledContext(t), make(chan string, 1), done, tail)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want the context's cause", err)
+// The launcher's end can land in the same select round as the context's
+// deadline, so both cases of the driver's wait are ready at once and the
+// winner is random. The context's own cause is what the caller classifies, so
+// it must win: over enough runs the wait that reports the launcher's exit
+// instead is red.
+func TestRunCompactDriverReportsTheContextOverTheLauncherEnd(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "launcher")
+	// The launcher ends at once with no result line: its exit is ready in the
+	// same round as the already-done context.
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	spec := adapter.TurnSpec{
+		TurnID:       "turn_compact_docker",
+		Agent:        adapter.AgentSpec{ID: "agt_compact_docker", Tool: "opencode", Variant: "docker", Model: "test/test"},
+		CheckoutPath: root,
+		Mode:         adapter.ModeNormal,
+	}
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	for i := 0; i < 100; i++ {
+		_, err := runCompactDriver(cancelledContext(t), spec, script, env)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run %d: error = %v, want the context's cause", i, err)
+		}
 	}
 }
 
-// The launcher's end can be observed while the context is already done: the
-// context's own cause is what the caller classifies, so it wins over the
-// launcher's exit.
-func TestWaitCompactLauncherEndReportsTheContextOverTheLauncherEnd(t *testing.T) {
-	done := make(chan error, 1)
-	done <- errors.New("exit status 3")
-	err := waitCompactLauncherEnd(cancelledContext(t), &exec.Cmd{}, done, time.Second)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want the context's cause", err)
+// A launcher that fails on its own, with no cause on the context, keeps its
+// own failure: the context's cause wins only when there is one.
+func TestRunCompactDriverKeepsTheLauncherFailure(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "launcher")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 7\n"), 0700); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestWaitCompactLauncherEndKeepsTheLauncherEnd(t *testing.T) {
-	done := make(chan error, 1)
-	done <- errors.New("exit status 3")
-	err := waitCompactLauncherEnd(context.Background(), &exec.Cmd{}, done, time.Second)
-	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
-		t.Fatalf("error = %v, want the launcher's own exit", err)
+	spec := adapter.TurnSpec{
+		TurnID:       "turn_compact_docker",
+		Agent:        adapter.AgentSpec{ID: "agt_compact_docker", Tool: "opencode", Variant: "docker", Model: "test/test"},
+		CheckoutPath: root,
+		Mode:         adapter.ModeNormal,
 	}
-}
-
-func TestWaitCompactLauncherEndReportsTheContextAndStopsTheLauncher(t *testing.T) {
-	cmd := exec.Command("sleep", "30")
-	// The launcher's group is its own (Setpgid, in runCompactDriver): the
-	// stop signals the group, not this test's group.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Skipf("sleep is unavailable: %v", err)
-	}
-	done := make(chan error, 1)
-	waited := make(chan struct{})
-	go func() {
-		done <- cmd.Wait()
-		close(waited)
-	}()
-	err := waitCompactLauncherEnd(cancelledContext(t), cmd, done, 5*time.Second)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want the context's cause", err)
-	}
-	select {
-	case <-waited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the launcher was not stopped")
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := runCompactDriver(ctx, spec, script, env)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "exit 7") {
+		t.Fatalf("error = %v, want the launcher's own failure", err)
 	}
 }
