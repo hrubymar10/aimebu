@@ -456,6 +456,34 @@ func TestCloseDispatcherTrackToolForwardsBody(t *testing.T) {
 	}
 }
 
+func TestMemoryListSharedNotesDefaultsScopeKey(t *testing.T) {
+	var paths []string
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.RequestURI())
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer httpServer.Close()
+	s := Server{URL: httpServer.URL, Key: "aak_test"}
+	// The list defaults an omitted shared-notes scope key to the global bucket, like the server's own list rule and the tool
+	// description say; a write still names the key, because the update and remove routes keep the strict scope rule.
+	response, _ := s.Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_list","arguments":{"scope":"agent_shared_notes"}}}`))
+	if strings.Contains(string(response), `"isError":true`) {
+		t.Fatalf("list refused an omitted shared-notes scope key: %s", response)
+	}
+	for name, args := range map[string]string{
+		"memory_update": `{"scope":"agent_shared_notes","id":"knw_1","rev":1,"body":"next"}`,
+		"memory_remove": `{"scope":"agent_shared_notes","id":"knw_1","rev":1}`,
+	} {
+		response, _ := s.Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`))
+		if !strings.Contains(string(response), `"isError":true`) {
+			t.Fatalf("%s accepted an omitted shared-notes scope key: %s", name, response)
+		}
+	}
+	if len(paths) != 1 || paths[0] != "GET /api/agent/memory?scope=agent_shared_notes&scope_key=global" {
+		t.Fatalf("paths=%+v", paths)
+	}
+}
+
 func TestMemoryToolsForwardScopeAndEncodedQuery(t *testing.T) {
 	var paths []string
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
