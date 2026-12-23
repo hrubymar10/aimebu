@@ -27,7 +27,7 @@ function loadCollapsed() { try { const list = JSON.parse(localStorage.getItem(co
 export class SidebarStore {
   constructor({ onSelect }) {
     this.onSelect = onSelect;
-    this.projects = new Map(); this.rooms = new Map(); this.refreshTimers = new Map();
+    this.projects = new Map(); this.rooms = new Map(); this.refreshTimers = new Map(); this.refreshPending = new Map();
     this.projectStatusCounts = memoProjectStatusCounts();
     this.projectStatus = new Map(); this.statusTimers = new Map();
     this.version = signal(0);
@@ -72,7 +72,7 @@ export class SidebarStore {
     this.generation++;
     clearTimeout(this.muteTimer);
     for (const timer of this.refreshTimers.values()) clearTimeout(timer);
-    this.refreshTimers.clear();
+    this.refreshTimers.clear(); this.refreshPending.clear();
     for (const timer of this.statusTimers.values()) clearTimeout(timer);
     this.statusTimers.clear(); this.projectStatus.clear();
     for (const timer of this.archiveTimers.values()) clearTimeout(timer);
@@ -267,14 +267,23 @@ export class SidebarStore {
     this.touch();
   }
 
-  // A burst of turn events gives a project one trailing refresh after a quiet second.
-  scheduleRefresh(id, delay = 1000) {
+  // A burst of events gives a project one trailing refresh after a quiet second. A pending `mark: false` (a read cursor moved elsewhere)
+  // stays in force when another event joins the burst, so the refresh never undoes that mark; `after` runs once the fresh list is in.
+  scheduleRefresh(id, delay = 1000, { mark = true, after } = {}) {
+    const pending = this.refreshPending.get(id);
+    const afterCallbacks = [...(pending?.after || [])];
+    if (after) afterCallbacks.push(after);
+    const wants = { mark: pending ? pending.mark && mark : mark, after: afterCallbacks };
     clearTimeout(this.refreshTimers.get(id));
     const generation = this.generation;
     this.refreshTimers.set(id, setTimeout(() => {
-      this.refreshTimers.delete(id);
-      if (this.owns(generation)) this.refreshProject(id, { statusNow: true }).catch(() => {});
+      this.refreshTimers.delete(id); this.refreshPending.delete(id);
+      if (!this.owns(generation)) return;
+      this.refreshProject(id, { mark: wants.mark, statusNow: true })
+        .then(() => { if (this.owns(generation)) for (const run of wants.after) run(); })
+        .catch(() => {});
     }, delay));
+    this.refreshPending.set(id, wants);
   }
 
   // A room removed on the server is dropped here by name: a project refresh only adds and updates.

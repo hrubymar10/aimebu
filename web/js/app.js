@@ -769,25 +769,30 @@ async function signedIn(session) {
       if (event.kind === 'project_created' || event.kind === 'project_updated' || event.kind === 'project_archived' || event.kind === 'project_reopened') { const projects = await request('/api/projects'); if (!active()) return; const project = projects.find(p => p.id === event.project_id); if (project) { await sidebar.addProject(project); if (!active()) return; refreshEmptyState(); const open = chat.room && sidebar.rooms.get(chat.room.id); if (open && open.project_id === event.project_id && event.kind !== 'project_created') { chat.title.textContent = open.title; chat.setRoomFacts(open); teamFlowHome.refreshIfProject(event.project_id); } if (event.kind === 'project_updated' && settings.project.store.projectID.peek() === event.project_id) void settings.project.store.flow.load(event.project_id); } }
       // The person's own read position moved (a mark here, or in another tab or device; the server sends this event to that person's sessions only):
       // read the counts, without marking the open room read again, which would undo a Mark unread made elsewhere.
-      else if (event.kind === 'read_cursor_moved' && payload.user_id === currentUser) { await sidebar.refreshProject(event.project_id, { mark: false }); if (active() && event.room_id && event.room_id === chat.room?.id) void agents.refresh(); } // the agent cards' "finished, not yet seen" follows this person's cursor
-      else if (event.kind === 'room_preference_changed' && payload.user_id === currentUser) await sidebar.refreshProject(event.project_id);
+      else if (event.kind === 'read_cursor_moved' && payload.user_id === currentUser) { sidebar.scheduleRefresh(event.project_id, 1000, { mark: false }); if (active() && event.room_id && event.room_id === chat.room?.id) void agents.refresh(); } // the agent cards' "finished, not yet seen" follows this person's cursor
+      else if (event.kind === 'room_preference_changed' && payload.user_id === currentUser) sidebar.scheduleRefresh(event.project_id);
       else if (event.kind === 'room_removed') await roomRemoved(event.project_id, payload.room_id);
       else if (event.kind === 'project_removed') await projectRemoved(payload.project_id);
       else if (event.kind === 'room_created' || ['room_renamed', 'room_closing', 'room_closed', 'room_reopened', 'room_close_cancelled', 'room_close_blocked'].includes(event.kind)) {
-        await sidebar.refreshProject(event.project_id);
+        sidebar.scheduleRefresh(event.project_id, 1000, { after: () => {
+          if (!active()) return;
+          if (event.kind === 'room_close_blocked') chat.showCloseBlocked(event.room_id, payload.reason);
+          // A rename of any room of the open room's project redraws it too: the header's path names the rooms above it.
+          if (chat.room?.id === event.room_id || (event.kind === 'room_renamed' && chat.room?.project_id === event.project_id)) {
+            const room = sidebar.rooms.get(chat.room.id) || chat.room;
+            chat.setRoomFacts(room); agents.setRoomFacts(room);
+          }
+        } });
         if (!active()) return;
-        if (event.kind === 'room_close_blocked') chat.showCloseBlocked(event.room_id, payload.reason);
-        // A rename of any room of the open room's project redraws it too: the header's path names the rooms above it.
-        if (chat.room?.id === event.room_id || (event.kind === 'room_renamed' && chat.room?.project_id === event.project_id)) {
-          const room = sidebar.rooms.get(chat.room.id) || chat.room;
-          chat.setRoomFacts(room); agents.setRoomFacts(room);
-        }
         if (event.kind !== 'room_created') await inbox.refresh();
       }
       else if (event.kind === 'message_created' || event.kind === 'room_member_joined' || event.kind === 'room_member_left') {
         // The room's own level decides before the list refreshes; the room being read, in a focused tab, needs no alert.
         if (event.kind === 'message_created') notifications.message(payload, sidebar.rooms.get(event.room_id), sidebar.projects, currentUser, watchingRoom({ openRoomID: chat.room?.id, roomID: event.room_id, inboxOpen: !inbox.view.hidden, visible: document.visibilityState === 'visible', focused: document.hasFocus(), covered: drawerCoversChat() }));
-        await sidebar.refreshProject(event.project_id);
+        sidebar.scheduleRefresh(event.project_id, 1000, { after: () => {
+          if (!active()) return;
+          if (chat.room?.id === event.room_id) chat.setRoomFacts(sidebar.rooms.get(event.room_id) || chat.room);
+        } });
         if (!active()) return;
         if (event.kind !== 'message_created' && chat.room?.id === event.room_id) agents.refreshPresence(); // the member list on show follows who is in the room
         if (chat.room?.id === event.room_id) {
@@ -804,7 +809,7 @@ async function signedIn(session) {
       if ((event.kind === 'project_member_changed' || event.kind === 'user_invite_redeemed') && chat.room && chat.room.project_id === event.project_id) { chat.loadMentionLogins(chat.room, true); if (event.kind === 'project_member_changed') agents.refreshPresence(); } // a role change shows on the open member cards
       if (!active()) return;
       if (event.room_id && event.room_id === chat.room?.id && ['room_read_changed', 'message_created', 'turn_recorded', 'turn_process_exit', 'turn_finished'].includes(event.kind)) receipts.schedule();
-      if (event.kind.startsWith('inbox_item_')) { await inbox.source.changed?.(); if (active() && event.project_id) await sidebar.refreshProject(event.project_id); }
+      if (event.kind.startsWith('inbox_item_')) { await inbox.source.changed?.(); if (active() && event.project_id) sidebar.scheduleRefresh(event.project_id); }
       if (['limit_guard_soft', 'limit_guard_hard', 'limit_guard_clear', 'limit_guard_reached'].includes(event.kind)) {
         await inbox.refresh().catch(() => {});
         void health.refreshLimits();

@@ -196,6 +196,33 @@ async function main() {
             out.usageInboxReads = { first, changed, legacy, beforeReconnect, onReady, afterReconnect: inboxReads, usageUpdates, reconnects };
           } finally { stream.stop(); window.fetch = fetchBefore; }
         }
+        // 5e. A throwing event handler is reported (console and the Sentry hook once) and the socket carries on with the next event.
+        {
+          // The server versions a module's relative imports: reach telemetry under the same versioned URL events.js imports.
+          const version = /telemetry\.js\?v=([0-9a-f]+)/.exec(await (await fetch('/js/events.js')).text())?.[1];
+          const { resetTelemetryForTest, startTelemetry } = await import(`/js/telemetry.js${version ? `?v=${version}` : ''}`);
+          const sent = [];
+          const fake = { setUser() {}, init() {}, browserTracingIntegration: () => 'tracing', captureException: error => sent.push(error.message), withScope: run => run({ setTag: (name, value) => sent.push(`${name}=${value}`), setFingerprint() {}, setLevel() {} }) };
+          const errors = [], originalConsoleError = console.error;
+          resetTelemetryForTest(); globalThis.Sentry = fake;
+          await startTelemetry({ dsn: 'https://k@h.example/1' }, { load: async () => {}, Sentry: () => fake });
+          console.error = (...args) => errors.push(args.map(String).join(' '));
+          try {
+            sockets.length = 0;
+            const applied = [], states = [];
+            let thrown = false;
+            const stream = new EventStream(event => {
+              applied.push(event.seq);
+              if (event.seq === 1 && !thrown) { thrown = true; throw new Error('handler exploded'); }
+            }, async () => 0, state => states.push(state), 0);
+            stream.start();
+            sockets[0].emit({ type: 'ready', seq: 0 }); await stream.pending;
+            sockets[0].emit({ type: 'event', event: { seq: 1 } }); await stream.pending;
+            sockets[0].emit({ type: 'event', event: { seq: 2 } }); await stream.pending;
+            out.handlerError = { applied, seq: stream.seq, state: states.at(-1), closed: sockets[0].closed, sockets: sockets.length, sent, consoleError: errors.some(line => line.includes('handler exploded')) };
+            stream.stop();
+          } finally { console.error = originalConsoleError; delete globalThis.Sentry; resetTelemetryForTest(); }
+        }
       } finally { window.WebSocket = original; }
       // 6. The update bar: it asks, a click reloads, and a hidden page with nothing typed reloads by itself.
       {
@@ -230,6 +257,7 @@ async function main() {
     assert.deepEqual(result.equalReconnect, { applied: [], snapshots: 0, seq: 4 }, 'a reconnect with the same cursor takes no snapshot');
     assert.deepEqual(result.quietReconnectFailure, { failed: { snapshots: 1, seq: 0 }, retried: { snapshots: 2, seq: 42 } }, 'a failed snapshot on a quiet reconnect leaves the cursor to retry');
     assert.deepEqual(result.usageInboxReads, { first: 1, changed: 2, legacy: 3, beforeReconnect: 4, onReady: 5, afterReconnect: 6, usageUpdates: 34, reconnects: 1 }, 'a quiet reconnect reads Inbox on ready, before another usage hint, while bursts still coalesce');
+    assert.deepEqual(result.handlerError, { applied: [1, 2], seq: 2, state: 'Live', closed: false, sockets: 1, sent: ['source=event.handler', 'handler exploded'], consoleError: true }, 'a throwing event handler is reported once to console and Sentry and the stream stays Live with the next event applied');
     assert.equal(result.sameBuild, 0, 'the same build after a reconnect is not news');
     assert.deepEqual(result.newBuild, [['v2', 'v1']], 'a different build is reported once, against the one the page started with');
     assert.deepEqual(result.bar, { text: 'aimebu was updated. Reload to use the new version.Reload', role: 'alert', reloadsWhileVisible: 0, afterClick: 1, hiddenWithDraft: 1, hiddenClean: 2 }, 'the update bar asks, reloads on a click, and reloads a hidden page only when nothing typed would be lost');
@@ -290,6 +318,51 @@ async function main() {
       const cleared = await app.evaluate(() => { const had = window.__chat.hasDraft(); document.dispatchEvent(new Event('visibilitychange')); return { had, reloads: window.__reloads() }; });
       assert.deepEqual(cleared, { had: false, reloads: 1 }, 'with the draft gone, a hidden page reloads');
       await app.evaluate(() => { delete document.hidden; });
+      // A rooms read that returns 500 while a message event is handled does not take the event stream down or cause a snapshot reload.
+      {
+        const before = await app.evaluate(projectID => {
+          window.__failRooms = { projectID, reads: 0 }; window.__snapshotProjects = 0; window.__newSockets = 0; window.__connectionDrops = 0;
+          const originalFetch = window.fetch;
+          window.__restoreFetch = () => { window.fetch = originalFetch; };
+          window.fetch = (input, options = {}) => {
+            const path = String(input), method = String(options.method || input?.method || 'GET').toUpperCase();
+            if (method === 'GET' && path === '/api/projects') window.__snapshotProjects++;
+            if (method === 'GET' && window.__failRooms && path === `/api/projects/${projectID}/rooms`) {
+              window.__failRooms.reads++;
+              return Promise.resolve(new Response(JSON.stringify({ error: 'fault', message: 'fake rooms read failure' }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+            }
+            return originalFetch(input, options);
+          };
+          const NativeSocket = window.WebSocket;
+          window.__restoreSocket = () => { window.WebSocket = NativeSocket; };
+          window.WebSocket = class extends NativeSocket { constructor(...args) { super(...args); window.__newSockets++; } };
+          const connection = document.querySelector('#connection');
+          window.__connectionObserver = new MutationObserver(() => { if (connection.getAttribute('aria-label') !== 'Connected') window.__connectionDrops++; });
+          window.__connectionObserver.observe(connection, { attributes: true, attributeFilter: ['aria-label'] });
+          return { projects: window.__snapshotProjects, connected: connection.getAttribute('aria-label') === 'Connected' };
+        }, project.id);
+        assert.equal(before.connected, true, 'the app starts the event check Live');
+        assert.equal((await call(`/api/rooms/${home.id}/messages`, 'POST', { body: 'Rooms read fails during this event' })).status, 201);
+        await app.waitForFunction(() => window.__failRooms.reads > 0, { timeout: 10000 });
+        await new Promise(resolve => setTimeout(resolve, 700));
+        const after = await app.evaluate(() => {
+          const out = {
+            reads: window.__failRooms.reads,
+            snapshotProjects: window.__snapshotProjects,
+            newSockets: window.__newSockets,
+            connectionDrops: window.__connectionDrops,
+            connected: document.querySelector('#connection').getAttribute('aria-label') === 'Connected',
+            messageShown: document.querySelector('#messages')?.textContent.includes('Rooms read fails during this event') || false,
+          };
+          window.__connectionObserver.disconnect(); window.__restoreFetch(); window.__restoreSocket(); window.__failRooms = null;
+          return out;
+        });
+        assert.equal(after.reads >= 1, true, 'the event tried to refresh the rooms list and met the 500');
+        assert.equal(after.snapshotProjects, before.projects, 'a failing rooms read during an event must not trigger a snapshot reload');
+        assert.equal(after.newSockets, 0, 'a failing rooms read during an event must not replace the event socket');
+        assert.deepEqual([after.connectionDrops, after.connected], [0, true], 'the connection stays Live through the failing rooms read');
+        assert.equal(after.messageShown, true, 'the event itself is still applied');
+      }
     }
     // A sign-in from an address that is not a valid escape sequence (#%E0) opens the app like any other: the address names no room.
     {

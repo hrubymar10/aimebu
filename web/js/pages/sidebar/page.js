@@ -55,7 +55,7 @@ export class Sidebar {
   refreshProject(id, options) { return this.store.refreshProject(id, options); }
   markRead(room) { return this.store.markRead(room); }
   markUnread(room, seq) { return this.store.markUnread(room, seq); }
-  scheduleRefresh(id) { this.store.scheduleRefresh(id); }
+  scheduleRefresh(id, delay, options) { this.store.scheduleRefresh(id, delay, options); }
   refreshAgentChats() { return this.store.refreshAgentChats(); }
   forgetRoom(id) { this.store.forgetRoom(id); }
   forgetProject(id) { this.store.forgetProject(id); }

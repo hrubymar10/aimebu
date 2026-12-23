@@ -1,8 +1,15 @@
+import { captureError } from './telemetry.js';
+
 // More than this many events in the catch-up of a fresh connection and it is taken as a gap: the snapshot is read again rather than replaying them.
 const LIVE_REPLAY_LIMIT = 100;
 
 export class EventStream {
   constructor(onEvent, onSnapshot, onState, seq = 0) { this.onEvent = onEvent; this.onSnapshot = onSnapshot; this.onState = onState; this.seq = seq; this.delay = 250; this.stopped = true; this.pending = Promise.resolve(); this.fresh = false; this.buffer = []; this.beat = 0; this.lastFrame = Date.now(); this.alertRevision = null; }
+  // A handler that throws must not take the stream down: report it and let the next event apply.
+  async dispatch(event) {
+    try { await this.onEvent(event); }
+    catch (error) { console.error('event stream handler:', error); captureError(error, 'event.handler'); }
+  }
   start() {
     this.stopped = false; this.fresh = true; this.connect();
     // A tab that was asleep or offline cannot tell its socket died (nothing closes it for minutes), so waking up checks it at once.
@@ -38,7 +45,7 @@ export class EventStream {
       if (frame.type === 'event') {
         if (frame.event.seq > this.seq) {
           if (this.ready) {
-            await this.onEvent(frame.event);
+            await this.dispatch(frame.event);
             this.seq = frame.event.seq;
           } else if (liveReplay && !this.replayDirty && this.buffer.length < LIVE_REPLAY_LIMIT) this.buffer.push(frame.event);
           else { this.replayDirty = true; this.buffer = []; }
@@ -55,7 +62,7 @@ export class EventStream {
         // news (a quiet reconnect), the snapshot is still due before that cursor may be acknowledged; a fresh connection
         // already took its snapshot, and an equal cursor missed nothing.
         if (this.replayDirty || (!liveReplay && frame.seq > this.seq)) this.seq = Math.max(this.seq, await this.onSnapshot());
-        else for (const event of replayed) { await this.onEvent(event); this.seq = event.seq; }
+        else for (const event of replayed) { await this.dispatch(event); this.seq = event.seq; }
         this.replayDirty = false;
         this.seq = Math.max(this.seq, frame.seq); this.delay = 250; this.onState('Live');
         this.ready = true;
