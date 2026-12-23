@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'inbox', 'model.js'), 'utf8');
 const context = vm.createContext({ JSON, Array, Object, Map, String, Number, Set, encodeURIComponent });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm, retryableItems, retryCauseKey, retryGroups, retryConfirm, usageAlertSeenKey, storedUsageAlertIDs, nextUsageAlertIDs, USAGE_ALERT_SEEN_LIMIT };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm, retryableItems, retryCauseKey, retryGroups, retryConfirm, usageAlertSeenKey, storedUsageAlertIDs, nextUsageAlertIDs, USAGE_ALERT_SEEN_LIMIT, KIND_LABELS };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -53,6 +53,7 @@ const item = (patch = {}) => ({ id: 'i', kind: 'question', project_id: 'p', room
 assert.deepEqual(plain(m.resolvedItems([item({ kind: 'delivery_failed', can_decide: true, room_lifecycle: 'closed' }), item({ kind: 'delivery_failed', can_decide: true, room_lifecycle: 'closing' }), item({ kind: 'delivery_failed', can_decide: true, room_lifecycle: 'open' }), item({ kind: 'delivery_failed', can_decide: false, room_lifecycle: 'closed' }), item({ kind: 'recovery', can_decide: true, room_lifecycle: 'closed' })])).length, 2);
 assert.deepEqual(plain(m.resolvedItems(undefined)), []);
 assert.equal(m.bulkLabel(3), 'Dismiss all resolved (3)');
+assert.equal(m.KIND_LABELS.system_alert, 'System alert', 'a system alert has its own kind label');
 assert.deepEqual([plain(m.countView(0)), plain(m.countView(4))], [{ text: '0', hidden: true, name: 'Inbox', title: 'aimebu' }, { text: '4', hidden: false, name: 'Inbox, 4 waiting', title: '(4) aimebu' }]);
 const names = { projects: new Map([["p", { name: "Alpha" }]]), rooms: new Map([["r", { title: "Login" }]]) };
 assert.deepEqual(plain(m.groupItems([item({ id: 'a' }), item({ id: 'b', room_id: 'r2' }), item({ id: 'c' })])).map(group => [group.key, group.items.map(entry => entry.id)]), [['p/r', ['a', 'c']], ['p/r2', ['b']]]);

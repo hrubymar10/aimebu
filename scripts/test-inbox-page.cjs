@@ -484,6 +484,48 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').hidden, document.querySelector('.inbox-empty')?.textContent]), [true, 'All caught up. When an agent needs you, its question, approval or recovery item lands here.']);
       await page.close();
     }
+    // A low-disk system alert is a read-only card: the alert text goes through the entity-ref registry, there are no answer or dismiss
+    // controls, and the row leaves the Inbox when the server resolves it, like any other open entry.
+    {
+      const roomID = 'room_01SYSTEMALERT0000000000';
+      const alert = { ...base, id: 'sa1', kind: 'system_alert', subtype: 'disk_space_low', can_decide: false,
+        question: `Low disk space on ${roomID}\nFree space from the Health page, see #42.` };
+      const page = await mount({ list: [alert], refresh: false });
+      await page.evaluate(roomID => { window.__inbox.store.rooms.set(roomID, { id: roomID, title: 'Disk Watch' }); return window.__inbox.refresh({ notify: false }); }, roomID);
+      await page.waitForSelector('[data-inbox-id="sa1"]');
+      const card = await page.$eval('[data-inbox-id="sa1"]', node => ({
+        kind: node.querySelector('small').textContent,
+        title: node.querySelector('h3').textContent,
+        roomRef: [node.querySelector('h3 .room-ref')?.textContent, node.querySelector('h3 .room-ref')?.getAttribute('href')],
+        msgRef: [node.querySelector('.inbox-question-body .msg-ref')?.textContent, node.querySelector('.inbox-question-body .msg-ref')?.getAttribute('href')],
+        buttons: [...node.querySelectorAll('button')].filter(b => !b.classList.contains('inbox-raw-toggle')).map(b => b.getAttribute('aria-label') || b.textContent),
+        evidence: node.querySelector('.inbox-evidence')?.textContent,
+        subtype: node.querySelector('.inbox-evidence')?.dataset.subtype,
+        controls: !!node.querySelector('.answer-controls, .inbox-decisions, .inbox-dismiss, .inbox-actions, form'),
+        readOnly: /Read only/.test(node.textContent),
+      }));
+      assert.deepEqual(card, {
+        kind: 'System alert',
+        title: 'Low disk space on Disk Watch',
+        roomRef: ['Disk Watch', `#${roomID}`],
+        msgRef: ['#42', '#42'],
+        buttons: ['Open in room'],
+        evidence: 'Read only. This alert clears on its own when disk space recovers.',
+        subtype: 'disk_space_low',
+        controls: false,
+        readOnly: true,
+      }, 'the system alert is read-only, resolves entity references in its text, and offers no answer controls');
+      await page.evaluate(() => window.__inbox.show());
+      if (process.env.AIMEBU_SHOT_DIR) await page.screenshot({ path: path.join(process.env.AIMEBU_SHOT_DIR, 'system-alert-inbox.png') });
+      await page.evaluate(() => {
+        window.__items = [];
+        for (const listener of window.__listeners) listener({ kind: 'inbox_item_resolved', payload: { inbox_item_id: 'sa1' } });
+      });
+      await page.waitForFunction(() => !document.querySelector('[data-inbox-id="sa1"]'));
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').hidden, document.querySelector('.inbox-empty')?.textContent]),
+        [true, 'All caught up. When an agent needs you, its question, approval or recovery item lands here.'], 'a resolved system alert leaves the Inbox like any other open row');
+      await page.close();
+    }
     // A usage reset notice is never an Inbox card nor counted: a notice already there on the first read stays quiet, a new one is shown once
     // (the notifier's toast), and a later read of the same notice does not repeat it.
     {

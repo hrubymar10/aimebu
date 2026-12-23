@@ -103,7 +103,7 @@ export function deliveryEvidence(item) {
   return [reason, error].filter(Boolean).join(' ') || 'The reply was held; view the room for context.';
 }
 
-export const KIND_LABELS = { approval: 'Approval', question: 'Question', recovery: 'Recovery', delivery_failed: 'Delivery failed', usage_info: 'Usage notice', usage_limit: 'Usage limit', usage_alert: 'Usage alert', pool_change: 'Pool change' };
+export const KIND_LABELS = { approval: 'Approval', question: 'Question', recovery: 'Recovery', delivery_failed: 'Delivery failed', usage_info: 'Usage notice', usage_limit: 'Usage limit', usage_alert: 'Usage alert', pool_change: 'Pool change', system_alert: 'System alert' };
 
 const ARCHIVED = ['closed', 'closing'];
 

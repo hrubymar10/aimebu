@@ -82,6 +82,11 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   const jump = rooms.has(item.room_id) && html`<button type="button" class="btn inbox-jump" disabled=${pending} title="Open the room this item came from" onClick=${() => onJump(item)}>Open in room</button>`;
   const evidence = kind === 'delivery_failed' && html`<p class="inbox-evidence">${evidenceText(item)}</p>
     ${item.candidate_preview && html`<p class="inbox-evidence inbox-preview">${readablePreview(item.candidate_preview)}</p>`}`;
+  // System alerts are server-written and read-only: the text is the whole card and the server clears it when the condition does.
+  if (kind === 'system_alert') {
+    const note = item.subtype === 'disk_space_low' ? 'Read only. This alert clears on its own when disk space recovers.' : 'Read only. This alert clears on its own when the condition does.';
+    return wrap(html`${jump}<p class="inbox-evidence" data-subtype=${item.subtype || ''}>${note}</p>`);
+  }
   if (kind === 'recovery') {
     // The summary and the decision come first and fit on a screen; whatever the harness left behind is folded under Details.
     const view = recoveryView(item), warning = item.can_decide === false ? '' : retryWarning(item);
