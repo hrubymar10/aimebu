@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"time"
@@ -103,7 +104,23 @@ func (s *Server) socketSessionFailure(ctx context.Context, token string) *stream
 	return &streamFailure{websocket.StatusInternalError, "session check failed; reconnect"}
 }
 
-func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, token string, after int64) {
+func logEventSocketClose(sessionID string, status websocket.StatusCode, reason string) {
+	log.Printf("event stream: closing socket code=%d reason=%q session=%s", int(status), reason, sessionID)
+}
+
+func closeEventSocket(conn *websocket.Conn, sessionID string, status websocket.StatusCode, reason string) {
+	logEventSocketClose(sessionID, status, reason)
+	_ = conn.Close(status, reason)
+}
+
+func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, wire *eventWire, sessionID, user, token string, after int64) {
+	writeFrame := func(data any) error {
+		err := wire.writeJSON(data)
+		if errors.Is(err, errSlowEventClient) {
+			logEventSocketClose(sessionID, websocket.StatusPolicyViolation, "slow client")
+		}
+		return err
+	}
 	bounds := func() (struct{ min, max int64 }, error) {
 		min, max, err := s.Store.EventBounds(ctx)
 		return struct{ min, max int64 }{min, max}, err
@@ -114,19 +131,23 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 			return
 		}
 		telemetry.ReportError(ctx, "event-stream", fmt.Errorf("event replay failed: bounds: %w", err))
-		conn.Close(websocket.StatusInternalError, "event replay failed; reconnect")
+		closeEventSocket(conn, sessionID, websocket.StatusInternalError, "event replay failed; reconnect")
 		return
 	}
 	if initial.min > 0 && after < initial.min-1 {
-		_ = s.writeFrame(ctx, conn, map[string]any{"type": "snapshot_required", "min_seq": initial.min})
+		if err := writeFrame(map[string]any{"type": "snapshot_required", "min_seq": initial.min}); err == nil {
+			closeEventSocket(conn, sessionID, websocket.StatusNormalClosure, "")
+		}
 		return
 	}
 	if after > initial.max {
-		_ = s.writeFrame(ctx, conn, map[string]any{"type": "snapshot_required", "max_seq": initial.max})
+		if err := writeFrame(map[string]any{"type": "snapshot_required", "max_seq": initial.max}); err == nil {
+			closeEventSocket(conn, sessionID, websocket.StatusNormalClosure, "")
+		}
 		return
 	}
 	if failure := s.socketSessionFailure(ctx, token); failure != nil {
-		conn.Close(failure.status, failure.reason)
+		closeEventSocket(conn, sessionID, failure.status, failure.reason)
 		return
 	}
 	checkInterval := s.SessionCheckInterval
@@ -139,7 +160,7 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 			return true
 		}
 		if failure := s.socketSessionFailure(ctx, token); failure != nil {
-			conn.Close(failure.status, failure.reason)
+			closeEventSocket(conn, sessionID, failure.status, failure.reason)
 			return false
 		}
 		nextCheck = time.Now().Add(checkInterval)
@@ -156,14 +177,14 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 				return
 			}
 			telemetry.ReportError(ctx, "event-stream", fmt.Errorf("event replay failed: batch: %w", err))
-			conn.Close(websocket.StatusInternalError, "event replay failed; reconnect")
+			closeEventSocket(conn, sessionID, websocket.StatusInternalError, "event replay failed; reconnect")
 			return
 		}
 		for _, event := range batch {
 			if !checkDuringReplay() {
 				return
 			}
-			if err := s.writeFrame(ctx, conn, eventFrame(event)); err != nil {
+			if err := writeFrame(eventFrame(event)); err != nil {
 				return
 			}
 		}
@@ -183,7 +204,7 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 	}
 	// `heartbeat` (seconds) tells the page to expect a frame at least that often, and `version` is the build serving it: a page that finds a
 	// different version after a reconnect knows it was loaded from an older build.
-	if err := s.writeFrame(ctx, conn, map[string]any{"type": "ready", "seq": initial.max, "heartbeat": int(math.Ceil(heartbeat.Seconds())), "version": s.Version}); err != nil {
+	if err := writeFrame(map[string]any{"type": "ready", "seq": initial.max, "heartbeat": int(math.Ceil(heartbeat.Seconds())), "version": s.Version}); err != nil {
 		return
 	}
 	beat := time.NewTicker(heartbeat)
@@ -252,9 +273,6 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 						case queue <- event:
 						case <-ctx.Done():
 							return
-						default:
-							fail(websocket.StatusPolicyViolation, "slow client")
-							return
 						}
 					}
 					if len(batch) < eventBatchSize {
@@ -271,16 +289,16 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 		case <-ctx.Done():
 			return
 		case problem := <-failure:
-			_ = conn.Close(problem.status, problem.reason)
+			closeEventSocket(conn, sessionID, problem.status, problem.reason)
 			return
 		case event := <-queue:
-			if err := s.writeFrame(ctx, conn, eventFrame(event)); err != nil {
+			if err := writeFrame(eventFrame(event)); err != nil {
 				return
 			}
 		case <-beat.C:
 			// A connection nothing has reached for a while (a sleeping laptop, a proxy that dropped an idle socket) can look open to the page for
 			// minutes; a frame at a steady pace lets it tell, and keeps idle proxies from closing the socket.
-			if err := s.writeFrame(ctx, conn, map[string]string{"type": "heartbeat"}); err != nil {
+			if err := writeFrame(map[string]string{"type": "heartbeat"}); err != nil {
 				return
 			}
 		case <-usageUpdates:
@@ -290,7 +308,7 @@ func (s *Server) streamEvents(ctx context.Context, conn *websocket.Conn, user, t
 			if admin, err := s.Store.IsGlobalAdmin(ctx, user); err != nil || !admin {
 				continue
 			}
-			if err := s.writeFrame(ctx, conn, map[string]any{"type": "usages_updated", "alert_revision": s.usageAlertRevision.Load()}); err != nil {
+			if err := writeFrame(map[string]any{"type": "usages_updated", "alert_revision": s.usageAlertRevision.Load()}); err != nil {
 				return
 			}
 		}

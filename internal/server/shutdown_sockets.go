@@ -12,11 +12,17 @@ import (
 
 // trackSocket joins an upgraded connection to the server's shutdown. HTTP
 // Shutdown does not own hijacked connections, so they need their own drain.
-func (s *Server) trackSocket(parent context.Context, conn *websocket.Conn) (context.Context, func(), bool) {
+func (s *Server) trackSocket(parent context.Context, conn *websocket.Conn, onServerClose func(websocket.StatusCode, string)) (context.Context, func(), bool) {
+	closeSocket := func(status websocket.StatusCode, reason string) {
+		if onServerClose != nil {
+			onServerClose(status, reason)
+		}
+		_ = conn.Close(status, reason)
+	}
 	s.socketMu.Lock()
 	if s.socketClosing {
 		s.socketMu.Unlock()
-		_ = conn.Close(websocket.StatusGoingAway, "server restarting")
+		closeSocket(websocket.StatusGoingAway, "server restarting")
 		return nil, nil, false
 	}
 	s.socketWG.Add(1)
@@ -26,7 +32,7 @@ func (s *Server) trackSocket(parent context.Context, conn *websocket.Conn) (cont
 	ctx, cancel := context.WithCancel(parent)
 	closed := make(chan struct{})
 	stop := context.AfterFunc(s.socketCtx, func() {
-		_ = conn.Close(websocket.StatusGoingAway, "server restarting")
+		closeSocket(websocket.StatusGoingAway, "server restarting")
 		cancel()
 		close(closed)
 	})
@@ -85,22 +91,29 @@ func (s *Server) trackEventSocket(conn *websocket.Conn, user, session string) fu
 // socket's own session check would send, so the page reconnects the same way.
 func (s *Server) kickEventSockets(user, keep, only string) {
 	s.eventSocketsMu.Lock()
-	var closing []*websocket.Conn
+	type closingSocket struct {
+		conn    *websocket.Conn
+		session string
+	}
+	var closing []closingSocket
 	for key, sockets := range s.eventSockets {
 		if key.user != user || only != "" && key.session != only || keep != "" && only == "" && key.session == keep {
 			continue
 		}
 		for conn := range sockets {
-			closing = append(closing, conn)
+			closing = append(closing, closingSocket{conn: conn, session: key.session})
 		}
 	}
 	s.eventSocketsMu.Unlock()
 	// Closing waits up to the close-handshake timeout for the peer's reply, so the close runs outside the lock and in
 	// its own goroutine: a stalled peer must not block the revoking request, nor any other socket's registration or
 	// unregistration. The socket's own handler notices the closed connection and unregisters itself.
-	for _, conn := range closing {
-		conn := conn
-		go func() { _ = conn.Close(websocket.StatusPolicyViolation, "session expired or revoked") }()
+	for _, socket := range closing {
+		socket := socket
+		go func() {
+			logEventSocketClose(socket.session, websocket.StatusPolicyViolation, "session expired or revoked")
+			_ = socket.conn.Close(websocket.StatusPolicyViolation, "session expired or revoked")
+		}()
 	}
 }
 

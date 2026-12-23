@@ -2361,22 +2361,29 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "invalid after cursor")
 		return
 	}
-	conn, err := websocket.Accept(w, r, s.eventAcceptOptions())
+	hijack := &hijackResponseWriter{ResponseWriter: w, timeout: s.WriteTimeout}
+	conn, err := websocket.Accept(hijack, r, s.eventAcceptOptions())
 	if err != nil {
 		return
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "")
-	socketCtx, release, ok := s.trackSocket(r.Context(), conn)
+	sessionID := auth.SessionIDFromContext(r.Context())
+	socketCtx, release, ok := s.trackSocket(r.Context(), conn, func(status websocket.StatusCode, reason string) {
+		logEventSocketClose(sessionID, status, reason)
+	})
 	if !ok {
 		return
 	}
-	sessionID := auth.SessionIDFromContext(r.Context())
 	untrack := s.trackEventSocket(conn, userID(r), sessionID)
-	defer func() { untrack(); release() }()
+	defer release()
+	defer untrack()
+	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx, cancel := context.WithCancel(conn.CloseRead(socketCtx))
 	defer cancel()
 	cookie, _ := r.Cookie(auth.SessionCookieName)
-	s.streamEvents(ctx, conn, userID(r), cookie.Value, after)
+	if hijack.wire == nil {
+		return
+	}
+	s.streamEvents(ctx, conn, hijack.wire, sessionID, userID(r), cookie.Value, after)
 }
 
 func (s *Server) eventCursor(w http.ResponseWriter, r *http.Request) {

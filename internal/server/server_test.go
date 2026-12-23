@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -636,35 +637,112 @@ func TestEventStreamHeartbeatsAndNamesItsBuild(t *testing.T) {
 }
 
 func TestSlowClientQueueIsBounded(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.seed()
-	f.srv.QueueSize = 1
-	_, high, _ := f.db.EventBounds(context.Background())
-	c := f.dial(t, high, f.http.URL)
-	defer c.Close(websocket.StatusNormalClosure, "")
-	readFrame(t, c) // ready
-	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
-		for i := 0; i < 100; i++ {
-			if _, err := tx.AppendEvent(store.Event{Kind: "burst", ProjectID: f.project.ID, PayloadJSON: `{"value":"` + strings.Repeat("x", 4096) + `"}`}); err != nil {
-				return err
+	captured := &syncLog{}
+	priorLog := log.Writer()
+	log.SetOutput(captured)
+	t.Cleanup(func() { log.SetOutput(priorLog) })
+
+	t.Run("burst all arrive", func(t *testing.T) {
+		f := newFixture(t)
+		f.seed()
+		f.srv.QueueSize = 1
+		_, high, _ := f.db.EventBounds(context.Background())
+		c := f.dial(t, high, f.http.URL)
+		defer c.Close(websocket.StatusNormalClosure, "")
+		readFrame(t, c) // ready
+		appendBurst := func(n int) error {
+			return f.db.Tx(context.Background(), func(tx *store.Tx) error {
+				for i := 0; i < n; i++ {
+					if _, err := tx.AppendEvent(store.Event{Kind: "burst", ProjectID: f.project.ID, PayloadJSON: `{"value":"` + strings.Repeat("x", 128) + `"}`}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		const burst = 120
+		if err := appendBurst(burst); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for got := 0; got < burst; {
+			_, b, err := c.Read(ctx)
+			if err != nil {
+				t.Fatalf("burst read after %d events: %v", got, err)
+			}
+			var frame map[string]json.RawMessage
+			if err := json.Unmarshal(b, &frame); err != nil {
+				t.Fatal(err)
+			}
+			var typ string
+			json.Unmarshal(frame["type"], &typ)
+			if typ == "event" {
+				got++
 			}
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for {
-		_, _, err := c.Read(ctx)
-		if err != nil {
-			if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
-				t.Fatalf("close=%v", err)
-			}
-			return
+		if err := appendBurst(1); err != nil {
+			t.Fatal(err)
 		}
-	}
+		for {
+			_, b, err := c.Read(ctx)
+			if err != nil {
+				t.Fatalf("stream closed right after the burst: %v", err)
+			}
+			var frame map[string]json.RawMessage
+			if err := json.Unmarshal(b, &frame); err != nil {
+				t.Fatal(err)
+			}
+			var typ string
+			json.Unmarshal(frame["type"], &typ)
+			if typ == "event" {
+				break
+			}
+		}
+		if strings.Contains(captured.String(), "slow client") {
+			t.Fatalf("a burst was logged as a slow client: %s", captured.String())
+		}
+	})
+
+	t.Run("stalled reader closes 1008", func(t *testing.T) {
+		f := newFixture(t)
+		f.seed()
+		f.srv.QueueSize = 1
+		_, high, _ := f.db.EventBounds(context.Background())
+		c := f.dial(t, high, f.http.URL)
+		defer c.Close(websocket.StatusNormalClosure, "")
+		c.SetReadLimit(-1)
+		readFrame(t, c) // ready
+		payload := `{"value":"` + strings.Repeat("x", 32<<10) + `"}`
+		if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+			for i := 0; i < 160; i++ {
+				if _, err := tx.AppendEvent(store.Event{Kind: "burst", ProjectID: f.project.ID, PayloadJSON: payload}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Stay stalled past the fixture's 100 ms write timeout, then drain the frames the
+		// stalled write left on the wire and check the server closed with 1008.
+		time.Sleep(250 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for {
+			_, _, err := c.Read(ctx)
+			if err != nil {
+				if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+					t.Fatalf("close=%v", err)
+				}
+				break
+			}
+		}
+		want := `event stream: closing socket code=1008 reason="slow client" session=ses_`
+		if !strings.Contains(captured.String(), want) {
+			t.Fatalf("log missing %q in %q", want, captured.String())
+		}
+	})
 }
 
 func TestEventPollErrorClosesSocketAndRetriesBusy(t *testing.T) {

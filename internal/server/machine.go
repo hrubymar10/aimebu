@@ -464,7 +464,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(protocol.MaxMachineFrameBytes)
-	ctx, release, ok := s.trackSocket(r.Context(), conn)
+	ctx, release, ok := s.trackSocket(r.Context(), conn, nil)
 	if !ok {
 		return
 	}

@@ -1542,9 +1542,13 @@ and no dialog is open and no field holds text).
 If the cursor predates retained events, the server sends
 `{type:"snapshot_required",min_seq:<oldest>}` and closes the socket.
 The client should reload its project and room snapshots, then reconnect
-from the new high-watermark. A bounded queue disconnects slow clients;
-database writes never wait for them. Poll failures close the socket so clients
-can reconnect; transient SQLite busy errors are retried. Open sockets recheck
+from the new high-watermark. The event queue is bounded in memory, so a burst
+of events holds the poller until the writer drains them and never closes the
+stream; a client whose write stalls past the write timeout is closed, with 1008
+(`slow client`). Database writes never wait for a client. Every
+server-initiated event-socket close logs its code, reason and session id.
+Poll failures close the socket so clients can reconnect; transient SQLite busy
+errors are retried. Open sockets recheck
 their sessions every 30 seconds without renewing expiry and close after
 logout, expiry, or revocation. Database errors during a session check close
 the socket with an internal-error code so clients reconnect.
