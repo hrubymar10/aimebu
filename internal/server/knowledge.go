@@ -260,8 +260,12 @@ func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range items {
 			if !owner && (scope != "user_profile" || items[i].ScopeID != userID(r)) {
+				// A reader who may not review the waiting change sees neither the proposed state nor the
+				// proposal room: the room's id and title travel with the review read only.
 				items[i].PendingAction = ""
 				items[i].ApprovedBody = ""
+				items[i].ProposalRoomID = ""
+				items[i].ProposalRoomTitle = ""
 			}
 			items[i].CanReview = items[i].PendingAction != "" && (owner || scope == "user_profile" && items[i].ScopeID == userID(r))
 			items[i].CanHistory = owner || scope == "agent_shared_notes" || (scope == "user_profile" && items[i].ScopeID == userID(r))
@@ -816,6 +820,15 @@ func (s *Server) agentToolMemoryRecord(w http.ResponseWriter, r *http.Request) {
 				// The note's latest body is that room's content, as it is for memory_list.
 				if scope == "task" && !s.recordToolRoomReads(w, r, key) {
 					return
+				}
+				// The agent-visible record is the accepted one: another agent's waiting text, action and
+				// proposal room are not the caller's to read, the way the list hides them. A waiting add
+				// has no accepted version at all, so it answers the plain stale error without a record.
+				if scope != "project" && scope != "task" {
+					if current.ApprovedBody == "" {
+						break
+					}
+					current.Body, current.PendingAction, current.ApprovedBody, current.ProposalRoomID, current.ProposalRoomTitle = current.ApprovedBody, "", "", "", ""
 				}
 				writeJSON(w, 409, map[string]any{"error": "stale_rev", "current": current})
 				return
