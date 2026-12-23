@@ -716,15 +716,19 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		// OpenCode joins it with the session-directory evidence: the delivery named
 		// the directory the session was started in, and a resumed turn whose stored
 		// directory was gone started fresh (docs/adapter.md, the OpenCode native
-		// adapter). The evidence also survives a killed or cancelled turn, whose
+		// adapter). OpenCode's evidence survives a killed or cancelled turn, whose
 		// exit frame still carries it: the evidence-only form below feeds the
 		// session reset and its room notice, while the continuation form keeps the
-		// no-cancel rule, so a cancelled turn is never also continued.
+		// no-cancel rule, so a cancelled turn is never also continued. Pi keeps the
+		// no-cancel rule on both forms: its adapter reports the warning on every
+		// resumed turn it could not finish, a cancelled or killed one included, so
+		// the evidence-only form is OpenCode's alone.
 		sessionRecreated := info.SessionRecreated && (tool == "pi" || tool == "opencode") && mode == "normal" && !cancel
-		// The evidence-only form drops the no-cancel rule: a turn that was killed, stalled or stopped
-		// while it ran still says whether the session it was given was lost, and that evidence feeds
-		// the reset and its notice without touching how the turn itself settles.
-		recreatedEvidence := info.SessionRecreated && (tool == "pi" || tool == "opencode") && mode == "normal"
+		// The evidence-only form drops the no-cancel rule for OpenCode: a turn that was
+		// killed, stalled or stopped while it ran still says whether the session it was
+		// given was lost, and that evidence feeds the reset and its notice without
+		// touching how the turn itself settles.
+		recreatedEvidence := info.SessionRecreated && tool == "opencode" && mode == "normal"
 		threadMissing := !providerLimited && !terminal && !cancel && mode == "normal" && nativeSessionMissingEvidence(tool, stderr, errorEvent)
 		if threadMissing || sessionRecreated || recreatedEvidence {
 			var started sql.NullString
@@ -837,9 +841,11 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			}
 			keptFallbackContinued = continued
 		}
-		if recreatedEvidence && terminal {
+		if (sessionRecreated || recreatedEvidence) && terminal {
 			// The answer receipt may arrive after the process exit. Reset the
-			// lost native context now without changing that answer's outcome.
+			// lost native context now without changing that answer's outcome:
+			// pi's own recreated report keeps its parent path here, OpenCode's
+			// rides the evidence-only form.
 			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool), true); err != nil {
 				return err
 			}

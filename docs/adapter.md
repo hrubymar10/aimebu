@@ -1184,7 +1184,7 @@ otherwise waits for it forever. OpenCode allocates its own session ID
 (`ses_…`) on the first turn, so the handle comes from the first event and later
 turns pass `-s <id>`; an unknown ID makes it print `Error: Session not found` on
 stderr, which resets the session the way a missing Codex thread does.
- The delivery names the canonical directory (symlinks resolved) the session was
+The delivery names the canonical directory (symlinks resolved) the session was
 first started in (`native_session_cwd`). A resumed turn whose stored directory
 no longer exists or resolves to a different directory than its own checkout
 starts fresh without `-s` and reports the recreation in its exit

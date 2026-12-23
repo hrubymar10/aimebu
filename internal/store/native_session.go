@@ -60,11 +60,13 @@ func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID 
 		}
 		// A session forked from another names the original until its first turn reports the copy's id: that one report changes the handle.
 		forking := forkOf.Valid && existing.Valid && existing.String == forkOf.String && handle != forkOf.String
-		// A recreated turn's fresh report replaces the lost session only when
+		// A recreated turn's fresh report replaces a stored session only when
 		// the turn's dispatch carried the handle that is still stored: a stray
 		// marked report must not overwrite a live session's handle. An older
 		// server build recorded no delivered handle on the dispatch, so its
-		// marked reports are refused like any differing handle.
+		// marked reports are refused like any differing handle. The check
+		// needs a stored handle to compare against: a marked report into a
+		// session that has none is accepted like any first report.
 		replace := false
 		if existing.Valid && existing.String != handle && !forking {
 			if !recreated {

@@ -125,6 +125,44 @@ func TestPiRecreatedSessionWithoutStartedSessionDoesNotReset(t *testing.T) {
 	}
 }
 
+// A cancelled or killed pi turn whose exit still says the session it was given
+// was lost must leave the stored session alone: pi's adapter reports the
+// missing-session warning on every resumed turn it could not finish, cancelled
+// ones included, and the parent left such a turn's session untouched.
+func TestPiCancelledRecreatedTurnKeepsTheStoredSession(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	if _, err := s.db.Exec(`UPDATE agent SET tool='pi',desired='stopped' WHERE id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	var sessionID string
+	if err := s.db.QueryRow(`SELECT session_id FROM turn WHERE id=?`, f.turn.ID).Scan(&sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE session SET native_session_id='ses_stored',native_session_cwd=?,native_session_started_at=? WHERE id=?`, nullableString("/stored/checkout"), timestamp(), sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session_context_delivery(session_id,role_revision,role_turn_id,role_confirmed,knowledge_revision,knowledge_turn_id,knowledge_confirmed) VALUES (?,?,?,1,?,?,1)`, sessionID, "role", f.turn.ID, "knowledge", f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(context.Background(), f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 137, CancelIntent: true, SessionRecreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	var handle, cwd *string
+	var resets, rows int
+	if err := s.db.QueryRow(`SELECT native_session_id,native_session_cwd FROM session WHERE id=?`, sessionID).Scan(&handle, &cwd); err != nil {
+		t.Fatal(err)
+	}
+	if handle == nil || *handle != "ses_stored" || cwd == nil || *cwd != "/stored/checkout" {
+		t.Fatalf("the cancelled turn must leave the session alone: handle=%v cwd=%v", deref(handle), deref(cwd))
+	}
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='native_session_reset' AND turn_id=?`, f.turn.ID).Scan(&resets)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM session_context_delivery WHERE session_id=?`, sessionID).Scan(&rows)
+	if resets != 0 || rows != 1 {
+		t.Fatalf("resets=%d context rows=%d", resets, rows)
+	}
+}
+
 func TestCodexThreadMissingStartsFreshSessionWithoutRecovery(t *testing.T) {
 	t.Parallel()
 	s, f, _ := recoveryFixture(t, false)
