@@ -230,3 +230,33 @@ func TestPruneFallbackRefusesRegistrationThroughSymlinkInsideWorktreesFolder(t *
 		t.Fatalf("the outside directory behind the symlink was changed: %v", err)
 	}
 }
+
+// A dangling symlink planted inside the worktrees folder must be refused, not walked past: os.Stat reports it missing, but the
+// name exists, so treating it as a plain missing tail would accept an escape the moment the outside target is created.
+func TestPathUnderRealWorktreeRootRefusesADanglingSymlinkInside(t *testing.T) {
+	root := t.TempDir()
+	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	if err := os.MkdirAll(worktreeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(worktreeRoot, "dangling")
+	if err := os.Symlink(filepath.Join(root, "outside", "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if pathUnderRealWorktreeRoot(worktreeRoot, dangling) {
+		t.Fatal("a dangling symlink inside the worktrees folder must be refused")
+	}
+	if pathUnderRealWorktreeRoot(worktreeRoot, filepath.Join(dangling, ".git")) {
+		t.Fatal("a path through a dangling symlink inside the worktrees folder must be refused")
+	}
+	// The same link with its outside target created keeps refusing: the escape is real once the target exists.
+	if err := os.MkdirAll(filepath.Join(root, "outside", "missing"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "outside", "missing", ".git"), []byte("gitdir: elsewhere\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if pathUnderRealWorktreeRoot(worktreeRoot, filepath.Join(dangling, ".git")) {
+		t.Fatal("a path escaping through the now-resolvable symlink must still be refused")
+	}
+}

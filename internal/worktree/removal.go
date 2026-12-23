@@ -35,25 +35,19 @@ func preflightWorktreeRegistration(ctx context.Context, root, common, worktreeRo
 	if pointer, ok, err := targetAdminPointer(target); err != nil {
 		return err
 	} else if ok {
-		resolvedAdminRoot, adminResolved := realPathWithLexicalTail(adminRoot)
-		resolvedPointer, pointerResolved := realPathWithLexicalTail(pointer)
-		if pointerResolved && adminResolved && resolvedPointer == resolvedAdminRoot {
+		if sameRealLocation(pointer, adminRoot) {
 			return problem("unsafe_path", "the worktree's Git admin entry is not a real directory")
 		}
-		resolvedParent, parentResolved := realPathWithLexicalTail(filepath.Dir(pointer))
-		if !parentResolved || !adminResolved || resolvedParent != resolvedAdminRoot {
+		if !sameRealLocation(filepath.Dir(pointer), adminRoot) {
 			return problem("unsafe_path", "the worktree's Git admin entry resolves outside the project's Git worktrees folder")
 		}
-		resolvedWant, wantResolved := realPathWithLexicalTail(want)
 		found := false
 		for _, entry := range entries {
-			resolvedEntry, entryResolved := realPathWithLexicalTail(entry.dir)
-			if !entryResolved || !pointerResolved || resolvedEntry != resolvedPointer {
+			if !sameRealLocation(entry.dir, pointer) {
 				continue
 			}
 			found = true
-			resolvedRecorded, recordedResolved := realPathWithLexicalTail(entry.worktreePath)
-			if !recordedResolved || !wantResolved || resolvedRecorded != resolvedWant {
+			if !sameRealLocation(entry.worktreePath, want) {
 				return problem("unsafe_path", "the worktree's Git admin entry records a gitdir outside the project's worktrees folder")
 			}
 			if !pathUnderRealWorktreeRoot(worktreeRoot, entry.worktreePath) {
@@ -264,51 +258,82 @@ func scanWorktreeAdminEntries(common string) ([]worktreeAdminEntry, error) {
 }
 
 func exactWorktreeAdminEntries(entries []worktreeAdminEntry, want string) []worktreeAdminEntry {
-	resolvedWant, wantResolved := realPathWithLexicalTail(want)
-	if !wantResolved {
-		return nil
-	}
 	var exact []worktreeAdminEntry
 	for _, entry := range entries {
-		if resolved, ok := realPathWithLexicalTail(entry.worktreePath); ok && resolved == resolvedWant {
+		if sameRealLocation(entry.worktreePath, want) {
 			exact = append(exact, entry)
 		}
 	}
 	return exact
 }
 
-// realPathWithLexicalTail resolves path's longest existing prefix with filepath.EvalSymlinks and keeps the missing tail lexical, so
-// two spellings of one real path compare equal even when a trailing component does not exist (a worktree already moved aside, a
-// stale registration whose folder is gone). It fails closed: a path whose existing prefix cannot be resolved reports not ok, and
-// a missing tail may only hold plain names, never a dot component.
-func realPathWithLexicalTail(path string) (string, bool) {
+// realLocation is one path's place on disk: prefix is the path's longest existing prefix with every symlink resolved, and tail
+// holds the missing trailing components kept lexical, so two spellings of one real path compare equal even when a trailing
+// component does not exist (a worktree already moved aside, a stale registration whose folder is gone).
+type realLocation struct {
+	prefix string
+	tail   string
+}
+
+// sameRealFile reports whether two existing paths are the same filesystem object. It is a variable so a test can model a mount
+// alias — two spellings of one real directory that no portable test environment can create.
+var sameRealFile = func(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
+// realLocationOf resolves path's longest existing prefix with filepath.EvalSymlinks and keeps the missing tail lexical. It fails
+// closed: a name that exists but cannot be stated — a dangling symlink — is refused instead of walked past, a prefix that cannot
+// be resolved reports not ok, and a missing tail may only hold plain names, never a dot component.
+func realLocationOf(path string) (realLocation, bool) {
 	path = filepath.Clean(path)
 	current := path
 	var tail []string
 	for {
-		if _, err := os.Stat(current); err == nil {
+		_, err := os.Stat(current)
+		if err == nil {
 			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", false
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return realLocation{}, false
+		}
+		if _, lerr := os.Lstat(current); lerr == nil {
+			// The name exists but cannot be stated: a dangling symlink. Refuse it rather than treat it as a missing name.
+			return realLocation{}, false
 		}
 		parent, name := filepath.Split(current)
 		if name == "" {
-			return "", false
+			return realLocation{}, false
 		}
 		tail = append([]string{name}, tail...)
 		current = filepath.Clean(parent)
 	}
 	resolved, err := filepath.EvalSymlinks(current)
 	if err != nil {
-		return "", false
+		return realLocation{}, false
 	}
 	for _, name := range tail {
 		if name == "" || name == "." || name == ".." {
-			return "", false
+			return realLocation{}, false
 		}
-		resolved = filepath.Join(resolved, name)
 	}
-	return resolved, true
+	return realLocation{prefix: resolved, tail: strings.Join(tail, string(filepath.Separator))}, true
+}
+
+// sameRealLocation reports whether two paths name the same real location: their existing prefixes are the same filesystem object
+// (so two spellings of one real folder — a symlink, or a mount alias EvalSymlinks cannot unify — compare equal) and their
+// lexical missing tails match. A side whose location cannot be resolved compares unequal, so an unresolvable path never passes.
+func sameRealLocation(a, b string) bool {
+	locA, okA := realLocationOf(a)
+	locB, okB := realLocationOf(b)
+	return okA && okB && locA.tail == locB.tail && sameRealFile(locA.prefix, locB.prefix)
 }
 
 func targetAdminPointer(target string) (string, bool, error) {
@@ -420,22 +445,40 @@ func checkWorktreePruneSafe(ctx context.Context, root, worktreeRoot string) erro
 	return check()
 }
 
-// pathUnderRealWorktreeRoot reports whether path's real location lies strictly inside worktreeRoot's real location: both are
-// resolved through symlinks, so two spellings of one real folder (a project root reached through a symlink) compare equal, and a
-// path whose real location escapes the folder — including through a symlink planted inside — is refused. A missing tail stays
-// lexical (a stale registration's worktree is gone), so only the existing prefix resolves; a prefix that cannot be resolved fails
-// closed.
+// pathUnderRealWorktreeRoot reports whether path's real location lies strictly inside worktreeRoot's real location. Both are
+// resolved through symlinks on their longest existing prefix and compared by filesystem identity, walking the path's resolved
+// ancestors, so two spellings of one real folder — a symlink or a mount alias — compare equal, and a path whose real location
+// escapes the folder, including through a symlink planted inside, is refused. A missing tail stays lexical (a stale
+// registration's worktree is gone), so only the existing prefix resolves; a prefix that cannot be resolved fails closed.
 func pathUnderRealWorktreeRoot(worktreeRoot, path string) bool {
-	resolvedRoot, rootResolved := realPathWithLexicalTail(worktreeRoot)
-	resolvedPath, pathResolved := realPathWithLexicalTail(path)
-	if !rootResolved || !pathResolved {
+	rootLoc, rootOk := realLocationOf(worktreeRoot)
+	if !rootOk {
 		return false
 	}
-	rel, err := filepath.Rel(resolvedRoot, resolvedPath)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	loc, pathOk := realLocationOf(path)
+	if !pathOk {
 		return false
 	}
-	return true
+	if rootLoc.tail != "" {
+		// The worktrees folder itself is spelled with a missing tail, so nothing under it exists yet: only a path whose
+		// existing prefix is the same directory as the root's existing prefix and whose tail extends the root's own tail
+		// lies inside it.
+		return sameRealFile(loc.prefix, rootLoc.prefix) &&
+			loc.tail != rootLoc.tail && strings.HasPrefix(loc.tail, rootLoc.tail+string(filepath.Separator))
+	}
+	current := loc.prefix
+	for {
+		if current != loc.prefix || loc.tail != "" {
+			if sameRealFile(current, rootLoc.prefix) {
+				return true
+			}
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false
+		}
+		current = parent
+	}
 }
 
 func reservedTrashPath(worktreeRoot, path string) bool {
