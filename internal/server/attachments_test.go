@@ -393,10 +393,12 @@ func TestSVGAttachmentIsAnImageOnlyForImageRequests(t *testing.T) {
 	}
 	// An SVG with active content is stored as it was before: text, download only.
 	for name, active := range map[string]string{
-		"script":  `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
-		"handler": `<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>`,
-		"link":    `<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.test/"><rect/></a></svg>`,
-		"doctype": `<!DOCTYPE svg [<!ENTITY a "b">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>`,
+		"script":          `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
+		"handler":         `<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>`,
+		"link":            `<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.test/"><rect/></a></svg>`,
+		"doctype":         `<!DOCTYPE svg [<!ENTITY a "b">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>`,
+		"escaped css url": `<svg xmlns="http://www.w3.org/2000/svg"><style>.a{background:\75 rl(https://example.test/p.png)}</style></svg>`,
+		"external fill":   `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://example.test/p.png)"/></svg>`,
 	} {
 		resp, att := uploadFile(t, f, f.room.ID, name+".svg", []byte(active))
 		if resp.StatusCode != http.StatusCreated || att.MIME == "image/svg+xml" || !strings.HasPrefix(att.MIME, "text/") {

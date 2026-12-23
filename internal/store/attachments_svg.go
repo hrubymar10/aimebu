@@ -5,6 +5,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"encoding/xml"
 )
@@ -69,10 +70,67 @@ func stripCSSComments(css string) string {
 	}
 }
 
+// decodeCSS resolves CSS escape sequences the way a browser's tokenizer does before it matches function names: a backslash followed by one
+// to six hex digits and one optional whitespace is that code point, and a backslash before anything else escapes that character, so an
+// escaped url( or @import cannot slip past the keyword checks. An escape that names no usable code point (zero, a surrogate, past the
+// Unicode range) is kept as it stands: a browser reads U+FFFD for it, and that spells nothing here either.
+func decodeCSS(css string) string {
+	if !strings.ContainsRune(css, '\\') {
+		return css
+	}
+	var out strings.Builder
+	out.Grow(len(css))
+	for i := 0; i < len(css); {
+		if css[i] != '\\' {
+			out.WriteByte(css[i])
+			i++
+			continue
+		}
+		j, value, digits := i+1, rune(0), 0
+		for j < len(css) && digits < 6 {
+			digit := -1
+			switch c := css[j]; {
+			case c >= '0' && c <= '9':
+				digit = int(c - '0')
+			case c >= 'a' && c <= 'f':
+				digit = int(c-'a') + 10
+			case c >= 'A' && c <= 'F':
+				digit = int(c-'A') + 10
+			}
+			if digit < 0 {
+				break
+			}
+			value = value<<4 | rune(digit)
+			digits++
+			j++
+		}
+		switch {
+		case digits == 0: // a backslash before a non-hex character escapes it; at the very end it spells nothing
+			if j < len(css) {
+				out.WriteByte(css[j])
+				j++
+			}
+		case value == 0 || value > unicode.MaxRune || (value >= 0xD800 && value <= 0xDFFF):
+			out.WriteString(css[i:j]) // kept whole: the escape read as U+FFFD matches none of the checks
+		default:
+			out.WriteRune(value)
+		}
+		if digits > 0 && j < len(css) { // one whitespace after the digits is part of the escape
+			switch css[j] {
+			case ' ', '\t', '\n', '\r', '\f':
+				j++
+			}
+		}
+		i = j
+	}
+	return out.String()
+}
+
 // activeStyle reports whether CSS text reaches outside the file: an @import, an image-set() or src() function (they take a bare string
-// that names a file), or a url() that is not a fragment or an inline raster image.
+// that names a file), or a url() that is not a fragment or an inline raster image. Comments go first, then the escape sequences are
+// resolved, because a browser matches the function names only after both.
 func activeStyle(css string) bool {
-	lower := strings.ToLower(stripCSSComments(css))
+	lower := strings.ToLower(decodeCSS(stripCSSComments(css)))
 	for _, word := range []string{"@import", "expression(", "javascript:", "image-set(", "src("} {
 		if strings.Contains(lower, word) {
 			return true
@@ -136,7 +194,8 @@ func svgLength(value string) int {
 
 // ClassifySVG reads data as an SVG with the standard library's strict XML decoder: UTF-8 only, no DOCTYPE or entity declarations, bounded
 // size, tokens and depth, the root an svg element in the SVG namespace, and nothing active anywhere in it (see activeElements, on*
-// attributes, references that leave the file, CSS that fetches).
+// attributes, references that leave the file, CSS that fetches — in a style attribute, in the presentation attributes, or in a <style>
+// element, with comments stripped and escape sequences resolved first).
 func ClassifySVG(data []byte) SVGInfo {
 	if len(data) == 0 || len(data) > SVGMaxBytes {
 		return SVGInfo{}
@@ -228,7 +287,9 @@ func ClassifySVG(data []byte) SVGInfo {
 						return SVGInfo{}
 					}
 				}
-				if name == "style" && activeStyle(attr.Value) {
+				// Every attribute value is CSS-checked, not only style: the presentation attributes (fill, clip-path, filter, mask,
+				// stroke and the rest) carry the same CSS a style attribute does, url() included.
+				if activeStyle(attr.Value) {
 					return SVGInfo{}
 				}
 			}
