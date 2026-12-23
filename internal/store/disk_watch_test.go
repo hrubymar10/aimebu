@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -28,49 +30,44 @@ func TestDiskSettingsDefaultAndOverride(t *testing.T) {
 		want.Refusal != (freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 3}) {
 		t.Fatalf("default settings = %+v, want %+v", got, want)
 	}
-	override := DiskSettings{
-		Notice:  freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 70},
-		Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2.5},
-	}
-	if err := s.SetDiskSettings(ctx, override); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.DiskSettings(ctx); err != nil || got != override {
-		t.Fatalf("override settings = %+v %v, want %+v", got, err, override)
-	}
-	for _, bad := range []DiskSettings{
-		{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}},
-		{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 96}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}},
-		{Notice: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 3}},
-		{Notice: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 3}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 3}},
-		{Notice: freespace.Threshold{Unit: "gb_free", Value: 3}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2}},
-		{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 100}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2}},
+	// The global pair is fixed: even keys hand-written into global_setting do
+	// not change what DiskSettings reports (migration 224 deletes them, and
+	// nothing writes them any more).
+	for key, value := range map[string]string{
+		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "70",
+		DiskRefusalUnitKey: "gib_free", DiskRefusalValueKey: "4",
 	} {
-		if err := s.SetDiskSettings(ctx, bad); !errors.Is(err, ErrInvalidDiskSettings) {
-			t.Fatalf("invalid settings %+v accepted: %v", bad, err)
+		if _, err := s.db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,?)`, key, value, timestamp()); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if got, _ := s.DiskSettings(ctx); got != override {
-		t.Fatalf("rejected settings changed the stored ones: %+v", got)
+	if got, _ := s.DiskSettings(ctx); got != want {
+		t.Fatalf("stored keys changed the read: %+v, want the fixed defaults %+v", got, want)
 	}
-	if _, err := s.db.Exec(`UPDATE global_setting SET value='abc' WHERE key=?`, DiskNoticeValueKey); err != nil {
+	// An invalid override pair is rejected and changes nothing.
+	override := DiskOverride{MachineID: "mch_x", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 75}}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_x','Box','hash',1,0,?)`, timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.DiskSettings(ctx); got.Notice != DefaultDiskSettings().Notice {
-		t.Fatalf("corrupt notice value read as %+v, want default notice", got.Notice)
-	}
-	// A corrupted stored pair (valid thresholds, invalid ordering) reads as both defaults.
-	if _, err := s.db.Exec(`UPDATE global_setting SET value='96' WHERE key=?`, DiskNoticeValueKey); err != nil {
+	if err := s.SetDiskOverrides(ctx, []DiskOverride{override}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE global_setting SET value='percent_used' WHERE key=?`, DiskRefusalUnitKey); err != nil {
-		t.Fatal(err)
+	for _, bad := range []DiskOverride{
+		{MachineID: "mch_x", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}},
+		{MachineID: "mch_x", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 96}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}},
+		{MachineID: "mch_x", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 3}},
+		{MachineID: "mch_x", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: "gb_free", Value: 3}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2}},
+		{MachineID: "mch_x", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 100}, Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 2}},
+		{MachineID: "", Volume: "/Volumes/Ext", Notice: freespace.DefaultNoticeThreshold(), Refusal: freespace.DefaultRefusalThreshold()},
+		{MachineID: "mch_missing", Volume: "/Volumes/Ext", Notice: freespace.DefaultNoticeThreshold(), Refusal: freespace.DefaultRefusalThreshold()},
+	} {
+		if err := s.SetDiskOverrides(ctx, []DiskOverride{bad}); !errors.Is(err, ErrInvalidDiskSettings) {
+			t.Fatalf("invalid override %+v accepted: %v", bad, err)
+		}
 	}
-	if _, err := s.db.Exec(`UPDATE global_setting SET value='95' WHERE key=?`, DiskRefusalValueKey); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.DiskSettings(ctx); got != DefaultDiskSettings() {
-		t.Fatalf("invalid stored pair read as %+v, want defaults", got)
+	got2, err := s.DiskOverrides(ctx)
+	if err != nil || len(got2) != 1 || got2[0] != override {
+		t.Fatalf("overrides after rejected saves = %+v %v, want %+v", got2, err, override)
 	}
 }
 
@@ -81,9 +78,8 @@ func TestDiskOverridesPerMachineVolume(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_ov','Box','hash',1,0,?),('mch_ov2','Other','hash',1,0,?)`, timestamp(), timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	global := DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}
 	override := DiskOverride{MachineID: "mch_ov", Volume: "/Volumes/Ext/", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 75}}
-	if err := s.SetDiskSettingsWithOverrides(ctx, global, []DiskOverride{override}, true); err != nil {
+	if err := s.SetDiskOverrides(ctx, []DiskOverride{override}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.DiskOverrides(ctx)
@@ -93,11 +89,11 @@ func TestDiskOverridesPerMachineVolume(t *testing.T) {
 	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Ext"); err != nil || got != (DiskSettings{Notice: override.Notice, Refusal: override.Refusal}) {
 		t.Fatalf("overridden effective settings = %+v %v", got, err)
 	}
-	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Other"); err != nil || got != global {
-		t.Fatalf("inherited effective settings = %+v %v, want global %+v", got, err, global)
+	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Other"); err != nil || got != DefaultDiskSettings() {
+		t.Fatalf("inherited effective settings = %+v %v, want the fixed defaults %+v", got, err, DefaultDiskSettings())
 	}
-	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov2", "/Volumes/Ext"); err != nil || got != global {
-		t.Fatalf("other machine effective settings = %+v %v, want global %+v", got, err, global)
+	if got, err := s.EffectiveDiskSettings(ctx, "mch_ov2", "/Volumes/Ext"); err != nil || got != DefaultDiskSettings() {
+		t.Fatalf("other machine effective settings = %+v %v, want the fixed defaults %+v", got, err, DefaultDiskSettings())
 	}
 	for _, bad := range []struct {
 		name      string
@@ -105,22 +101,14 @@ func TestDiskOverridesPerMachineVolume(t *testing.T) {
 	}{
 		{"invalid pair", []DiskOverride{{MachineID: "mch_ov", Volume: "/Volumes/Ext", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}}}},
 		{"duplicate canonical volume", []DiskOverride{override, override}},
-		{"unknown machine", []DiskOverride{{MachineID: "mch_missing", Volume: "/Volumes/Ext", Notice: global.Notice, Refusal: global.Refusal}}},
+		{"unknown machine", []DiskOverride{{MachineID: "mch_missing", Volume: "/Volumes/Ext", Notice: freespace.DefaultNoticeThreshold(), Refusal: freespace.DefaultRefusalThreshold()}}},
 	} {
-		if err := s.SetDiskSettingsWithOverrides(ctx, global, bad.overrides, true); !errors.Is(err, ErrInvalidDiskSettings) {
+		if err := s.SetDiskOverrides(ctx, bad.overrides); !errors.Is(err, ErrInvalidDiskSettings) {
 			t.Fatalf("%s: error=%v, want ErrInvalidDiskSettings", bad.name, err)
 		}
 		if got, _ := s.DiskOverrides(ctx); len(got) != 1 || got[0].Volume != "/Volumes/Ext" || got[0].Notice.Value != 60 {
 			t.Fatalf("%s changed stored overrides: %+v", bad.name, got)
 		}
-	}
-	// Saving global defaults leaves the override list alone.
-	next := DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 70}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90}}
-	if err := s.SetDiskSettings(ctx, next); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.DiskOverrides(ctx); len(got) != 1 || got[0].Volume != "/Volumes/Ext" {
-		t.Fatalf("SetDiskSettings changed overrides: %+v", got)
 	}
 	// An override whose volume stops reporting is kept, not silently deleted.
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -136,8 +124,8 @@ func TestDiskOverridesPerMachineVolume(t *testing.T) {
 	if got, _ := s.DiskOverrides(ctx); len(got) != 0 {
 		t.Fatalf("revoking the machine left overrides: %+v", got)
 	}
-	if got, _ := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Ext"); got != next {
-		t.Fatalf("after revoke effective settings = %+v, want global %+v", got, next)
+	if got, _ := s.EffectiveDiskSettings(ctx, "mch_ov", "/Volumes/Ext"); got != DefaultDiskSettings() {
+		t.Fatalf("after revoke effective settings = %+v, want the fixed defaults %+v", got, DefaultDiskSettings())
 	}
 }
 
@@ -152,9 +140,8 @@ func TestDiskReportUsesPerVolumeOverrideForNotices(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_ovn',?)`, project.ID, project.Folder); err != nil {
 		t.Fatal(err)
 	}
-	global := DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}
 	override := DiskOverride{MachineID: "mch_ovn", Volume: "/Volumes/Strict", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 40}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}}
-	if err := s.SetDiskSettingsWithOverrides(ctx, global, []DiskOverride{override}, true); err != nil {
+	if err := s.SetDiskOverrides(ctx, []DiskOverride{override}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordMachineDiskReport(ctx, "mch_ovn", DiskWatchReport{ObservedAt: time.Now().UTC().Format(time.RFC3339), Volumes: []DiskWatchVolume{
@@ -273,9 +260,169 @@ func TestMigration203WithoutLegacyKeysLeavesSettingsUnset(t *testing.T) {
 		DiskNoticeUnitKey, DiskNoticeValueKey, DiskRefusalUnitKey, DiskRefusalValueKey).Scan(&newRows); err != nil || newRows != 0 {
 		t.Fatalf("new setting rows=%d err=%v, want none written", newRows, err)
 	}
-	got, err := diskSettingsQuery(ctx, db)
-	if err != nil || got != DefaultDiskSettings() {
-		t.Fatalf("settings=%+v err=%v, want defaults", got, err)
+}
+
+// seedKnownVolumes gives a version-223 database one machine with two reported
+// volumes, one of which already carries an override.
+func seedKnownVolumes(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_mig','Box','hash',1,0,'now')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, volume := range []string{"/Volumes/Free", "/Volumes/Tuned"} {
+		if _, err := db.Exec(`INSERT INTO machine_disk_volume(machine_id,volume,free_bytes,total_bytes,observed_at) VALUES ('mch_mig',?,?,?,'now')`,
+			volume, 50<<30, 100<<30); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO machine_disk_threshold(machine_id,volume,notice_unit,notice_value,refusal_unit,refusal_value,updated_at)
+		VALUES ('mch_mig','/Volumes/Tuned','percent_used','70','percent_used','90','now')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigration224MovesCustomDefaultsIntoOverrides(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-custom.sqlite"), 223)
+	defer db.Close()
+	seedKnownVolumes(t, db)
+	for key, value := range map[string]string{
+		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "70",
+		DiskRefusalUnitKey: "percent_used", DiskRefusalValueKey: "90",
+	} {
+		if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,?)`, key, value, "now"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 224); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM global_setting WHERE key IN (?,?,?,?,?,?,?,?)`,
+		DiskNoticeUnitKey, DiskNoticeValueKey, DiskRefusalUnitKey, DiskRefusalValueKey,
+		legacyDiskNoticeUsedPercentKey, legacyDiskNoticeFreeBytesKey, legacyDiskRefusalUsedPercentKey, legacyDiskRefusalFreeBytesKey).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("global disk keys left=%d err=%v, want none", left, err)
+	}
+	rows, err := db.Query(`SELECT machine_id,volume,notice_unit,notice_value,refusal_unit,refusal_value FROM machine_disk_threshold ORDER BY volume`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type row struct {
+		machine, volume, noticeUnit, noticeValue, refusalUnit, refusalValue string
+	}
+	var got []row
+	for rows.Next() {
+		var item row
+		if err := rows.Scan(&item.machine, &item.volume, &item.noticeUnit, &item.noticeValue, &item.refusalUnit, &item.refusalValue); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, item)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []row{
+		{"mch_mig", "/Volumes/Free", "percent_used", "70", "percent_used", "90"},
+		{"mch_mig", "/Volumes/Tuned", "percent_used", "70", "percent_used", "90"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("overrides after migration = %+v, want %+v", got, want)
+	}
+}
+
+func TestMigration224DropsDefaultKeysWithoutOverrides(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-default.sqlite"), 223)
+	defer db.Close()
+	seedKnownVolumes(t, db)
+	for key, value := range map[string]string{
+		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "85",
+		DiskRefusalUnitKey: "gib_free", DiskRefusalValueKey: "3",
+	} {
+		if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,?)`, key, value, "now"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 224); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM global_setting WHERE key LIKE 'disk.%'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("global disk keys left=%d err=%v, want none", left, err)
+	}
+	rows := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM machine_disk_threshold`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("override rows=%d err=%v, want only the pre-existing one", rows, err)
+	}
+}
+
+func TestMigration224WithoutKeysChangesNothing(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-empty.sqlite"), 223)
+	defer db.Close()
+	seedKnownVolumes(t, db)
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 224); err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM machine_disk_threshold`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("override rows=%d err=%v, want only the pre-existing one", rows, err)
+	}
+}
+
+func TestMigration224DropsAnInvalidPairWithoutOverrides(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-invalid.sqlite"), 223)
+	defer db.Close()
+	seedKnownVolumes(t, db)
+	for key, value := range map[string]string{
+		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "96",
+		DiskRefusalUnitKey: "percent_used", DiskRefusalValueKey: "90",
+	} {
+		if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,?)`, key, value, "now"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 224); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM global_setting WHERE key LIKE 'disk.%'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("global disk keys left=%d err=%v, want none", left, err)
+	}
+	rows := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM machine_disk_threshold`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("override rows=%d err=%v, want only the pre-existing one", rows, err)
+	}
+}
+
+func TestMigration224MapsLegacyKeysToo(t *testing.T) {
+	t.Parallel()
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-legacy.sqlite"), 223)
+	defer db.Close()
+	seedKnownVolumes(t, db)
+	if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,'now')`, legacyDiskNoticeUsedPercentKey, "70"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,'now')`, legacyDiskRefusalUsedPercentKey, "90"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := migrateUpTo(ctx, db, 224); err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	if err := db.QueryRow(`SELECT COUNT(*) FROM global_setting WHERE key LIKE 'disk.%'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("global disk keys left=%d err=%v, want none", left, err)
+	}
+	var value string
+	if err := db.QueryRow(`SELECT notice_value FROM machine_disk_threshold WHERE machine_id='mch_mig' AND volume='/Volumes/Free'`).Scan(&value); err != nil || value != "70" {
+		t.Fatalf("legacy notice value migrated = %q err=%v, want 70", value, err)
 	}
 }
 
@@ -368,10 +515,16 @@ func TestDiskNoticeUsesTheSavedThresholdUnit(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
 	ctx := context.Background()
-	if err := s.SetDiskSettings(ctx, DiskSettings{
+	// The saved levels live in the volume's own override now: the notice unit
+	// under test is a gib_free pair on the reported /data volume.
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_disk3','mac-three','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDiskOverrides(ctx, []DiskOverride{{
+		MachineID: "mch_disk3", Volume: "/data",
 		Notice:  freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 10},
 		Refusal: freespace.Threshold{Unit: freespace.UnitGiBFree, Value: 4},
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	report := func(free int64) {
@@ -380,9 +533,6 @@ func TestDiskNoticeUsesTheSavedThresholdUnit(t *testing.T) {
 			Volumes: []DiskWatchVolume{{Volume: "/data", FreeBytes: free, TotalBytes: 50 << 30}}}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_disk3','mac-three','hash',1,0,?)`, timestamp()); err != nil {
-		t.Fatal(err)
 	}
 	report(11 << 30)
 	var n int
@@ -505,12 +655,13 @@ func TestDiskFullResumeReadsTheSavedRefusalThresholds(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("human inbox=%+v err=%v", items, err)
 	}
-	// 60% used of 100 GiB with 40 GiB free: far below the default refusal level, but above a saved refusal level of 50%.
-	saved := DiskSettings{
+	// 60% used of 100 GiB with 40 GiB free: far below the default refusal level, but above a
+	// refusal override of 50% on the machine's data volume (the agent's machine is mch_test).
+	if err := s.SetDiskOverrides(ctx, []DiskOverride{{
+		MachineID: "mch_test", Volume: "/data",
 		Notice:  freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 40},
 		Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 50},
-	}
-	if err := s.SetDiskSettings(ctx, saved); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	s.diskVolume = func(string) (freespace.Usage, error) {

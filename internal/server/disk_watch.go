@@ -143,9 +143,11 @@ func (s *Server) applyDiskWatchFrame(ctx context.Context, c *machineConn, frame 
 	s.sendDiskWatchIfChanged(ctx, c)
 }
 
-// diskSettings handles GET and PUT /api/disk/settings: the default notice and
-// refusal levels plus any per-machine, per-volume overrides. PUT replaces the
-// defaults and, when overrides is present, the whole override list atomically.
+// diskSettings handles GET and PUT /api/disk/settings: the fixed built-in
+// default notice and refusal levels (read-only; the defaults are no longer
+// configurable) plus any per-machine, per-volume overrides. PUT replaces the
+// whole override list atomically and refuses a body that still tries to set
+// the defaults.
 func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.adminMachine(w, r) {
 		return
@@ -176,26 +178,15 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.Notice == nil && req.Refusal == nil && req.Overrides == nil {
-		apiError(w, 400, "invalid_request", "one of notice, refusal or overrides is required")
+	if req.Notice != nil || req.Refusal != nil {
+		apiError(w, 400, "invalid_request", "the disk defaults are fixed at notice 85% used and refusal 3 GiB free and can no longer be changed; set a per-volume override instead")
 		return
 	}
-	if req.Notice != nil {
-		current.Notice = *req.Notice
-	}
-	if req.Refusal != nil {
-		current.Refusal = *req.Refusal
-	}
-	if !store.ValidDiskSettings(current) {
-		apiError(w, 400, "invalid_request", "thresholds use unit percent_used (whole number 1-99) or gib_free (positive number up to 1048576 GiB), and a same-unit refusal threshold must be strictly stricter than the notice threshold")
+	if req.Overrides == nil {
+		apiError(w, 400, "invalid_request", "overrides is required")
 		return
 	}
-	if req.Overrides != nil {
-		err = s.Store.SetDiskSettingsWithOverrides(r.Context(), current, *req.Overrides, true)
-	} else {
-		err = s.Store.SetDiskSettings(r.Context(), current)
-	}
-	if err != nil {
+	if err = s.Store.SetDiskOverrides(r.Context(), *req.Overrides); err != nil {
 		if errors.Is(err, store.ErrInvalidDiskSettings) {
 			apiError(w, 400, "invalid_request", err.Error())
 			return

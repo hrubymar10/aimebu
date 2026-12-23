@@ -140,37 +140,15 @@ func TestDiskSettingsAPIDefaultsAndOverride(t *testing.T) {
 	if resp.StatusCode != 200 || got != want {
 		t.Fatalf("GET /api/disk/settings = %d %+v, want %+v", resp.StatusCode, got, want)
 	}
-	body := map[string]any{
-		"notice":  map[string]any{"unit": "percent_used", "value": 70},
-		"refusal": map[string]any{"unit": "gib_free", "value": 4},
-	}
-	resp = f.request("PUT", "/api/disk/settings", body, true)
-	got = store.DiskSettings{}
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 || got.Notice.Unit != "percent_used" || got.Notice.Value != 70 || got.Refusal.Unit != "gib_free" || got.Refusal.Value != 4 {
-		t.Fatalf("PUT /api/disk/settings = %d %+v", resp.StatusCode, got)
-	}
-	// One threshold at a time: an omitted refusal stays as saved.
-	resp = f.request("PUT", "/api/disk/settings", map[string]any{"notice": map[string]any{"unit": "gib_free", "value": 5}}, true)
-	got = store.DiskSettings{}
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 || got.Notice.Unit != "gib_free" || got.Notice.Value != 5 || got.Refusal.Unit != "gib_free" || got.Refusal.Value != 4 {
-		t.Fatalf("PUT partial /api/disk/settings = %d %+v", resp.StatusCode, got)
-	}
+	// The defaults are fixed now: a PUT that carries a global threshold is
+	// refused with the message that says so and names the override way out.
 	for _, tc := range []struct {
 		name string
 		body map[string]any
 	}{
-		{"equal same unit", map[string]any{"notice": map[string]any{"unit": "gib_free", "value": 4}}},
-		{"percent out of range", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 100}}},
-		{"unknown unit", map[string]any{"notice": map[string]any{"unit": "gb_free", "value": 4}}},
-		{"missing value", map[string]any{"notice": map[string]any{"unit": "percent_used"}}},
+		{"notice", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 70}}},
+		{"refusal", map[string]any{"refusal": map[string]any{"unit": "gib_free", "value": 4}}},
+		{"both with overrides", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 70}, "overrides": []any{}}},
 		{"empty", map[string]any{}},
 	} {
 		resp = f.request("PUT", "/api/disk/settings", tc.body, true)
@@ -180,6 +158,25 @@ func TestDiskSettingsAPIDefaultsAndOverride(t *testing.T) {
 		if resp.StatusCode != 400 || failure["error"] != "invalid_request" {
 			t.Fatalf("%s: %d %v", tc.name, resp.StatusCode, failure)
 		}
+		if tc.name == "empty" {
+			if failure["message"] != "overrides is required" {
+				t.Fatalf("empty PUT message = %q", failure["message"])
+			}
+			continue
+		}
+		if !strings.Contains(failure["message"], "fixed") || !strings.Contains(failure["message"], "override") {
+			t.Fatalf("%s: message %q does not say the defaults are fixed and to set an override", tc.name, failure["message"])
+		}
+	}
+	// The refusal changed nothing: the defaults still read back.
+	resp = f.request("GET", "/api/disk/settings", nil, false)
+	got = store.DiskSettings{}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || got != want {
+		t.Fatalf("GET after refused PUT = %d %+v, want %+v", resp.StatusCode, got, want)
 	}
 }
 
@@ -221,8 +218,6 @@ func TestDiskSettingsAPIOverrides(t *testing.T) {
 		"refusal": map[string]any{"unit": "percent_used", "value": 75},
 	}
 	resp := f.request("PUT", "/api/disk/settings", map[string]any{
-		"notice":    map[string]any{"unit": "percent_used", "value": 80},
-		"refusal":   map[string]any{"unit": "percent_used", "value": 95},
 		"overrides": []any{override},
 	}, true)
 	resp.Body.Close()
@@ -230,7 +225,7 @@ func TestDiskSettingsAPIOverrides(t *testing.T) {
 		t.Fatalf("PUT with override = %d", resp.StatusCode)
 	}
 	saved := get()
-	if saved.Notice.Value != 80 || saved.Refusal.Value != 95 || len(saved.Overrides) != 1 || saved.Overrides[0].MachineID != remote.ID ||
+	if saved.Notice != store.DefaultDiskSettings().Notice || saved.Refusal != store.DefaultDiskSettings().Refusal || len(saved.Overrides) != 1 || saved.Overrides[0].MachineID != remote.ID ||
 		saved.Overrides[0].Volume != "/Volumes/Ext" || saved.Overrides[0].Notice.Value != 60 || saved.Overrides[0].Refusal.Value != 75 {
 		t.Fatalf("saved settings = %+v", saved)
 	}
@@ -241,15 +236,13 @@ func TestDiskSettingsAPIOverrides(t *testing.T) {
 		"refusal": map[string]any{"unit": "percent_used", "value": 80},
 	}
 	resp = f.request("PUT", "/api/disk/settings", map[string]any{
-		"notice":    map[string]any{"unit": "percent_used", "value": 70},
-		"refusal":   map[string]any{"unit": "percent_used", "value": 90},
 		"overrides": []any{bad},
 	}, true)
 	resp.Body.Close()
 	if resp.StatusCode != 400 {
 		t.Fatalf("invalid override pair status = %d, want 400", resp.StatusCode)
 	}
-	if got := get(); got.Notice.Value != 80 || len(got.Overrides) != 1 || got.Overrides[0].Notice.Value != 60 {
+	if got := get(); got.Notice != store.DefaultDiskSettings().Notice || len(got.Overrides) != 1 || got.Overrides[0].Notice.Value != 60 {
 		t.Fatalf("rejected PUT changed settings: %+v", got)
 	}
 	// The volume stops reporting: its override stays for the Machines page to show as not reporting.
@@ -307,9 +300,8 @@ func TestDiskReportUsesPerVolumeOverrideAndAdmission(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	global := store.DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}
 	override := store.DiskOverride{MachineID: remote.ID, Volume: "/Volumes/A", Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 40}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 60}}
-	if err := f.db.SetDiskSettingsWithOverrides(ctx, global, []store.DiskOverride{override}, true); err != nil {
+	if err := f.db.SetDiskOverrides(ctx, []store.DiskOverride{override}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -323,7 +315,7 @@ func TestDiskReportUsesPerVolumeOverrideAndAdmission(t *testing.T) {
 	if config == nil || len(config.Volumes) != 1 || config.Volumes[0].Volume != "/Volumes/A" || config.Volumes[0].Notice.Value != 40 {
 		t.Fatalf("disk watch config overrides = %+v, want only reported /Volumes/A", config)
 	}
-	// Same 60% used reading: A is above its 40%/60% override, B is below the 80%/95% global defaults.
+	// Same 60% used reading: A is above its 40%/60% override, B is below the fixed built-in defaults.
 	if refusal := f.srv.diskAdmissionRefusal(ctx, remote.ID, "/srv/a/turn"); !strings.Contains(refusal, "too full") || !strings.Contains(refusal, "A") {
 		t.Fatalf("admission refusal on overridden volume = %q", refusal)
 	}
@@ -359,7 +351,7 @@ func TestDiskReportUsesPerVolumeOverrideAndAdmission(t *testing.T) {
 	if !a.Notice || !a.Refusing || a.NoticeThreshold.Value != 40 || a.RefusalThreshold.Value != 60 {
 		t.Fatalf("overridden summary = %+v", a)
 	}
-	if b.Notice || b.Refusing || b.NoticeThreshold.Value != 80 || b.RefusalThreshold.Value != 95 {
+	if b.Notice || b.Refusing || b.NoticeThreshold != store.DefaultDiskSettings().Notice || b.RefusalThreshold != store.DefaultDiskSettings().Refusal {
 		t.Fatalf("inherited summary = %+v", b)
 	}
 }
@@ -388,10 +380,11 @@ func TestDiskAdmissionMatchesRemotePathsWithoutResolvingServerSymlinks(t *testin
 	if err := os.Symlink(realRoot, linkRoot); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if err := f.db.SetDiskSettings(ctx, store.DiskSettings{
+	if err := f.db.SetDiskOverrides(ctx, []store.DiskOverride{{
+		MachineID: remote.ID, Volume: "/Volumes/A",
 		Notice:  freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 80},
 		Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 90},
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -511,7 +504,13 @@ func TestDiskWatchConfigPushedOnSettingsChange(t *testing.T) {
 	if ack.DiskWatch == nil {
 		t.Fatal("hello_ack has no disk_watch")
 	}
-	resp := f.request("PUT", "/api/disk/settings", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 70}}, true)
+	// The per-volume notice reaches the push only for a volume the machine reports, so one reading first.
+	recordDiskWatch(t, f, "/data", f.project.Folder, 50<<30, 100<<30, true, time.Now())
+	resp := f.request("PUT", "/api/disk/settings", map[string]any{"overrides": []any{map[string]any{
+		"machine_id": f.machineID, "volume": "/data",
+		"notice":  map[string]any{"unit": "percent_used", "value": 70},
+		"refusal": map[string]any{"unit": "percent_used", "value": 90},
+	}}}, true)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("PUT settings status %d", resp.StatusCode)
@@ -528,7 +527,8 @@ func TestDiskWatchConfigPushedOnSettingsChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		if frame.Type == protocol.DiskWatchConfig {
-			if frame.DiskWatch == nil || frame.DiskWatch.Notice != (freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 70}) {
+			if frame.DiskWatch == nil || len(frame.DiskWatch.Volumes) != 1 || frame.DiskWatch.Volumes[0].Volume != "/data" ||
+				frame.DiskWatch.Volumes[0].Notice != (freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 70}) {
 				t.Fatalf("pushed config = %+v", frame.DiskWatch)
 			}
 			return
@@ -566,19 +566,25 @@ func (f *fixture) dialMachineWithDiskWatch(t *testing.T) (*websocket.Conn, proto
 func TestDiskFullRefusesSpawnAtPercentAndAbsoluteThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		settings    *store.DiskSettings
+		override    bool
 		free, total int64
 	}{
-		{"default gib_free threshold", nil, 2 << 30, 20 << 30}, // 90% used, 2 GiB free
-		{"saved percent threshold", &store.DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 85}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}, 4 << 30, 100 << 30}, // 96% used, 4 GiB free
+		{"default gib_free threshold", false, 2 << 30, 20 << 30}, // 90% used, 2 GiB free
+		{"override percent threshold", true, 4 << 30, 100 << 30}, // 96% used, 4 GiB free
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.seed()
 			installFakeMachine(f)
-			if tc.settings != nil {
-				if err := f.db.SetDiskSettings(context.Background(), *tc.settings); err != nil {
-					t.Fatal(err)
+			if tc.override {
+				resp := f.request("PUT", "/api/disk/settings", map[string]any{"overrides": []any{map[string]any{
+					"machine_id": f.machineID, "volume": "/data",
+					"notice":  map[string]any{"unit": "percent_used", "value": 85},
+					"refusal": map[string]any{"unit": "percent_used", "value": 95},
+				}}}, true)
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					t.Fatalf("PUT override status %d", resp.StatusCode)
 				}
 			}
 			recordDiskWatch(t, f, "/data", f.project.Folder, tc.free, tc.total, true, time.Now())
@@ -599,18 +605,24 @@ func TestDiskFullRefusesSpawnAtPercentAndAbsoluteThresholds(t *testing.T) {
 func TestDiskFullRefusesRunCommandAtPercentAndAbsoluteThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		settings    *store.DiskSettings
+		override    bool
 		free, total int64
 	}{
-		{"default gib_free threshold", nil, 2 << 30, 20 << 30},
-		{"saved percent threshold", &store.DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 85}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}, 4 << 30, 100 << 30},
+		{"default gib_free threshold", false, 2 << 30, 20 << 30},
+		{"override percent threshold", true, 4 << 30, 100 << 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.seed()
-			if tc.settings != nil {
-				if err := f.db.SetDiskSettings(context.Background(), *tc.settings); err != nil {
-					t.Fatal(err)
+			if tc.override {
+				resp := f.request("PUT", "/api/disk/settings", map[string]any{"overrides": []any{map[string]any{
+					"machine_id": f.machineID, "volume": "/project-vol",
+					"notice":  map[string]any{"unit": "percent_used", "value": 85},
+					"refusal": map[string]any{"unit": "percent_used", "value": 95},
+				}}}, true)
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					t.Fatalf("PUT override status %d", resp.StatusCode)
 				}
 			}
 			agent, key := f.createToolAgentNamed(t, "role_worker_default", "diskworker")
@@ -652,8 +664,11 @@ func TestDiskFullSettingsOverrideAppliesToAdmission(t *testing.T) {
 	f.seed()
 	installFakeMachine(f)
 	resp := f.request("PUT", "/api/disk/settings", map[string]any{
-		"notice":  map[string]any{"unit": "percent_used", "value": 50},
-		"refusal": map[string]any{"unit": "percent_used", "value": 70},
+		"overrides": []any{map[string]any{
+			"machine_id": f.machineID, "volume": "/data",
+			"notice":  map[string]any{"unit": "percent_used", "value": 50},
+			"refusal": map[string]any{"unit": "percent_used", "value": 70},
+		}},
 	}, true)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
