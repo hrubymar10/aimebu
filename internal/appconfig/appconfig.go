@@ -159,6 +159,8 @@ var registry = []Setting{
 		Doc: "Silence with no tool running before a turn counts as stuck (a Go duration such as 30m; 0 disables)"},
 	{Env: "AIMEBU_TURN_MAX", Table: "supervisor", Key: "turn_max", Kind: KindDuration,
 		Doc: "The wall-clock cap for one turn, tools included (a Go duration such as 90m; 0 disables)"},
+	{Env: "AIMEBU_TURN_ACK", Table: "supervisor", Key: "turn_ack", Kind: KindDuration,
+		Doc: "How long a warm harness may take to acknowledge that it read the turn's prompt (default 90s; 0 disables)"},
 	{Env: "AIMEBU_WARM_IDLE", Table: "supervisor", Key: "warm_idle", Kind: KindDuration,
 		Doc: "How long a warm agent's harness process stays up after a turn (a Go duration such as 10m; 0 is off)"},
 	{Env: "AIMEBU_WARM_MAX_LIFETIME", Table: "supervisor", Key: "warm_max_lifetime", Kind: KindDuration,

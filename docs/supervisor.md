@@ -1803,7 +1803,7 @@ processes are never on one session.
   Docker launcher runs, so a warm Docker agent is one `docker exec` kept open.
 - Output the process writes to stderr goes to the log of the turn that is running.
 
-A running turn is bounded by two deadlines, ported from v1's pi
+A running turn is bounded by three deadlines, ported from v1's pi
 watchdog. `AIMEBU_TURN_IDLE` fires when the harness writes no output at all
 for that long (any stdout line counts, including streamed partial output,
 not only the events the adapter forwards); it is suspended while a tool execution is in flight, since a long
@@ -1841,12 +1841,37 @@ launcher without `turn_activity` is not asked, and there a long silent command
 still waits for `AIMEBU_TURN_IDLE` (`AIMEBU_TURN_MAX` bounds a hung tool in
 every case). Claude, Codex and Pi announce a tool's start, so they need neither.
 `AIMEBU_TURN_MAX` is a
-wall-clock cap for the whole turn, tools included. The defaults are the same
-for every harness: 30 minutes idle and a 90-minute cap. Setting either
-variable overrides it for every harness; both are Go
-durations, `0` disables a deadline, and an invalid value fails startup. The
-deadlines apply to the local and remote supervisors alike and stop
-counting once the final answer has been received. Once that answer has
+wall-clock cap for the whole turn, tools included. `AIMEBU_TURN_ACK` bounds
+silence before a warm harness process acknowledges that it read the turn's
+prompt: Claude repeats the turn's input line when it reads it
+(`--replay-user-messages`), and the adapter records that first repeat. Any
+output the turn watch sees before the repeat — raw stdout lines or adapter
+events — pushes the deadline forward, so a CLI busy with a query of its own
+before it reads this turn's input is not killed; a noisy CLI that never
+repeats its input is left to the idle and wall-clock deadlines. A warm turn
+that stays silent without repeating its input for the deadline (default 90
+seconds) is ended with its own reason. The supervisor closes the warm session
+first (its input, then a terminate and only then a kill, the safe path for a
+container's launcher); once its process is confirmed gone the same turn reruns
+in a cold process, and the report goes to telemetry as the warning `a warm
+turn never acknowledged its prompt; killing warm process`, separate from the
+idle-stall warning. If the old process cannot be confirmed ended (for example
+a container whose launcher did not confirm the end), no cold process is
+started while it may still be alive on the session: the turn fails with a
+reason naming the unconfirmed end. If the turn's final answer has already
+arrived (stdout or the answer-submit endpoint) when the kill takes effect, the
+answer-stop grace governs instead and the turn is never rerun cold. A turn
+that echoes its prompt and then stays silent while thinking is bound only by
+the idle and wall-clock deadlines, as before. Cold turns and Codex warm turns
+have no prompt-ack deadline: Codex's `Run` already waits for the `turn/start`
+response (60 seconds) and falls back cold when it fails, and no other adapter
+keeps a warm process. The defaults
+are the same for every harness: 30 minutes idle, a 90-minute cap and a
+90-second prompt acknowledgement. Setting any variable overrides it for every
+harness; all are Go durations, `0` disables a deadline, and an invalid value
+fails startup. The idle and wall-clock deadlines apply to the local and remote
+supervisors alike and stop counting once the final answer has been received.
+Once that answer has
 arrived — from the harness's stdout, or from the answer-submit endpoint
 `POST /api/agent/turns/<id>/answer` — a further deadline takes
 over: the answer-stop grace (60 seconds) bounds how long the harness may
@@ -1866,8 +1891,14 @@ a hung tool. On expiry the supervisor logs `stalled` for an idle timeout or
 `turn exceeded the <duration> turn limit` for a wall-clock cap. An idle
 timeout is a telemetry warning (`a turn stalled; killing harness`); a
 wall-clock kill is normal operation the supervisor recovers from by design,
-so it is only logged. It kills the harness process
-group, and reports the
+so it is only logged. The prompt-ack timeout ends only the warm process. Its
+telemetry warning is the one named above; when the process is confirmed gone
+and no answer is already in hand it reruns the turn cold and never reaches the
+server as a limit-stall exit. When the old process cannot be confirmed ended it
+fails the turn with the reason naming that, and when the answer is already in
+hand the ordinary answered-turn settlement runs instead. The
+idle and wall-clock kills kill the harness process
+group, and report the
 exit as a failure (not an owner cancel) whose evidence names the deadline.
 The exit also says what the killed turn left in its checkout:
 `git log -1 --oneline` and the count of dirty files (`git status --porcelain`,

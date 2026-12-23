@@ -219,6 +219,13 @@ func TestWarmTurnWithoutTheRepeatGetsNoAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	acker, ok := turn.(adapter.PromptAcker)
+	if !ok {
+		t.Fatal("a warm Claude turn must report whether its prompt was acknowledged")
+	}
+	if at, required := acker.PromptAck(); !required || !at.IsZero() {
+		t.Fatalf("without the repeat: ack=%v required=%v, want required and not acknowledged", at, required)
+	}
 	var seen []adapter.Event
 	deadline := time.After(2500 * time.Millisecond)
 	for waiting := true; waiting; {

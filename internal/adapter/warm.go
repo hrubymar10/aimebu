@@ -63,6 +63,15 @@ var ErrWarmBusy = errors.New("a turn is already running in this warm session")
 // ErrWarmGone is returned by Run when the session's process has ended.
 var ErrWarmGone = errors.New("the warm session's process has ended")
 
+// PromptAcker is implemented by a Turn that can report its warm harness's
+// acknowledgement that it read the turn's prompt. required is false for a
+// turn whose process has no such signal (a cold turn); when true, at is zero
+// until the harness acknowledges the prompt and then the time it did. The
+// supervisor's prompt-ack watchdog binds only a turn that reports required.
+type PromptAcker interface {
+	PromptAck() (at time.Time, required bool)
+}
+
 // ErrWarmLaunch means a selected Docker launcher's reported interface failed
 // at startup. The supervisor reports a start failure rather than falling cold.
 var ErrWarmLaunch = errors.New("warm Docker launcher failed to start")

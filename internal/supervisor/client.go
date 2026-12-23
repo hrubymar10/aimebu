@@ -1732,7 +1732,8 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			// A Docker launcher that found its container being replaced started nothing: the same turn is started again (see containerRestart).
 			restart = func() (adapter.Turn, error) { return c.startTurn(ctx, spec, sinkWriter, cred) }
 		}
-		c.runTurnRestartable(ctx, delivery, turn, restart, answerTool)
+		coldRestart := func() (adapter.Turn, error) { return c.startColdTurn(ctx, spec) }
+		c.runTurnRestartable(ctx, delivery, turn, restart, coldRestart, answerTool)
 		if sink != nil {
 			// The adapter closes its event stream only after it has read the harness's stderr to the end, so nothing is written after this.
 			_ = sink.Close()
@@ -2047,13 +2048,14 @@ func turnEventFrame(agentID string, generation int, turnID string, event adapter
 
 func (c *Client) runTurn(ctx context.Context, delivery protocol.Delivery, turn adapter.Turn) {
 	// No turn spec rides this entry (tests use it), so no harness version is known and the answer frame reports no tool.
-	c.runTurnRestartable(ctx, delivery, turn, nil, false)
+	c.runTurnRestartable(ctx, delivery, turn, nil, nil, false)
 }
 
 // runTurnRestartable runs a turn to its end like runTurn. restart, when it is not nil, starts the turn's process again: it is used for a
-// turn whose launcher found its container being replaced and started nothing (see containerRestart). answerTool is what the turn's adapter
+// turn whose launcher found its container being replaced and started nothing (see containerRestart). coldRestart, when it is not nil,
+// starts the same turn in a process of its own after a warm harness never acknowledged its prompt. answerTool is what the turn's adapter
 // decided about the submit_answer tool (adapter.OffersAnswerTool on the delivered spec); it rides the turn's answer frame.
-func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Delivery, turn adapter.Turn, restart func() (adapter.Turn, error), answerTool bool) {
+func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Delivery, turn adapter.Turn, restart func() (adapter.Turn, error), coldRestart func() (adapter.Turn, error), answerTool bool) {
 	defer c.turns.Done()
 	// Counted from before release() to after the process frame (deferred, so every return is covered): until then the turn is retire-
 	// blocking work although its agent's admission is already free.
@@ -2083,6 +2085,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		after = time.After
 	}
 	watch := newTurnWatch(limits, now())
+	watch.expectPromptAck(turn, now())
 	var stall turnStall
 	// The answer-stop grace: once the turn's final answer has been journaled,
 	// the grace is the only deadline left. A harness that will not end after
@@ -2108,6 +2111,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			deadlineC = after(graceDeadline.Sub(now()))
 			return
 		}
+		watch.clearAcknowledgedPrompt(turn)
 		deadline, _, ok := watch.next()
 		if watch.busy {
 			// A tool process holds the idle deadline off: look at it again soon, not at the (suspended) deadline.
@@ -2135,7 +2139,13 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 	}
 	var held *adapter.Event
+	eventPrefix := ""
+	attempt := 0
+	warmSettled := false
 	forward := func(event adapter.Event) {
+		if eventPrefix != "" && event.SourceEventID != "" {
+			event.SourceEventID = eventPrefix + event.SourceEventID
+		}
 		if event.Kind == adapter.EventUsage && event.Usage != nil && event.Usage.CostCumulative && event.Usage.CostEstimate != nil {
 			c.keepAliveNoteCost(delivery.AgentID, *event.Usage.CostEstimate)
 		}
@@ -2279,6 +2289,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				if prober, ok := turn.(toolProber); ok && (watch.busy || watch.idleDue(now())) {
 					watch.setBusy(prober.ToolProcessSince(watch.last), now())
 				}
+				watch.clearAcknowledgedPrompt(turn)
 				deadline, reason, ok := watch.next()
 				if !ok || now().Before(deadline) {
 					rearm()
@@ -2288,10 +2299,23 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				// A limit kill is the watchdog doing its job, not a failure to triage: the local log keeps the whole error. A kill by the
 				// turn limit (the wall clock) is normal operation — the server continues the turn once on its own — so it is expected and
 				// nothing goes to Sentry; an idle stall is still a degraded state and goes out as a warning.
-				if stall == turnStallMax {
+				switch stall {
+				case turnStallMax:
 					reason := stall.describe(limits)
 					c.expected(fmt.Errorf("%s %s; killing harness", turnLabel(delivery), reason))
-				} else {
+				case turnStallAck:
+					c.degraded("a warm turn never acknowledged its prompt; killing warm process", fmt.Errorf("%s never acknowledged its prompt: %s; killing warm process", turnLabel(delivery), stall.describe(limits)))
+					// Close the warm session before killing it, the safe path for a container's launcher (see tryEndWarm): a
+					// bare Kill proves nothing about the process inside the container.
+					if warm, ok := turn.(*warmTurn); ok {
+						_ = warm.Terminate(warmCloseGrace)
+					} else if killer, ok := turn.(interface{ Kill() error }); ok {
+						_ = killer.Kill()
+					} else {
+						_ = turn.Cancel()
+					}
+					continue
+				default:
 					c.degraded("a turn stalled; killing harness", fmt.Errorf("%s stalled: %s; killing harness", turnLabel(delivery), stall.describe(limits)))
 				}
 				if killer, ok := turn.(interface{ Kill() error }); ok {
@@ -2318,6 +2342,58 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		exit, err = turn.Wait()
 		if err != nil {
 			c.report("waiting for a turn failed", fmt.Errorf("%s: %w", turnLabel(delivery), err))
+		}
+		if stall == turnStallAck && graceArmed {
+			// The answer arrived before the kill took effect (or while it did): the answer-stop grace is the only
+			// deadline left, and the answered turn settles as it always does, never in a second cold process.
+			stall = ""
+		}
+		if stall == turnStallAck && coldRestart != nil && journalErr == nil && held == nil {
+			// The warm CLI never repeated this turn's prompt: settle its process and run the same turn cold once it
+			// is confirmed gone. A second process must never start on its session (see errWarmUnconfirmed).
+			exit.ProcessAlive = c.warmTurnEnded(turn, exit)
+			warmSettled = true
+			if c.stoppedWhileWaiting(delivery.AgentID) {
+				stall = ""
+				exit = adapter.ExitInfo{ExitCode: 130, CancelIntent: true, StderrTail: errStoppedWhileWaiting.Error()}
+				break
+			}
+			if c.pendingTurnInterrupt(delivery.AgentID, delivery.TurnID) != nil {
+				stall = ""
+				break
+			}
+			if !warmTurnConfirmedGone(turn) {
+				reason := adapter.SanitizeStderr(fmt.Sprintf("%s: the warm harness did not acknowledge its prompt and its process could not be confirmed ended, so no second process was started on its session: %v", turnLabel(delivery), errWarmUnconfirmed))
+				stall = ""
+				exit = adapter.ExitInfo{ExitCode: 1, ErrorEvent: reason, StderrTail: reason}
+				break
+			}
+			next, startErr := coldRestart()
+			if startErr != nil {
+				reason := adapter.SanitizeStderr(fmt.Sprintf("%s: the warm harness did not acknowledge its prompt and the turn could not be started cold: %v", turnLabel(delivery), startErr))
+				stall = ""
+				exit = adapter.ExitInfo{ExitCode: 1, ErrorEvent: reason, StderrTail: reason}
+				break
+			}
+			attempt++
+			eventPrefix = fmt.Sprintf("retry%d:", attempt)
+			turn = next
+			warmSettled = false
+			stall = ""
+			c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
+			c.mu.Lock()
+			c.running[delivery.AgentID] = turn
+			stopNow := c.stopping || c.desired[delivery.AgentID].Desired == "stopped"
+			c.mu.Unlock()
+			if stopNow {
+				_ = turn.Cancel()
+			} else {
+				c.signalTurnInterrupt(delivery.AgentID, delivery.TurnID, turn)
+			}
+			watch = newTurnWatch(limits, now())
+			watch.expectPromptAck(turn, now())
+			rearm()
+			continue
 		}
 		if restart == nil || worked || held != nil || stall != "" || journalErr != nil || !containerBeingReplaced(exit) {
 			break
@@ -2434,7 +2510,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			c.holdUnrecordedExit(delivery, exit)
 		}
 		unrecorded := exit
-		unrecorded.ProcessAlive = c.warmTurnEnded(turn, adapter.ExitInfo{})
+		if !warmSettled {
+			unrecorded.ProcessAlive = c.warmTurnEnded(turn, adapter.ExitInfo{})
+		}
 		c.conversationTurnEnd(delivery.TurnID, unrecorded)
 		c.keepAliveTurnEnded(delivery.AgentID, adapter.ExitInfo{})
 		release()
@@ -2444,7 +2522,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	// The process is durably finished before the server sees this frame. A warm process is settled (kept idle or ended) first, so that the
 	// delivery admitted next finds it in the pool or finds it gone; then local admission is freed so an immediate follow-up delivery is not
 	// rejected.
-	exit.ProcessAlive = c.warmTurnEnded(turn, exit) // a kept warm process outlives its turn: the server is told the turn finished, not that a process exited
+	if !warmSettled {
+		exit.ProcessAlive = c.warmTurnEnded(turn, exit) // a kept warm process outlives its turn: the server is told the turn finished, not that a process exited
+	}
 	// The conversation log says how the turn ended only now: whether its process was kept warm is known once the pool has settled it.
 	c.conversationTurnEnd(delivery.TurnID, exit)
 	// The turn-finished frame refreshes the agent card. Publish the settled

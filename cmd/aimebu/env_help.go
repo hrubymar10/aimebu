@@ -140,9 +140,10 @@ var environment = []envVar{
 		"crossing windows belong to their start day and overlapping windows use the lowest core limit;",
 		"each overrides its per-machine setting in Settings -> Agents -> Machines.",
 		"New agent turns and run_command jobs receive the effective values."}, "supervisor.quiet_hours_schedule,supervisor.quiet_hours_tz"},
-	{[]string{"AIMEBU_TURN_IDLE", "AIMEBU_TURN_MAX"}, []string{
+	{[]string{"AIMEBU_TURN_IDLE", "AIMEBU_TURN_MAX", "AIMEBU_TURN_ACK"}, []string{
 		"Supervisor stall deadlines per turn: silence with no tool running (default",
-		"30m) and the wall-clock cap (default 90m) (Go durations, 0 disables)"}, "supervisor.turn_idle,supervisor.turn_max"},
+		"30m), the wall-clock cap (default 90m), and how long a warm harness may stay",
+		"silent before acknowledging it read the prompt (default 90s) (Go durations, 0 disables)"}, "supervisor.turn_idle,supervisor.turn_max,supervisor.turn_ack"},
 	{[]string{"AIMEBU_WARM_IDLE", "AIMEBU_WARM_MAX_LIFETIME", "AIMEBU_WARM_MIN_FREE_MB", "AIMEBU_WARM_MIN_FREE_PERCENT"}, []string{
 		"Warm agents (on by default, 5 minutes): AIMEBU_WARM_IDLE (a Go duration such as 10m) keeps an",
 		"agent's harness process up that long after a turn so the next message skips the start; 0 is",

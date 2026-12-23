@@ -20,35 +20,38 @@ func durationPtr(d time.Duration) *time.Duration { return &d }
 func TestTurnLimitsFromEnvAndPerHarnessDefaults(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	none, err := TurnLimitsFromEnv(env(nil))
-	if err != nil || none.Idle != nil || none.Max != nil {
+	if err != nil || none.Idle != nil || none.Max != nil || none.Ack != nil {
 		t.Fatalf("unset: %+v %v", none, err)
 	}
 	// Every harness shares the defaults now: 30 minutes idle, 90 minutes overall.
-	if got := none.For("pi"); got != (TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute}) {
+	if got := none.For("pi"); got != (TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second}) {
 		t.Fatalf("pi defaults: %+v", got)
 	}
 	for _, tool := range []string{"claude", "codex", "opencode", "vibe", "fake", ""} {
-		if got := none.For(tool); got != (TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute}) {
+		if got := none.For(tool); got != (TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second}) {
 			t.Fatalf("%s defaults: %+v", tool, got)
 		}
 	}
-	got, err := TurnLimitsFromEnv(env(map[string]string{TurnIdleEnv: "90s", TurnMaxEnv: "2h"}))
+	got, err := TurnLimitsFromEnv(env(map[string]string{TurnIdleEnv: "90s", TurnMaxEnv: "2h", TurnAckEnv: "45s"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"pi", "codex"} {
-		if limits := got.For(tool); limits != (TurnLimits{Idle: 90 * time.Second, Max: 2 * time.Hour}) {
+		if limits := got.For(tool); limits != (TurnLimits{Idle: 90 * time.Second, Max: 2 * time.Hour, Ack: 45 * time.Second}) {
 			t.Fatalf("%s override: %+v", tool, limits)
 		}
 	}
 	// "0" disables a deadline everywhere, including the default cap.
 	got, err = TurnLimitsFromEnv(env(map[string]string{TurnMaxEnv: "0"}))
-	if err != nil || got.For("pi") != (TurnLimits{Idle: 30 * time.Minute}) {
+	if err != nil || got.For("pi") != (TurnLimits{Idle: 30 * time.Minute, Ack: 90 * time.Second}) {
 		t.Fatalf("max=0: %+v %v", got, err)
 	}
 	for _, bad := range []string{"soon", "-5s"} {
 		if _, err := TurnLimitsFromEnv(env(map[string]string{TurnIdleEnv: bad})); err == nil || !strings.Contains(err.Error(), TurnIdleEnv) {
 			t.Fatalf("%q: err=%v", bad, err)
+		}
+		if _, err := TurnLimitsFromEnv(env(map[string]string{TurnAckEnv: bad})); err == nil || !strings.Contains(err.Error(), TurnAckEnv) {
+			t.Fatalf("%q ack: err=%v", bad, err)
 		}
 	}
 }
@@ -94,8 +97,54 @@ func TestTurnWatchPolicy(t *testing.T) {
 	}
 }
 
+func TestTurnWatchPromptAck(t *testing.T) {
+	base := time.Unix(1000, 0)
+	turn := &promptAckTurn{required: true}
+	w := newTurnWatch(TurnLimits{Idle: 30 * time.Minute, Max: 2 * time.Hour, Ack: 90 * time.Second}, base)
+	w.expectPromptAck(turn, base)
+	if d, r, ok := w.next(); !ok || r != turnStallAck || !d.Equal(base.Add(90*time.Second)) {
+		t.Fatalf("initial ack deadline: %v %v %v", d, r, ok)
+	}
+	// Output before the acknowledgement pushes the ack deadline forward with the idle deadline, so a CLI busy with its own
+	// query is not mistaken for one that never took the prompt.
+	w.touch(base.Add(60 * time.Second))
+	if d, r, ok := w.next(); !ok || r != turnStallAck || !d.Equal(base.Add(150*time.Second)) {
+		t.Fatalf("ack deadline after raw output: %v %v %v", d, r, ok)
+	}
+	w.observe(nil, base.Add(70*time.Second))
+	if d, r, ok := w.next(); !ok || r != turnStallAck || !d.Equal(base.Add(160*time.Second)) {
+		t.Fatalf("ack deadline after event output: %v %v %v", d, r, ok)
+	}
+	// Acknowledging the prompt drops the deadline and leaves the idle and wall-clock deadlines untouched.
+	turn.ack(base.Add(10 * time.Second))
+	w.clearAcknowledgedPrompt(turn)
+	if d, r, ok := w.next(); !ok || r != turnStallIdle || !d.Equal(base.Add(70*time.Second+30*time.Minute)) {
+		t.Fatalf("after ack: %v %v %v", d, r, ok)
+	}
+	// A turn that does not require an acknowledgement arms nothing, and zero disables the deadline.
+	quiet := &promptAckTurn{required: false}
+	w = newTurnWatch(TurnLimits{Idle: 30 * time.Minute, Ack: 90 * time.Second}, base)
+	w.expectPromptAck(quiet, base)
+	if d, r, _ := w.next(); r != turnStallIdle || !d.Equal(base.Add(30*time.Minute)) {
+		t.Fatalf("no prompt acknowledgement required: %v %v", d, r)
+	}
+	w = newTurnWatch(TurnLimits{Idle: 30 * time.Minute, Ack: 0}, base)
+	w.expectPromptAck(turn, base)
+	if d, r, _ := w.next(); r != turnStallIdle || !d.Equal(base.Add(30*time.Minute)) {
+		t.Fatalf("ack deadline disabled: %v %v", d, r)
+	}
+}
+
+type promptAckTurn struct {
+	at       time.Time
+	required bool
+}
+
+func (t *promptAckTurn) PromptAck() (time.Time, bool) { return t.at, t.required }
+func (t *promptAckTurn) ack(at time.Time)             { t.at = at }
+
 func TestTurnLimitReasonText(t *testing.T) {
-	limits := TurnLimits{Idle: 30 * time.Minute, Max: 2 * time.Hour}
+	limits := TurnLimits{Idle: 30 * time.Minute, Max: 2 * time.Hour, Ack: 90 * time.Second}
 	if got := turnStallMax.describe(limits); got != "turn exceeded the 2h0m0s turn limit" {
 		t.Fatalf("max reason = %q", got)
 	} else if kind, duration, ok := protocol.ParseTurnLimitReason(got); !ok || kind != "max" || duration != limits.Max {
@@ -105,6 +154,11 @@ func TestTurnLimitReasonText(t *testing.T) {
 		t.Fatalf("idle reason = %q", got)
 	} else if kind, duration, ok := protocol.ParseTurnLimitReason(got); !ok || kind != "idle" || duration != limits.Idle {
 		t.Fatalf("idle watchdog reason does not parse: %q, %s, %t", kind, duration, ok)
+	}
+	if got := turnStallAck.describe(limits); got != "the warm harness did not acknowledge the turn prompt within 1m30s (AIMEBU_TURN_ACK)" {
+		t.Fatalf("ack reason = %q", got)
+	} else if kind, duration, ok := protocol.ParseTurnLimitReason(got); !ok || kind != "ack" || duration != limits.Ack {
+		t.Fatalf("ack watchdog reason does not parse: %q, %s, %t", kind, duration, ok)
 	}
 }
 

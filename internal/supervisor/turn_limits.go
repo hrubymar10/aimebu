@@ -15,9 +15,13 @@ const (
 	TurnIdleEnv = protocol.TurnIdleEnv
 	// TurnMaxEnv is the wall-clock cap for one turn, tools included.
 	TurnMaxEnv = "AIMEBU_TURN_MAX"
+	// TurnAckEnv bounds how long a warm process may take to acknowledge that
+	// it read the turn's prompt (Claude echoes it with --replay-user-messages).
+	TurnAckEnv = protocol.TurnAckEnv
 
 	defaultTurnIdle = 30 * time.Minute
 	defaultTurnMax  = 90 * time.Minute
+	defaultTurnAck  = 90 * time.Second
 
 	// defaultAnswerStopGrace bounds how long a turn keeps its harness process
 	// after the turn's final answer is in. The answer is the turn's work; a
@@ -37,6 +41,9 @@ var answerStopGrace = defaultAnswerStopGrace
 type TurnLimits struct {
 	Idle time.Duration
 	Max  time.Duration
+	// Ack bounds the wait for a warm harness's prompt acknowledgement. A
+	// non-prompt-acknowledging turn does not use it.
+	Ack time.Duration
 }
 
 // DefaultTurnLimits returns the defaults every harness shares: 30 minutes of
@@ -45,7 +52,7 @@ type TurnLimits struct {
 // bound that catches a hung harness costs less than the unbounded turns it
 // prevents; the idle deadline stays suspended while a tool call is in flight.
 func DefaultTurnLimits(_ string) TurnLimits {
-	return TurnLimits{Idle: defaultTurnIdle, Max: defaultTurnMax}
+	return TurnLimits{Idle: defaultTurnIdle, Max: defaultTurnMax, Ack: defaultTurnAck}
 }
 
 // TurnLimitOverrides are the owner's AIMEBU_TURN_* settings. A nil field
@@ -53,6 +60,7 @@ func DefaultTurnLimits(_ string) TurnLimits {
 type TurnLimitOverrides struct {
 	Idle *time.Duration
 	Max  *time.Duration
+	Ack  *time.Duration
 }
 
 // For resolves the limits for one harness tool.
@@ -64,17 +72,21 @@ func (o TurnLimitOverrides) For(tool string) TurnLimits {
 	if o.Max != nil {
 		limits.Max = *o.Max
 	}
+	if o.Ack != nil {
+		limits.Ack = *o.Ack
+	}
 	return limits
 }
 
-// TurnLimitsFromEnv reads AIMEBU_TURN_IDLE / AIMEBU_TURN_MAX. Values are
-// non-negative Go durations; "0" disables that deadline for every harness.
+// TurnLimitsFromEnv reads AIMEBU_TURN_IDLE / AIMEBU_TURN_MAX / AIMEBU_TURN_ACK.
+// Values are non-negative Go durations; "0" disables that deadline for every
+// harness.
 func TurnLimitsFromEnv(lookup func(string) string) (TurnLimitOverrides, error) {
 	var overrides TurnLimitOverrides
 	for _, item := range []struct {
 		name   string
 		target **time.Duration
-	}{{TurnIdleEnv, &overrides.Idle}, {TurnMaxEnv, &overrides.Max}} {
+	}{{TurnIdleEnv, &overrides.Idle}, {TurnMaxEnv, &overrides.Max}, {TurnAckEnv, &overrides.Ack}} {
 		raw := strings.TrimSpace(lookup(item.name))
 		if raw == "" {
 			continue
@@ -93,13 +105,18 @@ type turnStall string
 const (
 	turnStallIdle turnStall = "idle"
 	turnStallMax  turnStall = "max"
+	turnStallAck  turnStall = "ack"
 )
 
 func (s turnStall) describe(limits TurnLimits) string {
-	if s == turnStallMax {
+	switch s {
+	case turnStallMax:
 		return protocol.MaxTurnLimitReason(limits.Max)
+	case turnStallAck:
+		return protocol.PromptAckLimitReason(limits.Ack)
+	default:
+		return protocol.IdleTurnLimitReason(limits.Idle)
 	}
-	return protocol.IdleTurnLimitReason(limits.Idle)
 }
 
 // turnWatch tracks when a turn's idle deadline falls due. Tool executions in
@@ -114,21 +131,69 @@ type turnWatch struct {
 	// busy says a tool process is running that the harness has not announced (see toolProber): like an announced tool it suspends the
 	// idle deadline, and it is cleared by the harness's next output or by the process ending.
 	busy bool
+	// ackDue is the deadline for a warm prompt acknowledgement, zero when
+	// this attempt has no acknowledgement to wait for or has received one. It
+	// bounds silence before the acknowledgement: any output the watch sees
+	// pushes it forward with the idle deadline, so a CLI busy with a query of
+	// its own before reading this turn's input is not killed.
+	ackDue time.Time
 }
 
 func newTurnWatch(limits TurnLimits, now time.Time) *turnWatch {
 	return &turnWatch{limits: limits, started: now, last: now, tools: map[string]int{}}
 }
 
+// expectPromptAck arms the prompt-acknowledgement deadline for a turn that
+// reports it requires one and has not received it yet.
+func (w *turnWatch) expectPromptAck(turn any, now time.Time) {
+	if w.limits.Ack <= 0 {
+		return
+	}
+	acker, ok := turn.(adapter.PromptAcker)
+	if !ok {
+		return
+	}
+	at, required := acker.PromptAck()
+	if required && at.IsZero() {
+		w.ackDue = now.Add(w.limits.Ack)
+	}
+}
+
+// clearAcknowledgedPrompt drops the prompt-acknowledgement deadline once the
+// harness has acknowledged the prompt.
+func (w *turnWatch) clearAcknowledgedPrompt(turn any) {
+	if w.ackDue.IsZero() {
+		return
+	}
+	if acker, ok := turn.(adapter.PromptAcker); ok {
+		if at, _ := acker.PromptAck(); !at.IsZero() {
+			w.ackDue = time.Time{}
+		}
+	}
+}
+
+// deferAck moves the prompt-acknowledgement deadline with output seen before
+// the acknowledgement. It never moves earlier.
+func (w *turnWatch) deferAck(at time.Time) {
+	if w.ackDue.IsZero() {
+		return
+	}
+	if due := at.Add(w.limits.Ack); due.After(w.ackDue) {
+		w.ackDue = due
+	}
+}
+
 // touch records liveness seen outside the event stream (raw stdout lines).
 func (w *turnWatch) touch(at time.Time) {
 	if at.After(w.last) {
 		w.last = at
+		w.deferAck(at)
 	}
 }
 
 func (w *turnWatch) observe(tools []adapter.ToolEvent, now time.Time) {
 	w.last = now
+	w.deferAck(now)
 	w.busy = false
 	for _, tool := range tools {
 		if !tool.Done {
@@ -153,6 +218,9 @@ func (w *turnWatch) next() (deadline time.Time, reason turnStall, ok bool) {
 		if !ok || idle.Before(deadline) {
 			deadline, reason, ok = idle, turnStallIdle, true
 		}
+	}
+	if !w.ackDue.IsZero() && (!ok || w.ackDue.Before(deadline)) {
+		deadline, reason, ok = w.ackDue, turnStallAck, true
 	}
 	return deadline, reason, ok
 }

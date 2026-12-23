@@ -264,6 +264,33 @@ func TestWarmSessionCancel(t *testing.T) {
 	}
 }
 
+// The CLI's repeat of the turn's input is the harness's prompt acknowledgement: it is recorded once, before the model output.
+func TestWarmPromptAckTracksTheEcho(t *testing.T) {
+	a := &Adapter{Command: fakeClaude(t, okTurn), Variant: "native", AllowNative: true}
+	spec := warmSpec(t, "t1")
+	session, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Kill()
+	turn, err := session.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acker, ok := turn.(adapter.PromptAcker)
+	if !ok {
+		t.Fatal("a warm Claude turn must report whether its prompt was acknowledged")
+	}
+	drain(t, turn)
+	at, required := acker.PromptAck()
+	if !required || at.IsZero() {
+		t.Fatalf("after the echo: ack=%v required=%v, want an acknowledged warm turn", at, required)
+	}
+	if time.Since(at) > time.Minute || at.After(time.Now().Add(time.Second)) {
+		t.Fatalf("the echo time %v is not a real wall-clock stamp", at)
+	}
+}
+
 // The fingerprint is stable for the same start, ignores which session is continued and the turn, changes with anything the process is
 // started with, and never contains the agent's key.
 func TestWarmFingerprint(t *testing.T) {

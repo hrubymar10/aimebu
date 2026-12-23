@@ -53,6 +53,7 @@ type fileConfig struct {
 		StuckMinutes       *int     `toml:"stuck_minutes"`
 		TurnIdle           *string  `toml:"turn_idle"`
 		TurnMax            *string  `toml:"turn_max"`
+		TurnAck            *string  `toml:"turn_ack"`
 		WarmIdle           *string  `toml:"warm_idle"`
 		WarmMaxLifetime    *string  `toml:"warm_max_lifetime"`
 		WarmMinFreeMB      *int     `toml:"warm_min_free_mb"`

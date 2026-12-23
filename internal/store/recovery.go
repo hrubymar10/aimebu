@@ -120,10 +120,14 @@ func turnLimitMessage(reason string) string {
 	if strings.HasSuffix(value, "h0m") {
 		value = strings.TrimSuffix(value, "0m")
 	}
-	if kind == "max" {
+	switch kind {
+	case "max":
 		return "stopped by the " + value + " turn cap"
+	case "ack":
+		return "stopped after " + value + " because the warm harness did not acknowledge its prompt"
+	default:
+		return "stopped after " + value + " without output"
 	}
-	return "stopped after " + value + " without output"
 }
 
 // turnLimitNote includes the deadline and what the supervisor saw of the checkout, when either was available.

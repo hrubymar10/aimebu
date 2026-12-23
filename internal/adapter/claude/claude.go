@@ -467,6 +467,9 @@ type turn struct {
 	// echoMarker is how this turn's own input begins (`{"turn_id":"…"`), set for a turn in a live process: there the CLI repeats each input
 	// line it reads (--replay-user-messages), and only a result that follows that repeat answers this turn (see ignoreResult).
 	echoMarker string
+	// echoedAt is when the CLI first repeated this turn's input (Unix nanoseconds, zero until then): the warm process's acknowledgement
+	// that it read the prompt, which the supervisor's prompt-ack watchdog waits for.
+	echoedAt atomic.Int64
 	// compact is what this turn read of the agent's auto-compact configuration (compaction.go); nil when the config dir could not be
 	// named or read. The result event resolves it by the model its modelUsage names.
 	compact *compactionSources
@@ -474,6 +477,18 @@ type turn struct {
 	model string
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
 	conv *adapter.Conversation
+}
+
+// PromptAck reports when the CLI repeated this warm turn's input (with --replay-user-messages), the harness's acknowledgement that it
+// read the prompt; a cold turn has no echo marker and needs no acknowledgement.
+func (t *turn) PromptAck() (time.Time, bool) {
+	if t.echoMarker == "" {
+		return time.Time{}, false
+	}
+	if at := t.echoedAt.Load(); at != 0 {
+		return time.Unix(0, at), true
+	}
+	return time.Time{}, true
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
@@ -635,6 +650,7 @@ func (t *turn) handleLine(s *runState, line []byte) {
 		if event.Type == "user" && t.echoMarker != "" && !s.echoed && isEcho(event.Raw, t.echoMarker) {
 			// Everything before the repeat of this turn's input belongs to a query the CLI ran on its own.
 			s.echoed = true
+			t.echoedAt.Store(time.Now().UnixNano())
 			s.forgetQuery()
 		}
 		if event.Type == "rate_limit_event" && strings.Contains(strings.ToLower(string(event.Raw)), "limit reached") {

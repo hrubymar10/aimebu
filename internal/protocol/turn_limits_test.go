@@ -13,6 +13,7 @@ func TestTurnLimitReasonRoundTrip(t *testing.T) {
 	}{
 		{"max", 90 * time.Minute, MaxTurnLimitReason(90 * time.Minute)},
 		{"idle", 30 * time.Minute, IdleTurnLimitReason(30 * time.Minute)},
+		{"ack", 90 * time.Second, PromptAckLimitReason(90 * time.Second)},
 	} {
 		kind, value, ok := ParseTurnLimitReason(tc.reason)
 		if !ok || kind != tc.kind || value != tc.value {

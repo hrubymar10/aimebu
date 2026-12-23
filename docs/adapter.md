@@ -627,6 +627,14 @@ ends; the adapter feeds the turns. Both use the same warm window (`Keep agents w
   A zero launcher exit after synchronous EOF
   cleanup remains confirmation even if TERM arrived during that cleanup;
   exit 143 confirms the launcher's TERM path. Other outcomes remain unknown.
+- **Prompt acknowledgement.** The turn's `PromptAck()` reports zero (required) until the CLI
+  first repeats this turn's input line, and then the time it did; a cold turn reports not
+  required. The supervisor's `AIMEBU_TURN_ACK` deadline bounds silence before that signal
+  (output the turn watch sees, raw stdout included, pushes it forward) and kills a warm
+  process that accepted the prompt bytes but stayed silent without reading them (see
+  `docs/supervisor.md`).
+  Codex does not need that watchdog: `WarmSession.Run` waits for the `turn/start` JSON-RPC
+  answer (60 seconds) and a failure ends the process and falls back cold.
 - **Which result is the turn's.** Claude Code runs queries of its own in the session: when
   a background task (a `run_in_background` command) ends, or a resumed session finds one
   that outlived its previous process (a deploy, the warm window's end), it reports it in a

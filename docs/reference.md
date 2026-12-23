@@ -271,7 +271,11 @@ supervisor logs `turn exceeded the <duration> turn limit`, and recovery
 evidence delivered to the lead carries the same reason (the kill is the
 watchdog working, so it is only logged, not sent to telemetry).
 `AIMEBU_TURN_IDLE` separately bounds silence (default `30m`) and reports a
-stalled turn. Both accept Go durations. See [supervisor turn limits](supervisor.md).
+stalled turn. `AIMEBU_TURN_ACK` bounds how long a warm harness process may
+stay silent before acknowledging that it read the turn's prompt (default
+`90s`; a warm turn that misses it is ended, and rerun cold once its process is
+confirmed gone, reported to telemetry under its own phrase). All three accept
+Go durations. See [supervisor turn limits](supervisor.md).
 `AIMEBU_COMPACTION_LOOP_LIMIT` (default `3`) and
 `AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES` (default `10`) set the compaction-loop
 guard: an active agent whose automatic compactions reach the limit within the
@@ -480,7 +484,7 @@ embedded_supervisor, force_enable_remote_machines, allow_native, usages,
 effort_enabled, debug_pprof), `[tls]` (cert, key, port — the auto-generated TLS and its
 redirect stay server settings in the database, see [HTTPS setup](tls.md)),
 `[telemetry]` (sentry_dsn, sentry_env, sentry_traces_sample_rate), `[update]`
-(channel, check, remote), `[supervisor]` (stuck_minutes, turn_idle, turn_max,
+(channel, check, remote), `[supervisor]` (stuck_minutes, turn_idle, turn_max, turn_ack,
 warm_idle, warm_max_lifetime, warm_min_free_mb, warm_min_free_percent,
 quiet_hours_schedule, quiet_hours_tz, command_env_pass), `[debug]`
 (base_drift_min, log_lookups), `[tokens]` (token_lead_claude, token_lead_codex)

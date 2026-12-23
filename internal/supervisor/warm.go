@@ -807,8 +807,27 @@ func (t *warmTurn) LastOutput() time.Time {
 	return time.Time{}
 }
 
+// PromptAck forwards the harness's acknowledgement of the prompt from the
+// adapter's turn; a harness without that signal reports no requirement.
+func (t *warmTurn) PromptAck() (time.Time, bool) {
+	if acker, ok := t.Turn.(adapter.PromptAcker); ok {
+		return acker.PromptAck()
+	}
+	return time.Time{}, false
+}
+
 // Kill ends the process, not only the turn: a turn in a warm process cannot be separated from it.
 func (t *warmTurn) Kill() error { return t.entry.session.Kill() }
+
+// warmTurnConfirmedGone says the warm process a turn ran in is confirmed ended. A turn that was not a warm process (or a test
+// turn without a process entry) has nothing to confirm.
+func warmTurnConfirmedGone(turn adapter.Turn) bool {
+	wt, ok := turn.(*warmTurn)
+	if !ok || wt.entry == nil {
+		return true
+	}
+	return wt.entry.gone.Load()
+}
 
 // Terminate ends the process the turn runs in the way a container's launcher can confirm: its input is closed and it is given the grace to go on
 // its own (the launcher cleans up and the end is confirmed), and it is killed after. A ping in a warm container process is ended this way, and without
@@ -990,6 +1009,30 @@ func (c *Client) startTurn(ctx context.Context, spec adapter.TurnSpec, sink io.W
 		return nil, werr
 	}
 	return c.startTurnOnce(ctx, spec, sink, cred)
+}
+
+// startColdTurn starts a turn in a process of its own, never in a warm process. It is the retry path for a warm turn whose
+// harness never acknowledged its prompt: the caller only gets here after the old process is confirmed gone, and this waits out
+// any quarantine and retires anything left of the agent before the cold process starts.
+func (c *Client) startColdTurn(ctx context.Context, spec adapter.TurnSpec) (adapter.Turn, error) {
+	if !spec.KeepAlive {
+		c.clearWarmRefusal(spec.Agent.ID)
+		if !c.keepAliveYield(spec.Agent.ID) {
+			if !c.keepAliveWaitQuarantine(ctx, spec.Agent.ID) {
+				return nil, errWarmUnconfirmed
+			}
+		}
+		if err := c.waitWarmStuck(ctx, spec.Agent.ID); err != nil {
+			return nil, err
+		}
+		if err := c.keepAliveLiftForTurn(ctx, spec.Agent.ID); err != nil {
+			return nil, err
+		}
+	}
+	if !c.retireWarm(spec.Agent.ID, "the warm turn did not acknowledge its prompt") {
+		return nil, errWarmUnconfirmed
+	}
+	return c.Adapter.Start(ctx, spec)
 }
 
 func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
