@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -99,5 +101,45 @@ func TestRunCompactDriverKeepsTheLauncherFailure(t *testing.T) {
 	_, err := runCompactDriver(ctx, spec, script, env)
 	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "exit 7") {
 		t.Fatalf("error = %v, want the launcher's own failure", err)
+	}
+}
+
+// The launcher's end can land in the same select round as the context's end,
+// and the round's winner is random. When the launcher's end wins, its channel
+// is drained — the one value it will ever carry is gone — and the launcher is
+// already reaped, so the wait must answer the context's cause at once: a stop
+// here could only wait on the drained channel and never return.
+func TestWaitCompactLauncherEndReportsTheContextOverAConsumedLauncherEnd(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "launcher")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		cmd := exec.Command(script)
+		// The stop kills the launcher's own process group, never the test's.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		ended := make(chan struct{})
+		go func() { done <- cmd.Wait(); close(ended) }()
+		<-ended // the launcher's end now sits in the channel's buffer
+		ctx, cancel := context.WithCancel(context.Background())
+		// Both cases of the wait's select are ready at once, so the winner is
+		// random: over enough runs the launcher's end wins and the drained
+		// channel is what a stop would wait on.
+		cancel()
+		waited := make(chan error, 1)
+		go func() { waited <- waitCompactLauncherEnd(ctx, cmd, done, 100*time.Millisecond) }()
+		select {
+		case err := <-waited:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("run %d: error = %v, want the context's cause", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("run %d: the wait did not return; it blocked on the launcher end its select already consumed", i)
+		}
 	}
 }

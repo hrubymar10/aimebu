@@ -280,8 +280,11 @@ func compactDriverAnswer(cmd *exec.Cmd, output, stderr string) (adapter.Compacti
 func waitCompactLauncherEnd(ctx context.Context, cmd *exec.Cmd, done <-chan error, grace time.Duration) error {
 	select {
 	case waitErr := <-done:
+		// The launcher's end is the one value the channel carries, so it is
+		// drained here, and the launcher itself is already reaped: there is
+		// nothing left to stop, and a stop would wait on the drained channel
+		// forever.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			stopLauncher(cmd, done, grace)
 			return ctxErr
 		}
 		return waitErr
