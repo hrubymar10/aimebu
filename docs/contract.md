@@ -3970,15 +3970,20 @@ CLI takes that same lock before opening the database to snapshot it.
   endpoint the server asks the supervisor with `attachment_save`).
   `attachment_put{room_id,path}` stages one nonempty file for a room the calling agent is a member of. `path` is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). After symlinks are resolved it must lie inside that agent's own checkout or worktree; any other path is rejected. The same 10 MB limit and content checks as a person's upload apply. The returned attachment ID may be used only in that agent's final-answer `attachments` for the same room; a staged file that is never sent expires like a person's unsent upload. The stdio bridge reads local files; the HTTP toolbox asks the agent's supervisor to read them through a turn-scoped machine frame.
   `native_session_cwd` rides a started resume whose session recorded the directory it was started in (see **session**); the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, OpenCode native adapter). Every adapter records it; only the OpenCode adapter acts on it today — the others ignore it. `native_session_recreated` rides the recreated turn's own `native_session_started` report: the OpenCode adapter sets it on the fresh session's first event when it started fresh because the stored session directory was lost, the supervisor copies it onto the frame and its journal replay, and the server records the fresh handle and directory in place of the lost ones when the turn's dispatch recorded the handle that is still stored (see **session**); any other differing handle is still `conflict`.
-- S→M `attachment_save{v, req_id, agent_id, turn_id, attachment_id}`; M→S
+- S→M `attachment_save{v, req_id, agent_id, generation?, turn_id, attachment_id}`; M→S
   `attachment_save_result{v, req_id, agent_id, turn_id, attachment_id,
   details?:{path, mime, size}, code?, message?}`. Sent only when the hello
   advertised `supports_attachment_save`, when `attachment_get` runs in the
   server (the HTTP MCP endpoint: Docker variants, native Pi, OpenCode and
   Vibe) and the file must become a file in the agent's workspace. The server
   first applies the download's rule (a note delivered in the caller's live
-  turn, room membership still held) and names that turn. The supervisor
-  saves only for the agent's active ordinary turn with that id (otherwise
+  turn, room membership still held), refuses a turn whose generation is not
+  the agent's current one, and names that turn and generation. `generation`
+  is the turn's dispatched generation, carried with `omitempty`; a generation
+  of 0 is unchecked, so an older server that sends none and an older
+  supervisor that ignores the field keep working. The supervisor saves only
+  for the agent's active ordinary turn with that id whose admitted generation
+  matches the frame's when the frame names a nonzero one (otherwise
   `code:"turn_not_running"`), fetches the bytes from
   `/api/agent/attachments/{id}` with the agent's own key (so the same rule
   applies again), and writes `<checkout>/.aimebu/attachments/<id>/<name>`:

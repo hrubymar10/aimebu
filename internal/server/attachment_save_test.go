@@ -112,6 +112,9 @@ func TestAttachmentGetOverHTTPAsksTheSupervisorToSave(t *testing.T) {
 		if frame.Type != protocol.AttachmentSave || frame.AgentID != agent.ID || frame.TurnID != turn.ID || frame.AttachmentID != a.ID || frame.ReqID == "" {
 			t.Fatalf("frame sent to the machine: %+v", frame)
 		}
+		if frame.Generation != 0 {
+			t.Fatalf("attachment_save frame generation %d, want the default turn's unchecked 0", frame.Generation)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("no attachment_save frame reached the machine")
 	}
@@ -150,6 +153,80 @@ func TestAttachmentGetOverHTTPSaysWhyNothingWasSaved(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAttachmentSaveCarriesTheTurnGeneration routes a save whose agent and turn sit at generation 1: the frame must
+// carry that generation.
+func TestAttachmentSaveCarriesTheTurnGeneration(t *testing.T) {
+	t.Parallel()
+	f, agent, turn, a, _ := attachmentSaveFixture(t)
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE agent SET generation=1 WHERE id=?`, agent.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE turn SET generation=1 WHERE id=?`, turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.srv.Auth.IssueAgentKey(t.Context(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible := "/workspace/.aimebu/attachments/" + a.ID + "/bundle.zip"
+	frames := installSaveMachine(t, f, true, func(frame protocol.Frame) protocol.Frame {
+		details, _ := json.Marshal(protocol.AttachmentSaved{Path: visible, MIME: "application/zip", Size: int(a.Size)})
+		return protocol.Frame{V: protocol.Version, Type: protocol.AttachmentSaveResult, ReqID: frame.ReqID, Details: details}
+	})
+	text := mcpAttachmentGet(t, f, key, a.ID)
+	if !strings.Contains(text, `"saved":true`) {
+		t.Fatalf("tool answer: %s", text)
+	}
+	select {
+	case frame := <-frames:
+		if frame.Type != protocol.AttachmentSave || frame.AgentID != agent.ID || frame.TurnID != turn.ID || frame.AttachmentID != a.ID || frame.ReqID == "" {
+			t.Fatalf("frame sent to the machine: %+v", frame)
+		}
+		if frame.Generation != 1 {
+			t.Fatalf("attachment_save frame generation %d, want the turn's 1", frame.Generation)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no attachment_save frame reached the machine")
+	}
+}
+
+// TestAttachmentSaveRefusesAStaleGenerationTurn saves for a turn row naming a generation the agent has moved off: the
+// turn is not the agent's current one, and no frame is sent.
+func TestAttachmentSaveRefusesAStaleGenerationTurn(t *testing.T) {
+	t.Parallel()
+	f, agent, turn, a, _ := attachmentSaveFixture(t)
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET generation=1 WHERE id=?`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.srv.Auth.IssueAgentKey(t.Context(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := installSaveMachine(t, f, true, nil)
+	text := mcpAttachmentGet(t, f, key, a.ID)
+	if strings.Contains(text, `"saved":true`) || !strings.Contains(text, "attachment unavailable") {
+		t.Fatalf("tool answer: %s", text)
+	}
+	select {
+	case frame := <-frames:
+		t.Fatalf("a stale-generation save sent %+v", frame)
+	case <-time.After(100 * time.Millisecond):
+	}
+	var exec string
+	if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT exec FROM turn WHERE id=?`, turn.ID).Scan(&exec); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "running" && exec != "pending" {
+		t.Fatalf("a refused stale-generation save left the turn %q, want pending or running", exec)
 	}
 }
 

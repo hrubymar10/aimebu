@@ -314,11 +314,14 @@ func (tx *Tx) bindAttachments(message Message) ([]Attachment, error) {
 }
 
 // AgentTurnAttachment returns a blob only while the specified turn can still
-// use it and its agent remains a member of the attachment's room.
-func (s *Store) AgentTurnAttachment(ctx context.Context, turnID, agentID, attachmentID string) (Attachment, string, string, string, error) {
+// use it and its agent remains a member of the attachment's room. It also
+// returns the generation the turn was dispatched for, so a save frame can
+// carry it to the supervisor.
+func (s *Store) AgentTurnAttachment(ctx context.Context, turnID, agentID, attachmentID string) (Attachment, string, string, string, int, error) {
 	var a Attachment
 	var path, actualTurnID, keyHash string
-	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.filename,a.mime,a.size,a.path,t.id,g.key_hash FROM attachment a
+	var generation int
+	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.filename,a.mime,a.size,a.path,t.id,g.key_hash,t.generation FROM attachment a
 		JOIN note n ON n.message_id=a.message_id AND n.room_id=a.room_id
 		JOIN turn_note tn ON tn.note_id=n.id
 		JOIN turn t ON t.id=tn.turn_id AND t.agent_id=n.agent_id
@@ -328,9 +331,9 @@ func (s *Store) AgentTurnAttachment(ctx context.Context, turnID, agentID, attach
 		WHERE a.id=? AND a.removed_at IS NULL AND (?='' OR t.id=?) AND (?='' OR t.agent_id=?)
 		AND t.exec IN ('pending','running') AND a.message_id IS NOT NULL
 		AND g.key_hash!='' LIMIT 1`, attachmentID, turnID, turnID, agentID, agentID).
-		Scan(&a.ID, &a.Name, &a.MIME, &a.Size, &path, &actualTurnID, &keyHash)
+		Scan(&a.ID, &a.Name, &a.MIME, &a.Size, &path, &actualTurnID, &keyHash, &generation)
 	a.URL = "/api/attachments/" + a.ID
-	return a, s.resolveAttachmentPath(path), actualTurnID, keyHash, err
+	return a, s.resolveAttachmentPath(path), actualTurnID, keyHash, generation, err
 }
 
 func (s *Store) RemoveStagedAttachment(ctx context.Context, id, roomID, userID string) error {

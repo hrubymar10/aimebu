@@ -239,7 +239,7 @@ func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 // turnAttachment accepts a capability scoped to one live turn. Pi Docker uses
 // this route because its launcher has no private MCP credential channel.
 func (s *Server) turnAttachment(w http.ResponseWriter, r *http.Request) {
-	a, path, turnID, keyHash, err := s.Store.AgentTurnAttachment(r.Context(), r.PathValue("turn"), "", r.PathValue("attachment"))
+	a, path, turnID, keyHash, _, err := s.Store.AgentTurnAttachment(r.Context(), r.PathValue("turn"), "", r.PathValue("attachment"))
 	if err != nil {
 		apiError(w, 404, "not_found", "attachment unavailable")
 		return
@@ -255,7 +255,7 @@ func (s *Server) turnAttachment(w http.ResponseWriter, r *http.Request) {
 
 // agentAttachment is the binary endpoint behind the attachment_get MCP tool.
 func (s *Server) agentAttachment(w http.ResponseWriter, r *http.Request) {
-	a, path, _, _, err := s.Store.AgentTurnAttachment(r.Context(), "", agentToolCaller(r).ID, r.PathValue("attachment"))
+	a, path, _, _, _, err := s.Store.AgentTurnAttachment(r.Context(), "", agentToolCaller(r).ID, r.PathValue("attachment"))
 	if err != nil {
 		fail(w, err)
 		return
@@ -315,7 +315,7 @@ var errAttachmentSaveUnsupported = errors.New("the agent's supervisor is too old
 // with the path the agent sees.
 func (s *Server) agentAttachmentSave(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
-	a, _, turnID, _, err := s.Store.AgentTurnAttachment(r.Context(), "", caller.ID, r.PathValue("attachment"))
+	a, _, turnID, _, turnGeneration, err := s.Store.AgentTurnAttachment(r.Context(), "", caller.ID, r.PathValue("attachment"))
 	if errors.Is(err, sql.ErrNoRows) {
 		apiError(w, http.StatusNotFound, "not_found", "attachment unavailable")
 		return
@@ -324,12 +324,19 @@ func (s *Server) agentAttachmentSave(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	machineID, _, err := s.Store.AgentPlacement(r.Context(), caller.ID)
+	agentRuntime, err := s.Store.AgentRuntimeByID(r.Context(), caller.ID)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	saved, err := s.machineAttachmentSave(r.Context(), machineID, caller.ID, turnID, a.ID)
+	if turnGeneration != agentRuntime.Generation {
+		// The turn was dispatched for a generation the agent has since left (a switch or a restart): it is no longer the
+		// agent's current turn, the same refusal a misplaced attachment_save frame meets.
+		apiError(w, http.StatusNotFound, "not_found", "attachment unavailable")
+		return
+	}
+	machineID := agentRuntime.MachineID
+	saved, err := s.machineAttachmentSave(r.Context(), machineID, caller.ID, turnID, a.ID, turnGeneration)
 	switch {
 	case errors.Is(err, ErrMachineUnavailable):
 		s.machineUnavailable(w, machineID, err, "the agent's machine is not connected")
@@ -343,7 +350,7 @@ func (s *Server) agentAttachmentSave(w http.ResponseWriter, r *http.Request) {
 }
 
 // machineAttachmentSave sends attachment_save to the machine and waits for its answer.
-func (s *Server) machineAttachmentSave(ctx context.Context, machineID, agentID, turnID, attachmentID string) (protocol.AttachmentSaved, error) {
+func (s *Server) machineAttachmentSave(ctx context.Context, machineID, agentID, turnID, attachmentID string, generation int) (protocol.AttachmentSaved, error) {
 	conn, err := s.machineForID(machineID)
 	if err != nil {
 		return protocol.AttachmentSaved{}, ErrMachineUnavailable
@@ -364,7 +371,7 @@ func (s *Server) machineAttachmentSave(ctx context.Context, machineID, agentID, 
 	conn.pathPending[id] = channel
 	conn.harnessMu.Unlock()
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
-	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AttachmentSave, ReqID: id, AgentID: agentID, TurnID: turnID, AttachmentID: attachmentID}); err != nil {
+	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AttachmentSave, ReqID: id, AgentID: agentID, Generation: generation, TurnID: turnID, AttachmentID: attachmentID}); err != nil {
 		return protocol.AttachmentSaved{}, ErrMachineUnavailable
 	}
 	timer := time.NewTimer(attachmentSaveWait)

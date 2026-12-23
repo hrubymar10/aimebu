@@ -129,6 +129,46 @@ func TestAttachmentSaveRefusesATurnThatIsNotTheAgents(t *testing.T) {
 	}
 }
 
+// TestAttachmentSaveGenerationMustMatchTheAdmittedTurn saves against a turn admitted at generation 2: a frame at another
+// generation is refused as turn_not_running and saves nothing, the admitted generation's frame is saved, and a frame
+// with no generation (an older server) is unchecked.
+func TestAttachmentSaveGenerationMustMatchTheAdmittedTurn(t *testing.T) {
+	data := append([]byte("PK\x03\x04"), bytes.Repeat([]byte{9}, 1024)...)
+	c, checkout, fetches := attachmentSaveClient(t, data, nil)
+	c.mu.Lock()
+	c.activeTurns["agt_a"] = activeTurn{turnID: "turn_live", generation: 2, mode: adapter.ModeNormal, checkout: checkout}
+	c.mu.Unlock()
+	stale := saveFrame("agt_a", "turn_live")
+	stale.Generation = 1
+	if result := c.saveAttachment(t.Context(), stale); result.Code != "turn_not_running" {
+		t.Fatalf("stale generation: %+v", result)
+	}
+	if fetches.Load() != 0 {
+		t.Fatalf("a stale generation fetched the attachment %d times", fetches.Load())
+	}
+	if _, err := os.Stat(filepath.Join(checkout, ".aimebu")); !os.IsNotExist(err) {
+		t.Fatalf("a stale generation touched the checkout: %v", err)
+	}
+	match := saveFrame("agt_a", "turn_live")
+	match.Generation = 2
+	if result := c.saveAttachment(t.Context(), match); result.Code != "" {
+		t.Fatalf("matching generation: %+v", result)
+	}
+	file := filepath.Join(checkout, ".aimebu", "attachments", "att_01ZIP", "bundle.zip")
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("matching generation did not save the bytes: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(checkout, ".aimebu")); err != nil {
+		t.Fatal(err)
+	}
+	if result := c.saveAttachment(t.Context(), saveFrame("agt_a", "turn_live")); result.Code != "" {
+		t.Fatalf("unchecked generation: %+v", result)
+	}
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("unchecked generation did not save the bytes: %v", err)
+	}
+}
+
 func TestAttachmentSaveRelaysFetchAndSizeFailures(t *testing.T) {
 	c, checkout, _ := attachmentSaveClient(t, bytes.Repeat([]byte{1}, agenttools.MaxAttachmentBytes+1), nil)
 	if result := c.saveAttachment(t.Context(), saveFrame("agt_a", "turn_live")); result.Code != "fetch_failed" || !strings.Contains(result.Message, "larger than 10 MB") {

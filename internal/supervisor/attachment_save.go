@@ -21,7 +21,9 @@ import (
 const attachmentFetchWait = 90 * time.Second
 
 // saveAttachment answers an attachment_save frame. It saves only for the turn the agent runs here now: the frame's turn must be the agent's
-// active, ordinary turn on this machine, so a turn of another agent, or one that has ended, is refused. The bytes come from the server's
+// active, ordinary turn on this machine and its generation must be the one the turn was admitted for when the frame names one (0 is
+// unchecked, so a server from before the field keeps working), so a turn of another agent, one that has ended, or one whose agent has
+// been switched or restarted since its dispatch is refused. The bytes come from the server's
 // agent attachment route under the agent's own key, which applies the same checks as attachment_get (a note delivered in that live turn,
 // room membership still held). The file goes into the turn's checkout through agenttools.SaveAttachmentLikeCheckout (name cleaning, no
 // linked folder, an atomic write, the 10 MB limit; the checkout's owner and its read access, so a container user other than this process's
@@ -38,7 +40,7 @@ func (c *Client) saveAttachment(ctx context.Context, frame protocol.Frame) proto
 	info := c.activeTurns[frame.AgentID]
 	key := c.agentKeys[frame.AgentID]
 	c.mu.Unlock()
-	if frame.AgentID == "" || frame.TurnID == "" || active != frame.TurnID || info.turnID != frame.TurnID || info.mode != adapter.ModeNormal {
+	if frame.AgentID == "" || frame.TurnID == "" || active != frame.TurnID || info.turnID != frame.TurnID || info.mode != adapter.ModeNormal || (frame.Generation != 0 && frame.Generation != info.generation) {
 		return fail("turn_not_running", "the agent runs no such turn on this machine")
 	}
 	if info.checkout == "" {

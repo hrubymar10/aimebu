@@ -93,8 +93,10 @@ const (
 	// as its Process frame, marked interrupted and not as a cancel.
 	TurnInterrupt       = "turn_interrupt"
 	TurnInterruptResult = "turn_interrupt_result"
-	// AttachmentSave asks a supervisor to save one attachment into the workspace of an agent's running turn (Frame.AgentID, TurnID,
-	// AttachmentID): the attachment_get tool, called over the server's HTTP MCP endpoint, cannot reach the agent's files itself.
+	// AttachmentSave asks a supervisor to save one attachment into the workspace of an agent's running turn (Frame.AgentID, Generation,
+	// TurnID, AttachmentID): the attachment_get tool, called over the server's HTTP MCP endpoint, cannot reach the agent's files itself.
+	// Generation is the turn's dispatched generation and is carried with omitempty; a generation of 0 is unchecked, so an older server
+	// that sends none and an older supervisor that ignores the field keep working.
 	// AttachmentSaveResult is the answer (the same ReqID): Details is an AttachmentSaved, or Code and Message say why nothing was saved.
 	AttachmentSave       = "attachment_save"
 	AttachmentSaveResult = "attachment_save_result"

@@ -1986,10 +1986,11 @@ the supervisor is back.
 
 The server can also ask a supervisor to **save an attachment** into an agent's workspace. A
 supervisor that announces `supports_attachment_save` in `hello` takes an `attachment_save`
-frame (agent, turn, attachment) when `attachment_get` runs in the server, over the HTTP MCP
+frame (agent, generation, turn, attachment) when `attachment_get` runs in the server, over the HTTP MCP
 endpoint that Docker variants and native Pi, OpenCode and Vibe use: the server cannot reach
 the agent's files, the supervisor can. It saves only for that agent's active ordinary turn
-(`turn_not_running` otherwise), downloads the file from `/api/agent/attachments/{id}` with the
+whose admitted generation matches the frame's generation when it is nonzero (`turn_not_running`
+otherwise; a generation of 0 is unchecked, so a server from before the field keeps working), downloads the file from `/api/agent/attachments/{id}` with the
 agent's own key (the same checks as the tool: a note in the live turn, room membership), writes
 it with the bridge's helper to `<checkout>/.aimebu/attachments/<id>/<name>` (no linked folder,
 atomic, at most 10 MB) and answers with the path the agent sees: the host path mapped through
