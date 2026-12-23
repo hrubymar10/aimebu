@@ -3765,7 +3765,7 @@ CLI takes that same lock before opening the database to snapshot it.
   advertised `supports_container_commands`: an older supervisor ignores
   `tool`/`variant` and would run it on the host, so the server refuses it
   instead (`409 command_refused`, naming the update). A Docker start may be
-  answered after later frames. The command gets none of the agent's keys.   `agent_is_lead` says the calling agent's role holds
+  answered after later frames. The command gets none of the agent's keys. Every command job also carries `AIMEBU_RUN_COMMAND=1` (native jobs in their allowlisted environment, Docker jobs through the forwarded environment), so `scripts/test-lock.sh` can tell a `run_command` job from a command run inline in an agent turn; the variable carries no key.   `agent_is_lead` says the calling agent's role holds
   `cap_is_lead` (the same source `deliver` names it from): the supervisor exempts such a job from the main-checkout git guard like a
   lead's turn (its release-gate job may move worktrees in the main checkout); a frame without it, or from an older server, stays
   guarded. `command_env_names` are the names of the agent's project's

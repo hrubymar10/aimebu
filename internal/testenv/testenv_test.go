@@ -252,8 +252,9 @@ func TestIsolateScrubsInheritedCredentialsAndXDGPaths(t *testing.T) {
 
 // The test lock applies AIMEBU_TEST_LOCK_QUIET, AIMEBU_TEST_LOCK_QUIET_TZ and AIMEBU_TEST_LOCK_HELD itself (core cap, slot, marker), and since
 // per-machine quiet hours the supervisor puts them into a run_command environment; a test that inherited them would run under a window or a marker the
-// test never asked for. AIMEBU_TEST_LOCK_PROBE_SECONDS is the fallback probe's bound in scripts/test-lock.sh: a test child that runs the script must
-// not inherit the agent's override. A live run keeps them out too: they are not credentials.
+// test never asked for. AIMEBU_RUN_COMMAND says a process is a run_command job, which a test is not. AIMEBU_TEST_LOCK_PROBE_SECONDS is the fallback
+// probe's bound in scripts/test-lock.sh: a test child that runs the script must not inherit the agent's override. A live run keeps them out too:
+// they are not credentials.
 func TestIsolateDropsTheTestLockEnvironment(t *testing.T) {
 	for _, name := range Variables {
 		t.Setenv(name, os.Getenv(name))
@@ -262,11 +263,11 @@ func TestIsolateDropsTheTestLockEnvironment(t *testing.T) {
 		if live {
 			t.Setenv("AIMEBU_LIVE_CLAUDE_FORK", "1")
 		}
-		for name, value := range map[string]string{"AIMEBU_TEST_LOCK_QUIET": "22:00-09:00/2", "AIMEBU_TEST_LOCK_QUIET_TZ": "Europe/Prague", "AIMEBU_TEST_LOCK_HELD": "exclusive", "AIMEBU_TEST_LOCK_PROBE_SECONDS": "2"} {
+		for name, value := range map[string]string{"AIMEBU_TEST_LOCK_QUIET": "22:00-09:00/2", "AIMEBU_TEST_LOCK_QUIET_TZ": "Europe/Prague", "AIMEBU_TEST_LOCK_HELD": "exclusive", "AIMEBU_TEST_LOCK_PROBE_SECONDS": "2", "AIMEBU_RUN_COMMAND": "1"} {
 			t.Setenv(name, value)
 		}
 		_, cleanup := Isolate()
-		for _, name := range []string{"AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD", "AIMEBU_TEST_LOCK_PROBE_SECONDS"} {
+		for _, name := range []string{"AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD", "AIMEBU_TEST_LOCK_PROBE_SECONDS", "AIMEBU_RUN_COMMAND"} {
 			if value, ok := os.LookupEnv(name); ok {
 				t.Errorf("live=%t: %s still inherited %q", live, name, value)
 			}

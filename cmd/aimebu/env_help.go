@@ -134,6 +134,9 @@ var environment = []envVar{
 	{[]string{"AIMEBU_COMMAND_ENV_PASS"}, []string{
 		"Supervisor: comma-separated names of extra environment variables a native run_command may inherit (it gets a",
 		"fixed allowlist otherwise); a name that says it holds a secret (" + strings.Join(secretpattern.SecretNamePatterns(), ", ") + ") is refused"}, "supervisor.command_env_pass"},
+	{[]string{"AIMEBU_RUN_COMMAND"}, []string{
+		"Internal: set to 1 by the supervisor in every run_command job (native and Docker) so scripts/test-lock.sh",
+		"can tell a job from a command run inline in an agent turn; a person never sets it"}, ""},
 	{[]string{"AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ"}, []string{
 		"Supervisor: semicolon-separated [days ]HH:MM-HH:MM[/cores] schedules and one IANA time zone;",
 		"days are Mon-Sun names, comma sets or inclusive ranges (default every day), cores default to 2;",

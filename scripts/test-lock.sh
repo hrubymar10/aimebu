@@ -173,6 +173,16 @@ SLOTDIR=$QUEUE/slots
 POLL=${AIMEBU_TEST_LOCK_POLL:-1}
 REPORT=${AIMEBU_TEST_LOCK_REPORT:-60}
 WARN=${AIMEBU_TEST_LOCK_WARN:-600}
+# An inline agent turn command (the harness's AIMEBU_AGENT_KEY is set, no run_command marker) that has to queue is told at once: the wait
+# blocks the whole turn, and nothing wakes the agent when it ends, while a run_command job is woken when the command ends.
+inline_turn=
+if [ -n "${AIMEBU_AGENT_KEY:-}" ] && [ "${AIMEBU_RUN_COMMAND:-}" != 1 ]; then inline_turn=1; fi
+inline_told=
+inline_guidance() {
+	[ -n "$inline_turn" ] && [ -z "$inline_told" ] || return 0
+	inline_told=1
+	echo "test-lock: this command is running inline inside an agent turn (AIMEBU_AGENT_KEY is set and AIMEBU_RUN_COMMAND is not 1): the wait blocks the whole turn, and nothing wakes you when it ends. Run long tests through the aimebu run_command tool, which wakes you when the command ends." >&2
+}
 # Parse schedules once. A malformed entry is a usage error. Equal endpoints disable only that entry.
 Q_SPEC=${AIMEBU_TEST_LOCK_QUIET:-}
 Q_TZ=${AIMEBU_TEST_LOCK_QUIET_TZ:-}
@@ -393,6 +403,7 @@ while :; do
 			warned=1
 			echo "still waiting for the test lock after $WARN s: run a long wait through the aimebu run_command tool, which wakes you when the command ends, instead of waiting inside a turn" >&2
 		fi
+		inline_guidance
 		sleep "$POLL"
 		waited=$(($(date +%s) - start))
 		continue
@@ -465,6 +476,7 @@ while :; do
 		warned=1
 		echo "still waiting for the test lock after $WARN s: run a long wait through the aimebu run_command tool, which wakes you when the command ends, instead of waiting inside a turn" >&2
 	fi
+	inline_guidance
 	sleep "$POLL"
 	waited=$(($(date +%s) - start))
 done

@@ -130,6 +130,59 @@ func TestChangedQuietHoursReachTestLockCommand(t *testing.T) {
 	}
 }
 
+// Every run_command job says it is one: AIMEBU_RUN_COMMAND=1 is in a native job's environment directly, and in a Docker job's environment
+// through the forward list and the export at the start of its command line (harness-docker forwards nothing to a command). An agent key is
+// never in either job.
+func TestRunCommandMarkerReachesNativeAndDockerJobs(t *testing.T) {
+	t.Setenv("AIMEBU_AGENT_KEY", "aak_leaktest")
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := t.TempDir()
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_run_marker_native", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("native start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "AIMEBU_RUN_COMMAND=1\n") {
+		t.Errorf("the native job lacks AIMEBU_RUN_COMMAND=1: %q", data)
+	}
+	if strings.Contains(string(data), "AIMEBU_AGENT_KEY=") || strings.Contains(string(data), "aak_leaktest") {
+		t.Errorf("the native job saw the agent key: %q", data)
+	}
+
+	launcher, dir := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "scrub")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(launcher)}
+	result = c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_run_marker_docker", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: t.TempDir(), Cmd: "env", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("docker start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err = os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "AIMEBU_RUN_COMMAND=1\n") {
+		t.Errorf("the Docker job lacks AIMEBU_RUN_COMMAND=1: %q", data)
+	}
+	if strings.Contains(string(data), "AIMEBU_AGENT_KEY=") || strings.Contains(string(data), "aak_leaktest") {
+		t.Errorf("the Docker job saw the agent key: %q", data)
+	}
+	record, err := os.ReadFile(filepath.Join(dir, "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(record), "AIMEBU_RUN_COMMAND") {
+		t.Errorf("the Docker job's forward list does not name AIMEBU_RUN_COMMAND: %q", record)
+	}
+}
+
 // harness-docker hands a command no forwarded variable, so a Docker job must carry the saved quiet-hours values in its own command line:
 // what the job prints is what scripts/test-lock.sh inside the container sees.
 func TestChangedQuietHoursReachDockerCommandInsideLauncher(t *testing.T) {

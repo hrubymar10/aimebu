@@ -117,8 +117,11 @@ whole number falls back to 30): macOS's `/usr/bin/python3` shim may sit on a
 command line tools install dialog longer than the 5 s the probe once
 hard-coded, and a slow but working interpreter must still lock. Run
 anything under `scripts/test-lock.sh` that may queue or take minutes through
-the agent's run_command tool, not inside one turn. A quick build, vet, gofmt
-and the guard regex need no lock. Use an
+the agent's run_command tool, not inside one turn. When an inline turn command
+(an agent key set, no `AIMEBU_RUN_COMMAND=1`) has to queue, the script prints
+the run_command guidance at once: the wait blocks the whole turn, and nothing
+wakes you when it ends. A `run_command` job carries `AIMEBU_RUN_COMMAND=1` and
+wakes you when it ends. A quick build, vet, gofmt and the guard regex need no lock. Use an
 isolated temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and
 `AIMEBU_CONFIG_DIR` so tests cannot alter real credentials or bus state;
 preserve `GOPATH`, `GOCACHE`, and `GOMODCACHE` from the host environment.
@@ -151,11 +154,11 @@ and direct dialers must be reviewed in the counted source guard in
 `http.DefaultTransport`. A child process does not inherit the in-process
 transport guard; tests that start one must isolate its credentials and use
 local endpoint fixtures.
-It also removes `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ` and
-`AIMEBU_TEST_LOCK_HELD`, in a live run too: the test lock has already applied
-them, and a run_command environment carries them, so a test must not inherit
-them (a test that needs one sets it itself). It also removes the agent's own
-git guards — `GIT_CONFIG_COUNT` with its numbered `GIT_CONFIG_KEY_n` and
+It also removes `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ`,
+`AIMEBU_TEST_LOCK_HELD` and `AIMEBU_RUN_COMMAND`, in a live run too: the test
+lock has already applied them, and a run_command environment carries them, so
+a test must not inherit them (a test that needs one sets it itself). It also removes the
+agent's own git guards — `GIT_CONFIG_COUNT` with its numbered `GIT_CONFIG_KEY_n` and
 `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`, `AIMEBU_GUARD_CHECKOUT` and
 `AIMEBU_COMMIT_GUARD_URL` — plus the git shim's `AIMEBU_GUARD_SHIMDIR`,
 `AIMEBU_GUARD_REVIEWER` and `AIMEBU_GUARD_DEPTH`, and it removes every PATH

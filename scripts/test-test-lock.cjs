@@ -107,6 +107,38 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.equal(changedReports.length, 1, 'the waiter reports its new position immediately');
   assert.doesNotMatch(second.err, /run_command/, 'a short wait is not told about run_command');
 
+  // An inline agent turn command that has to queue is told at once, not after the 600 s default: the wait blocks the whole turn and
+  // nothing wakes it when the command ends, and the guidance says to run long tests through run_command. A run_command job carries
+  // AIMEBU_RUN_COMMAND=1 and gets no such notice; an inline command that acquires a free slot does not queue and is not told either.
+  const ienv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'ilock'), AIMEBU_TEST_QUEUE: path.join(work, 'iqueue') };
+  const inlineHolder = lockRun('sh', ['-c', `echo inline-holder-started; ${until(path.join(work, 'rel-inline'))}`], { env: ienv });
+  await waitFor(() => inlineHolder.out.includes('inline-holder-started'), 'the inline-case holder is running');
+  const inlineWaiter = lockRun('echo', ['inline-ran'], { env: { ...ienv, AIMEBU_AGENT_KEY: 'aak_inline_test' } });
+  await waitFor(() => inlineWaiter.err.includes('waiting for the test lock'), 'the inline waiter reports');
+  assert.match(inlineWaiter.err, /running inline inside an agent turn/, 'the inline waiter is told at once');
+  assert.match(inlineWaiter.err, /the wait blocks the whole turn, and nothing wakes you when it ends/, 'the notice names the cost');
+  assert.match(inlineWaiter.err, /run_command tool/, 'the notice says what to use instead');
+  assert.equal(inlineWaiter.err.split('\n').filter(line => /running inline inside an agent turn/.test(line)).length, 1, 'the notice prints once');
+  fs.writeFileSync(path.join(work, 'rel-inline'), '');
+  assert.equal(await inlineWaiter.done, 0);
+  assert.equal(inlineWaiter.out, 'inline-ran\n', 'the inline waiter still runs once the lock frees');
+
+  const menv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'mlock'), AIMEBU_TEST_QUEUE: path.join(work, 'mqueue') };
+  const markerHolder = lockRun('sh', ['-c', `echo marker-holder-started; ${until(path.join(work, 'rel-marker'))}`], { env: menv });
+  await waitFor(() => markerHolder.out.includes('marker-holder-started'), 'the marker-case holder is running');
+  const markerWaiter = lockRun('echo', ['marker-ran'], { env: { ...menv, AIMEBU_AGENT_KEY: 'aak_inline_test', AIMEBU_RUN_COMMAND: '1' } });
+  await waitFor(() => markerWaiter.err.includes('waiting for the test lock'), 'the run_command waiter reports');
+  assert.doesNotMatch(markerWaiter.err, /running inline inside an agent turn/, 'a run_command job is not told it is inline');
+  fs.writeFileSync(path.join(work, 'rel-marker'), '');
+  assert.equal(await markerWaiter.done, 0);
+  assert.equal(markerWaiter.out, 'marker-ran\n');
+
+  const fenv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'flock'), AIMEBU_TEST_QUEUE: path.join(work, 'fqueue') };
+  const inlineFree = lockRun('echo', ['inline-free-ran'], { env: { ...fenv, AIMEBU_AGENT_KEY: 'aak_inline_test' } });
+  assert.equal(await inlineFree.done, 0);
+  assert.equal(inlineFree.out, 'inline-free-ran\n');
+  assert.doesNotMatch(inlineFree.err, /running inline inside an agent turn/, 'a free inline slot does not queue and is not told');
+
   // A waiter past the warn threshold is told once, on stderr, to take long waits through run_command, while the regular wait lines keep
   // their own rhythm; a short threshold set by the environment keeps the case in seconds.
   const wenv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'wlock'), AIMEBU_TEST_QUEUE: path.join(work, 'wqueue'), AIMEBU_TEST_LOCK_WARN: '1' };

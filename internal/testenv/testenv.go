@@ -122,9 +122,10 @@ func Isolate() (root string, cleanup func()) {
 	// Do not inherit runtime settings from a real installation. In particular,
 	// the host's AIMEBU_URL may point at a live bus on another machine. The test lock's own variables go too: the lock has already applied
 	// the quiet window and holds the marker, so a test must not run under them a second time (the supervisor puts them into a run_command
-	// environment). AIMEBU_TEST_LOCK_PROBE_SECONDS goes too: a test child that runs scripts/test-lock.sh must not inherit the agent's probe
+	// environment). AIMEBU_RUN_COMMAND goes too: a test is not a run_command job itself and must not tell scripts/test-lock.sh it is one.
+	// AIMEBU_TEST_LOCK_PROBE_SECONDS goes too: a test child that runs scripts/test-lock.sh must not inherit the agent's probe
 	// override, or a small or mistyped value would fail its macOS python3 fallback the way the CI failure this variable fixes did.
-	for _, name := range []string{"AIMEBU_URL", "AIMEBU_PORT", "AIMEBU_TLS_PORT", "AIMEBU_BIND", "AIMEBU_ALLOW", "AIMEBU_ALLOWED_HOSTS", "AIMEBU_TLS_CERT", "AIMEBU_TLS_KEY", "AIMEBU_PUBLIC_URL", "AIMEBU_AGENT_DEBUG", "AIMEBU_FORCE_BUILD", "AIMEBU_UPDATE_RESTARTED", "AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD", "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD", "AIMEBU_TEST_LOCK_PROBE_SECONDS"} {
+	for _, name := range []string{"AIMEBU_URL", "AIMEBU_PORT", "AIMEBU_TLS_PORT", "AIMEBU_BIND", "AIMEBU_ALLOW", "AIMEBU_ALLOWED_HOSTS", "AIMEBU_TLS_CERT", "AIMEBU_TLS_KEY", "AIMEBU_PUBLIC_URL", "AIMEBU_AGENT_DEBUG", "AIMEBU_FORCE_BUILD", "AIMEBU_UPDATE_RESTARTED", "AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD", "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD", "AIMEBU_TEST_LOCK_PROBE_SECONDS", "AIMEBU_RUN_COMMAND"} {
 		if err := os.Unsetenv(name); err != nil {
 			panic(err)
 		}

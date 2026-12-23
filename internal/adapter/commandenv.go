@@ -10,6 +10,13 @@ import (
 // CommandEnvPassVar names the supervisor's own variable that lists more names (comma separated) a native command may inherit.
 const CommandEnvPassVar = "AIMEBU_COMMAND_ENV_PASS"
 
+// RunCommandEnv is set to RunCommandMarker by the supervisor in every run_command job, so scripts/test-lock.sh can tell a job from a command
+// run inline in an agent turn (a native turn carries AIMEBU_AGENT_KEY; a run_command job does not).
+const RunCommandEnv = "AIMEBU_RUN_COMMAND"
+
+// RunCommandMarker is the value of RunCommandEnv in a run_command job.
+const RunCommandMarker = "1"
+
 // commandEnvNames are the variables of this process's environment a native command (run_command) is given: what a shell needs (search path,
 // home, locale, terminal, temp folder, proxies, certificate locations, the XDG settings, the SSH agent socket and the Docker client's own
 // settings), and nothing else. The Go toolchain names live in the project's "Environment passed to commands" setting (the frame's
@@ -59,4 +66,15 @@ func NativeCommandEnv(environ []string, projectNames []string) []string {
 		}
 	}
 	return out
+}
+
+// MarkRunCommand marks a run_command job's environment with RunCommandEnv=RunCommandMarker. A Docker job also names the variable in
+// HARNESS_DOCKER_FORWARD_ENV, so exportForwardedEnv puts its export at the start of the command line (harness-docker forwards nothing to a
+// command). A native job gets the variable directly.
+func MarkRunCommand(env []string, docker bool) []string {
+	env = append(env, RunCommandEnv+"="+RunCommandMarker)
+	if docker {
+		env = AppendForwardEnv(env, RunCommandEnv)
+	}
+	return env
 }

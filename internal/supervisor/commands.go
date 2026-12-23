@@ -581,6 +581,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	// command_run), so a commit made inside a command is not checked against the owner's prohibited-substring list.
 	cmd.Env = adapter.CheckoutGuardEnv(c.commandGuardSpec(spec, docker), cmd.Env, docker != nil, guardCommand(docker))
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker != nil)
+	cmd.Env = adapter.MarkRunCommand(cmd.Env, docker != nil)
 	if docker != nil {
 		cmd.Env = exportForwardedEnv(cmd.Env)
 	}
