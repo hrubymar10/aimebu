@@ -138,7 +138,7 @@ func TestMachineAuthenticationAndFullFakeTurn(t *testing.T) {
 	if runtime, err := f.db.AgentRuntimeByID(context.Background(), agent.ID); err != nil || runtime.Observed != "idle" {
 		t.Fatalf("agent after turn=%+v %v", runtime, err)
 	}
-	if err := f.db.RecordNativeSessionStarted(context.Background(), turn.ID, agent.ID, 0, "probe", "different-thread", ""); !errors.Is(err, store.ErrConflict) {
+	if err := f.db.RecordNativeSessionStarted(context.Background(), turn.ID, agent.ID, 0, "probe", "different-thread", "", false); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("native session frame did not persist the original handle: %v", err)
 	}
 	cancel()

@@ -486,7 +486,11 @@ func (j *Journal) RecordEvent(ctx context.Context, turnID, sourceID, kind, summa
 type NativeSessionEvent struct {
 	TurnID, AgentID, SourceEventID, Handle string
 	// Cwd is the canonical working directory the event payload carried, empty from an older payload.
-	Cwd        string
+	Cwd string
+	// Recreated is the recreated marker the event payload carried: the harness
+	// recreated the session it was delivered, so the server records the fresh
+	// handle and directory in place of the lost ones.
+	Recreated  bool
 	Generation int
 }
 
@@ -517,6 +521,7 @@ func (j *Journal) NativeSessionEvents(ctx context.Context) ([]NativeSessionEvent
 		}
 		event.Handle = body.NativeSessionHandle
 		event.Cwd = body.NativeSessionCWD
+		event.Recreated = body.NativeSessionRecreated
 		events = append(events, event)
 	}
 	return events, rows.Err()

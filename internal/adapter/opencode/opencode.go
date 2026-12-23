@@ -949,7 +949,10 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 			case !sessionSeen:
 				sessionSeen, firstSession = true, event.SessionID
 				if !t.started {
-					t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: event.SessionID})
+					// A recreated turn vouches for its own fresh session: the marker
+					// lets the server record the new handle and directory in place of
+					// the lost ones instead of refusing the differing handle.
+					t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: event.SessionID, NativeSessionRecreated: t.recreated})
 				}
 			}
 		}

@@ -39,6 +39,26 @@ type Admission struct {
 	// JournalID is the supervisor instance the turn is sent to: it owns the turn until the turn ends. Empty takes the machine's last
 	// accepted journal.
 	JournalID string
+	// NativeSessionHandle is the handle the delivery carried: recorded on the
+	// turn's turn_dispatch_requested event, so a recreated turn's fresh
+	// native_session_started report (the harness recreated the session it was
+	// delivered) can be checked against what this turn actually received. Empty
+	// from an older server build, whose reports then cannot replace a handle.
+	NativeSessionHandle string
+}
+
+// dispatchRequestedPayload builds the turn_dispatch_requested event's payload.
+// The native session handle the delivery carried rides beside the turn id: a
+// recreated turn's fresh native_session_started report may replace the stored
+// handle only when it names the handle this turn was delivered. A delivery
+// without a stored session, or an older server build, records no key — the
+// store then treats the delivered handle as unknown and refuses a replacement.
+func dispatchRequestedPayload(turnID, nativeSessionHandle string) string {
+	fields := map[string]string{"turn_id": turnID}
+	if nativeSessionHandle != "" {
+		fields["native_session_handle"] = nativeSessionHandle
+	}
+	return payloadJSON(fields)
 }
 
 func (s *Store) AdmitTurn(ctx context.Context, input Admission) error {
@@ -242,7 +262,8 @@ func (s *Store) AdmitTurn(ctx context.Context, input Admission) error {
 		if _, err := tx.Exec(`UPDATE turn SET journal_id=? WHERE id=?`, nullable(owner), input.TurnID); err != nil {
 			return err
 		}
-		_, err = tx.AppendEvent(Event{Kind: "turn_dispatch_requested", ProjectID: projectID, RoomID: roomID, AgentID: input.AgentID, TurnID: input.TurnID, PayloadJSON: payloadJSON(map[string]string{"turn_id": input.TurnID})})
+		_, err = tx.AppendEvent(Event{Kind: "turn_dispatch_requested", ProjectID: projectID, RoomID: roomID, AgentID: input.AgentID, TurnID: input.TurnID,
+			PayloadJSON: dispatchRequestedPayload(input.TurnID, input.NativeSessionHandle)})
 		return err
 	})
 }
@@ -734,7 +755,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			// A killed, stalled or stopped turn whose exit still says the session it was given was
 			// lost: the handle is forgotten and the notice posted, and the turn settles below the
 			// way it died.
-			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {
+			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool), true); err != nil {
 				return err
 			}
 		}
@@ -819,7 +840,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		if recreatedEvidence && terminal {
 			// The answer receipt may arrive after the process exit. Reset the
 			// lost native context now without changing that answer's outcome.
-			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {
+			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool), true); err != nil {
 				return err
 			}
 		}

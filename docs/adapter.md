@@ -1188,8 +1188,13 @@ stderr, which resets the session the way a missing Codex thread does.
 first started in (`native_session_cwd`). A resumed turn whose stored directory
 no longer exists or resolves to a different directory than its own checkout
 starts fresh without `-s` and reports the recreation in its exit
-(`session_recreated`): the server resets the session and posts the
-`native_session_reset` notice, also when the fresh turn is killed or stalls. A
+(`session_recreated`); its first session event carries the recreated marker
+(`native_session_recreated`), so the server records the fresh handle and
+directory in place of the lost ones and the next turn resumes the session the
+turn actually worked in. The server still posts the `native_session_reset`
+notice and clears the session's context-delivery state, also when the fresh
+turn is killed or stalls; a fresh turn that dies before reporting any session
+leaves nothing to keep, and the next turn starts fresh. A
 checkout reached through another path to the same directory still resumes. A
 resume that exits 1 before the session produced any output gets the same
 treatment once per delivery — one fresh-session retry, no loop. Other adapters

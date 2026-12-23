@@ -303,16 +303,16 @@ func TestForkedSessionNamesItsCopyOnce(t *testing.T) {
 	}
 	const copyID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	// Reporting the original again changes nothing.
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-0", ccSessionA, ""); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-0", ccSessionA, "", false); err != nil {
 		t.Fatalf("the original: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID, ""); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID, "", false); err != nil {
 		t.Fatalf("the copy: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID, ""); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", copyID, "", false); err != nil {
 		t.Fatalf("journal replay: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-2", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", ""); !errors.Is(err, ErrConflict) {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-2", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "", false); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a second copy id: %v", err)
 	}
 	var native, original, forked string

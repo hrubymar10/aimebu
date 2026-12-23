@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -30,7 +32,10 @@ func nativeSessionMissingEvidence(tool, stderr, errorEvent string) bool {
 // becoming a recovery item. Callers must only invoke it for a session that
 // had started natively, which keeps a failing fresh start from looping.
 func (tx *Tx) recordNativeSessionReset(turnID, agentID, projectID, roomID, tool string) error {
-	if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {
+	// keepReported is safe for every caller: the keep inside needs the turn's
+	// own recreated marker (an OpenCode fresh start) and a stored handle the
+	// report won, which a codex thread-missing reset never has.
+	if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool), true); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE turn SET outcome='failed',settle='settled' WHERE id=?`, turnID); err != nil {
@@ -80,13 +85,39 @@ func (tx *Tx) forgetNativeSession(sessionID string) error {
 // turn's outcome. Pi can finish its answer after silently recreating a session;
 // that answer remains completed while the next wake must start with full context.
 // reason names why the thread was lost; it rides the native_session_reset event.
-func (tx *Tx) resetNativeSessionState(turnID, agentID, projectID, roomID, reason string) error {
+// keepReported, for the recreated-evidence reset (an OpenCode turn that was
+// delivered a lost session and started fresh), keeps a session the turn itself
+// reported: its fresh native_session_started report carries the recreated
+// marker, and a stored handle the report won is kept beside the fresh
+// directory, so the next turn resumes the session the turn actually worked in.
+// Everything the loss still costs is paid either way: the context-delivery
+// state, the remembered usage totals and the cost baseline reset, and the
+// native_session_reset notice posts.
+func (tx *Tx) resetNativeSessionState(turnID, agentID, projectID, roomID, reason string, keepReported bool) error {
 	var sessionID string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT session_id FROM turn WHERE id=?`, turnID).Scan(&sessionID); err != nil {
 		return err
 	}
-	if err := tx.forgetNativeSession(sessionID); err != nil {
-		return err
+	keep := false
+	if keepReported {
+		var marker, reported string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.native_session_recreated'),''),COALESCE(json_extract(payload_json,'$.native_session_handle'),'')
+			FROM event WHERE turn_id=? AND kind='native_session_started' ORDER BY seq DESC LIMIT 1`, turnID).Scan(&marker, &reported)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && marker == "1" && reported != "" {
+			var stored sql.NullString
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT native_session_id FROM session WHERE id=?`, sessionID).Scan(&stored); err != nil {
+				return err
+			}
+			keep = stored.Valid && stored.String == reported
+		}
+	}
+	if !keep {
+		if err := tx.forgetNativeSession(sessionID); err != nil {
+			return err
+		}
 	}
 	// The harness lost its native session, so it lost the context earlier turns delivered too: the session's context-delivery
 	// state starts over, and the next wake carries the role body and knowledge in full. The session's remembered usage totals

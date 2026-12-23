@@ -1910,7 +1910,7 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 		return nil
 	case protocol.NativeSessionStarted:
 		return s.Store.RecordNativeSessionStarted(ctx, frame.TurnID, frame.AgentID, frame.Generation,
-			frame.SourceEventID, frame.NativeSessionHandle, frame.NativeSessionCWD)
+			frame.SourceEventID, frame.NativeSessionHandle, frame.NativeSessionCWD, frame.NativeSessionRecreated)
 	case protocol.Answer:
 		var phases *store.AnswerPhases
 		if timing != nil {
@@ -2171,7 +2171,7 @@ func (s *Server) Dispatch(ctx context.Context, delivery protocol.Delivery) error
 		noteIDs = append(noteIDs, note.NoteID)
 	}
 	if err := s.Store.AdmitTurn(ctx, store.Admission{TurnID: delivery.TurnID, AgentID: delivery.AgentID, MachineID: agent.MachineID, Generation: delivery.Generation, DesiredRev: delivery.DesiredRev, NoteIDs: noteIDs,
-		HandoffOutcomeRequired: c.supportsHandoffOutcome, SupportsEffort: c.supportsEffort, JournalID: c.journalID}); err != nil {
+		HandoffOutcomeRequired: c.supportsHandoffOutcome, SupportsEffort: c.supportsEffort, JournalID: c.journalID, NativeSessionHandle: delivery.NativeSessionHandle}); err != nil {
 		return err
 	}
 	if delivery.CompactRequestID != "" && !c.supportsCompactRequest {

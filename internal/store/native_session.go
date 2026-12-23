@@ -23,14 +23,19 @@ func ensureSessionNativeCwdColumn(ctx context.Context, tx *sql.Tx) error {
 
 // RecordNativeSessionStarted binds a CLI-reported session handle to the
 // admitted turn's session. Journal replay is idempotent, including after a
-// generation changes, but a different handle cannot replace the first one.
+// generation changes, but a different handle cannot replace the first one —
+// unless the report says the harness recreated the session it was delivered
+// (recreated, the adapter's fresh start after the stored session directory was
+// lost) and the turn was indeed delivered the handle that is still stored: the
+// fresh handle and directory then replace the lost ones. The replaced cwd is
+// overwritten, not kept: the stored directory belonged to the lost thread.
 // cwd is the canonical working directory the harness ran in at that turn
 // (symlinks resolved, path cleaned, taken on the host where the harness runs);
 // like the handle it is recorded at the first report and carried by every
 // later deliver of the same session, so a resume can tell that the checkout
 // moved. An empty cwd — an older supervisor, which sends none — leaves the
-// column NULL and the resume decides as it does today.
-func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID string, generation int, sourceID, handle, cwd string) error {
+// column as it is (NULL on a session that never reported one).
+func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID string, generation int, sourceID, handle, cwd string, recreated bool) error {
 	if sourceID == "" || handle == "" || len(handle) > 512 || len(cwd) > 512 {
 		return ErrConflict
 	}
@@ -55,12 +60,35 @@ func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID 
 		}
 		// A session forked from another names the original until its first turn reports the copy's id: that one report changes the handle.
 		forking := forkOf.Valid && existing.Valid && existing.String == forkOf.String && handle != forkOf.String
+		// A recreated turn's fresh report replaces the lost session only when
+		// the turn's dispatch carried the handle that is still stored: a stray
+		// marked report must not overwrite a live session's handle. An older
+		// server build recorded no delivered handle on the dispatch, so its
+		// marked reports are refused like any differing handle.
+		replace := false
 		if existing.Valid && existing.String != handle && !forking {
-			return ErrConflict
+			if !recreated {
+				return ErrConflict
+			}
+			var delivered string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.native_session_handle'),'')
+				FROM event WHERE turn_id=? AND kind='turn_dispatch_requested' ORDER BY seq DESC LIMIT 1`, turnID).Scan(&delivered); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrConflict
+				}
+				return err
+			}
+			if delivered == "" || delivered != existing.String {
+				return ErrConflict
+			}
+			replace = true
 		}
 		payloadMap := map[string]string{"source_event_id": sourceID, "native_session_handle": handle}
 		if cwd != "" {
 			payloadMap["native_session_cwd"] = cwd
+		}
+		if recreated {
+			payloadMap["native_session_recreated"] = "1"
 		}
 		payload := payloadJSON(payloadMap)
 		var oldPayload string
@@ -75,8 +103,20 @@ func (s *Store) RecordNativeSessionStarted(ctx context.Context, turnID, agentID 
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE session SET native_session_id=?,native_session_cwd=COALESCE(native_session_cwd,?),native_session_started_at=COALESCE(native_session_started_at,?) WHERE id=?`,
-			handle, cwd, timestamp(), sessionID); err != nil {
+		// A replacement overwrites the handle, the directory and the start time:
+		// they all belonged to the lost thread. An ordinary first report keeps
+		// what an earlier report of the same session left, and an empty cwd (an
+		// older supervisor) changes nothing — NULLIF keeps the column's NULL.
+		var update string
+		var args []any
+		if replace {
+			update = `UPDATE session SET native_session_id=?,native_session_cwd=NULLIF(?, ''),native_session_started_at=? WHERE id=?`
+			args = []any{handle, cwd, timestamp(), sessionID}
+		} else {
+			update = `UPDATE session SET native_session_id=?,native_session_cwd=COALESCE(native_session_cwd,NULLIF(?, '')),native_session_started_at=COALESCE(native_session_started_at,?) WHERE id=?`
+			args = []any{handle, cwd, timestamp(), sessionID}
+		}
+		if _, err := tx.Exec(update, args...); err != nil {
 			return err
 		}
 		if forking {

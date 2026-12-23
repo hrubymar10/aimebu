@@ -415,7 +415,7 @@ func (tx *Tx) keptFallbackContinuationNote(agentID, workTree, reason string) (st
 // reports whether it continued.
 func (tx *Tx) createResetContinuation(originID, agentID, roomID, projectID, sessionID string, attempt, generation int,
 	workTree, reason, eventKind, wakeReason string, note func(agentID, workTree string) (string, []string, error)) (bool, error) {
-	if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, reason); err != nil {
+	if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, reason, false); err != nil {
 		return false, err
 	}
 	noteBody, readRooms, err := note(agentID, workTree)
@@ -516,7 +516,7 @@ func (tx *Tx) createUncachedLimitContinuation(originID string) (bool, error) {
 	if tool == "opencode" {
 		// The provider's own advice is to start a fresh session: forget the dead one, so the child starts anew with the room's
 		// history, and forget what the dead session had been delivered and spent.
-		if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, "uncached_tokens_limit"); err != nil {
+		if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, "uncached_tokens_limit", false); err != nil {
 			return false, err
 		}
 		noteBody, readRooms, err = tx.overflowContinuationNote(agentID, "")

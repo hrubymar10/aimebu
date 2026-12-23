@@ -12,16 +12,16 @@ func TestNativeSessionStartPersistsAndRejectsConflicts(t *testing.T) {
 	s, _ := testStore(t, Options{})
 	f := seedExecution(t, s)
 	ctx := context.Background()
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", "thread-1", ""); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", "thread-1", "", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", "thread-1", ""); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-1", "thread-1", "", false); err != nil {
 		t.Fatalf("journal replay: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-2", "thread-2", ""); !errors.Is(err, ErrConflict) {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "source-2", "thread-2", "", false); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed handle: %v", err)
 	}
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 1, "source-3", "thread-1", ""); !errors.Is(err, ErrStaleGeneration) {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 1, "source-3", "thread-1", "", false); !errors.Is(err, ErrStaleGeneration) {
 		t.Fatalf("wrong generation: %v", err)
 	}
 	var handle, started sql.NullString

@@ -698,7 +698,8 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	for _, session := range sessions {
 		if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.NativeSessionStarted,
 			AgentID: session.AgentID, Generation: session.Generation, TurnID: session.TurnID,
-			SourceEventID: session.SourceEventID, NativeSessionHandle: session.Handle, NativeSessionCWD: session.Cwd}); err != nil {
+			SourceEventID: session.SourceEventID, NativeSessionHandle: session.Handle, NativeSessionCWD: session.Cwd,
+			NativeSessionRecreated: session.Recreated}); err != nil {
 			return err
 		}
 	}
@@ -2152,6 +2153,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			frame.Type = protocol.NativeSessionStarted
 			frame.NativeSessionHandle = event.NativeSessionHandle
 			frame.NativeSessionCWD = event.NativeSessionCWD
+			frame.NativeSessionRecreated = event.NativeSessionRecreated
 			c.keepAliveNativeSessionStarted(delivery.AgentID, event.NativeSessionHandle)
 		case adapter.EventFinalAnswer:
 			frame.Type = protocol.Answer

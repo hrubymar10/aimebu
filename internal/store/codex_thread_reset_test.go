@@ -191,7 +191,7 @@ func TestCodexThreadMissingAfterTheTurnOpenedItsOwnThreadStaysRecovery(t *testin
 	t.Parallel()
 	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
-	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "src-1", "019a-fresh", ""); err != nil {
+	if err := s.RecordNativeSessionStarted(ctx, f.turn.ID, f.agent.ID, 0, "src-1", "019a-fresh", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, StderrTail: threadMissingStderr}); err != nil {

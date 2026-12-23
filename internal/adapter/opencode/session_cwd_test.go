@@ -72,13 +72,18 @@ func TestSessionCwdLostStartsFreshAndSaysSo(t *testing.T) {
 				t.Fatalf("exit must say the session was recreated: %+v", exit)
 			}
 			var started int
+			var recreated bool
 			for _, event := range events {
 				if event.Kind == adapter.EventNativeSessionStarted {
 					started++
+					recreated = event.NativeSessionRecreated
 				}
 			}
 			if started != 1 {
 				t.Fatalf("fresh turn reported its session %d times", started)
+			}
+			if !recreated {
+				t.Fatal("the recreated turn's fresh report must carry the recreated marker")
 			}
 			data, err := os.ReadFile(record)
 			if err != nil {

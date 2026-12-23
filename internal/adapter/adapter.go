@@ -304,8 +304,12 @@ type Event struct {
 	NativeSessionHandle string          `json:"native_session_handle,omitempty"`
 	// NativeSessionCWD, on a native_session_started event, is the canonical working directory the harness ran in at that turn; it rides
 	// the journal payload and the replayed frame so the server can record it beside the handle.
-	NativeSessionCWD string      `json:"native_session_cwd,omitempty"`
-	Tools            []ToolEvent `json:"tools,omitempty"`
+	NativeSessionCWD string `json:"native_session_cwd,omitempty"`
+	// NativeSessionRecreated, on a native_session_started event, says the harness recreated the session it was delivered (the stored
+	// session directory was gone): the server records the fresh handle and directory in place of the lost ones instead of refusing the
+	// differing handle. Only the adapter that decided the fresh start sets it.
+	NativeSessionRecreated bool        `json:"native_session_recreated,omitempty"`
+	Tools                  []ToolEvent `json:"tools,omitempty"`
 	// Detail is diagnostic text about the event (what a harness's result said, output that came between two turns), redacted. It is kept
 	// in the supervisor journal with the event and is not part of the frame sent to the server.
 	Detail string `json:"detail,omitempty"`
