@@ -3819,14 +3819,25 @@ CLI takes that same lock before opening the database to snapshot it.
   job_id,result[ok|not_running|error],message?}` — SIGTERM to the process group, SIGKILL
   after a grace; for a command in a container the SIGTERM goes to the Docker
   launcher alone (it ends the command in the container), and the group gets
-  the SIGKILL after the grace. The end still arrives as `command_ended`.
-  `not_running` says the supervisor runs no such command: its end will never be
-  reported, so the server closes the job as `lost` (exit unknown), wakes the
-  agent and frees its slot. A `command_ended` that arrives for a job already
-  closed as `lost` is acknowledged without error, changes nothing and does
-  not wake the agent again. A
-  supervisor that predates `not_running` answers `error`, and the server then
-  keeps the job as it is (409 `command_cancel_failed`).
+  the SIGKILL after the grace. The end still arrives as `command_ended`. The
+  supervisor holds a job until its end frame was written (the end is journaled
+  first, the frame sent second, the job released third), so a cancel that
+  arrives while the job is ending is answered `ok`: the process was already
+  reaped, nothing is signalled, and the server — the `command_ended` the
+  supervisor sent before the cancel answer has been applied by then — finds
+  the job already terminal and returns the live row to the caller (a keyed
+  retry that finds the job terminal returns that live row too, since the
+  terminal check precedes the request key). A cancelled job that really
+  finished posts no cancel notice: its end's completion note is the record.
+  `not_running` says the supervisor runs no such command: its end will never
+  be reported, so the server closes the job as `lost` (exit unknown,
+  inferred), wakes the agent, frees its slot and posts no cancel notice. A
+  `command_ended` that arrives for a job closed as an inferred `lost`
+  replaces the inference with the real outcome, rewrites the completion note
+  in place and wakes nobody again; one that arrives for a machine-reported
+  `lost` is acknowledged without error, changes nothing and does not wake the
+  agent again. A supervisor that predates `not_running` answers `error`, and
+  the server then keeps the job as it is (409 `command_cancel_failed`).
 - S→M `command_log_read{v,req_id,log_path,log_max_bytes?}`; M→S
   `command_log_result{v,req_id,log_path,log?,log_truncated?,result,
   message?}` — a bounded tail of one job's log (default 64 KiB, never more
@@ -3871,12 +3882,13 @@ CLI takes that same lock before opening the database to snapshot it.
   `pong`, and the result frames that answer a server request
   (`detect_result`, `path_result`, `directory_list_result`,
   `session_scan_result`, `worktree_result`, `agent_log_result`,
-  `agent_log_usage_result`, `retire_warm_result`, `command_cancel_result`,
-  `command_log_result`, `turn_interrupt_result`, `attachment_save_result`,
+  `agent_log_usage_result`, `retire_warm_result`, `command_log_result`,
+  `turn_interrupt_result`, `attachment_save_result`,
   `attachment_put_result`, `answer_submit_result`) are delivered in the reader when read.
   `warm_claim` and `keep_alive_scope` form one bounded, ordered control queue,
   applied one at a time in arrival order. `command_report`, `command_started`,
-  `command_ended`, `command_stalled`, `harness_status`, `harness_result`,
+  `command_ended`, `command_stalled`, `command_cancel_result`,
+  `harness_status`, `harness_result`,
   `launcher_status`, `launcher_result`, `disk_watch`, `worktree_guard` and
   `warm_state` form one bounded, ordered machine queue, applied one at a time
   in arrival order; `command_started` is applied before its waiter receives

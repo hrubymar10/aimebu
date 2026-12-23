@@ -503,8 +503,21 @@ func TestSweepFailsAnUnconfirmedJobAndAReportedEndCorrectsIt(t *testing.T) {
 	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "done" || job.ExitCode == nil || *job.ExitCode != 4 || job.Error != "" {
 		t.Fatalf("the reported end must replace the inferred failure: %+v", job)
 	}
-	if got := commandNotes(t, f, agent.ID); got != 2 {
-		t.Fatalf("the inferred failure and the real end each wake the agent: %d", got)
+	// The inferred failure woke the agent once with a note that said the command was never started: the real end rewrites that one
+	// note in place and wakes nobody again.
+	if got := commandNotes(t, f, agent.ID); got != 1 {
+		t.Fatalf("the inferred failure wakes the agent once and the real end amends its note in place: %d", got)
+	}
+	amended, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID)
+	if amended.NoteMessageID == "" {
+		t.Fatal("the amended completion note is missing")
+	}
+	var body string
+	if err := f.db.DoctorReadDB().QueryRow(`SELECT body FROM message WHERE id=?`, amended.NoteMessageID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "finished (exit 4") || strings.Contains(body, "was never started") {
+		t.Fatalf("the real end must rewrite the inferred note in place: %q", body)
 	}
 
 	// On the connection it was sent on, a job is failed only past the longest any request could take.

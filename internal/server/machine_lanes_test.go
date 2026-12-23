@@ -746,6 +746,69 @@ func TestCompactBlockedMachineLaneStillAnswersPing(t *testing.T) {
 	waitFrameWithin(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.Pong }, machineWaitGuard, "pong after releasing blocked machine lane")
 }
 
+// A cancel answer rides the machine lane, not the reader: behind a machine frame that is still being applied, the cancel answer queues
+// after it (a ping delivered in the reader is answered while the queue is held).
+func TestCancelResultQueuesBehindMachineFrames(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var enteredOnce sync.Once
+	var mu sync.Mutex
+	var applied []string
+	f.srv.machineFrameHook = func(frame protocol.Frame) {
+		mu.Lock()
+		applied = append(applied, frame.Type)
+		mu.Unlock()
+		if frame.Type == protocol.WarmStateFrame {
+			enteredOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-time.After(machineWaitGuard):
+			}
+		}
+	}
+	conn, _ := dialInstance(t, f, "cancel-lane", "v1", nil, nil)
+	active := activeMachineConn(t, f)
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 1}})
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("warm save did not start")
+	}
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: "cr1", JobID: "cmd_x", Result: "ok"})
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ping})
+	waitFrameWithin(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.Pong }, machineWaitGuard, "inline ping answered while the machine lane is held")
+	mu.Lock()
+	sawCancel := false
+	for _, kind := range applied {
+		if kind == protocol.CommandCancelResult {
+			sawCancel = true
+		}
+	}
+	mu.Unlock()
+	if sawCancel {
+		t.Fatal("the cancel result must not be applied while an earlier machine frame is still being applied")
+	}
+	if connectionClosed(active) || active.disconnectCause() != "" {
+		t.Fatalf("blocked machine lane stopped connection: %q", active.disconnectCause())
+	}
+	unblock()
+	waitCondition(t, machineWaitGuard, "cancel result applied after the machine lane drains", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, kind := range applied {
+			if kind == protocol.CommandCancelResult {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func TestWriterQueueTransientRecovery(t *testing.T) {
 	c := &machineConn{id: "writer-transient", sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{}), writerQueueWait: 200 * time.Millisecond}
 	c.sendQueue <- protocol.Frame{Type: protocol.Ping}
@@ -1217,7 +1280,7 @@ func TestInboundClassificationMatchesProtocolAndContract(t *testing.T) {
 	if !foundClassify {
 		t.Fatal("classifyInboundFrame not found")
 	}
-	wantCounts := map[string]int{"inline": 16, "control": 2, "machine": 11, "agent": 11}
+	wantCounts := map[string]int{"inline": 15, "control": 2, "machine": 12, "agent": 11}
 	for class, want := range wantCounts {
 		if len(static[class]) != want {
 			t.Fatalf("class %s has %d entries, want %d: %v", class, len(static[class]), want, static[class])

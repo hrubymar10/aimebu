@@ -1021,13 +1021,13 @@ func classifyInboundFrame(frame protocol.Frame) inboundClass {
 	case protocol.Ping, protocol.Pong, protocol.DetectResult, protocol.PathResult,
 		protocol.DirectoryListResult, protocol.SessionScanResult, protocol.WorktreeResult,
 		protocol.AgentLogResult, protocol.AgentLogUsageResult, protocol.RetireWarmResult,
-		protocol.CommandCancelResult, protocol.CommandLogResult, protocol.TurnInterruptResult,
+		protocol.CommandLogResult, protocol.TurnInterruptResult,
 		protocol.AttachmentSaveResult, protocol.AttachmentPutResult, protocol.AnswerSubmitResult:
 		return inboundClassInline
 	case protocol.WarmClaimFrame, protocol.KeepAliveScopeFrame:
 		return inboundClassControl
 	case protocol.CommandReport, protocol.CommandStarted, protocol.CommandEnded, protocol.CommandStalled,
-		protocol.HarnessStatus, protocol.HarnessResult, protocol.LauncherStatus, protocol.LauncherResult,
+		protocol.CommandCancelResult, protocol.HarnessStatus, protocol.HarnessResult, protocol.LauncherStatus, protocol.LauncherResult,
 		protocol.DiskWatch, protocol.WorktreeGuard, protocol.WarmStateFrame:
 		return inboundClassMachine
 	case protocol.SpawnResult, protocol.Ack, protocol.Activity, protocol.Usage, protocol.Compaction,
