@@ -8778,11 +8778,10 @@ with con:
 import sqlite3, sys
 db, room, ids = sys.argv[1], sys.argv[2], sys.argv[3:]
 con = sqlite3.connect(db)
-owner = con.execute("SELECT id FROM user WHERE login='owner'").fetchone()[0]
 with con:
     for id in ids:
         seq = con.execute("SELECT value FROM seq_counter WHERE id=1").fetchone()[0] + 1
-        con.execute('INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,created_at) VALUES (?,?,?,?,?,?,?,?)', (id, seq, room, 'user', owner, 'Perf late ' + id, '[]', '2026-01-01T00:00:00.000000000Z'))
+        con.execute('INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,created_at) VALUES (?,?,?,?,?,?,?,?)', (id, seq, room, 'agent', 'perf-agent', 'Perf late ' + id, '[]', '2026-01-01T00:00:00.000000000Z'))
         con.execute('UPDATE seq_counter SET value=? WHERE id=1', (seq,))
 `, path.join(tmp, 'server', 'aimebu.sqlite'), perfRoomID, ...ids], { encoding: 'utf8' });
       if (result.status !== 0) throw new Error(`perf rows seed failed: ${result.stderr}`);
