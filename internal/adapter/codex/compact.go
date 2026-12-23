@@ -117,6 +117,12 @@ func (w *codexWarmSession) awaitCompactStart(ctx context.Context, started <-chan
 		select {
 		case err := <-started:
 			if err != nil {
+				// The same classification the start branch applies: the error
+				// can be the kill the caller's deadline sent, observed before
+				// the deadline has reached this context.
+				if ctxErr := contextCause(ctx); ctxErr != nil {
+					return ctxErr
+				}
 				return err
 			}
 		default:

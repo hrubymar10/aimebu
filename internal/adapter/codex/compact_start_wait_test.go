@@ -45,3 +45,20 @@ func TestAwaitCompactStartReportsADueDeadlineOverTheStartFailure(t *testing.T) {
 		t.Fatalf("error = %v, want the due deadline", err)
 	}
 }
+
+// The compacted notification, the start's failure and the context's end can
+// land in the same select round, and the round's winner is random. When the
+// notification wins, the start error it drains can still be the kill the
+// caller's deadline sent, so the context's own cause wins there too: over
+// enough runs the wait that reports the start's error instead is red.
+func TestAwaitCompactStartReportsTheContextOverTheStartErrorAfterTheNotice(t *testing.T) {
+	w := &codexWarmSession{exited: closedChan(), compactDone: make(chan struct{})}
+	for i := 0; i < 100; i++ {
+		started := make(chan error, 1)
+		started <- errors.New("write |1: file already closed")
+		err := w.awaitCompactStart(cancelledContext(t), started, closedChan())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run %d: error = %v, want the context's cause", i, err)
+		}
+	}
+}
