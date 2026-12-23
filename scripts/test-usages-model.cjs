@@ -36,6 +36,11 @@ assert.equal(m.countWord(1, 'agent') + ' / ' + m.countWord(2, 'agent'), '1 agent
 assert.doesNotMatch([m.affectedText(switchAgents), ...m.affectedGroups(switchAgents).flatMap(group => group.agents.map(m.affectedAgentLabel))].join(' '), /agt_/, 'no raw agent id reaches the card');
 const agents = [{ id: 'milo@x', running: true }, { id: 'ada@x' }];
 assert.deepEqual([m.impactText(agents), m.impactText([])], ['Switching will affect Agents without a room: 2 agents.', 'No affected agents.']);
+// The hidden projects' tally joins the confirm dialogs' text too, without names: after the visible agents, or alone when nothing is visible.
+assert.deepEqual([m.impactText(agents, { agents: 2, projects: 1 }), m.impactText([], { agents: 1, projects: 1 }), m.impactText([], { agents: 0, projects: 0 })],
+  ['Switching will affect Agents without a room: 2 agents, and 2 agents in 1 project not visible to you.', 'Switching will affect 1 agent in 1 project not visible to you.', 'No affected agents.'],
+  'the install dialog names the hidden agents after the visible ones, and alone when nothing is visible');
+assert.doesNotMatch(m.impactText(agents, { agents: 2, projects: 1 }), /agt_/, 'no raw agent id reaches the install dialog');
 const grouped = [
   { id: 'agt_1', role: 'worker', room: { id: 'room_b', name: 'Beta' } },
   { id: 'agt_2', role: 'dispatcher', room: { id: 'room_a', name: 'Alpha' } },

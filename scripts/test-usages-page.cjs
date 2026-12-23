@@ -129,7 +129,7 @@ async function main() {
       await click(page, `${cardOf('codex')} .usages-b-profile[data-profile=backup] .usages-b-switch`);
       await dialog(page);
       assert.deepEqual(await page.$eval('#app-dialog .app-dialog-message', el => ({ intro: el.querySelector('p:first-child').textContent, items: [...el.querySelectorAll('li')].map(item => item.textContent), question: el.querySelector('p:last-child').textContent })),
-        { intro: 'Switching will affect:', items: ['Example room: 1 worker', 'Second room: 1 worker'], question: 'Switch to backup?' });
+        { intro: 'Switching will affect:', items: ['Example room: 1 worker', 'Second room: 1 worker', 'and 1 agent in 1 project not visible to you'], question: 'Switch to backup?' });
       await click(page, '#app-dialog .app-dialog-cancel');
       await settle(page);
       assert.equal(await calls(page, 'use'), 0, 'declining switches nothing');
@@ -181,6 +181,24 @@ async function main() {
       assert.doesNotMatch(message.text, /agt_|Other tool/);
       await page.close();
     }
+    // Only hidden agents: the dialog still asks with the hidden tally alone, not the 'No affected agents.' line, and no names.
+    {
+      const page = await mount({ load: false });
+      await page.evaluate(() => {
+        const original = window.__source.switcherState.bind(window.__source);
+        window.__source.switcherState = () => ({ ...original(), affected_agents: { codex: [], claude: [] }, affected_hidden: { codex: { agents: 2, projects: 1 }, claude: { agents: 0, projects: 0 } } });
+        window.__usages.load();
+      });
+      await page.waitForSelector(`${cardOf('codex')} .usages-b-switch`);
+      await click(page, `${cardOf('codex')} .usages-b-profile[data-profile=backup] .usages-b-switch`);
+      await dialog(page);
+      const message = await page.$eval('#app-dialog .app-dialog-message', el => ({ intro: el.querySelector('p:first-child').textContent, items: [...el.querySelectorAll('li')].map(item => item.textContent), text: el.textContent }));
+      assert.deepEqual(message.items, ['2 agents in 1 project not visible to you'], 'only hidden agents: the dialog names their tally alone');
+      assert.equal(message.intro, 'Switching will affect:');
+      assert.doesNotMatch(message.text, /No affected agents|agt_/);
+      await click(page, '#app-dialog .app-dialog-cancel');
+      await page.close();
+    }
     // A stored account needing reauthentication offers an explicit install path.
     {
       const page = await mount({ load: false });
@@ -193,7 +211,7 @@ async function main() {
       assert.match(await page.$eval(selector, el => el.title), /^Install anyway/);
       await click(page, selector);
       await dialog(page);
-      assert.match(await page.$eval('#app-dialog .app-dialog-message', el => el.textContent), /without refreshing/);
+      assert.match(await page.$eval('#app-dialog .app-dialog-message', el => el.textContent), /Switching will affect Example room: 1 worker; Second room: 1 worker, and 1 agent in 1 project not visible to you\. Install backup's stored credentials without refreshing/);
       await click(page, '#app-dialog .app-dialog-ok');
       await page.waitForFunction(() => window.__calls.some(call => call[0] === 'use'));
       assert.deepEqual(await page.evaluate(() => window.__calls.find(call => call[0] === 'use')), ['use', 'codex', 'backup', true]);
