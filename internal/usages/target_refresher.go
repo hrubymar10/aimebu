@@ -128,6 +128,7 @@ type TargetRefresher struct {
 	mu       sync.Mutex
 	accounts map[string]*targetAccount // tool/token-hash -> in-memory attempt state
 	alerted  map[string]bool
+	logged   map[string]string // last detail logged per alerted id, so an unchanged alert stays quiet
 	state    *refreshStateStore
 	// skipReason is the last reason refreshProfile logged for a profile, so a skip that stays the same is logged once and a changed
 	// one is logged again. reactiveTried holds the access-token hashes a reactive refresh already spent on: one attempt each.
@@ -234,6 +235,7 @@ func NewTargetRefresher(cfg TargetRefresherConfig) *TargetRefresher {
 		cfg:      cfg,
 		accounts: map[string]*targetAccount{},
 		alerted:  map[string]bool{},
+		logged:   map[string]string{},
 		executors: map[string]refreshExecutor{
 			"claude": dockerRefreshExecutor{},
 			"codex":  codexRefreshExecutor{},
@@ -399,16 +401,25 @@ func (r *TargetRefresher) account(tool, hash string) *targetAccount {
 	return a
 }
 
-// emit raises an alert once per (kind, key) for the life of the process.
+// emit raises an alert once per (kind, key) for the life of the process. The log
+// line follows the same edge, plus a changed detail text: an unchanged alert
+// repeating every tick stays quiet.
 func (r *TargetRefresher) emit(kind, key, detail string) {
 	detail = cleanDetail(detail) // idempotent; covers callers that built the text from a raw error
 	r.mu.Lock()
 	id := kind + "/" + key
 	seen := r.alerted[id]
 	r.alerted[id] = true
+	last, logged := r.logged[id]
+	writeLog := !logged || last != detail
+	if writeLog {
+		r.logged[id] = detail
+	}
 	hook := r.alert
 	r.mu.Unlock()
-	log.Printf("usages: token refresh %s account=%s: %s", kind, key, detail)
+	if writeLog {
+		log.Printf("usages: token refresh %s account=%s: %s", kind, key, detail)
+	}
 	if !seen && hook != nil {
 		hook(kind, key+": "+detail)
 	}
@@ -423,6 +434,7 @@ func (r *TargetRefresher) rearm(key string) {
 	for id := range r.alerted {
 		if strings.HasSuffix(id, "/"+key) {
 			delete(r.alerted, id)
+			delete(r.logged, id)
 		}
 	}
 }

@@ -161,6 +161,7 @@ func (r *TargetRefresher) clearReactiveLocked(key string) {
 	delete(r.reactiveStopped, key)
 	delete(r.reactiveLast, key)
 	delete(r.alerted, "reactive_refresh_stopped/"+key)
+	delete(r.logged, "reactive_refresh_stopped/"+key)
 }
 
 // ClearReactiveStop ends the stop (and the gap) for every profile of tool: a login was imported, or the person switched profiles, so
