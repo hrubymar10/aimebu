@@ -6,7 +6,6 @@ package freespace
 import (
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strconv"
 )
@@ -156,17 +155,19 @@ func DeviceID(path string) string {
 
 // Measure is the volume measurement seam behind the supervisor's disk
 // watchdog and the server's disk-full admission paths. Production reads the
-// real volume with Statfs. A test process, marked AIMEBU_TESTENV=1 by
-// internal/testenv and inherited by every child a test starts, gets
-// RoomyTestVolume by default, so no test depends on the machine's free disk
-// space; a test that exercises a notice or a refusal sets its own reading.
-var Measure = measure
+// real volume with Statfs. Test code enables RoomyTestVolume through
+// UseRoomyTestVolume (internal/testenv does so in every test process and its
+// helper processes), so no test depends on the machine's free disk space; a
+// test that exercises a notice or a refusal sets its own reading.
+var Measure = Statfs
 
-func measure(path string) (Usage, error) {
-	if os.Getenv("AIMEBU_TESTENV") == "1" {
-		return RoomyTestVolume(), nil
-	}
-	return Statfs(path)
+// UseRoomyTestVolume makes Measure answer RoomyTestVolume for every path and
+// returns a function that restores the previous reading. It is the Go seam
+// test setup uses instead of an environment variable in production code.
+func UseRoomyTestVolume() (restore func()) {
+	previous := Measure
+	Measure = func(string) (Usage, error) { return RoomyTestVolume(), nil }
+	return func() { Measure = previous }
 }
 
 // RoomyTestVolume is the default test reading: half used with 500 GiB free,

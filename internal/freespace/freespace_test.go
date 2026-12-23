@@ -119,6 +119,49 @@ func TestMeasureDefaultsToRoomyTestVolumeInTests(t *testing.T) {
 	}
 }
 
+// productionMeasure is the package's default Measure captured before TestMain installs the roomy test seam, so this test reads the
+// production default rather than the seam that hides a reintroduced environment check.
+var productionMeasure = Measure
+
+func TestMeasureIsNotControlledByTheEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_TESTENV", "")
+	unset, err := productionMeasure(dir)
+	if err != nil {
+		t.Fatalf("production Measure with AIMEBU_TESTENV unset: %v", err)
+	}
+	t.Setenv("AIMEBU_TESTENV", "1")
+	set, err := productionMeasure(dir)
+	if err != nil {
+		t.Fatalf("production Measure with AIMEBU_TESTENV set: %v", err)
+	}
+	if set != unset {
+		t.Fatalf("production Measure changed with AIMEBU_TESTENV: unset=%+v set=%+v", unset, set)
+	}
+	stat, err := Statfs(dir)
+	if err != nil {
+		t.Fatalf("Statfs(%s): %v", dir, err)
+	}
+	if unset != stat {
+		t.Fatalf("production Measure = %+v, want the Statfs reading %+v", unset, stat)
+	}
+}
+
+func TestUseRoomyTestVolumeRestoresThePreviousReading(t *testing.T) {
+	previous := Measure
+	defer func() { Measure = previous }()
+	sentinel := Usage{Volume: "/sentinel", FreeBytes: 1, TotalBytes: 2}
+	Measure = func(string) (Usage, error) { return sentinel, nil }
+	restore := UseRoomyTestVolume()
+	if got, err := Measure("/anywhere"); err != nil || got != RoomyTestVolume() {
+		t.Fatalf("Measure under UseRoomyTestVolume = %+v err=%v, want %+v", got, err, RoomyTestVolume())
+	}
+	restore()
+	if got, err := Measure("/anywhere"); err != nil || got != sentinel {
+		t.Fatalf("Measure after restore = %+v err=%v, want the previous reading %+v", got, err, sentinel)
+	}
+}
+
 func TestStatfsReadsTheVolumeOfATempDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

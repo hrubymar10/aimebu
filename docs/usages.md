@@ -146,9 +146,9 @@ and the server is restarted. The profile row says where a Claude login lives:
 `Login: macOS Keychain` or `Login: file`. A missing item or an unusable
 `security` binary behaves as without the fallback: the ordinary no-login
 state. Non-darwin servers never touch a Keychain. Every process the test
-helpers run is marked `AIMEBU_TESTENV=1`, which keeps this lookup (and any
-other machine-local read a test must not make) off the real machine: a test
-that exercises the path re-enables it and points `security` at a fake.
+helpers run is marked `AIMEBU_TESTENV=1`, which keeps this lookup off the real
+machine: a test that exercises the path re-enables it and points `security`
+at a fake.
 
 Both fetchers live in `internal/usages/providers` beside the other providers
 and send one bounded GET per refresh (Claude returns a 429 on the first

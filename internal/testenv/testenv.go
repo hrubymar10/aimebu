@@ -22,6 +22,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 )
 
 var originalHTTPTransport = http.DefaultTransport
@@ -151,8 +153,8 @@ func Isolate() (root string, cleanup func()) {
 		"AIMEBU_CONFIG_DIR":        filepath.Join(root, ".aimebu"),
 		"AIMEBU_DEV_SKIP_V1_PROBE": "1",
 		// Marks every process a test runs (this binary included, a server it
-		// starts included) so machine-local reads that must never happen in a
-		// test stay off — the macOS Keychain login lookup among them.
+		// starts included) so the macOS Keychain login lookup stays off the
+		// real machine.
 		"AIMEBU_TESTENV": "1",
 		// Error reporting is forced off: a test must never send anything to Sentry, whatever DSN the machine or a default ships.
 		"AIMEBU_SENTRY_DSN": "off",
@@ -161,6 +163,9 @@ func Isolate() (root string, cleanup func()) {
 			panic(err)
 		}
 	}
+	// The roomy disk volume is a Go seam set here, in test code, rather than
+	// an environment variable read by production code.
+	restoreFreespace := freespace.UseRoomyTestVolume()
 	// Git reads a system and a global config too, and a runner's system config can carry filters (git-lfs) that win over the ones a test
 	// sets in a repository. Every git a test runs, or a server it starts runs, skips the system config and reads an empty global one.
 	gitGlobal := filepath.Join(root, "gitconfig")
@@ -182,6 +187,7 @@ func Isolate() (root string, cleanup func()) {
 	}
 	if err := Check(); err != nil {
 		http.DefaultTransport = previousTransport
+		restoreFreespace()
 		_ = os.RemoveAll(root)
 		panic(err)
 	}
@@ -191,6 +197,7 @@ func Isolate() (root string, cleanup func()) {
 		if previousTransport != originalHTTPTransport {
 			http.DefaultTransport = previousTransport
 		}
+		restoreFreespace()
 		_ = os.RemoveAll(root)
 		if blocked := blockedDials.Load() - priorBlockedDials; blocked != 0 {
 			panic(fmt.Errorf("test network guard: %d non-loopback dial(s) were refused; inspect the host-naming errors and use a local fixture", blocked))

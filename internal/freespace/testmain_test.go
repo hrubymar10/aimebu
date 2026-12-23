@@ -1,4 +1,4 @@
-package freespace
+package freespace_test
 
 import (
 	"testing"
