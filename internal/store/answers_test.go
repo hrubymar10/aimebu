@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -826,6 +827,54 @@ func TestInvalidCorrectionHoldsAndRaisesFailureForHuman(t *testing.T) {
 			want := 1
 			if inbox != want {
 				t.Fatalf("delivery failure inbox=%d want=%d", inbox, want)
+			}
+		})
+	}
+}
+
+// The per-message attachment count a person's message meets in bindAttachments
+// applies to an agent's answer too, decided in validateAnswer before anything
+// commits: at the limit the message commits with its attachments bound, one
+// over it holds the answer whole with nothing bound.
+func TestAnswerAttachmentCountLimit(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{MaxMessageAttachments, MaxMessageAttachments + 1} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			ctx := context.Background()
+			ids := make([]string, 0, count)
+			for i := 0; i < count; i++ {
+				a, err := s.SaveAgentAttachment(ctx, f.room.ID, f.agent.ID, fmt.Sprintf("f%d.txt", i), strings.NewReader("x"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, a.ID)
+			}
+			quoted := make([]string, 0, count)
+			for _, id := range ids {
+				quoted = append(quoted, strconv.Quote(id))
+			}
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"files","attachments":[%s]}]}`, f.room.ID, strings.Join(quoted, ","))
+			receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count <= MaxMessageAttachments {
+				if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+					t.Fatalf("within the limit receipt=%+v error=%v", receipt, err)
+				}
+				files, err := s.AttachmentsForMessage(ctx, receipt.MessageIDs[0])
+				if err != nil || len(files) != count {
+					t.Fatalf("bound files=%d error=%v", len(files), err)
+				}
+				return
+			}
+			if receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" || !strings.Contains(receipt.Error, "at most") {
+				t.Fatalf("over the limit receipt=%+v error=%v", receipt, err)
+			}
+			var bound int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM attachment WHERE message_id IS NOT NULL`).Scan(&bound); err != nil || bound != 0 {
+				t.Fatalf("over the limit bound=%d error=%v", bound, err)
 			}
 		})
 	}

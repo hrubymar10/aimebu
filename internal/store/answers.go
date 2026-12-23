@@ -580,6 +580,12 @@ func (tx *Tx) validateAnswer(meta *answerMeta, turn answerTurn, input AnswerInpu
 				return "invalid_answer", "ask has no authorized recipient", nil
 			}
 		}
+		// The per-message attachment limit a person's message meets in bindAttachments, decided here so an over-limit answer holds whole
+		// before any message of it is inserted or any attachment bound (commitAnswerMessages binds through a direct UPDATE and checks
+		// neither the count nor anything else).
+		if count := len(item.Attachments); count > MaxMessageAttachments {
+			return "invalid_answer", fmt.Sprintf("message %d carries %d attachments; a message carries at most %d", i, count, MaxMessageAttachments), nil
+		}
 		for _, attachment := range item.Attachments {
 			if seenAttachments[attachment] {
 				return "invalid_answer", fmt.Sprintf("message %d repeats an attachment", i), nil
