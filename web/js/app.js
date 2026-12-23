@@ -172,6 +172,7 @@ function invalidateAgentsForAccessLoss(target) {
   if (agentsSourceLoss === key) return;
   agentsSourceLoss = key;
   if (typeof agents.source.reset === 'function') agents.source.reset(); else agents.source.resetOutput?.();
+  agents.forgetCache();
   if (chat.room) void agents.refresh().catch(() => {});
 }
 function agentsLostTarget(roomID, target = `room:${roomID}`) {
@@ -606,6 +607,9 @@ async function openRoom(room, messageID, { listed = false, keepShown = false } =
   const current = () => generation === sessionGeneration && selection === roomSelectionGeneration;
   inbox.hide();
   setRoomsOpen(false);
+  // The roster of the destination reads alongside its project list, so the cached cards can give way to fresh ones before the
+  // room has even set up, and a room not seen this session starts loading with no cards.
+  agents.prefetch(room);
   try { if (!listed) await sidebar.refreshProject(room.project_id); } catch (error) {
     // The project itself is gone (or no longer reachable): it leaves the list, as when its removal arrives live. A chat between agents
     // belongs to no project, so a failed read of their list proves nothing about it: the room opens from what is already known.

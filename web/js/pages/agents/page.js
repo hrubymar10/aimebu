@@ -155,6 +155,8 @@ export class AgentsPanel {
     document.dispatchEvent(new CustomEvent('aimebu:open-settings', { detail: { section: 'harnesses', machineID } }));
   }
   refresh(options) { return this.store.refresh(options); }
+  prefetch(room) { this.store.prefetch(room); }
+  forgetCache() { this.store.forgetCache(); }
   // A person came online or went offline, or joined or left the room: the members on show are read again (app.js calls this on those events).
   refreshPresence() { return this.store.refreshPresence(); }
   async pollSwitches() {

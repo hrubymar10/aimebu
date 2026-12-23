@@ -31,6 +31,8 @@ export class AgentsStore {
     this.mobileOpen = signal(false);
     this.remoteEnabled = signal(true); // whether the server force-enables remote machines; the card warns about an agent on a disabled one
     this.room = null; this.cardsRoomID = null; this.generation = 0; this.profileLoadedAt = 0; this.outputToken = 0; this.listTicket = 0; this.humansTicket = 0; this.profileTicket = 0; this.remoteFor = '';
+    // The last accepted roster of every room this session has shown, and the one destination read started before its room opened.
+    this.cache = new Map(); this.prefetched = null;
     this.alive = true; this.compactRefreshTimer = 0;
     this.tick = setInterval(() => { this.now.value = Date.now(); }, 1000);
   }
@@ -71,13 +73,23 @@ export class AgentsStore {
     }, Math.max(due, COMPACT_REFRESH_MIN_DELAY_MS));
   }
 
-  // Room facts change before the chat and the agent list finish loading. A new room retires the old cards at once.
+  // Room facts change before the chat and the agent list finish loading. A new room draws its last accepted cards at once, marked stale,
+  // while a room this session has not shown starts loading; people, profiles and output never carry over.
   setRoomFacts(room) {
     const changed = this.cardsRoomID !== room.id;
     this.room = room;
     if (changed) {
       this.generation++; this.cardsRoomID = room.id; this.humansWanted = false;
-      this.clear();
+      if (this.prefetched && this.prefetched.roomID !== room.id) this.prefetched = null;
+      this.clearCompactRefresh();
+      const cached = this.cache.get(room.id);
+      batch(() => {
+        this.agents.value = cached ? reconcile(new Map(), cached) : new Map(); this.humans.value = [];
+        this.loaded.value = false; this.state.value = cached ? 'stale' : 'loading';
+        this.profileId.value = null; this.profileData.value = null; this.output.value = null;
+        this.available.value = this.source.available !== false;
+      });
+      this.outputToken++;
       this.onCards();
       this.publish();
     }
@@ -102,15 +114,37 @@ export class AgentsStore {
 
   reset() {
     this.generation++; this.room = null; this.cardsRoomID = null; this.humansWanted = false; this.remoteFor = '';
+    this.cache.clear(); this.prefetched = null;
     this.clear();
     this.available.value = this.source.available !== false;
+  }
+
+  // The source reset for an access loss: its epoch already makes late answers unusable, and the last accepted cards of any room
+  // belong to the old access too.
+  forgetCache() { this.cache.clear(); this.prefetched = null; }
+
+  // The first list read of the room about to open starts with the room switch, beside the project list, so it does not wait for that round trip.
+  prefetch(room) {
+    if (!this.alive || !room?.id) return;
+    const roomID = room.id, promise = this.source.list(roomID, { staged: true });
+    promise.catch(() => {});
+    this.prefetched = { roomID, epoch: this.source.epoch, promise, at: Date.now() };
+  }
+
+  takePrefetched(roomID) {
+    const held = this.prefetched;
+    if (!held || held.roomID !== roomID) return null;
+    this.prefetched = null;
+    return held.epoch === this.source.epoch && Date.now() - held.at < PROFILE_MAX_AGE_MS ? held.promise : null;
   }
 
   // A selection of this room failed or was superseded before its reads
   // settled: they can no longer draw or commit source records. A newer
   // destination is left untouched.
   abandonRoom(roomID) {
-    if (!roomID || this.cardsRoomID !== roomID) return;
+    if (!roomID) return;
+    if (this.prefetched?.roomID === roomID) this.prefetched = null;
+    if (this.cardsRoomID !== roomID) return;
     this.listTicket++; this.humansTicket++;
   }
 
@@ -123,12 +157,12 @@ export class AgentsStore {
     const generation = this.generation, roomID = this.room.id, ticket = ++this.listTicket;
     const sourceEpoch = this.source.epoch;
     if (this.state.peek() === 'unavailable') {
-      this.state.value = 'loading';
+      this.state.value = this.cache.has(roomID) ? 'stale' : 'loading';
       this.publish();
     }
     let list = null, failed = false, staged = null;
     try {
-      const result = await this.source.list(roomID, { staged: true });
+      const result = await (this.takePrefetched(roomID) || this.source.list(roomID, { staged: true }));
       if (result && result.staged) staged = result; else list = result;
     } catch { failed = true; }
     // Two reads for the same room can finish in either order: only the newest may draw or commit source records.
@@ -145,8 +179,10 @@ export class AgentsStore {
       this.publish();
       return false;
     }
+    const next = reconcile(this.agents.peek(), list);
+    this.cache.set(roomID, [...next.values()]);
     batch(() => {
-      this.agents.value = reconcile(this.agents.peek(), list); this.loaded.value = true; this.state.value = 'ready';
+      this.agents.value = next; this.loaded.value = true; this.state.value = 'ready';
       this.available.value = true;
     });
     this.scheduleCompactRefresh();

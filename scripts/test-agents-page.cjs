@@ -1706,6 +1706,41 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => ({ agents: window.__panel.source.agents.size, activity: window.__panel.source.activity.size, turns: window.__panel.source.turns.size, available: window.__panel.source.available, cards: window.__panel.cards.size, storeState: window.__panel.store.state.peek() })), { agents: 0, activity: 0, turns: 0, available: true, cards: 0, storeState: 'loading' }, 'late list and control completions from the old epoch cannot repopulate records or cards');
     await page.close();
   }
+  // C3: switching rooms draws the destination's last accepted roster at once, marked stale, with controls off until the fresh list is
+  // accepted; a room not seen this session stays loading, and a read started before the room opens is used once by its own refresh.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada')]);
+    await show(page, 'r2', [agent('b1', 'bea', { room_id: 'r2' })]);
+    await page.evaluate(room => { window.__shown = window.__panel.setRoom(room); }, room('r1'));
+    await waitRequest(page, 'GET', '/api/rooms/r1/agents');
+    assert.deepEqual(await page.evaluate(() => ({
+      state: window.__panel.store.state.peek(), ids: [...window.__panel.store.agents.peek().keys()],
+      card: document.querySelector('#agents-list .agent-card[data-agent-id="a1"]')?.getAttribute('data-stale') || '',
+      stale: document.querySelector('.agents-stale')?.textContent || '', spawn: document.querySelector('#spawn-open').disabled,
+      action: document.querySelector('[data-agent-id="a1"] .agent-stop')?.disabled,
+    })), { state: 'stale', ids: ['a1'], card: 'true', stale: 'Showing the last known roster; refreshing…', spawn: true, action: true }, 'switching back draws the cached room cards marked stale with controls off until the fresh list is accepted');
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada', { observed: 'in_turn' })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await page.evaluate(() => window.__shown); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({
+      state: window.__panel.store.state.peek(), stale: !!document.querySelector('.agents-stale'),
+      card: document.querySelector('#agents-list .agent-card[data-agent-id="a1"]')?.getAttribute('data-stale'), spawn: document.querySelector('#spawn-open').disabled,
+      label: document.querySelector('[data-agent-id="a1"] .agent-state-label')?.textContent,
+    })), { state: 'ready', stale: false, card: null, spawn: false, label: 'working' }, 'the accepted fresh list replaces the marked cards and restores controls');
+    const before = await page.evaluate(() => window.__requests.length);
+    await page.evaluate(room => { window.__panel.prefetch(room); }, room('r3'));
+    await page.waitForFunction(before => window.__requests.slice(before).filter(request => request.path === '/api/rooms/r3/agents').length === 1, {}, before);
+    await page.evaluate(room => { window.__shown = window.__panel.setRoom(room); }, room('r3'));
+    const firstAgentRead = await waitRequest(page, 'GET', '/api/rooms/r3/agents');
+    assert.equal(await count(page, 'GET', '/api/rooms/r3/agents'), 1, 'the prefetched roster read is the one the room uses');
+    assert.deepEqual(await page.evaluate(() => ({ state: window.__panel.store.state.peek(), cards: document.querySelectorAll('#agents-list .agent-card').length, stale: !!document.querySelector('.agents-stale') })), { state: 'loading', cards: 0, stale: false }, 'a never-seen room draws no cards until its roster arrives');
+    await answer(page, firstAgentRead, 200, [agent('c1', 'cleo', { room_id: 'r3' })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r3/members'), 200, people);
+    await page.evaluate(() => window.__shown); await settle(page);
+    assert.equal(await page.evaluate(() => document.querySelector('#agents-list .agent-card[data-agent-id="c1"]')?.getAttribute('data-stale')), null, 'a fresh room draws its cards without a stale mark');
+    await page.close();
+  }
   // A stale event callback captured before reset is dropped before it can write activity or turns.
   {
     const page = await mount();

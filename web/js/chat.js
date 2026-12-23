@@ -635,7 +635,7 @@ export class Chat {
     const payload = Array.isArray(input) ? { roomID: this.room?.id || '', state: 'ready', agents: input }
       : input && typeof input === 'object' && Array.isArray(input.agents) ? input : { roomID: this.room?.id || '', state: 'ready', agents: [] };
     const agents = payload.agents;
-    this.roster = { roomID: String(payload.roomID || ''), state: ['loading', 'ready', 'unavailable'].includes(payload.state) ? payload.state : 'ready' };
+    this.roster = { roomID: String(payload.roomID || ''), state: ['loading', 'stale', 'ready', 'unavailable'].includes(payload.state) ? payload.state : 'ready' };
     this.agents = new Map(agents.map(agent => [agent.id, agent]));
     // One signature per agent record, so a row whose sender did not change between polls is not drawn again.
     this.agentSigs = new Map(agents.map(agent => [agent.id, JSON.stringify(agent)]));

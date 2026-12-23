@@ -43,15 +43,21 @@ async function main() {
       const target = await api('POST', `/api/projects/${project.id}/rooms`, { title: 'Open target', parent_id: home.id, worktree: { enabled: false, base_ref: '' } });
       const other = await api('POST', `/api/projects/${project.id}/rooms`, { title: 'Open other', parent_id: home.id, worktree: { enabled: false, base_ref: '' } });
       await api('POST', `/api/rooms/${target.id}/messages`, { body: 'Readable while roster waits' });
-      return { target: target.id, other: other.id };
+      return { project: project.id, target: target.id, other: other.id };
     }, { folder: repo, name: 'Open room project' });
     await gotoPage(page, origin); await appReady(page);
     await page.waitForFunction(id => !!document.querySelector(`[data-room-id="${id}"] .room-item-name`), {}, ids.other);
-    await page.evaluate(target => {
+    await page.evaluate(({ project, target }) => {
       const original = window.fetch.bind(window);
-      window.__openHold = { holdMessages: false, holdAgents: false, messages: null, agents: null, agentCalls: 0 };
+      const card = { id: 'agt_cache_1', room_id: target, slug: 'ada', name: 'ada', role: 'worker', role_key: 'worker', tool: 'codex', model: 'gpt-test', desired: 'active', observed: 'idle', desired_rev: 1, generation: 1 };
+      window.__openHold = { holdMessages: false, holdAgents: false, holdRooms: false, rosterMode: 'server', messages: null, agents: null, rooms: null, agentCalls: 0 };
       window.fetch = (input, options = {}) => {
         const url = new URL(String(input), location.href), method = options.method || 'GET';
+        if (method === 'GET' && url.pathname === `/api/projects/${project}/rooms` && window.__openHold.holdRooms) return new Promise((resolve, reject) => {
+          const holder = { input, options, resolve, reject };
+          window.__openHold.rooms = holder;
+          options.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
         if (method === 'GET' && url.pathname === `/api/rooms/${target}/agents`) {
           window.__openHold.agentCalls++;
           if (window.__openHold.holdAgents) return new Promise((resolve, reject) => {
@@ -59,6 +65,8 @@ async function main() {
             window.__openHold.agents = holder;
             options.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
           });
+          if (window.__openHold.rosterMode === 'card') return Promise.resolve(new Response(JSON.stringify([card]), { headers: { 'Content-Type': 'application/json' } }));
+          if (window.__openHold.rosterMode === 'empty') return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
         }
         if (method === 'GET' && url.pathname === `/api/rooms/${target}/messages` && !url.searchParams.has('after') && window.__openHold.holdMessages) {
           return new Promise((resolve, reject) => {
@@ -71,16 +79,22 @@ async function main() {
       };
       window.__holdMessages = yes => { window.__openHold.holdMessages = yes; };
       window.__holdAgents = yes => { window.__openHold.holdAgents = yes; };
+      window.__holdRooms = yes => { window.__openHold.holdRooms = yes; };
+      window.__releaseRooms = () => {
+        const holder = window.__openHold.rooms; window.__openHold.rooms = null; window.__openHold.holdRooms = false;
+        original(holder.input, holder.options).then(holder.resolve, holder.reject);
+      };
       window.__releaseMessages = () => {
         const holder = window.__openHold.messages; window.__openHold.messages = null;
         original(holder.input, holder.options).then(holder.resolve, holder.reject);
       };
       window.__releaseAgents = status => {
         const holder = window.__openHold.agents; window.__openHold.agents = null; window.__openHold.holdAgents = false;
-        if (!status) original(holder.input, holder.options).then(holder.resolve, holder.reject);
+        if (!status && window.__openHold.rosterMode === 'card') holder.resolve(new Response(JSON.stringify([card]), { headers: { 'Content-Type': 'application/json' } }));
+        else if (!status) original(holder.input, holder.options).then(holder.resolve, holder.reject);
         else holder.resolve(new Response(JSON.stringify({ error: 'fault', message: 'faked roster' }), { status, headers: { 'Content-Type': 'application/json' } }));
       };
-    }, ids.target);
+    }, ids);
     const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
     const messageShown = () => page.evaluate(() => [...document.querySelectorAll('.chat-msg-body')].some(node => node.textContent === 'Readable while roster waits'));
     const roomState = () => page.evaluate(({ target, other }) => ({
@@ -92,14 +106,18 @@ async function main() {
       otherRow: document.querySelector(`.room-group[data-room-id="${other}"] > .room-item`)?.classList.contains('active') === true,
     }), ids);
     const openTargetWithHeldRequests = async status => {
-      await page.evaluate(() => { window.__holdMessages(true); window.__holdAgents(true); });
+      await page.evaluate(() => { window.__openHold.agentCalls = 0; window.__openHold.rosterMode = 'server'; window.__holdRooms(true); window.__holdMessages(true); window.__holdAgents(true); });
       await domClick(page, `[data-room-id="${ids.target}"] .room-item-name`);
-      await page.waitForFunction(() => !!window.__openHold.messages, { timeout: 5000 });
       await page.waitForFunction(() => !!window.__openHold.agents, { timeout: 5000 });
-      assert.equal(await page.evaluate(() => window.__openHold.agentCalls), 1, 'opening the room requests its roster once while messages are held');
+      assert.equal(await page.evaluate(() => window.__openHold.agentCalls), 1, 'opening the room starts its roster read once before the project list answers');
+      assert.equal(await page.evaluate(() => !!window.__openHold.rooms), true, 'the roster read starts alongside the project list, not after it');
+      await page.evaluate(() => window.__releaseRooms());
+      await page.waitForFunction(() => !!window.__openHold.messages, { timeout: 5000 });
+      assert.equal(await page.evaluate(() => window.__openHold.agentCalls), 1, 'the roster read started before the project list is the one the room uses');
       await page.evaluate(() => window.__releaseMessages());
       await page.waitForFunction(() => [...document.querySelectorAll('.chat-msg-body')].some(node => node.textContent === 'Readable while roster waits'), { timeout: 5000 });
       assert.deepEqual(await roomState(), { hash: ids.target, title: 'Open target', message: true, toast: '', agentsHeld: true, agentsStatus: true, targetRow: true, otherRow: false }, 'chat is readable while the agent list is still held');
+      assert.deepEqual(await page.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card').length, stale: !!document.querySelector('.agents-stale') })), { cards: 0, stale: false }, `a never-opened room draws no cards while its roster is held (${status})`);
       await page.evaluate(status => window.__releaseAgents(status), status); await settle();
       assert.deepEqual(await roomState(), { hash: ids.target, title: 'Open target', message: true, toast: '', agentsHeld: false, agentsStatus: false, targetRow: true, otherRow: false }, `a roster ${status} leaves the readable chat open`);
     };
@@ -111,6 +129,25 @@ async function main() {
       await openTargetWithHeldRequests(status);
     }
     assert.equal(await messageShown(), true, 'the message remains on show after all roster failures');
+    // A room opened before keeps its last accepted roster: switching back draws its cards at once, marked stale, while the fresh read is held,
+    // and the marker clears once that read is accepted; a never-opened destination draws no cards while its read is held.
+    await page.evaluate(() => { window.__openHold.rosterMode = 'card'; });
+    await domClick(page, `[data-room-id="${ids.target}"] .room-item-name`);
+    await page.waitForSelector('#agents-list .agent-card[data-agent-id="agt_cache_1"]');
+    await page.waitForFunction(() => !document.querySelector('.agents-stale'));
+    await domClick(page, `[data-room-id="${ids.other}"] .room-item-name`);
+    await page.waitForFunction(id => decodeURIComponent(location.hash.slice(1)) === id && document.querySelector('#room-title')?.textContent === 'Open other', {}, ids.other);
+    await page.evaluate(() => { window.__openHold.agentCalls = 0; window.__openHold.rosterMode = 'hold'; window.__holdAgents(true); });
+    await domClick(page, `[data-room-id="${ids.target}"] .room-item-name`);
+    await page.waitForFunction(id => !!window.__openHold.agents && decodeURIComponent(location.hash.slice(1)) === id && document.querySelector('#agents-list .agent-card[data-agent-id="agt_cache_1"]')?.getAttribute('data-stale') === 'true', { timeout: 5000 }, ids.target);
+    assert.deepEqual(await page.evaluate(() => ({
+      card: document.querySelector('#agents-list .agent-card[data-agent-id="agt_cache_1"]')?.getAttribute('data-stale') || '',
+      stale: document.querySelector('.agents-stale')?.textContent || '',
+      spawn: document.querySelector('#spawn-open').disabled,
+    })), { card: 'true', stale: 'Showing the last known roster; refreshing…', spawn: true }, 'the destination\'s last known card is drawn at once, marked stale, with controls off');
+    await page.evaluate(() => { window.__openHold.rosterMode = 'card'; window.__releaseAgents(); });
+    await page.waitForFunction(() => !document.querySelector('.agents-stale') && document.querySelector('#agents-list .agent-card[data-agent-id="agt_cache_1"]')?.getAttribute('data-stale') === null);
+    assert.equal(await page.evaluate(() => document.querySelector('#spawn-open').disabled), false, 'the accepted fresh list restores controls');
     assert.deepEqual(errors, [], 'no page errors during room opening');
     await context.close();
     console.log('room open page: ok');

@@ -122,7 +122,7 @@ export class AgentCard extends Component {
     return false;
   }
 
-  render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, api }) {
+  render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, stale, api }) {
     const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage), live = liveOf(agent);
     const actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
     const { src, label } = harnessIcon(agent.tool || '');
@@ -132,7 +132,7 @@ export class AgentCard extends Component {
     const toggle = () => api.store.toggleProfile(agent.id);
     const dot = dotOf(agent, state), effortWords = effortTooltip(agent);
     const compactBlocked = down || (agent.compact?.status === 'pending' ? 'a compaction is already queued' : agent.desired !== 'active' ? 'start this agent first' : agent.recovery_block ? recoveryReason(agent, true) : agent.switch && !['failed', 'started'].includes(agent.switch.state) ? 'a switch is in progress' : !['pi', 'claude'].includes(agent.tool) ? 'this harness does not support manual compaction' : '');
-    return html`<article class=${expanded ? 'agent-card agent-card-compact expanded' : 'agent-card agent-card-compact'} data-agent-id=${agent.id} data-woken-by=${agent.woken_by || ''} data-live-at=${live.at} data-live-label=${live.label}
+    return html`<article class=${`agent-card agent-card-compact${expanded ? ' expanded' : ''}${stale ? ' agent-card-stale' : ''}`} data-agent-id=${agent.id} data-woken-by=${agent.woken_by || ''} data-live-at=${live.at} data-live-label=${live.label} data-stale=${stale ? 'true' : null}
       onClick=${event => { if (!event.target.closest('button, a, input, select, textarea, .profile-output')) toggle(); }}>
       <div class="agent-id agent-title"><span class=${`agent-online-dot ${stateDot(state.kind)} agent-dot`} data-state=${state.kind} data-dot=${dot.kind}><${DotWords} store=${api.store} agent=${agent} state=${state} /></span>
         <img class="harness-icon agent-harness-icon" alt="" src=${src} title=${effortEnabled() ? `${agent.model || 'unknown'} · ${label} · effort: ${effortWords}` : `${agent.model || 'unknown'} · ${label}`} /><span class="agent-harness-label" aria-hidden="true">${harnessName(agent.tool) || ''}</span><span class="agent-emoji" aria-hidden="true" title=${roleName}>${agent.role_emoji || ''}</span>
@@ -185,9 +185,11 @@ export function HumansList({ store, api }) {
 
 export function AgentsList({ store, api }) {
   const agents = [...store.agents.value.values()], open = store.profileId.value, profile = store.profileData.value, output = store.output.value;
-  const room = store.roomInfo.value;
-  const readOutput = api.canReadOutput(), down = store.available.value ? '' : 'Agent controls are unavailable';
+  const room = store.roomInfo.value, stale = store.state.value === 'stale';
+  const readOutput = api.canReadOutput(), down = !store.available.value ? 'Agent controls are unavailable'
+    : stale ? 'Agent controls are unavailable while the roster refreshes' : '';
   const remoteEnabled = store.remoteEnabled.value;
-  return html`${agents.map(agent => html`<${AgentCard} key=${agent.id} agent=${agent} expanded=${open === agent.id} profile=${open === agent.id ? profile : null} output=${open === agent.id ? output : null} readOutput=${readOutput} down=${down} lifecycle=${room.lifecycle} remoteEnabled=${remoteEnabled} api=${api} />`)}
+  return html`${stale && html`<p class="agents-stale" role="status" data-roster="stale">Showing the last known roster; refreshing…</p>`}
+    ${agents.map(agent => html`<${AgentCard} key=${agent.id} agent=${agent} expanded=${open === agent.id} profile=${open === agent.id ? profile : null} output=${open === agent.id ? output : null} readOutput=${readOutput} down=${down} stale=${stale} lifecycle=${room.lifecycle} remoteEnabled=${remoteEnabled} api=${api} />`)}
     ${store.loaded.value && !agents.length && html`<p class="agents-empty">No agents in this room</p>`}`;
 }

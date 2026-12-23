@@ -9852,15 +9852,17 @@ with con:
         await login(rosterPage, `${origin}/#${encodeURIComponent(roomID)}`);
         await rosterPage.waitForSelector(`[data-agent-id="${realAgentID}"]`);
         await waitAgentRow(realAgentName, 'live');
-        // A room switch retires the old cards at once; holding the returning room's roster leaves native senders loading, not departed.
+        // A room switch draws the returning room's last-known roster at once, marked stale with controls off, until the fresh list is accepted;
+        // the cached sender record stays live rather than loading or departed while the read is held.
         await domClick(rosterPage, `[data-room-id="${uploadRoomB}"] .room-item-name`);
         await rosterPage.waitForFunction(id => decodeURIComponent(location.hash.slice(1)) === id, {}, uploadRoomB);
         await rosterPage.evaluate(() => { window.__rosterMode = 'hold'; });
         await domClick(rosterPage, `[data-room-id="${roomID}"] .room-item-name`);
         await rosterPage.waitForFunction(() => window.__rosterHolders.length > 0);
-        await waitAgentRow('Agent details loading', 'loading');
-        assert.deepEqual(await rowState('Agent details loading'), { kind: 'loading', link: false, title: '', dot: null }, 'a held roster shows loading with no departed dot, link or title');
-        assert.deepEqual(await rosterPage.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, spawn: document.querySelector('#spawn-open').disabled })), { cards: 0, spawn: true }, 'a held roster keeps old controls and the spawn control off');
+        await rosterPage.waitForFunction(id => decodeURIComponent(location.hash.slice(1)) === id && document.querySelector('#agents-list .agent-card[data-agent-id]')?.getAttribute('data-stale') === 'true', { timeout: 15000 }, roomID);
+        await waitAgentRow(realAgentName, 'live');
+        assert.deepEqual(await rowState(realAgentName), { kind: 'live', link: true, title: 'Open profile', dot: 'dot-active' }, 'the cached roster keeps the live sender record while its refresh is held');
+        assert.deepEqual(await rosterPage.evaluate(() => ({ cards: document.querySelectorAll('#agents-list .agent-card[data-agent-id]').length, stale: document.querySelector('.agents-stale')?.textContent || '', spawn: document.querySelector('#spawn-open').disabled })), { cards: 1, stale: 'Showing the last known roster; refreshing…', spawn: true }, 'a held refresh keeps the last-known card marked stale and the spawn control off');
         // An accepted empty list confirms departure and redraws the existing row without a new message.
         const messagesBefore = await rosterPage.evaluate(() => document.querySelectorAll('#messages > article.chat-msg').length);
         await rosterPage.evaluate(() => window.__rosterRelease('empty'));

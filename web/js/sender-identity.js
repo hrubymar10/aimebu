@@ -35,6 +35,7 @@ export function senderKind(message, agent, rosterState = 'ready') {
   if (!String(message.author_id).startsWith('agt_')) return 'historical';
   if (message.author_name) return 'departed';
   if (rosterState === 'loading' || rosterState === 'unavailable') return rosterState;
+  if (rosterState === 'stale') return 'loading'; // last-known cards: a sender not in them is not yet known to have left
   return 'departed';
 }
 
