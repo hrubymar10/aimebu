@@ -3380,7 +3380,7 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if err == nil && m.version == 203 {
 			err = migrateDiskThresholds(ctx, tx)
 		}
-		if err == nil && m.version == 224 {
+		if err == nil && m.version == 225 {
 			err = migrateFixedDiskDefaults(ctx, tx)
 		}
 		if err == nil && m.version == 205 {

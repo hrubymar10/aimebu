@@ -103,7 +103,7 @@ func diskSettingText(ctx context.Context, q interface {
 
 // DiskSettings returns the disk thresholds that apply where no override
 // does: the fixed built-in defaults. The global pair is no longer stored or
-// editable (migration 224 turned a customized stored pair into per-volume
+// editable (migration 225 turned a customized stored pair into per-volume
 // overrides and deleted the keys), so there is nothing to read.
 func (s *Store) DiskSettings(context.Context) (DiskSettings, error) {
 	return DefaultDiskSettings(), nil

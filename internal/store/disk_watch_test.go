@@ -31,7 +31,7 @@ func TestDiskSettingsDefaultAndOverride(t *testing.T) {
 		t.Fatalf("default settings = %+v, want %+v", got, want)
 	}
 	// The global pair is fixed: even keys hand-written into global_setting do
-	// not change what DiskSettings reports (migration 224 deletes them, and
+	// not change what DiskSettings reports (migration 225 deletes them, and
 	// nothing writes them any more).
 	for key, value := range map[string]string{
 		DiskNoticeUnitKey: "percent_used", DiskNoticeValueKey: "70",
@@ -262,7 +262,7 @@ func TestMigration203WithoutLegacyKeysLeavesSettingsUnset(t *testing.T) {
 	}
 }
 
-// seedKnownVolumes gives a version-223 database one machine with two reported
+// seedKnownVolumes gives a version-224 database one machine with two reported
 // volumes, one of which already carries an override.
 func seedKnownVolumes(t *testing.T, db *sql.DB) {
 	t.Helper()
@@ -281,9 +281,9 @@ func seedKnownVolumes(t *testing.T, db *sql.DB) {
 	}
 }
 
-func TestMigration224MovesCustomDefaultsIntoOverrides(t *testing.T) {
+func TestMigration225MovesCustomDefaultsIntoOverrides(t *testing.T) {
 	t.Parallel()
-	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-custom.sqlite"), 223)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-custom.sqlite"), 224)
 	defer db.Close()
 	seedKnownVolumes(t, db)
 	for key, value := range map[string]string{
@@ -295,7 +295,7 @@ func TestMigration224MovesCustomDefaultsIntoOverrides(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	if err := migrateUpTo(ctx, db, 224); err != nil {
+	if err := migrateUpTo(ctx, db, 225); err != nil {
 		t.Fatal(err)
 	}
 	left := 0
@@ -332,9 +332,9 @@ func TestMigration224MovesCustomDefaultsIntoOverrides(t *testing.T) {
 	}
 }
 
-func TestMigration224DropsDefaultKeysWithoutOverrides(t *testing.T) {
+func TestMigration225DropsDefaultKeysWithoutOverrides(t *testing.T) {
 	t.Parallel()
-	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-default.sqlite"), 223)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-default.sqlite"), 224)
 	defer db.Close()
 	seedKnownVolumes(t, db)
 	for key, value := range map[string]string{
@@ -346,7 +346,7 @@ func TestMigration224DropsDefaultKeysWithoutOverrides(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	if err := migrateUpTo(ctx, db, 224); err != nil {
+	if err := migrateUpTo(ctx, db, 225); err != nil {
 		t.Fatal(err)
 	}
 	left := 0
@@ -359,13 +359,13 @@ func TestMigration224DropsDefaultKeysWithoutOverrides(t *testing.T) {
 	}
 }
 
-func TestMigration224WithoutKeysChangesNothing(t *testing.T) {
+func TestMigration225WithoutKeysChangesNothing(t *testing.T) {
 	t.Parallel()
-	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-empty.sqlite"), 223)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-empty.sqlite"), 224)
 	defer db.Close()
 	seedKnownVolumes(t, db)
 	ctx := context.Background()
-	if err := migrateUpTo(ctx, db, 224); err != nil {
+	if err := migrateUpTo(ctx, db, 225); err != nil {
 		t.Fatal(err)
 	}
 	rows := 0
@@ -374,9 +374,9 @@ func TestMigration224WithoutKeysChangesNothing(t *testing.T) {
 	}
 }
 
-func TestMigration224DropsAnInvalidPairWithoutOverrides(t *testing.T) {
+func TestMigration225DropsAnInvalidPairWithoutOverrides(t *testing.T) {
 	t.Parallel()
-	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-invalid.sqlite"), 223)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-invalid.sqlite"), 224)
 	defer db.Close()
 	seedKnownVolumes(t, db)
 	for key, value := range map[string]string{
@@ -388,7 +388,7 @@ func TestMigration224DropsAnInvalidPairWithoutOverrides(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	if err := migrateUpTo(ctx, db, 224); err != nil {
+	if err := migrateUpTo(ctx, db, 225); err != nil {
 		t.Fatal(err)
 	}
 	left := 0
@@ -401,9 +401,9 @@ func TestMigration224DropsAnInvalidPairWithoutOverrides(t *testing.T) {
 	}
 }
 
-func TestMigration224MapsLegacyKeysToo(t *testing.T) {
+func TestMigration225MapsLegacyKeysToo(t *testing.T) {
 	t.Parallel()
-	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m224-legacy.sqlite"), 223)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "m225-legacy.sqlite"), 224)
 	defer db.Close()
 	seedKnownVolumes(t, db)
 	if _, err := db.Exec(`INSERT INTO global_setting(key,value,updated_at) VALUES (?,?,'now')`, legacyDiskNoticeUsedPercentKey, "70"); err != nil {
@@ -413,7 +413,7 @@ func TestMigration224MapsLegacyKeysToo(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := migrateUpTo(ctx, db, 224); err != nil {
+	if err := migrateUpTo(ctx, db, 225); err != nil {
 		t.Fatal(err)
 	}
 	left := 0
