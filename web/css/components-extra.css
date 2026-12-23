@@ -929,6 +929,8 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .memory-review-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .memory-review-versions section { min-width: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
 .memory-review-versions h3 { margin-bottom: var(--space-3); font-size: var(--font-sm); }
+/* The proposed text is the note's raw body, not rendered Markdown: an unclosed emphasis marker in it must not swallow the rest of its line. */
+.memory-review-raw { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-review-layout { display: flex; gap: var(--space-3); }
 .memory-review-layout [aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .memory-review-diff { border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; max-height: 340px; }
