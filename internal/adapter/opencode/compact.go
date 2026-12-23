@@ -211,15 +211,29 @@ func awaitServer(ctx context.Context, stdout io.Reader, tail *adapter.StderrTail
 			found <- ""
 		}
 	}()
+	return awaitServerWait(ctx, found, done, tail)
+}
+
+// awaitServerWait waits for the server's address, its end, or the context.
+// The server's end can be observed while the context is already done (an
+// exec.CommandContext deadline kills the server): the context's own cause is
+// what the caller classifies, so it wins over the end.
+func awaitServerWait(ctx context.Context, found <-chan string, done <-chan struct{}, tail *adapter.StderrTail) (string, error) {
 	select {
 	case base := <-found:
 		if base == "" {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			return "", fmt.Errorf("OpenCode compaction server did not report its address: %s", strings.TrimSpace(tail.String()))
 		}
 		return base, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-done:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		return "", fmt.Errorf("OpenCode compaction server ended before it listened: %s", strings.TrimSpace(tail.String()))
 	}
 }

@@ -206,12 +206,9 @@ func runCompactDriver(ctx context.Context, spec adapter.TurnSpec, command string
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	var waitErr error
-	select {
-	case waitErr = <-done:
-	case <-ctx.Done():
-		stopLauncher(cmd, done, compactKillGrace)
-		return adapter.Compaction{}, ctx.Err()
+	waitErr := waitCompactLauncherEnd(ctx, cmd, done, compactKillGrace)
+	if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded) {
+		return adapter.Compaction{}, waitErr
 	}
 	// A non-zero exit is mapped by exit code below; any other wait failure is
 	// the launcher itself failing.
@@ -273,6 +270,24 @@ func compactDriverAnswer(cmd *exec.Cmd, output, stderr string) (adapter.Compacti
 			return adapter.Compaction{}, fmt.Errorf("the OpenCode Docker compaction launcher was killed by a signal (exit %d): %s", code, strings.TrimSpace(stderr))
 		}
 		return adapter.Compaction{}, fmt.Errorf("the OpenCode Docker compaction launcher ended with exit %d: %s", code, strings.TrimSpace(stderr))
+	}
+}
+
+// waitCompactLauncherEnd waits for the launcher's end or the context. The
+// launcher's end can be observed while the context is already done: the
+// context's own cause is what the caller classifies, so it wins over the
+// launcher's exit.
+func waitCompactLauncherEnd(ctx context.Context, cmd *exec.Cmd, done <-chan error, grace time.Duration) error {
+	select {
+	case waitErr := <-done:
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			stopLauncher(cmd, done, grace)
+			return ctxErr
+		}
+		return waitErr
+	case <-ctx.Done():
+		stopLauncher(cmd, done, grace)
+		return ctx.Err()
 	}
 }
 
