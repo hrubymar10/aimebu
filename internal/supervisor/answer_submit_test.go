@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,6 +167,25 @@ func waitAnswerFrame(t *testing.T, frames chan protocol.Frame) protocol.Frame {
 	}
 }
 
+// waitNoAnswerFrame says that no answer frame arrives within a short bound: a dropped replay sends nothing.
+func waitNoAnswerFrame(t *testing.T, frames chan protocol.Frame) {
+	t.Helper()
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for {
+		select {
+		case frame := <-frames:
+			if frame.Type == protocol.Answer {
+				t.Fatalf("an answer frame went out for a dropped replay: %v", frame)
+			}
+		default:
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // answerSubmitOneReceiptServer is answerSubmitFixtureServer that receipts only the first answer frame it sees; a replayed
 // answer gets no second receipt on the wire, the way a server that has already settled the answer may answer nothing more.
 func answerSubmitOneReceiptServer(t *testing.T) (string, chan protocol.Frame) {
@@ -264,7 +285,7 @@ func TestAnswerSubmitEndsASilentHarnessAsAnswered(t *testing.T) {
 	}
 }
 
-func TestAnswerSubmitSameDigestReplaysAndConflictStays(t *testing.T) {
+func TestAnswerSubmitStdoutReplayAfterAcceptanceIsDroppedAndConflictStays(t *testing.T) {
 	ctx := context.Background()
 	journal := openTestJournal(t)
 	turnID := "turn-submit2"
@@ -282,8 +303,10 @@ func TestAnswerSubmitSameDigestReplaysAndConflictStays(t *testing.T) {
 	oldGrace := answerStopGrace
 	answerStopGrace = time.Hour // this turn ends by its own exit, not by the grace
 	t.Cleanup(func() { answerStopGrace = oldGrace })
+	var logged []string
+	client.OnError = func(err error) { logged = append(logged, err.Error()) }
 	conn := dialAnswerSubmitServer(t, ctx, client, url)
-	client.currentConn = conn // the replayed stdout answer goes out on the current connection
+	client.currentConn = conn // a replayed stdout answer would go out on the current connection
 	client.turns.Add(1)
 	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", Generation: 2, TurnID: turnID, Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "fake"}}, turn)
 	finished := make(chan struct{})
@@ -292,12 +315,13 @@ func TestAnswerSubmitSameDigestReplaysAndConflictStays(t *testing.T) {
 	candidate := `{"messages":[{"room":"room_x","body":"done"}]}`
 	submitAnswer(t, client, conn, "req-1", turnID, candidate)
 	waitAnswerSubmitResult(t, frames, "committed")
-	first := waitAnswerFrame(t, frames)
-	// A harness that also answered on stdout (the Pi sequence): the same digest replays, nothing conflicts.
+	waitAnswerFrame(t, frames)
+	// A harness that also answered on stdout (the pi and opencode sequence) replays the accepted answer with the same
+	// bytes: dropped all the same — no second answer frame, nothing journaled, nothing logged.
 	events <- adapter.Event{Kind: adapter.EventFinalAnswer, Answer: []byte(candidate)}
-	second := waitAnswerFrame(t, frames)
-	if second.Digest != first.Digest || second.AnswerRev != first.AnswerRev {
-		t.Fatalf("the replayed answer %v differs from the submitted one %v", second, first)
+	waitNoAnswerFrame(t, frames)
+	if len(logged) != 0 {
+		t.Fatalf("an identical stdout replay was logged: %v", logged)
 	}
 	// A second, different candidate is a conflict: the first durable answer stands.
 	submitAnswer(t, client, conn, "req-2", turnID, `{"messages":[{"room":"room_x","body":"different"}]}`)
@@ -314,6 +338,171 @@ func TestAnswerSubmitSameDigestReplaysAndConflictStays(t *testing.T) {
 	var answers int
 	if err := journal.db.QueryRow(`SELECT COUNT(*) FROM answer`).Scan(&answers); err != nil || answers != 1 {
 		t.Fatalf("answers=%d %v", answers, err)
+	}
+}
+
+// TestAnswerSubmitStdoutReplayWithDifferentBytesDropsTheReplay: a harness whose answer the endpoint accepted may still
+// emit its final answer on stdout, and the bytes it emits there can differ from the ones the toolbox submitted (a
+// tool-argument coercion rewrites the call before the endpoint sees it, so pi replays its raw arguments). The recorded
+// candidate stands: the replay is dropped — no journal-conflict kill, no second answer frame — and the turn ends as the
+// harness's own exit says.
+func TestAnswerSubmitStdoutReplayWithDifferentBytesDropsTheReplay(t *testing.T) {
+	ctx := context.Background()
+	journal := openTestJournal(t)
+	turnID := "turn-submit-replay"
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: turnID, AgentID: "agent", Generation: 2, Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	url, frames := answerSubmitFixtureServer(t)
+	events := make(chan adapter.Event)
+	done := make(chan struct{})
+	turn := &answeredHangTurn{events: events, done: done, exit: adapter.ExitInfo{ExitCode: 0, TerminalEvent: true}}
+	client := answerSubmitClient(t, journal, turn, turnID)
+	var logged []string
+	client.OnError = func(err error) { logged = append(logged, err.Error()) }
+	conn := dialAnswerSubmitServer(t, ctx, client, url)
+	client.currentConn = conn // the replayed stdout answer would go out on the current connection
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", Generation: 2, TurnID: turnID, Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "fake"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+
+	// The harness accepted the answer through the endpoint (its own bytes, whatever they are) and was told to end.
+	endpoint := `{"messages":[{"room":"room_x","body":"done","attachments":null,"ask":null,"handoff":true,"outcome":"done","force":null,"visual_plan":null,"appendix_pages":null,"needs_attention":null,"proposed_answers":null,"open_questions":null}]}`
+	submitAnswer(t, client, conn, "req-1", turnID, endpoint)
+	waitAnswerSubmitResult(t, frames, "committed")
+	first := waitAnswerFrame(t, frames)
+	// The stdout answer replays the same message in the harness's own bytes: the coercion the toolbox applied before
+	// the submit dropped the null fields the model sent, so the digests differ.
+	stdout := `{"messages":[{"ask":null,"attachments":null,"body":"done","force":null,"handoff":true,"needs_attention":null,"open_questions":null,"outcome":"done","proposed_answers":null,"room":"room_x","visual_plan":null}]}`
+	sumA, sumB := sha256.Sum256([]byte(endpoint)), sha256.Sum256([]byte(stdout))
+	if hex.EncodeToString(sumA[:]) == hex.EncodeToString(sumB[:]) {
+		t.Fatal("the test's two candidates must differ in bytes")
+	}
+	events <- adapter.Event{Kind: adapter.EventFinalAnswer, Answer: []byte(stdout)}
+	// The harness ends by itself (pi stops once its answer is accepted). On the pre-fix code the replay's journal write
+	// kills the harness instead: the kill ends the turn on its own, and the assertions below name it — the kill also
+	// closes the turn's channels, so the harness's own end is only simulated when no kill ended it first.
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		turn.Cancel() // once-guarded: a kill that ended the turn first made this a no-op
+	}
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never ended")
+	}
+	for _, line := range logged {
+		if strings.Contains(line, "journal write failed") {
+			t.Fatalf("the replayed answer killed the harness: %v", logged)
+		}
+	}
+	// A differing replay is logged, with both digests and no kill.
+	wantLog := fmt.Sprintf("recorded %s, stdout %s", first.Digest, hex.EncodeToString(sumB[:]))
+	found := false
+	for _, line := range logged {
+		if strings.Contains(line, wantLog) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the differing replay was not logged with both digests %q: %v", wantLog, logged)
+	}
+	second := 0
+	drained := false
+	for !drained {
+		select {
+		case frame := <-frames:
+			if frame.Type == protocol.Answer {
+				second++
+				if frame.Digest != first.Digest {
+					t.Fatalf("a second answer frame went out with digest %s, want the recorded %s", frame.Digest, first.Digest)
+				}
+			}
+		default:
+			drained = true
+		}
+	}
+	if second != 0 {
+		t.Fatalf("the replay sent %d extra answer frames, want none", second)
+	}
+	var digest string
+	if err := journal.db.QueryRow(`SELECT digest FROM answer WHERE turn_id=? AND answer_rev=0`, turnID).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	if digest != first.Digest {
+		t.Fatalf("the recorded digest %s is not the endpoint candidate's %s", digest, first.Digest)
+	}
+	var exec string
+	var exitCode int
+	var terminal bool
+	if err := journal.db.QueryRow(`SELECT exec,exit_code,terminal_event FROM turn_start WHERE turn_id=?`, turnID).Scan(&exec, &exitCode, &terminal); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "exited" || exitCode != 0 || !terminal {
+		t.Fatalf("the turn ended exec=%s exit_code=%d terminal=%v, want its own answered exit", exec, exitCode, terminal)
+	}
+}
+
+// TestUnroutedStdoutAnswerIsJournaledAsBefore: a supervisor whose answer-tool endpoint is not routed (the server sends no
+// answer_submit for the turn) sees only the harness's stdout answer, and it is journaled and sent exactly as before the
+// endpoint existed — one journal write for its own digest, one answer frame, the turn settled as its own exit says.
+func TestUnroutedStdoutAnswerIsJournaledAsBefore(t *testing.T) {
+	ctx := context.Background()
+	journal := openTestJournal(t)
+	turnID := "turn-submit-unrouted"
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: turnID, AgentID: "agent", Generation: 2, Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	url, frames := answerSubmitFixtureServer(t)
+	events := make(chan adapter.Event)
+	done := make(chan struct{})
+	turn := &answeredHangTurn{events: events, done: done, exit: adapter.ExitInfo{ExitCode: 0, TerminalEvent: true}}
+	client := answerSubmitClient(t, journal, turn, turnID)
+	var logged []string
+	client.OnError = func(err error) { logged = append(logged, err.Error()) }
+	conn := dialAnswerSubmitServer(t, ctx, client, url)
+	client.currentConn = conn
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", Generation: 2, TurnID: turnID, Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "fake"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+
+	// No submit ever arrives: the endpoint answer never exists, and the harness's stdout answer is the only one.
+	stdout := `{"messages":[{"room":"room_x","body":"done"}]}`
+	sum := sha256.Sum256([]byte(stdout))
+	events <- adapter.Event{Kind: adapter.EventFinalAnswer, Answer: []byte(stdout)}
+	close(events)
+	close(done)
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never ended")
+	}
+	if len(logged) != 0 {
+		t.Fatalf("the unrouted stdout answer was logged: %v", logged)
+	}
+	sent := waitAnswerFrame(t, frames)
+	if sent.Digest != hex.EncodeToString(sum[:]) {
+		t.Fatalf("the sent answer's digest %s is not the stdout candidate's %s", sent.Digest, hex.EncodeToString(sum[:]))
+	}
+	var digest string
+	var answerTool bool
+	if err := journal.db.QueryRow(`SELECT digest,answer_tool FROM answer WHERE turn_id=? AND answer_rev=0`, turnID).Scan(&digest, &answerTool); err != nil {
+		t.Fatal(err)
+	}
+	if digest != sent.Digest || answerTool {
+		t.Fatalf("the recorded answer digest=%s answer_tool=%v, want the stdout candidate's with no tool recorded", digest, answerTool)
+	}
+	var exec string
+	var exitCode int
+	var terminal bool
+	if err := journal.db.QueryRow(`SELECT exec,exit_code,terminal_event FROM turn_start WHERE turn_id=?`, turnID).Scan(&exec, &exitCode, &terminal); err != nil {
+		t.Fatal(err)
+	}
+	if exec != "exited" || exitCode != 0 || !terminal {
+		t.Fatalf("the turn ended exec=%s exit_code=%d terminal=%v, want its own answered exit", exec, exitCode, terminal)
 	}
 }
 

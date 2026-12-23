@@ -69,7 +69,17 @@ func (c *Client) handleAnswerSubmit(ctx context.Context, conn *websocket.Conn, f
 		return answerSubmitResult(frame, "error", digest, "the answer could not be journaled")
 	}
 	// The answer is durable: the turn's idle watchdog ends here, the way a stdout answer's does, and the answer-stop
-	// grace becomes the only deadline left.
+	// grace becomes the only deadline left. The accepted candidate is recorded on the turn before the channel closes, so
+	// the turn's loop already knows a stdout answer that follows is a replay of this one (its bytes may differ) even
+	// when the harness's event is consumed before the loop reaches the closed channel.
+	c.mu.Lock()
+	info = c.activeTurns[frame.AgentID]
+	if info.turnID == frame.TurnID {
+		info.endpointAnswered = true
+		info.endpointDigest = digest
+		c.activeTurns[frame.AgentID] = info
+	}
+	c.mu.Unlock()
 	c.signalAnswerAccepted(frame.AgentID, frame.TurnID)
 	answer := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: frame.AgentID, Generation: generation,
 		TurnID: frame.TurnID, AnswerRev: answerRev, Digest: digest, Candidate: frame.Candidate, AnswerTool: &answerTool}

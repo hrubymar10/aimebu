@@ -37,8 +37,14 @@ type activeTurn struct {
 	// answerTool is what the turn's adapter decided about the submit_answer tool; it rides the answer frame the
 	// answer-submit handler sends. answerAccepted is closed once an answer_submit for the turn has been recorded: the
 	// turn's loop ends its idle watchdog there and lets the answer-stop grace be the only deadline left.
-	answerTool     bool
-	answerAccepted chan struct{}
+	// endpointAnswered says the endpoint's candidate is the turn's recorded answer, with its digest: set by the
+	// answer-submit handler the moment its journal write succeeds, before the channel closes, so the turn's loop drops
+	// the stdout answer the harness still emits afterwards whatever bytes it carries (an argument coercion can make
+	// them differ from the submitted ones) instead of journaling a second candidate.
+	answerTool       bool
+	answerAccepted   chan struct{}
+	endpointAnswered bool
+	endpointDigest   string
 }
 
 // turnInterrupt is one requested interrupt. terminated, when it is set, gets the answer of the terminate the turn's process was sent: whether

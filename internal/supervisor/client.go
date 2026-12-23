@@ -2143,6 +2143,26 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			frame.Digest = hex.EncodeToString(sum[:])
 			frame.Candidate = string(event.Answer)
 			frame.AnswerTool = &answerTool
+			// Once the endpoint has accepted this turn's answer, a stdout final answer can only replay it: the harness
+			// was told its answer stood and kept emitting on the way out, and the bytes it emits there can differ from
+			// the submitted ones (an adapter's argument coercion — pi and opencode both — rewrites the tool call before
+			// the endpoint sees it, while the stdout event carries the raw arguments). The recorded candidate stands
+			// either way: such a replay never journals and never sends a second answer frame, and only a differing
+			// digest is logged, with both digests. Without an endpoint-accepted answer the stdout answer is the only
+			// one, and a journal conflict on it stays a fault to kill the harness over.
+			c.mu.Lock()
+			endpointAnswered, endpointDigest := false, ""
+			if info, ok := c.activeTurns[delivery.AgentID]; ok && info.turnID == delivery.TurnID {
+				endpointAnswered, endpointDigest = info.endpointAnswered, info.endpointDigest
+			}
+			c.mu.Unlock()
+			if endpointAnswered {
+				if frame.Digest != endpointDigest {
+					c.expected(fmt.Errorf("%s: the answer the endpoint submitted stands; dropping its stdout replay with different bytes (recorded %s, stdout %s)",
+						turnLabel(delivery), endpointDigest, frame.Digest))
+				}
+				return
+			}
 			if _, err := c.Journal.RecordAnswer(journalCtx, delivery.TurnID, frame.AnswerRev, frame.Digest, event.Answer, answerTool); err != nil {
 				abandon(err)
 				return
