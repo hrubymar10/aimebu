@@ -20,7 +20,15 @@ const (
 	operationTempPrefix   = ".tmp-"
 )
 
-var afterDirectoryMkdir = func(string) {}
+const operationMarkerDirectoryRetryLimit = 128
+
+var (
+	afterDirectoryMkdir = func(string) {}
+	// createOperationTemp and renameOperationTemp are seams for tests to inject the macOS directory-removal race
+	// (EINVAL from create or rename in a directory another goroutine is removing), which Linux cannot produce.
+	createOperationTemp = os.CreateTemp
+	renameOperationTemp = os.Rename
+)
 
 // operationMarker is one mutating worktree operation's ownership record under .aimebu/worktrees/.ops. The pid and its start
 // string let another operation tell a live owner from a dead one and from a later process that reused the pid.
@@ -31,6 +39,7 @@ type operationMarker struct {
 	ProcessStart string `json:"process_start"`
 	Nonce        string `json:"nonce"`
 	path         string
+	dirInfo      os.FileInfo
 }
 
 // beginOperation writes an atomic marker for a mutating operation before it changes anything, so a destructive operation can
@@ -52,49 +61,63 @@ func beginOperation(root, op, target string) (*operationMarker, error) {
 	if err != nil {
 		return nil, err
 	}
-	for {
+	for attempt := 0; ; attempt++ {
+		retry := attempt < operationMarkerDirectoryRetryLimit
 		opsRoot, err := ensureOperationDirectory(root)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, os.ErrNotExist) && retry {
 				if info, rootErr := os.Lstat(root); rootErr == nil && info.IsDir() {
 					continue
 				}
 			}
 			return nil, err
 		}
-		temp, err := os.CreateTemp(opsRoot, operationTempPrefix+nonce+"-*")
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+		opsInfo, err := os.Lstat(opsRoot)
 		if err != nil {
-			removeEmptyOperationDirectory(opsRoot)
+			if errors.Is(err, os.ErrNotExist) && retry {
+				if info, rootErr := os.Lstat(root); rootErr == nil && info.IsDir() {
+					continue
+				}
+			}
+			return nil, err
+		}
+		temp, err := createOperationTemp(opsRoot, operationTempPrefix+nonce+"-*")
+		if err != nil {
+			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+				continue
+			}
+			removeEmptyOperationDirectory(opsRoot, opsInfo)
 			return nil, err
 		}
 		tempPath := temp.Name()
 		if _, err := temp.Write(data); err != nil {
 			_ = temp.Close()
 			_ = os.Remove(tempPath)
-			removeEmptyOperationDirectory(opsRoot)
+			removeEmptyOperationDirectory(opsRoot, opsInfo)
 			return nil, err
 		}
 		if err := temp.Sync(); err != nil {
 			_ = temp.Close()
 			_ = os.Remove(tempPath)
-			removeEmptyOperationDirectory(opsRoot)
+			removeEmptyOperationDirectory(opsRoot, opsInfo)
 			return nil, err
 		}
 		if err := temp.Close(); err != nil {
 			_ = os.Remove(tempPath)
-			removeEmptyOperationDirectory(opsRoot)
+			removeEmptyOperationDirectory(opsRoot, opsInfo)
 			return nil, err
 		}
 		finalPath := filepath.Join(opsRoot, nonce+operationMarkerSuffix)
-		if err := os.Rename(tempPath, finalPath); err != nil {
+		if err := renameOperationTemp(tempPath, finalPath); err != nil {
 			_ = os.Remove(tempPath)
-			removeEmptyOperationDirectory(opsRoot)
+			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+				continue
+			}
+			removeEmptyOperationDirectory(opsRoot, opsInfo)
 			return nil, err
 		}
 		marker.path = finalPath
+		marker.dirInfo = opsInfo
 		return marker, nil
 	}
 }
@@ -102,12 +125,35 @@ func beginOperation(root, op, target string) (*operationMarker, error) {
 func (m *operationMarker) remove() {
 	if m != nil && m.path != "" {
 		_ = os.Remove(m.path)
-		removeEmptyOperationDirectory(filepath.Dir(m.path))
+		removeEmptyOperationDirectory(filepath.Dir(m.path), m.dirInfo)
 	}
 }
 
-func removeEmptyOperationDirectory(opsRoot string) {
+// removeEmptyOperationDirectory removes opsRoot only while it is still the directory the marker was written into, so
+// cleanup after a failed write or remove cannot delete a fresh .ops another operation just recreated at the same path.
+func removeEmptyOperationDirectory(opsRoot string, expected os.FileInfo) {
+	if expected == nil {
+		return
+	}
+	current, err := os.Lstat(opsRoot)
+	if err != nil || !os.SameFile(expected, current) {
+		return
+	}
 	_ = os.Remove(opsRoot)
+}
+
+// operationDirectoryGoneOrReplaced decides the retry after a failed CreateTemp or rename by rechecking the directory,
+// not by matching a platform errno alone: on macOS (APFS) creating or renaming an entry in a directory another goroutine
+// is removing at that moment can fail with EINVAL, where Linux returns ENOENT.
+func operationDirectoryGoneOrReplaced(opsRoot string, expected os.FileInfo) bool {
+	current, err := os.Lstat(opsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	return expected == nil || !os.SameFile(expected, current)
 }
 
 // ensureOperationDirectory creates .aimebu/worktrees/.ops without following a symlinked .aimebu or worktrees parent.

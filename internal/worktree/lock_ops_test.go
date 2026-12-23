@@ -474,3 +474,92 @@ func TestBeginOperationRefusesNonDirectoryRoot(t *testing.T) {
 		t.Fatal("beginOperation retried forever on a non-directory root")
 	}
 }
+
+func TestBeginOperationRetriesWhenOperationDirectoryDisappearsDuringCreate(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_create_race")
+	opsRoot := markerFolder(t, root)
+	origCreate := createOperationTemp
+	removed := false
+	createOperationTemp = func(dir, pattern string) (*os.File, error) {
+		if dir == opsRoot && !removed {
+			removed = true
+			if err := os.Remove(opsRoot); err != nil {
+				t.Errorf("remove ops directory in create seam: %v", err)
+			}
+			return nil, &os.PathError{Op: "open", Path: filepath.Join(opsRoot, ".tmp-race"), Err: syscall.EINVAL}
+		}
+		return origCreate(dir, pattern)
+	}
+	t.Cleanup(func() { createOperationTemp = origCreate })
+	marker, err := beginOperation(root, "test", target)
+	if err != nil {
+		t.Fatalf("beginOperation failed after .ops disappeared during create: %v", err)
+	}
+	defer marker.remove()
+	if !removed {
+		t.Fatal("test seam did not remove the ops directory")
+	}
+	if _, err := os.Stat(marker.path); err != nil {
+		t.Fatalf("operation marker was not written: %v", err)
+	}
+}
+
+func TestBeginOperationRetriesWhenOperationDirectoryDisappearsDuringRename(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_rename_race")
+	opsRoot := markerFolder(t, root)
+	origRename := renameOperationTemp
+	removed := false
+	renameOperationTemp = func(oldPath, newPath string) error {
+		if filepath.Dir(newPath) == opsRoot && !removed {
+			removed = true
+			if err := os.Remove(oldPath); err != nil {
+				t.Errorf("remove temp marker in rename seam: %v", err)
+			}
+			if err := os.Remove(opsRoot); err != nil {
+				t.Errorf("remove ops directory in rename seam: %v", err)
+			}
+			return &os.PathError{Op: "rename", Path: newPath, Err: syscall.EINVAL}
+		}
+		return origRename(oldPath, newPath)
+	}
+	t.Cleanup(func() { renameOperationTemp = origRename })
+	marker, err := beginOperation(root, "test", target)
+	if err != nil {
+		t.Fatalf("beginOperation failed after .ops disappeared during rename: %v", err)
+	}
+	defer marker.remove()
+	if !removed {
+		t.Fatal("test seam did not remove the ops directory")
+	}
+	if _, err := os.Stat(marker.path); err != nil {
+		t.Fatalf("operation marker was not written: %v", err)
+	}
+}
+
+func TestBeginOperationBoundsRetriesWhenOperationDirectoryKeepsDisappearing(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_create_race_bound")
+	opsRoot := markerFolder(t, root)
+	origCreate := createOperationTemp
+	attempts := 0
+	createOperationTemp = func(dir, pattern string) (*os.File, error) {
+		if dir != opsRoot {
+			return origCreate(dir, pattern)
+		}
+		attempts++
+		if err := os.Remove(opsRoot); err != nil && !os.IsNotExist(err) {
+			t.Errorf("remove ops directory in create seam: %v", err)
+		}
+		return nil, &os.PathError{Op: "open", Path: filepath.Join(opsRoot, ".tmp-race"), Err: syscall.EINVAL}
+	}
+	t.Cleanup(func() { createOperationTemp = origCreate })
+	_, err := beginOperation(root, "test", target)
+	if !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("beginOperation error=%v, want the persistent EINVAL", err)
+	}
+	if attempts != operationMarkerDirectoryRetryLimit+1 {
+		t.Fatalf("beginOperation attempts=%d, want %d", attempts, operationMarkerDirectoryRetryLimit+1)
+	}
+}
