@@ -2740,8 +2740,13 @@ func TestWarmClaimWaitEndsEarlyOnADropOrAStop(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// The window is far longer than the test, so done closing proves the cut ended the wait rather than the window
+			// running out; the waits below are only deadlock guards, not a budget for the cut's work (the race detector and
+			// a busy machine can stall a goroutine for seconds).
+			const claimWindow = time.Hour
+			const deadlockGuard = 2 * time.Minute
 			oldClaim := warmClaimWait
-			warmClaimWait = 2 * time.Second
+			warmClaimWait = claimWindow
 			t.Cleanup(func() { warmClaimWait = oldClaim })
 			h := newWarmHarness(t)
 			h.c.warmClaim = nil // the claim goes out on the connection and waits for its real ack
@@ -2752,13 +2757,13 @@ func TestWarmClaimWaitEndsEarlyOnADropOrAStop(t *testing.T) {
 			go func() { defer close(done); h.run("agt_a", nil) }()
 			select {
 			case <-seen:
-			case <-time.After(5 * time.Second):
+			case <-time.After(deadlockGuard):
 				t.Fatal("the claim never went out")
 			}
 			cut(h, conn)
 			select {
 			case <-done:
-			case <-time.After(1500 * time.Millisecond):
+			case <-time.After(deadlockGuard):
 				t.Fatal("the claim's wait did not end early")
 			}
 			if h.idle("agt_a") {
