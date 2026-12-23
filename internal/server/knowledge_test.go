@@ -584,6 +584,83 @@ func TestAgentMemoryStaleRevHidesOtherAgentsPendingState(t *testing.T) {
 	}
 }
 
+func TestAgentMemoryStaleRevWaitingAddAnswersPlainStale(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	author, authorKey := f.createToolAgentNamed(t, "role_worker_default", "memory-author")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, seat := range []struct{ session, agent string }{{"ses_wait_author", author.ID}} {
+			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history','now')`, seat.session, seat.agent); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,?,0,?,1,'normal','running','now')`, "trn_"+seat.session, seat.agent, seat.session, f.room.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	// The author proposes a profile note that no one approves, so the record stays a waiting add
+	// with no accepted version at all. A waiting add belongs to its author: another agent's write
+	// to it is refused before the stale check, so the author is the one whose stale revision can
+	// reach the waiting-add answer.
+	resp = f.toolPost(t, "/api/agent/memory", authorKey, "", map[string]string{"scope": "user_profile", "scope_key": owner.ID, "body": "waiting add"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("propose note: %d", resp.StatusCode)
+	}
+	var note store.KnowledgeRecord
+	if err := json.NewDecoder(resp.Body).Decode(&note); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	put := func(key, path string, body any) *http.Response {
+		t.Helper()
+		data, _ := json.Marshal(body)
+		req, err := http.NewRequest(http.MethodPut, f.http.URL+path, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		out, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// The author revises the waiting add against a stale revision. There is no accepted version
+	// to answer with, so the answer is the plain stale error without a current record.
+	resp = put(authorKey, "/api/agent/memory/"+note.ID+"?scope=user_profile&scope_key="+owner.ID, map[string]any{"rev": note.Rev + 1, "body": "revised add"})
+	if resp.StatusCode != 409 {
+		t.Fatalf("stale update: %d", resp.StatusCode)
+	}
+	var stale struct {
+		Error   string          `json:"error"`
+		Current json.RawMessage `json:"current"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if stale.Error != "stale_rev" {
+		t.Fatalf("stale: %q", stale.Error)
+	}
+	if len(stale.Current) != 0 {
+		t.Fatalf("stale answer carries a current record for a waiting add: %s", stale.Current)
+	}
+}
+
 func TestGlobalMemoryListHidesProposalRoomFromNonReviewers(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
