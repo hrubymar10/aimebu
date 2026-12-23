@@ -112,7 +112,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 		if !remove && (body == "" || !utf8.ValidString(body) || utf8.RuneCountInString(body) > knowledgeBodyRunes) {
 			return &KnowledgeLimitError{Scope: scope, CapBytes: cap, BodyRunes: utf8.RuneCountInString(body), BodyLimit: true}
 		}
-		oldBytes, oldPendingBytes := 0, 0
+		oldBytes := 0
 		if id != "" {
 			item.ID = id
 			var source, approved sql.NullString
@@ -134,32 +134,41 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			if item.Rev != rev {
 				return ErrStaleRev
 			}
-			// The accepted text keeps its share of the active cap while an edit waits.
+			// The accepted text keeps its share of the active cap while an edit waits. A human edit of a
+			// record an admin deactivated stays inactive, so it moves no accepted bytes and must not be
+			// measured against the active cap; the pending budget below applies to agents only.
 			if item.Active {
 				oldBytes = len(item.ApprovedBody)
-			}
-			if item.PendingAction == "add" || item.PendingAction == "update" {
-				oldPendingBytes = len(item.Body)
 			}
 		}
 		if !remove {
 			if actorKind == "agent" {
 				// What an agent writes waits for approval, so it is not in the active cap yet. Each agent's waiting notes have a cap of their own, the same
-				// size, so one agent can neither fill the cap with notes nobody has read nor store without limit.
+				// size, so one agent can neither fill the cap with notes nobody has read nor store without limit. Only the acting agent's own waiting
+				// proposal counts toward it: replacing another agent's waiting proposal must not credit that proposal's bytes against this agent.
 				var pending int
 				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND pending_action IN ('add','update') AND author_kind='agent' AND author_id=?", scope, key, actorID).Scan(&pending); err != nil {
 					return err
 				}
-				if pending-oldPendingBytes+len(body) > cap {
-					return &KnowledgeLimitError{Scope: scope, UsedBytes: pending - oldPendingBytes, CapBytes: cap, Pending: true}
+				ownPendingBytes := 0
+				if id != "" && (item.PendingAction == "add" || item.PendingAction == "update") && item.AuthorKind == "agent" && item.AuthorID == actorID {
+					ownPendingBytes = len(item.Body)
+				}
+				if pending-ownPendingBytes+len(body) > cap {
+					return &KnowledgeLimitError{Scope: scope, UsedBytes: pending - ownPendingBytes, CapBytes: cap, Pending: true}
 				}
 			} else {
-				var used int
-				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(approved_body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND active=1", scope, key).Scan(&used); err != nil {
-					return err
-				}
-				if used-oldBytes+len(body) > cap {
-					return &KnowledgeLimitError{Scope: scope, UsedBytes: used - oldBytes, CapBytes: cap}
+				// A human edit of a record an admin deactivated stays deactivated: the write moves no accepted
+				// bytes, so it must not be measured against the active cap, and switching it on later is a
+				// separate decision that runs this cap on its own.
+				if id == "" || item.Active {
+					var used int
+					if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(approved_body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND active=1", scope, key).Scan(&used); err != nil {
+						return err
+					}
+					if used-oldBytes+len(body) > cap {
+						return &KnowledgeLimitError{Scope: scope, UsedBytes: used - oldBytes, CapBytes: cap}
+					}
 				}
 			}
 		}
