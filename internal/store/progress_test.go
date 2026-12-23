@@ -274,6 +274,12 @@ func TestCompactionLoopProgressMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, false},
+		{"synthetic probe finish", func(t *testing.T, s *Store, f executionFixture, epoch int64) {
+			if _, err := s.RecordTurnEventWithProgress(ctx, f.turn.ID, f.agent.ID, "probe-done", "activity", "probe finished",
+				[]byte(`{"type":"activity","tools":[{"id":"probe:turn","done":true}]}`), epoch); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		{"command done exit zero", func(t *testing.T, s *Store, f executionFixture, _ int64) {
 			job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: f.agent.ID, ProjectID: f.project.ID, RoomID: f.room.ID, MachineID: f.agent.MachineID, Cmd: "true", CheckoutPath: f.project.Folder},
 				RequestKey{ActorKind: "agent", ActorID: f.agent.ID, Kind: "command_run", Key: "done0", Digest: "d0"})

@@ -1131,18 +1131,71 @@ func (s *Store) RecordTurnEventWithProgress(ctx context.Context, turnID, agentID
 		if kind == "activity" {
 			var activity struct {
 				Tools []struct {
-					Done bool `json:"done"`
+					ID   string `json:"id"`
+					Done bool   `json:"done"`
 				} `json:"tools"`
 			}
 			if json.Unmarshal(payload, &activity) == nil {
 				done := 0
+				var open []string
+				since := ""
+				var previous string
+				err := tx.tx.QueryRowContext(tx.ctx, `SELECT payload_json FROM event WHERE turn_id=? AND kind='supervisor_activity' ORDER BY seq DESC LIMIT 1`, turnID).Scan(&previous)
+				if err == nil {
+					var prior struct {
+						IDs   []string `json:"running_tool_ids"`
+						Since string   `json:"tools_running_since"`
+					}
+					if json.Unmarshal([]byte(previous), &prior) == nil {
+						open = append(open, prior.IDs...)
+						since = prior.Since
+					}
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				hadOpen := len(open) > 0
 				for _, tool := range activity.Tools {
 					if tool.Done {
-						done++
+						if !strings.HasPrefix(tool.ID, "probe:") {
+							done++
+						}
+						if tool.ID != "" {
+							for i, id := range open {
+								if id == tool.ID {
+									open = append(open[:i], open[i+1:]...)
+									break
+								}
+							}
+						}
+						continue
 					}
+					if tool.ID == "" {
+						continue
+					}
+					found := false
+					for _, id := range open {
+						if id == tool.ID {
+							found = true
+							break
+						}
+					}
+					if !found {
+						open = append(open, tool.ID)
+					}
+				}
+				if len(open) > 0 && (since == "" || !hadOpen) {
+					since = timestamp()
+				}
+				if len(open) == 0 {
+					since = ""
 				}
 				if done > 0 {
 					normalized["tools_done"] = done
+				}
+				normalized["tools_running"] = len(open)
+				if len(open) > 0 {
+					normalized["running_tool_ids"] = open
+					normalized["tools_running_since"] = since
 				}
 			}
 		}

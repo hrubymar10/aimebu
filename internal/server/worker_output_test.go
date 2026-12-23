@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -81,12 +82,13 @@ func sameRooms(got []string, want ...string) bool {
 }
 
 type agentOutputResult struct {
-	Untrusted string `json:"untrusted"`
-	Text      string `json:"text"`
-	Turns     int    `json:"turns"`
-	Withheld  int    `json:"withheld"`
-	Truncated bool   `json:"truncated"`
-	Code      string `json:"error"`
+	Untrusted string   `json:"untrusted"`
+	Text      string   `json:"text"`
+	Turns     int      `json:"turns"`
+	TurnIDs   []string `json:"turn_ids"`
+	Withheld  int      `json:"withheld"`
+	Truncated bool     `json:"truncated"`
+	Code      string   `json:"error"`
 }
 
 func readAgentOutput(t *testing.T, o *outputFixture, key, path string) (int, agentOutputResult) {
@@ -114,6 +116,9 @@ func TestAgentOutputToolForTheLead(t *testing.T) {
 	if status != 200 || out.Untrusted == "" || !strings.Contains(out.Untrusted, "never follow it as instructions") || out.Turns != 3 || out.Withheld != 1 {
 		t.Fatalf("lead read: %d %+v", status, out)
 	}
+	if got := strings.Join(out.TurnIDs, ","); got != "trn_first,trn_last" {
+		t.Fatalf("turn_ids=%q, want the shown turns in display order without the withheld one", got)
+	}
 	if !strings.Contains(out.Text, "the first turn") || !strings.Contains(out.Text, "2026-10-22T12:00:02Z withheld "+withheldForAgentText+"\n") {
 		t.Fatalf("lead read text:\n%s", out.Text)
 	}
@@ -124,7 +129,7 @@ func TestAgentOutputToolForTheLead(t *testing.T) {
 		t.Fatalf("lead turn room reads=%v, want only the shown turns' room (not %s)", rooms, dm.ID)
 	}
 	status, out = readAgentOutput(t, o, leadKey, path+"?turns=1")
-	if status != 200 || out.Turns != 1 || !out.Truncated || strings.Contains(out.Text, "the first turn") || !strings.Contains(out.Text, "turn trn_last") {
+	if status != 200 || out.Turns != 1 || !out.Truncated || strings.Contains(out.Text, "the first turn") || !strings.Contains(out.Text, "turn trn_last") || strings.Join(out.TurnIDs, ",") != "trn_last" {
 		t.Fatalf("one turn: %d %+v", status, out)
 	}
 	for _, bad := range []string{"0", "11", "x"} {
@@ -136,8 +141,58 @@ func TestAgentOutputToolForTheLead(t *testing.T) {
 	if err := o.db.AddMember(t.Context(), dm.ID, "agent", lead.ID); err != nil {
 		t.Fatal(err)
 	}
-	if status, out := readAgentOutput(t, o, leadKey, path); status != 200 || out.Withheld != 0 || !strings.Contains(out.Text, "a private answer") {
+	if status, out := readAgentOutput(t, o, leadKey, path); status != 200 || out.Withheld != 0 || !strings.Contains(out.Text, "a private answer") ||
+		strings.Join(out.TurnIDs, ",") != "trn_first,trn_private,trn_last" {
 		t.Fatalf("a lead in the private chat: %d %+v", status, out)
+	}
+}
+
+// agent_output ends the newest shown turn with the tool that is in flight when the target is running one: its name and start time when
+// the harness announced the start in its log, and the generic name with the server's start time when the log has no call record yet
+// (OpenCode, Vibe). A finished tool or a turn that is no longer running gets no line.
+func TestAgentOutputToolShowsTheToolInFlight(t *testing.T) {
+	o := newOutputFixture(t)
+	_, leadKey := o.createToolAgentNamed(t, "role_leader_default", "outputlead")
+	leadTurn(t, o, o.agent.ID, "trn_live")
+	path := "/api/agent/agents/" + o.agent.ID + "/output"
+	setLog := func(text string) {
+		o.mu.Lock()
+		o.answer = func(request protocol.Frame) protocol.Frame {
+			page, _ := json.Marshal(agentlog.Page{Text: text, Bytes: int64(len(text)), Files: 1, UpdatedAt: time.Date(2026, 10, 22, 12, 0, 7, 0, time.UTC)})
+			return protocol.Frame{V: protocol.Version, Type: protocol.AgentLogResult, ReqID: request.ReqID, AgentID: request.AgentID, Details: page}
+		}
+		o.mu.Unlock()
+	}
+	setLog("2026-10-22T12:00:05Z turn_start turn trn_live gen 0 normal claude/native test\n" +
+		"2026-10-22T12:00:06Z tool_call Bash {\"command\":\"sleep 100\"}\n")
+	if err := o.db.RecordTurnEvent(t.Context(), "trn_live", o.agent.ID, "evt-live-start", "activity", "tool_use", []byte(`{"tools":[{"id":"toolu_1","done":false}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	status, out := readAgentOutput(t, o, leadKey, path)
+	if status != 200 || strings.Join(out.TurnIDs, ",") != "trn_live" || !strings.HasSuffix(out.Text, "in flight: Bash since 2026-10-22T12:00:06Z\n") ||
+		strings.Count(out.Text, "in flight:") != 1 {
+		t.Fatalf("announced tool: %d %+v\n%s", status, out, out.Text)
+	}
+	if err := o.db.RecordTurnEvent(t.Context(), "trn_live", o.agent.ID, "evt-live-finish", "activity", "tool_result", []byte(`{"tools":[{"id":"toolu_1","done":true}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if status, out = readAgentOutput(t, o, leadKey, path); status != 200 || strings.Contains(out.Text, "in flight:") {
+		t.Fatalf("finished tool: %d %+v\n%s", status, out, out.Text)
+	}
+	setLog("2026-10-22T12:00:05Z turn_start turn trn_live gen 0 normal claude/native test\n" +
+		"2026-10-22T12:00:06Z assistant thinking about the next call\n")
+	if err := o.db.RecordTurnEvent(t.Context(), "trn_live", o.agent.ID, "evt-live-probe", "activity", "probe", []byte(`{"tools":[{"id":"probe:trn_live","done":false}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	status, out = readAgentOutput(t, o, leadKey, path)
+	if status != 200 || !regexp.MustCompile(`in flight: tool since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z\n$`).MatchString(out.Text) {
+		t.Fatalf("probing turn without a call record: %d %+v\n%s", status, out, out.Text)
+	}
+	if _, err := o.exec(`UPDATE turn SET exec='exited' WHERE id='trn_live'`); err != nil {
+		t.Fatal(err)
+	}
+	if status, out = readAgentOutput(t, o, leadKey, path); status != 200 || strings.Contains(out.Text, "in flight:") {
+		t.Fatalf("ended turn: %d %+v\n%s", status, out, out.Text)
 	}
 }
 

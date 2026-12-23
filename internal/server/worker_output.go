@@ -98,6 +98,37 @@ func splitTurns(page agentlog.Page) []turnSlice {
 	return slices
 }
 
+// openToolInText names the tool whose tool_call record in a turn's log has no matching tool_result yet, and the stamp of its call. A log
+// only has records of an announced start (Claude, Codex, Pi); a probing harness writes its tool only at the end, so this answers nothing
+// for it and the caller falls back to the generic name.
+func openToolInText(text string) (name, stamp string) {
+	type call struct{ name, stamp string }
+	var open []call
+	for _, line := range strings.SplitAfter(text, "\n") {
+		at, kind, rest := recordHeader(line)
+		first, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+		switch kind {
+		case "tool_call":
+			if first == "" {
+				first = "tool"
+			}
+			open = append(open, call{name: first, stamp: at})
+		case "tool_result":
+			for i, item := range open {
+				if item.name == first {
+					open = append(open[:i], open[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	if len(open) == 0 {
+		return "", ""
+	}
+	last := open[len(open)-1]
+	return last.name, last.stamp
+}
+
 // redactOutput masks keys and tokens in a worker's output once more before it leaves the server for another agent. The log is written
 // redacted on the machine; this is the same redaction, applied again so a machine that wrote an older log (or a broken one) does not carry
 // a secret into another agent's context. It goes a line at a time, and a PEM private key across lines is followed as the machine's log
@@ -405,8 +436,10 @@ type agentOutputToolView struct {
 	Untrusted string `json:"untrusted"`
 	AgentID   string `json:"agent_id"`
 	Text      string `json:"text"`
-	// Turns is how many turns the text covers, Withheld how many of them were replaced by one line each.
+	// Turns is how many turns the text covers, Withheld how many of them were replaced by one line each; TurnIDs names the turns whose
+	// records the text carries, in display order (a withheld turn contributes none).
 	Turns     int       `json:"turns"`
+	TurnIDs   []string  `json:"turn_ids"`
 	Withheld  int       `json:"withheld,omitempty"`
 	Truncated bool      `json:"truncated,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -475,6 +508,8 @@ func (s *Server) agentToolAgentOutput(w http.ResponseWriter, r *http.Request) {
 	}
 	verdicts := map[string]verdict{}
 	var shownRooms []string
+	turnIDs := []string{}
+	var lastShownText string
 	var text strings.Builder
 	withheld := 0
 	for _, slice := range slices {
@@ -510,6 +545,29 @@ func (s *Server) agentToolAgentOutput(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		text.WriteString(slice.text)
+		turnIDs = append(turnIDs, slice.turnID)
+		lastShownText = slice.text
+	}
+	activeTurn, running, since, err := s.Store.RunningTurnTools(r.Context(), targetID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if running > 0 && len(turnIDs) > 0 && turnIDs[len(turnIDs)-1] == activeTurn {
+		name, stamp := openToolInText(lastShownText)
+		if name == "" {
+			name = "tool"
+		}
+		if stamp == "" {
+			stamp = since
+		}
+		if _, parseErr := time.Parse(time.RFC3339Nano, stamp); parseErr != nil {
+			stamp = page.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		if text.Len() > 0 && !strings.HasSuffix(text.String(), "\n") {
+			text.WriteString("\n")
+		}
+		text.WriteString("in flight: " + name + " since " + stamp + "\n")
 	}
 	if !s.recordToolRoomReads(w, r, shownRooms...) {
 		return
@@ -517,5 +575,5 @@ func (s *Server) agentToolAgentOutput(w http.ResponseWriter, r *http.Request) {
 	out, cut := lastBytes(redactOutput(text.String()), agentOutputMaxBytes)
 	log.Printf("agent output tool: %s read %d bytes of %s's conversation (%d turns, %d withheld)", caller.ID, len(out), targetID, len(slices), withheld)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, agentOutputToolView{Untrusted: untrustedWorkerOutput, AgentID: targetID, Text: out, Turns: len(slices), Withheld: withheld, Truncated: truncated || cut, UpdatedAt: page.UpdatedAt})
+	writeJSON(w, 200, agentOutputToolView{Untrusted: untrustedWorkerOutput, AgentID: targetID, Text: out, Turns: len(slices), TurnIDs: turnIDs, Withheld: withheld, Truncated: truncated || cut, UpdatedAt: page.UpdatedAt})
 }

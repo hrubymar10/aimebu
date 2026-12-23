@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
@@ -114,6 +115,65 @@ func TestTurnShownToAgentFollowsTheAgentRoomReadRule(t *testing.T) {
 	}
 	if known, withheld, _, err := s.TurnShownToAgent(ctx, f.turn.ID, lead.ID, lead.ID); err != nil || known || !withheld {
 		t.Fatalf("another agent's turn: known=%t withheld=%t %v", known, withheld, err)
+	}
+}
+
+// The activity normalizer keeps the open tool ids of a running turn (starts minus finishes by id, never tool names or arguments), and
+// RunningTurnTools answers that state for the agent's running turn: the count and since when it was first open, zero after the last finish
+// or once the turn has ended.
+func TestRunningTurnToolsDeriveFromStartsAndFinishesByID(t *testing.T) {
+	s, f, _, _ := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if turn, running, since, err := s.RunningTurnTools(ctx, f.agent.ID); err != nil || turn != "" || running != 0 || since != "" {
+		t.Fatalf("before activity: turn=%q running=%d since=%q err=%v", turn, running, since, err)
+	}
+	activity := func(source, payload string) {
+		t.Helper()
+		if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, source, "activity", "tool", []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activity("a1", `{"tools":[{"id":"a","name":"secret-tool","input":{"password":"secret-arg"},"done":false}]}`)
+	turn, running, since, err := s.RunningTurnTools(ctx, f.agent.ID)
+	if err != nil || turn != f.turn.ID || running != 1 || since == "" {
+		t.Fatalf("after start a: turn=%q running=%d since=%q err=%v", turn, running, since, err)
+	}
+	if _, parseErr := time.Parse(time.RFC3339Nano, since); parseErr != nil {
+		t.Fatalf("since=%q is not RFC3339: %v", since, parseErr)
+	}
+	var payload string
+	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE turn_id=? AND json_extract(payload_json,'$.source_event_id')='a1'`, f.turn.ID).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(payload, "secret-tool") || strings.Contains(payload, "secret-arg") || !strings.Contains(payload, `"running_tool_ids":["a"]`) {
+		t.Fatalf("normalized payload keeps a name/argument or loses the open id: %s", payload)
+	}
+	firstSince := since
+	activity("a2", `{"tools":[{"id":"a","done":false}]}`)
+	if _, running, since, err = s.RunningTurnTools(ctx, f.agent.ID); err != nil || running != 1 {
+		t.Fatalf("a repeated start must not count twice: running=%d since=%q err=%v", running, since, err)
+	}
+	activity("b1", `{"tools":[{"id":"b","done":false}]}`)
+	if _, running, _, err = s.RunningTurnTools(ctx, f.agent.ID); err != nil || running != 2 {
+		t.Fatalf("two open tools: running=%d err=%v", running, err)
+	}
+	activity("a-done", `{"tools":[{"id":"a","done":true}]}`)
+	if _, running, since, err = s.RunningTurnTools(ctx, f.agent.ID); err != nil || running != 1 || since != firstSince {
+		t.Fatalf("after finishing a: running=%d since=%q (was %q) err=%v", running, since, firstSince, err)
+	}
+	activity("unknown-done", `{"tools":[{"id":"never-started","done":true}]}`)
+	if _, running, _, err = s.RunningTurnTools(ctx, f.agent.ID); err != nil || running != 1 {
+		t.Fatalf("a finish without an open start must not count below zero: running=%d err=%v", running, err)
+	}
+	activity("b-done", `{"tools":[{"id":"b","done":true}]}`)
+	if _, running, since, err = s.RunningTurnTools(ctx, f.agent.ID); err != nil || running != 0 || since != "" {
+		t.Fatalf("after finishing b: running=%d since=%q err=%v", running, since, err)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if turn, running, since, err := s.RunningTurnTools(ctx, f.agent.ID); err != nil || turn != "" || running != 0 || since != "" {
+		t.Fatalf("ended turn: turn=%q running=%d since=%q err=%v", turn, running, since, err)
 	}
 }
 

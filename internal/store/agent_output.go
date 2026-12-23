@@ -91,6 +91,24 @@ func (s *Store) TurnShownToAgent(ctx context.Context, turnID, agentID, readerID 
 	return true, false, rooms, nil
 }
 
+// RunningTurnTools is the tool state of the agent's running turn: its id, how many tools the supervisor has started and not finished, and
+// since when (the normalized activity event keeps opens by id and no tool names or arguments). No running turn, or no activity, answers
+// empty, zero and empty.
+func (s *Store) RunningTurnTools(ctx context.Context, agentID string) (turnID string, running int, since string, err error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return "", 0, "", err
+	}
+	err = s.readDB.QueryRowContext(ctx, `SELECT t.id,
+		COALESCE(CAST(json_extract(e.payload_json,'$.tools_running') AS INTEGER),0),
+		COALESCE(json_extract(e.payload_json,'$.tools_running_since'),'')
+		FROM turn t JOIN event e ON e.id=(SELECT e2.id FROM event e2 WHERE e2.turn_id=t.id AND e2.kind='supervisor_activity' ORDER BY e2.seq DESC LIMIT 1)
+		WHERE t.agent_id=? AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1`, agentID).Scan(&turnID, &running, &since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, "", nil
+	}
+	return turnID, running, since, err
+}
+
 // RecordTurnRoomReads notes that one turn was given content of these rooms; it is RecordAgentTurnRoomReads for a caller that knows the
 // turn (a delivery that carries a worker's output to its lead records it against the lead's turn being delivered).
 func (s *Store) RecordTurnRoomReads(ctx context.Context, turnID string, roomIDs ...string) error {

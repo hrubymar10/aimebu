@@ -1766,11 +1766,15 @@ Inbox, usage, events, settings
   an active lead (any non-lead agent of its project) or a dispatcher whose
   durable `assigner_agent_id` owns the target agent; others get 403, and
   another project's agent gets 404. It returns the latest turns of the agent's
-  conversation log, at most 32 KiB, marked `untrusted`. A turn the caller may
-  not read under the `room_history` rule becomes one `withheld` line. The rooms
-  of the shown turns are recorded against the caller's turn before it answers.
-  It shares the viewer's 30-reads-a-minute limit, sends `no-store` and is
-  logged.
+  conversation log, at most 32 KiB, marked `untrusted`, with `turn_ids` naming
+  one turn per turn shown in display order (a withheld turn contributes none). A
+  turn the caller may not read under the `room_history` rule becomes one
+  `withheld` line. While the newest shown turn is running and an open tool is
+  known, the text ends with `in flight: <tool> since <time>` (RFC 3339; the
+  harness's tool name when it announces the start, otherwise `tool`), omitted
+  for a completed or withheld turn. The rooms of the shown turns are recorded
+  against the caller's turn before it answers. It shares the viewer's
+  30-reads-a-minute limit, sends `no-store` and is logged.
 - **message_no_counter**(id=1, value) — the message-number allocator
   (migration 71); `message.no` is unique where it is positive.
 - **room_view_preference**(user_id, room_id, hidden 0|1, notify[default|all|
