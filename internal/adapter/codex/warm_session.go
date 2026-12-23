@@ -132,6 +132,12 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 	w.mu.Lock()
 	if w.dead {
 		w.mu.Unlock()
+		// The caller's context can already be done here (its deadline killed
+		// the process): the context's own cause is what the caller classifies,
+		// so it wins over the exit.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return adapter.ErrWarmGone
 	}
 	w.nextID++
@@ -145,9 +151,16 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 		w.mu.Unlock()
 		return err
 	}
+	// The exit can be observed while the caller's context is already done
+	// (an exec.CommandContext deadline kills the process): the context's own
+	// cause is then what the caller classifies, so it wins over the exit in
+	// every case below.
 	select {
 	case reply, ok := <-response:
 		if !ok {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return adapter.ErrWarmGone
 		}
 		if reply.Error != nil {
@@ -163,6 +176,9 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 		w.mu.Unlock()
 		return ctx.Err()
 	case <-w.exited:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return adapter.ErrWarmGone
 	}
 }
@@ -305,9 +321,15 @@ func (w *codexWarmSession) awaitCompaction(ctx context.Context) error {
 	select {
 	case <-done:
 		return nil
+	// The exit can be observed while the context is already done (the
+	// compaction's deadline kills the app-server): the context's own cause is
+	// what the caller classifies, so it wins over the exit.
 	case <-ctx.Done():
 		return fmt.Errorf("Codex did not report the compaction: %w", ctx.Err())
 	case <-w.exited:
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("Codex did not report the compaction: %w", err)
+		}
 		return adapter.ErrWarmGone
 	}
 }

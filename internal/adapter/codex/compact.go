@@ -85,28 +85,40 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	go func() {
 		started <- w.call(compactCtx, "thread/compact/start", map[string]any{"threadId": handle}, nil)
 	}()
-	select {
-	case err := <-started:
-		if err != nil {
-			return fail(err)
-		}
-		if err := w.awaitCompaction(compactCtx); err != nil {
-			return fail(err)
-		}
-	case <-done:
-		// The compacted notification is the completion evidence; the start RPC's reply can be absent or delayed.
-		select {
-		case err := <-started:
-			if err != nil {
-				return fail(err)
-			}
-		default:
-		}
-	case <-compactCtx.Done():
-		return fail(compactCtx.Err())
+	if err := w.awaitCompactStart(compactCtx, started, done); err != nil {
+		return fail(err)
 	}
 	if err := w.Close(2 * time.Second); err != nil {
 		return adapter.Compaction{}, fmt.Errorf("Codex app-server did not end after the compaction: %w", err)
 	}
 	return adapter.Compaction{}, nil
+}
+
+// awaitCompactStart waits for the compaction's start call, the compacted
+// notification, or the context. The start can fail because the deadline fired
+// (the app-server is killed with the context), so the context's own cause is
+// what the caller classifies: it wins over the start's error.
+func (w *codexWarmSession) awaitCompactStart(ctx context.Context, started <-chan error, done chan struct{}) error {
+	select {
+	case err := <-started:
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return err
+		}
+		return w.awaitCompaction(ctx)
+	case <-done:
+		// The compacted notification is the completion evidence; the start RPC's reply can be absent or delayed.
+		select {
+		case err := <-started:
+			if err != nil {
+				return err
+			}
+		default:
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
