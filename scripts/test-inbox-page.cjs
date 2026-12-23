@@ -294,6 +294,20 @@ async function main() {
       }
       await page.close();
     }
+    // An Inbox question has no entities table, so its #room_ ids cannot resolve; it keeps the raw tokens in both the
+    // heading and the body instead of #unknown-room, which hides an id the reader could still use.
+    {
+      const rawRoom = '#room_01MISSING000000000000000000';
+      const page = await mount({ list: [{ ...base, id: 'raw1', kind: 'question', question: `Heading ${rawRoom}\nBody ${rawRoom}`, options: ['A'] }] });
+      await waitList(page);
+      await page.evaluate(() => window.__inbox.show());
+      const card = await page.$eval('[data-inbox-id=raw1]', node => {
+        const title = node.querySelector('h3'), body = node.querySelector('.inbox-question-body');
+        return { title: title.textContent, body: body.textContent, unknown: node.textContent.includes('#unknown-room'), plainRooms: node.querySelectorAll('.room-ref-plain').length };
+      });
+      assert.deepEqual(card, { title: `Heading ${rawRoom}`, body: `Body ${rawRoom}`, unknown: false, plainRooms: 0 }, 'an Inbox question keeps an unresolved #room_ token verbatim in its heading and body');
+      await page.close();
+    }
     // A seen request remains answerable until Dismiss closes it without an answer.
     {
       const page = await mount({ list: [{ ...base, id: 'seen1', kind: 'question', seen: true, question: 'Choose?', options: ['A'], can_decide: true }] });

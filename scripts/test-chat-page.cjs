@@ -4690,37 +4690,45 @@ async function main() {
   }
 
   // Every Markdown host, the Markdown leaf, a visual plan block and an Open Questions description keep #N as a message
-  // link with its data-no click target after the registry took over reference rendering; Chat.highlight re-passing a
-  // resolved element with no entities must leave the resolved references in SKIP untouched.
+  // link with its data-no click target after the registry took over reference rendering; hosts with no entity context also
+  // keep an unresolved #room_ token verbatim. Chat.highlight re-passing a resolved element with no entities must leave
+  // the resolved references in SKIP untouched.
   {
+    const rawRoom = '#room_01MISSING000000000000000000';
     const page = await mount();
-    await page.evaluate(() => {
-      window.__data.rooms.rm_a.messages[119] = { ...window.__data.rooms.rm_a.messages[119], author_kind: 'agent', author_id: 'agt_zed', author_name: 'zed', body: 'Choose a route', open_questions: [{ question: 'Route?', description: 'Read #42 before answering', options: ['A', 'B'] }] };
-    });
+    await page.evaluate(rawRoom => {
+      const description = `Read #42 before answering; raw ${rawRoom} stays`;
+      window.__data.rooms.rm_a.messages[119] = { ...window.__data.rooms.rm_a.messages[119], author_kind: 'agent', author_id: 'agt_zed', author_name: 'zed', body: 'Choose a route', open_questions: [{ question: 'Route?', description, options: ['A', 'B'] }] };
+    }, rawRoom);
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
-    await page.evaluate(() => {
+    await page.evaluate(rawRoom => {
+      const description = `Read #42 before answering; raw ${rawRoom} stays`;
       window.__chat.agents = new Map([['agt_zed', { slug: 'zed' }]]);
-      window.__chat.updateAnswerControls([{ id: 'inb_description', rev: 1, kind: 'question', message_id: 'rm_a_m120', open_questions: [{ question: 'Route?', description: 'Read #42 before answering', options: ['A', 'B'] }], free_text: true, can_decide: true }]);
-    });
+      window.__chat.updateAnswerControls([{ id: 'inb_description', rev: 1, kind: 'question', message_id: 'rm_a_m120', open_questions: [{ question: 'Route?', description, options: ['A', 'B'] }], free_text: true, can_decide: true }]);
+    }, rawRoom);
     await page.waitForSelector('#messages [data-message-id=rm_a_m120] .open-questions-open');
     await page.$eval('#messages [data-message-id=rm_a_m120] .open-questions-open', button => button.click());
     await page.waitForSelector('#open-questions-dialog[open]');
-    assert.deepEqual(await page.$eval('#open-questions-dialog .answer-description', box => ({ text: box.textContent, refs: [...box.querySelectorAll('a.msg-ref')].map(a => [a.getAttribute('href'), a.getAttribute('data-no'), a.textContent]) })),
-      { text: 'Read #42 before answering', refs: [['#42', '42', '#42']] }, '#N in an ask description is a message link with the right click target');
-    await page.evaluate(async () => {
+    assert.deepEqual(await page.$eval('#open-questions-dialog .answer-description', box => ({ text: box.textContent, refs: [...box.querySelectorAll('a.msg-ref')].map(a => [a.getAttribute('href'), a.getAttribute('data-no'), a.textContent]), roomRefs: box.querySelectorAll('.room-ref').length })),
+      { text: `Read #42 before answering; raw ${rawRoom} stays`, refs: [['#42', '42', '#42']], roomRefs: 0 }, '#N in an ask description is a message link and an unresolved #room_ stays verbatim');
+    await page.evaluate(async rawRoom => {
       const { html, render } = await import('/js/ui.js');
       const { Markdown } = await import('/js/markdown-leaf.js');
       const host = document.createElement('div'); host.id = 'default-fill-leaf'; document.body.append(host);
-      render(html`<${Markdown} source=${'See #42 in the leaf'} />`, host);
+      render(html`<${Markdown} source=${`See #42 in the leaf; raw ${rawRoom} stays`} />`, host);
       const { renderVisualPlan } = await import('/js/visual-plan.js');
-      document.body.append(renderVisualPlan({ visual_plan: [{ type: 'markdown', title: 'Plan', data: { markdown: 'See #42 in the plan' } }] }));
-    });
+      document.body.append(renderVisualPlan({ visual_plan: [{ type: 'markdown', title: 'Plan', data: { markdown: `See #42 in the plan; raw ${rawRoom} stays` } }] }));
+    }, rawRoom);
     await page.waitForSelector('#default-fill-leaf a.msg-ref[href="#42"]');
     await page.waitForSelector('.visual-plan a.msg-ref[href="#42"]');
     assert.deepEqual({
       leaf: await page.$eval('#default-fill-leaf a.msg-ref', a => [a.getAttribute('href'), a.getAttribute('data-no'), a.textContent]),
       plan: await page.$eval('.visual-plan a.msg-ref', a => [a.getAttribute('href'), a.getAttribute('data-no'), a.textContent]),
     }, { leaf: ['#42', '42', '#42'], plan: ['#42', '42', '#42'] }, 'the Markdown leaf default fill and a visual plan block both keep #N as a message link with the right click target');
+    assert.deepEqual({
+      leaf: await page.$eval('#default-fill-leaf', node => ({ text: node.textContent, roomRefs: node.querySelectorAll('.room-ref').length })),
+      plan: await page.$eval('.visual-plan .visual-plan-block-body', node => ({ text: node.textContent, roomRefs: node.querySelectorAll('.room-ref').length })),
+    }, { leaf: { text: `See #42 in the leaf; raw ${rawRoom} stays`, roomRefs: 0 }, plan: { text: `See #42 in the plan; raw ${rawRoom} stays`, roomRefs: 0 } }, 'the Markdown leaf default fill and a visual plan block keep an unresolved #room_ token verbatim');
     assert.deepEqual(await page.evaluate(() => {
       const host = document.createElement('div');
       host.innerHTML = '<p>See <a class="room-ref" href="#room_rmb">#Second room</a>, <span class="room-ref room-ref-plain">#unknown-room</span>, <a class="msg-ref" href="#42" data-no="42">#42</a>, <span class="entity-ref entity-ref-agent">@ada</span>, <code>#room_code</code> and <a href="https://x.test/#room_link">#room_link</a>.</p>';

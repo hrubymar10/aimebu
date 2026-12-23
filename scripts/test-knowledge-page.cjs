@@ -418,6 +418,22 @@ async function main() {
       assert.equal(await page.$('.memory-history-content'), null, 'an unknown record or revision shows an unavailable state');
       await page.close();
     }
+    // A knowledge history body has no entity context, so an unresolved #room_ token stays verbatim instead of #unknown-room.
+    {
+      const rawRoom = '#room_01MISSING000000000000000000';
+      const rev = revision('raw1', 1, `Room ${rawRoom} stays`, { scope: 'project', scope_id: 'p1' });
+      const page = await mount({ auto: { ...base(),
+        [`GET ${PROJECT}`]: { records: [record('raw1', `Room ${rawRoom} stays`, { rev: 1, can_history: true })], enabled: true, can_edit: true, cap_bytes: 4096 },
+        [`GET ${PROJECT}/raw1/history`]: history('raw1', 'project', 'p1', [rev]),
+        [`GET ${PROJECT}/raw1/history/1`]: rev,
+      } });
+      await opened(page, 'project');
+      await page.evaluate(() => window.__knowledge.openRecord('project', 'p1', 'raw1', undefined, 1));
+      await page.waitForSelector('.memory-history-content[data-rev="1"]');
+      assert.deepEqual(await page.$eval('.memory-history-body .md-rendered', node => ({ text: node.textContent, roomRefs: node.querySelectorAll('.room-ref').length })),
+        { text: `Room ${rawRoom} stays`, roomRefs: 0 }, 'a knowledge history body keeps an unresolved #room_ token verbatim');
+      await page.close();
+    }
     // A gap in the snapshots says no earlier version was recorded; a tombstone revision is still viewable and diffs its removal.
     {
       const rev5 = revision('p1r', 5, 'Fifth text', { scope: 'project', scope_id: 'p1' });

@@ -36,7 +36,7 @@ function ChartLazy({ data, block }) {
 function Markdown({ source, className, rawOnFail }) {
   const host = useRef(null), onFail = useContext(BlockFail), [failedFor, setFailedFor] = useState(null);
   useLayoutEffect(() => {
-    try { host.current.replaceChildren(renderMarkdown(String(source))); renderEntityRefs(host.current, {}); } catch { if (onFail && !rawOnFail) onFail(); else setFailedFor(source); }
+    try { host.current.replaceChildren(renderMarkdown(String(source))); renderEntityRefs(host.current, { keepUnresolved: true }); } catch { if (onFail && !rawOnFail) onFail(); else setFailedFor(source); }
   }, [source]);
   return failedFor === source ? html`<div class=${className}><${Code} value=${source} className="visual-plan-raw-fallback" /></div>` : html`<div class=${className} ref=${host}></div>`;
 }

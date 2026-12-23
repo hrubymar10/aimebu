@@ -60,8 +60,9 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   // The card's header names the room once (the group eyebrow used to repeat the project for a room named after it), who asked, and when.
   const roomTitle = rooms.get(item.room_id)?.title || 'Room';
   // The Inbox card holds only the store's fields (store.InboxEntry has no entities, mentions or running_commands): what the
-  // card can resolve from is the sidebar room cards it already gets, so nothing else is invented here.
-  const refContext = { rooms };
+  // card can resolve from is the sidebar room cards it already gets, so nothing else is invented here; an id it cannot
+  // resolve stays the raw #room_ token so the reader can still use it.
+  const refContext = { rooms, keepUnresolved: true };
   const meta = html`<p class="inbox-card-meta">${roomTitle}${item.requester_name ? ` · ${item.requester_name}` : ''}${item.created_at ? html` · <time dateTime=${item.created_at} data-time-tip=${absoluteTime(item.created_at)}>${relativeTime(item.created_at)}</time>` : ''}</p>`;
   const head = html`<div class="inbox-card-top">${selectable && html`<label class="inbox-select"><input type="checkbox" checked=${checked} aria-label="Select for Retry all" onChange=${event => store.toggleSelect(item.id, event.currentTarget.checked)} /></label>`}${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
     ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}</div>

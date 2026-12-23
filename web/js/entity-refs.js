@@ -246,7 +246,8 @@ function entityRefContext(extra) { return extra && typeof extra === 'object' ? e
 // named rooms become links (`#title`, or `title · suffix` for a worktree name), plain `#room_` keeps `#private-room` /
 // `#unknown-room`, `#N`/`msg_` become message links, `@slug`/`@login` mentions, and agent/user/command ids become name chips.
 // Unresolvable new kinds stay verbatim inside the surrounding text; null when the source carries no resolved token. The
-// context option `keepUnresolved` keeps even the plain `#room_` fallback verbatim (the composer's draft parser uses it).
+// context option `keepUnresolved` keeps even the plain `#room_` fallback verbatim (the composer's draft parser and Markdown
+// hosts with no entity context use it).
 export function entityRefSegments(body, context) {
   let source;
   try { source = String(body ?? ''); } catch { return null; }

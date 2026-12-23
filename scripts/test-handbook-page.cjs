@@ -23,7 +23,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
 });
 
-const handbook = { rev: 3, sections: { current_state: 'Building **Alpha**.', open_backlog: '- Ship the page', conventions: '', gotchas: '', timeline: 'Started.' }, markdown: '', updated_at: '2026-02-03T02:00:00Z', updated_by: 'leader', line_count: 4, over_budget: false, nudge: '' };
+const handbook = { rev: 3, sections: { current_state: 'Building **Alpha**. Raw #room_01MISSING000000000000000000 stays.', open_backlog: '- Ship the page', conventions: '', gotchas: '', timeline: 'Started.' }, markdown: '', updated_at: '2026-02-03T02:00:00Z', updated_by: 'leader', line_count: 4, over_budget: false, nudge: '' };
 const history = { revisions: [{ rev: 3, section: 'current_state', operation: 'replace', updated_at: handbook.updated_at, updated_by: 'leader', diff: '- Old\n+ Building Alpha' }], next_before_rev: 2 };
 const older = { revisions: [{ rev: 2, section: 'timeline', operation: 'append', updated_at: '2026-02-02T02:00:00Z', updated_by: 'leader', diff: '+ Started.' }], next_before_rev: null };
 const snapshot = { ...handbook, rev: 2, sections: { ...handbook.sections, current_state: 'Earlier state' }, over_budget: true, nudge: 'Condense older Timeline entries.' };
@@ -62,6 +62,8 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#project-handbook .handbook-section strong')?.textContent === 'Alpha');
     const view = await page.evaluate(() => ({ title: document.querySelector('#project-handbook-title').textContent, sections: [...document.querySelectorAll('#project-handbook .handbook-section h4')].map(node => node.textContent), writes: document.querySelectorAll('#project-handbook :is(input, textarea, [contenteditable])').length, icon: getComputedStyle(document.querySelector('#room-handbook .icon-mask')).maskImage }));
     assert.deepEqual([view.title, view.sections, view.writes], ['Project handbook', ['Current state', 'Open backlog', 'Conventions', 'Gotchas', 'Timeline'], 0]);
+    assert.deepEqual(await page.$eval('#project-handbook .handbook-section .handbook-markdown', node => ({ text: node.textContent, roomRefs: node.querySelectorAll('.room-ref').length })),
+      { text: 'Building Alpha. Raw #room_01MISSING000000000000000000 stays.', roomRefs: 0 }, 'the handbook keeps an unresolved #room_ token verbatim');
     assert.match(view.icon, /book-open\.svg/);
     assert.match(await page.$eval('.handbook-meta', node => node.textContent), /Updated by leader · .* · Revision 3/);
     await page.$eval('#project-handbook .handbook-actions button', node => node.click());

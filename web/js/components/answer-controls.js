@@ -227,7 +227,7 @@ function answerLine(question, index, answer) {
 // A question's description is Markdown, drawn by the one renderer the chat uses.
 function Description({ source }) {
   const host = useRef(null);
-  useLayoutEffect(() => { host.current.replaceChildren(renderMarkdown(source)); renderEntityRefs(host.current, {}); }, [source]);
+  useLayoutEffect(() => { host.current.replaceChildren(renderMarkdown(source)); renderEntityRefs(host.current, { keepUnresolved: true }); }, [source]);
   return html`<div class="answer-description" ref=${host}></div>`;
 }
 
