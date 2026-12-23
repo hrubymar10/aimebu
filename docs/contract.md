@@ -2220,10 +2220,13 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   **Idle-worker notice:** an agent that has a durable owner (an agent another
   agent spawned, or one a failover handed to the lead) and is neither a lead nor
   a flow coordinator,
-  whose latest settled normal turn ended with no handoff or only a partial
+  whose newest committed handoff across its turns is missing or only partial
   handoff (a committed handoff message whose outcome
   is `partial`; outcome `done` or `failed`, and a handoff from before outcomes
-  — one with no outcome that drew a `handoff` wake note — end the work), with
+  — one with no outcome that drew a `handoff` wake note — end the work, but a
+  later turn that consumed a note addressing the worker in person — another
+  agent's or a person's note whose wake reason is neither `broadcast` nor
+  `group` — reopens the work), with
   no command job of its own queued or running, no open ask to a person (no
   open `question` or `approval` inbox item of its own) and no queued note for
   it, and that has then stayed idle for `worker_idle_notice_minutes` (project
@@ -4591,7 +4594,9 @@ Computed in the message-insert transaction; every decision → note or
   message and that it has not already answered or acknowledged in that room,
   reason `silent_turn`;
 - an idle worker past its project's `worker_idle_notice_minutes` with no
-  handoff or only a partial one (§3.3) → its manager, reason `worker_idle`;
+  handoff or only a partial one — or whose done, failed or legacy handoff a
+  later turn reopened by consuming a note that addressed it in person (§3.3)
+  → its manager, reason `worker_idle`;
 - a completed dispatcher assignment whose dispatcher settled idle without
   advancing or recording a durable wait (§3.3 Dispatcher stall notice) → the
   project lead, reason `dispatcher_stall`;

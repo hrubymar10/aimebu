@@ -10,6 +10,13 @@ import (
 // silentTurnEvent is the event kind that records a silent-turn notice; the debounce reads it.
 const silentTurnEvent = "silent_turn"
 
+// addressingNoteWhere is the SQL predicate that marks a note as a personal address to an agent: its message came from another agent
+// or from a person (never the agent itself), and its wake reason is neither a broadcast nor a group tag, the two reaches that name
+// nobody in particular. The silent-turn owed-work path and the idle-worker sweep both read it, with the agent's own ID bound to its
+// one placeholder, so the two never drift apart on what counts as addressed.
+const addressingNoteWhere = `m.author_kind IN ('agent','user') AND NOT (m.author_kind='agent' AND m.author_id=?)
+		AND n.wake_reason NOT IN ('broadcast','group')`
+
 // silentTurnNotice runs after a normal turn committed an answer with no message. A worker that was addressed (a note from an agent or a person
 // that is not a broadcast or a group tag) and ended its turn without a word may have left work behind (a harness background job that will
 // never wake it), so each room the turn was addressed in gets the system line "<agent> ended its turn without a message", and every agent
@@ -290,8 +297,7 @@ func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, wok
 	}
 	var addressed bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM note n JOIN message m ON m.id=n.message_id
-		WHERE n.agent_id=? AND m.author_kind IN ('agent','user') AND NOT (m.author_kind='agent' AND m.author_id=?)
-		AND n.wake_reason NOT IN ('broadcast','group') AND n.created_at>=?)`, turn.agentID, turn.agentID, since).Scan(&addressed); err != nil {
+		WHERE n.agent_id=? AND `+addressingNoteWhere+` AND n.created_at>=?)`, turn.agentID, turn.agentID, since).Scan(&addressed); err != nil {
 		return err
 	}
 	if !addressed {
@@ -320,8 +326,7 @@ func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, wok
 	// addresses reach (a dispatcher never hands off, so its list reaches back to its spawn). The direct path above uses the same rule for a
 	// note this very turn served.
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.author_kind,m.author_id,n.room_id,MAX(m.seq) FROM note n JOIN message m ON m.id=n.message_id
-		WHERE n.agent_id=? AND m.author_kind IN ('agent','user') AND NOT (m.author_kind='agent' AND m.author_id=?)
-		AND n.wake_reason NOT IN ('broadcast','group') AND n.created_at>=?
+		WHERE n.agent_id=? AND `+addressingNoteWhere+` AND n.created_at>=?
 		GROUP BY m.author_kind,m.author_id,n.room_id ORDER BY MAX(m.seq) DESC`,
 		turn.agentID, turn.agentID, since)
 	if err != nil {
