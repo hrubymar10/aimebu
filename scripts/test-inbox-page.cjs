@@ -31,6 +31,7 @@ const server = http.createServer((req, res) => {
 });
 
 const base = { project_id: 'p1', room_id: 'r1', rev: 1, state: 'open', can_decide: true };
+const diskWatchRoom = 'room_01SYSTEMALERT0000000000';
 const items = () => [
   { ...base, id: 'q1', kind: 'question', question: 'Which option should the team use?', options: ['Option A', 'Option B'], free_text: true },
   { ...base, id: 'ap1', kind: 'approval', question: 'Approve the proposed change?', proposed_answers: ['Approve', 'Revise'] },
@@ -55,7 +56,7 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   // The fixture page's Inbox adapter over the controllable source. Mount, and again after a reload, use this one installer.
-  const install = async ({ list, held = [], refresh = true, owner = true, usages = true, module }) => {
+  const install = async ({ list, held = [], refresh = true, owner = true, usages = true, module, diskWatchRoom }) => {
     (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner, admin: owner });
     const { Inbox } = await import(module);
     window.__items = list; window.__calls = []; window.__waiting = {}; window.__listeners = new Set(); window.__arrived = []; window.__jumps = []; window.__onItems = [];
@@ -74,7 +75,7 @@ async function main() {
     };
     window.__release = name => (window.__waiting[name] || []).shift()?.();
     const projects = new Map([['p1', { name: 'Alpha' }], ['p2', { name: 'Beta' }]]);
-    const rooms = new Map([['r1', { id: 'r1', title: 'Fix login' }], ['r2', { id: 'r2', title: 'Docs' }]]);
+    const rooms = new Map([['r1', { id: 'r1', title: 'Fix login' }], ['r2', { id: 'r2', title: 'Docs' }], [diskWatchRoom, { id: diskWatchRoom, title: 'Disk Watch' }]]);
     window.__notices = [];
     const notifications = { arrived: (arrived, p, r) => window.__arrived.push(arrived.map(item => item.id)), notice: item => window.__notices.push(item.id) };
     window.__inbox = new Inbox(source, projects, rooms, item => window.__jumps.push(item.id), notifications, list => window.__onItems.push(list.map(item => item.id)));
@@ -87,7 +88,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html${query}`);
-    await page.evaluate(install, { list, held, refresh, owner, usages, module: INBOX });
+    await page.evaluate(install, { list, held, refresh, owner, usages, module: INBOX, diskWatchRoom });
     return page;
   };
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
@@ -487,14 +488,13 @@ async function main() {
     // A low-disk system alert is a read-only card: the alert text goes through the entity-ref registry, there are no answer or dismiss
     // controls, and the row leaves the Inbox when the server resolves it, like any other open entry.
     {
-      const roomID = 'room_01SYSTEMALERT0000000000';
-      const alert = { ...base, id: 'sa1', kind: 'system_alert', subtype: 'disk_space_low', can_decide: false,
-        question: `Low disk space on ${roomID}\nFree space from the Health page, see #42.` };
-      const page = await mount({ list: [alert], refresh: false });
-      await page.evaluate(roomID => { window.__inbox.store.rooms.set(roomID, { id: roomID, title: 'Disk Watch' }); return window.__inbox.refresh({ notify: false }); }, roomID);
+      const alert = { ...base, id: 'sa1', room_id: diskWatchRoom, kind: 'system_alert', subtype: 'disk_space_low', can_decide: false,
+        question: `Low disk space on ${diskWatchRoom}\nFree space from the Health page, see #42.` };
+      const page = await mount({ list: [alert] });
       await page.waitForSelector('[data-inbox-id="sa1"]');
       const card = await page.$eval('[data-inbox-id="sa1"]', node => ({
         kind: node.querySelector('small').textContent,
+        meta: node.querySelector('.inbox-card-meta').textContent,
         title: node.querySelector('h3').textContent,
         roomRef: [node.querySelector('h3 .room-ref')?.textContent, node.querySelector('h3 .room-ref')?.getAttribute('href')],
         msgRef: [node.querySelector('.inbox-question-body .msg-ref')?.textContent, node.querySelector('.inbox-question-body .msg-ref')?.getAttribute('href')],
@@ -506,8 +506,9 @@ async function main() {
       }));
       assert.deepEqual(card, {
         kind: 'System alert',
+        meta: 'Disk Watch',
         title: 'Low disk space on Disk Watch',
-        roomRef: ['Disk Watch', `#${roomID}`],
+        roomRef: ['Disk Watch', `#${diskWatchRoom}`],
         msgRef: ['#42', '#42'],
         buttons: ['Open in room'],
         evidence: 'Read only. This alert clears on its own when disk space recovers.',
@@ -524,6 +525,28 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('[data-inbox-id="sa1"]'));
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').hidden, document.querySelector('.inbox-empty')?.textContent]),
         [true, 'All caught up. When an agent needs you, its question, approval or recovery item lands here.'], 'a resolved system alert leaves the Inbox like any other open row');
+      await page.close();
+    }
+    // A system alert with no subtype or an unknown one uses the generic read-only note and keeps any subtype it was given on the card.
+    {
+      const page = await mount({ list: [
+        { ...base, id: 'sa_missing', kind: 'system_alert', can_decide: false, question: 'A system alert without a subtype.' },
+        { ...base, id: 'sa_unknown', kind: 'system_alert', subtype: 'temperature_high', can_decide: false, question: 'A system alert with an unknown subtype.' },
+      ] });
+      await page.waitForSelector('[data-inbox-id="sa_unknown"]');
+      const cards = await page.$$eval('[data-inbox-id^="sa_"]', nodes => nodes.map(node => ({
+        id: node.dataset.inboxId,
+        kind: node.querySelector('small').textContent,
+        evidence: node.querySelector('.inbox-evidence')?.textContent,
+        subtype: node.querySelector('.inbox-evidence')?.dataset.subtype,
+        buttons: [...node.querySelectorAll('button')].filter(b => !b.classList.contains('inbox-raw-toggle')).map(b => b.getAttribute('aria-label') || b.textContent),
+        controls: !!node.querySelector('.answer-controls, .inbox-decisions, .inbox-dismiss, .inbox-actions, form'),
+        readOnly: /Read only/.test(node.textContent),
+      })));
+      assert.deepEqual(cards, [
+        { id: 'sa_missing', kind: 'System alert', evidence: 'Read only. This alert clears on its own when the condition does.', subtype: '', buttons: ['Open in room'], controls: false, readOnly: true },
+        { id: 'sa_unknown', kind: 'System alert', evidence: 'Read only. This alert clears on its own when the condition does.', subtype: 'temperature_high', buttons: ['Open in room'], controls: false, readOnly: true },
+      ], 'missing and unknown system-alert subtypes fall back to the generic read-only note');
       await page.close();
     }
     // A usage reset notice is never an Inbox card nor counted: a notice already there on the first read stays quiet, a new one is shown once
