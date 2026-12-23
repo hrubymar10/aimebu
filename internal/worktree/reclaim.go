@@ -63,9 +63,26 @@ func ReclaimBuildOutput(ctx context.Context, path string, reclaimable []string, 
 	return ReclaimBuildOutputGuarded(ctx, path, reclaimable, dryRun, nil)
 }
 
+// reclaimRoot resolves path to its own Git worktree root. repo() refuses a folder below another repository's top level with
+// not_git_root (and a broken or stale worktree pointer with not_git_repo), which for a reclaim names the ordinary case of a
+// leftover folder under an orphan worktrees directory or a folder whose worktree registration is gone: the folder belongs to
+// no worktree of its own, so reclaim skips it with not_worktree_root instead of failing without end. A Git that cannot run at
+// all stays a failure.
+func reclaimRoot(ctx context.Context, path string) (string, string, error) {
+	root, exclude, err := repo(ctx, path)
+	var problem *Error
+	if errors.As(err, &problem) {
+		if problem.Code == "not_git_root" || problem.Code == "not_git_repo" ||
+			problem.Code == "git_unusable" && strings.Contains(problem.Error(), "gitfile does not point to a valid repository") {
+			return "", "", &Error{Code: "not_worktree_root", Err: errors.New("folder is not a Git worktree root")}
+		}
+	}
+	return root, exclude, err
+}
+
 // ReclaimBuildOutputGuarded is ReclaimBuildOutput with the supervisor's last look (Guard) before anything changes.
 func ReclaimBuildOutputGuarded(ctx context.Context, path string, reclaimable []string, dryRun bool, guard Guard) (Result, error) {
-	root, exclude, err := repo(ctx, path)
+	root, exclude, err := reclaimRoot(ctx, path)
 	if err != nil {
 		return Result{}, err
 	}

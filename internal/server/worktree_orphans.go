@@ -281,7 +281,7 @@ func (s *Server) reclaimOldOrphanBuildOutputs(ctx context.Context, now time.Time
 		found, err := s.reclaimBuildDirs(ctx, machine, orphan.Root, orphan.Path, "", orphan.ProjectID,
 			"build output in unused orphan worktree "+orphan.Name+" older than 24 h", dryRun)
 		if err != nil {
-			entries = append(entries, s.reclaimFailureEntries(orphan.ProjectID, orphan.Path, "orphan worktree "+orphan.Name, found, err)...)
+			entries = append(entries, s.reclaimFailureEntries(orphan.ProjectID, orphan.MachineID, orphan.Path, "orphan worktree "+orphan.Name, found, err)...)
 			continue
 		}
 		entries = append(entries, found...)
@@ -310,7 +310,7 @@ func (s *Server) reclaimPreservedClosedRoomBuildOutputs(ctx context.Context, dry
 		found, err := s.reclaimBuildDirs(ctx, machine, root, item.Path, item.RoomID, item.ProjectID,
 			"build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", dryRun)
 		if err != nil {
-			entries = append(entries, s.reclaimFailureEntries(item.ProjectID, item.Path, "closed-room worktree "+item.RoomID, found, err)...)
+			entries = append(entries, s.reclaimFailureEntries(item.ProjectID, item.MachineID, item.Path, "closed-room worktree "+item.RoomID, found, err)...)
 			continue
 		}
 		entries = append(entries, found...)
@@ -320,11 +320,26 @@ func (s *Server) reclaimPreservedClosedRoomBuildOutputs(ctx context.Context, dry
 
 // reclaimFailureEntries turns a failed reclaim into kept cleanup rows, so a cleanup error is visible in the dry run and in
 // Clean now instead of skipped silently: what the run did reclaim is already in found; a guard refusal (another owner or an
-// active checkout, asked again on the next sweep) stays silent, everything else is logged once here and kept as a row.
-func (s *Server) reclaimFailureEntries(projectID, target, label string, found []store.CleanupEntry, err error) []store.CleanupEntry {
+// active checkout, asked again on the next sweep) stays silent. A target that is not a Git worktree root (a leftover folder
+// under the worktrees directory, or one whose worktree was removed) is an expected skip: logged once per (target, reason)
+// per server run, never failed, and kept as a row so Clean now names why it stayed. Everything else is logged here and kept
+// as a row.
+func (s *Server) reclaimFailureEntries(projectID, machineID, target, label string, found []store.CleanupEntry, err error) []store.CleanupEntry {
 	var wtErr *worktree.Error
-	if errors.As(err, &wtErr) && (wtErr.Code == "worktree_owned" || wtErr.Code == "worktree_in_use") {
-		return nil
+	if errors.As(err, &wtErr) {
+		switch wtErr.Code {
+		case "worktree_owned", "worktree_in_use":
+			return nil
+		case "not_worktree_root", "not_git_root":
+			// not_git_root is the same skip from a supervisor that predates not_worktree_root.
+			s.worktreeSweep().logKeepOnce("reclaim\x00"+projectID+"\x00"+machineID+"\x00"+target,
+				"cleanup: build-output reclaim in %s skipped: folder is not a Git worktree root", label)
+			if len(found) > 0 {
+				return nil
+			}
+			return []store.CleanupEntry{{Category: "worktree_build", Target: target, ProjectID: projectID, Action: "kept",
+				Reason: "build-output reclaim skipped: folder is not a Git worktree root"}}
+		}
 	}
 	log.Printf("cleanup: build-output reclaim in %s failed: %v", label, err)
 	if len(found) > 0 {

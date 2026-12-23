@@ -716,7 +716,9 @@ actions: `orphans` lists unowned worktree folders under the project's worktree
 root (nested ones included; a worktree registered elsewhere is never listed),
 `reclaim` removes ignored reclaimable
 build directories under `worktree_target` (each matched by its own name;
-dry-run when `worktree_dry_run` is true), and `remove_orphan` removes one unowned folder with the normal keep
+dry-run when `worktree_dry_run` is true), refusing a target that is not itself
+a Git worktree root with `not_worktree_root` and changing nothing, and
+`remove_orphan` removes one unowned folder with the normal keep
 rules and `worktree_force`. Before `reclaim`, `remove_orphan`, or an agent
 worktree removal changes anything under its worktree lock, the supervisor sends
 a `worktree_guard` frame with the target, the operation's room as `room_id`,

@@ -2674,7 +2674,12 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   output alone entirely, because every candidate below the nested repository
   would be kept anyway. A kept or failed candidate is recorded as a
   `worktree_build` `kept` cleanup-log row naming the candidate and why
-  (`safety_skip`, `io_error`), and what a failed run removed before it stopped
+  (`safety_skip`, `io_error`); a reclaim target that is not itself a Git
+  worktree root is skipped with `not_worktree_root` (an older supervisor's
+  `not_git_root` is the same skip), leaving the folder and its build output
+  untouched, logging the skip once per (target, reason) per server run, and
+  recording one `kept` row naming the target and `folder is not a Git
+  worktree root`; what a failed run removed before it stopped
   still travels beside the failure and is recorded, so a cleanup error never
   replaces the preserved state and never vanishes into a log line only; the daily cleanup does the
   same for preserved closed-room worktrees and for unowned orphan worktrees
@@ -3619,8 +3624,9 @@ CLI takes that same lock before opening the database to snapshot it.
   A supervisor that also advertised `supports_worktree_orphans` accepts
   `orphans` (lists unowned worktree folders under the project's
   `.aimebu/worktrees/`), `reclaim` (removes ignored
-  reclaimable build directories under `worktree_target`, honoring
-  `worktree_dry_run` and `worktree_reclaimable`) and `remove_orphan` (removes
+  reclaimable build directories under `worktree_target`, which must be a Git
+  worktree root or the answer is `not_worktree_root` and nothing changes,
+  honoring `worktree_dry_run` and `worktree_reclaimable`) and `remove_orphan` (removes
   one folder with `worktree_force`); the server sends `reclaim` — and the
   closed-room `remove` that carries the reclaimable list — only to a supervisor
   that also advertised `supports_worktree_cleanup_guard`, the hello flag of the

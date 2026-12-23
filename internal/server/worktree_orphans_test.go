@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -231,6 +233,58 @@ func TestCleanupReclaimsBuildOutputOfOldOrphanWorktree(t *testing.T) {
 	}
 	if !logged {
 		t.Fatalf("cleanup log=%+v", log)
+	}
+}
+
+// An old orphan folder that is not itself a Git worktree root (a leftover folder under the worktrees directory, the
+// o11y-grafana case) is an expected reclaim skip: the folder and its build output stay, Clean now keeps one clear row
+// naming the reason, and the server logs the skip once per run instead of logging a failure on every pass.
+func TestCleanupSkipsBuildOutputReclaimWhenAnOrphanIsNotAWorktreeRoot(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore build output")
+	orphan := filepath.Join(root, ".aimebu", "worktrees", "o11y-grafana")
+	build := filepath.Join(orphan, "target")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "app.bin"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageTree(t, orphan, 26*time.Hour)
+
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	for _, dryRun := range []bool{true, false} {
+		plan := f.cleanup(dryRun)
+		var kept bool
+		for _, item := range plan.Items {
+			if item.Target == orphan && item.Category == "worktree_build" && item.Action == "kept" &&
+				item.Reason == "build-output reclaim skipped: folder is not a Git worktree root" {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Fatalf("dryRun=%v plan did not keep %s with the skip reason: %+v", dryRun, orphan, plan.Items)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(build, "app.bin")); err != nil {
+		t.Fatalf("the folder was changed: %v", err)
+	}
+	if got := strings.Count(logged.String(), "build-output reclaim in orphan worktree o11y-grafana skipped: folder is not a Git worktree root"); got != 1 {
+		t.Fatalf("the skip must be logged once per server run, saw %d:\n%s", got, logged.String())
+	}
+	if strings.Contains(logged.String(), "failed:") {
+		t.Fatalf("the skip was logged as a failure:\n%s", logged.String())
 	}
 }
 

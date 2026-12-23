@@ -189,7 +189,7 @@ func registeredLinkedWorktrees(ctx context.Context, root, rootCommon string) (ma
 			return
 		}
 		clean := filepath.Clean(path)
-		if canonicalOrphanPath(clean) != root {
+		if !sameRealLocation(clean, root) {
 			if common, err := commonDir(ctx, clean); err == nil && sameRealLocation(common, rootCommon) {
 				worktrees[clean] = branch
 			}
@@ -215,7 +215,7 @@ func inspectOrphan(ctx context.Context, rootCommon, worktreeRoot, path string, r
 	orphan := Orphan{Name: orphanName(worktreeRoot, path), Path: path, State: "orphan", Registered: registered, GitStatus: "not a worktree"}
 	top, topErr := git(ctx, path, "rev-parse", "--show-toplevel")
 	isWorktree := false
-	if topErr == nil && canonicalOrphanPath(top) == canonicalOrphanPath(path) {
+	if topErr == nil && sameRealLocation(top, path) {
 		if common, err := commonDir(ctx, path); err == nil && sameRealLocation(common, rootCommon) {
 			isWorktree = true
 		}
@@ -311,7 +311,7 @@ func InspectOrphanRemoval(ctx context.Context, root, path string, removeIgnored 
 func inspectOrphanRemoval(ctx context.Context, rootCommon, target string, checkPreservation, removeIgnored bool) (OrphanRemovalDecision, error) {
 	decision := OrphanRemovalDecision{}
 	top, topErr := git(ctx, target, "rev-parse", "--show-toplevel")
-	if topErr == nil && canonicalOrphanPath(top) == canonicalOrphanPath(target) {
+	if topErr == nil && sameRealLocation(top, target) {
 		if common, err := commonDir(ctx, target); err == nil && sameRealLocation(common, rootCommon) {
 			decision.Registered = true
 		}
@@ -395,7 +395,7 @@ func RemoveOrphanGuardedWithOptions(ctx context.Context, root, path string, opts
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return Result{}, problem("unsafe_path", "orphan worktree path must be a real directory")
 		}
-		if canonicalOrphanPath(target) == root {
+		if sameRealLocation(target, root) {
 			return Result{}, problem("unsafe_path", "the project checkout is not an orphan worktree")
 		}
 		worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")

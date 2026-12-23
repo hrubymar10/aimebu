@@ -588,3 +588,135 @@ func reclaimBase(reclaimed []ReclaimedDir) []string {
 	}
 	return got
 }
+
+// A folder under a worktrees directory that is not itself a Git worktree root (a leftover folder, or a worktree whose admin
+// entry was removed) is an expected skip with not_worktree_root: its Git top level is the project repository above it, and a
+// reclaim must neither fail every pass over it nor touch the project's own build output.
+func TestReclaimBuildOutputSkipsAFolderThatIsNotAWorktreeRoot(t *testing.T) {
+	root := repoFixture(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore build output")
+	orphan := filepath.Join(root, ".aimebu", "worktrees", "o11y-grafana")
+	writeTree(t, orphan, "target/app.bin", "0123456789")
+	stale := filepath.Join(root, ".aimebu", "worktrees", "stale")
+	writeTree(t, stale, "target/lib.bin", "0123456789")
+	if err := os.WriteFile(filepath.Join(stale, ".git"), []byte("gitdir: "+filepath.Join(root, ".git", "worktrees", "gone")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, root, "target/keep.bin", "project")
+	ctx := context.Background()
+	for name, target := range map[string]string{"leftover folder": orphan, "stale pointer": stale} {
+		for _, dryRun := range []bool{true, false} {
+			result, err := ReclaimBuildOutput(ctx, target, DefaultReclaimableBuildDirs, dryRun)
+			var problem *Error
+			if !errors.As(err, &problem) || problem.Code != "not_worktree_root" {
+				t.Fatalf("%s dryRun=%v: err=%v result=%+v, want not_worktree_root", name, dryRun, err, result)
+			}
+			if len(result.Reclaimed) != 0 {
+				t.Fatalf("%s dryRun=%v reclaimed %+v", name, dryRun, result.Reclaimed)
+			}
+		}
+	}
+	for _, path := range []string{filepath.Join(orphan, "target", "app.bin"), filepath.Join(stale, "target", "lib.bin"), filepath.Join(root, "target", "keep.bin")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s was removed: %v", path, err)
+		}
+	}
+}
+
+// A worktree nested below another worktree's path is still reclaimed from its own top: it removes only its own build
+// directories, and leaves the containing worktree's alone.
+func TestReclaimBuildOutputReclaimsANestedWorktreeFromItsOwnRoot(t *testing.T) {
+	root := repoFixture(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore build output")
+	ctx := context.Background()
+	outer, err := Ensure(ctx, root, "room_outer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(outer.Path, ".aimebu", "worktrees", "nested")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, outer.Path, "worktree", "add", "-q", "-b", "nested", nested)
+	writeTree(t, outer.Path, "target/outer.bin", "outer")
+	writeTree(t, nested, "target/nested.bin", "nested")
+	result, err := ReclaimBuildOutput(ctx, nested, DefaultReclaimableBuildDirs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedNested, err := filepath.EvalSymlinks(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Path != resolvedNested {
+		t.Fatalf("result path=%q, want the nested worktree root %q", result.Path, resolvedNested)
+	}
+	if len(result.Reclaimed) != 1 || result.Reclaimed[0].Path != filepath.Join(resolvedNested, "target") {
+		t.Fatalf("reclaimed %+v, want only the nested target directory", result.Reclaimed)
+	}
+	if _, err := os.Stat(filepath.Join(nested, "target")); !os.IsNotExist(err) {
+		t.Fatalf("nested target survived: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outer.Path, "target", "outer.bin")); err != nil {
+		t.Fatalf("the outer worktree's target was removed: %v", err)
+	}
+}
+
+// A real worktree reached through a mount alias of the project root is reclaimed, not skipped: git can spell the worktree's top
+// through the alias while the caller's path keeps the other spelling, and the root check judges those two locations by
+// filesystem identity, not by their strings.
+func TestReclaimBuildOutputAcceptsAWorktreeRootSpelledThroughAMountAlias(t *testing.T) {
+	root := repoFixture(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore build output")
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_reclaim_alias", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, item.Path, "target/app.bin", "0123456789")
+	aliasTop := filepath.Join(t.TempDir(), "alias-"+filepath.Base(item.Path))
+	if err := os.MkdirAll(aliasTop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mountAliasPair(t, item.Path, aliasTop)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-C\" ] && [ \"$2\" = \"$FAKE_ALIAS_TARGET\" ] && [ \"$3\" = \"rev-parse\" ] && [ \"$4\" = \"--show-toplevel\" ]; then\n" +
+		"  printf '%s\\n' \"$FAKE_ALIAS_TOP\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exec \"$REAL_GIT\" \"$@\"\n"
+	if err := testenv.WriteExecutable(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ALIAS_TARGET", item.Path)
+	t.Setenv("FAKE_ALIAS_TOP", aliasTop)
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	result, err := ReclaimBuildOutput(ctx, item.Path, DefaultReclaimableBuildDirs, false)
+	if err != nil {
+		t.Fatalf("ReclaimBuildOutput refused a worktree root reached through a mount alias: %v", err)
+	}
+	if len(result.Reclaimed) != 1 || result.Reclaimed[0].Bytes != 10 {
+		t.Fatalf("reclaimed %+v, want target through the mount alias", result.Reclaimed)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "target")); !os.IsNotExist(err) {
+		t.Fatalf("the worktree target survived: %v", err)
+	}
+}

@@ -90,7 +90,7 @@ func repo(ctx context.Context, root string) (string, string, error) {
 		return "", "", notUsable(err)
 	}
 	resolvedTop, err := filepath.EvalSymlinks(top)
-	if err != nil || filepath.Clean(resolvedTop) != canonical {
+	if err != nil || !sameRealLocation(resolvedTop, canonical) {
 		return "", "", problem("not_git_root", "project folder must be the Git worktree root")
 	}
 	exclude, err := git(ctx, canonical, "rev-parse", "--git-path", "info/exclude")

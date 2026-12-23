@@ -718,9 +718,9 @@ const closedWorktreeSweepLimit = 4
 // not offered again before every other candidate has had its turn), and reportedErrors keeps a failing room's telemetry to one report per
 // server run, so a removal error that never heals does not call Sentry once a minute for ever. The cursor is a (room, machine) pair: a
 // room id alone offers one machine of a room with several and leaves the others waiting behind the rest of the rotation.
-// loggedKeeps keeps the worktree keeps' log (removal refusals and guard skips, agent and closed-room sweeps and re-checks) to
-// one line per (worktree, reason) per server run, so a kept worktree the sweep or re-check asks again does not repeat the same
-// line for ever.
+// loggedKeeps keeps the worktree keeps' log (removal refusals and guard skips, agent and closed-room sweeps and re-checks, and
+// build-output reclaims of folders that are not Git worktree roots) to one line per (worktree, reason) per server run, so a
+// kept worktree the sweep or re-check asks again does not repeat the same line for ever.
 type worktreeSweepState struct {
 	mu                    sync.Mutex
 	afterRoomID           string

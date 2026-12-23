@@ -257,7 +257,17 @@ now; directories removed before a failure are still recorded as `removed`
 rows. A worktree the closed-room removal keeps because it holds an embedded
 repository (the keep reason itself) has its build output left alone entirely:
 every candidate below the nested repository would be kept anyway, and the
-nested work is the one thing nothing may touch. A dry run
+nested work is the one thing nothing may touch. A reclaim target must itself
+be a Git worktree root: a folder under the worktrees directory that is not its
+own worktree root (a leftover folder, or one whose worktree is gone) is
+an expected skip with `not_worktree_root` (an older supervisor's `not_git_root`
+is the same skip), so the folder and its build output stay untouched and the
+reclaim never reaches up to the containing project repository's build output;
+the server logs the skip once per (target, reason) per server run and records
+one `worktree_build` `kept` row saying `build-output reclaim skipped: folder
+is not a Git worktree root`. The target and the top Git reports are compared
+by filesystem identity, so a real worktree reached through a mount alias of
+the project root still reclaims from its own top. A dry run
 lists these directories as `would_remove` and removes nothing.
 
 **Scratch files in a worktree.** A person can clean a worktree's scratch files
