@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // cancelledContext is a context whose cause is already set, the way a
@@ -63,7 +64,7 @@ func TestRunCompactDriverReportsTheContextOverTheLauncherEnd(t *testing.T) {
 	script := filepath.Join(root, "launcher")
 	// The launcher ends at once with no result line: its exit is ready in the
 	// same round as the already-done context.
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+	if err := testenv.WriteExecutable(script, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	spec := adapter.TurnSpec{
@@ -86,7 +87,7 @@ func TestRunCompactDriverReportsTheContextOverTheLauncherEnd(t *testing.T) {
 func TestRunCompactDriverKeepsTheLauncherFailure(t *testing.T) {
 	root := t.TempDir()
 	script := filepath.Join(root, "launcher")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 7\n"), 0700); err != nil {
+	if err := testenv.WriteExecutable(script, []byte("#!/bin/sh\nexit 7\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	spec := adapter.TurnSpec{
@@ -112,7 +113,7 @@ func TestRunCompactDriverKeepsTheLauncherFailure(t *testing.T) {
 func TestWaitCompactLauncherEndReportsTheContextOverAConsumedLauncherEnd(t *testing.T) {
 	root := t.TempDir()
 	script := filepath.Join(root, "launcher")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+	if err := testenv.WriteExecutable(script, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 100; i++ {
