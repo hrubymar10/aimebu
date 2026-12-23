@@ -108,8 +108,8 @@ that handoff, bounded recent room history, and the project handbook when it
 is a lead. If the outgoing session cannot answer within three minutes of its
 handoff turn, or the whole wait reaches 15 minutes, the server records an
 automatic room-history summary. The agent card shows the source and offers
-Cancel, Retry handoff, or Continue without handoff when those actions are
-available. Identity, role, and room membership stay with the agent; the new
+Cancel, Retry handoff, Continue without handoff, or Force handoff when those actions are
+available; a persisted forced handoff is shown as a non-clickable indicator. Identity, role, and room membership stay with the agent; the new
 harness starts a fresh native session. A quota-only limit-guard hold does not
 by itself block an otherwise eligible switch; an unresolved genuine recovery
 block keeps the switch refused until its recovery item is resolved.
@@ -996,7 +996,7 @@ default and says why. **Use the new default** asks for confirmation and discards
 body edit. **Keep my version** retains the body and acknowledges the current
 default. Existing edits whose earlier default is unknown show the marker once.
 The marker stays in Settings and does not create an Inbox item or notification.
-Unavailable machines, unmapped project folders, launchers, and models are skipped. So is an entry whose provider's active login is already known rejected in the usage snapshot (`auth_missing`, or an expired token), or whose provider is at a usage cap now: the active profile reads a window at 100% whose reset has not come, or the store still holds the provider limit the tool's last turn on the launcher's machine met. The pool also skips an entry whose provider's latest fresh reading (at most 15 minutes old) puts any session or weekly window at or above the project's prelimit threshold (the `usage_skip_threshold` project setting, default 90; like `worker_idle_notice_minutes` it is exposed on the project settings API, with no web control), naming the windows and their resets in the skip ("skipped codex/native/gpt-6-sol: usage prelimit (session 92% resets 2026-12-06T00:26:00Z)"). The pool picks the next healthy entry in rotation order and the spawn notice names the skip ("skipped codex/native/gpt-6-sol: login rejected", "skipped codex/native/gpt-6-sol: usage limited"); an errored snapshot alone does not establish a cap (the profile keeps its previous windows under an errored status, and that retained cap is not the account's confirmed state) while the store's provider limit — recorded from the turn's own process evidence — can still skip whatever the snapshot says; a snapshot skip needs an `ok` status, and a transient HTTP 429 without an exhausted window is not a cap either; the prelimit skip follows the same rule and never fires without a fresh reading. An explicit harness/model spawn is never prelimit-checked. When every entry is rejected, limited or prelimited the pool does not loop: it falls back to the first skipped entry and the notice says every configured default entry is unhealthy. The Spawn dialog
+Unavailable machines, unmapped project folders, launchers, and models are skipped. So is an entry whose provider's active login is already known rejected in the usage snapshot (`auth_missing`, or an expired token), or whose provider is at a usage cap now: the active profile reads a window at 100% whose reset has not come, or the store still holds the provider limit the tool's last turn on the launcher's machine met. The pool also skips an entry whose provider's latest fresh reading (at most 15 minutes old) puts any session or weekly window at or above the project's prelimit threshold (the `usage_skip_threshold` project setting, default 90, shown as "Usage prelimit threshold (%)" on the project settings page), naming the windows and their resets in the skip ("skipped codex/native/gpt-6-sol: usage prelimit (session 92% resets 2026-12-06T00:26:00Z)"). The pool picks the next healthy entry in rotation order and the spawn notice names the skip ("skipped codex/native/gpt-6-sol: login rejected", "skipped codex/native/gpt-6-sol: usage limited"); an errored snapshot alone does not establish a cap (the profile keeps its previous windows under an errored status, and that retained cap is not the account's confirmed state) while the store's provider limit — recorded from the turn's own process evidence — can still skip whatever the snapshot says; a snapshot skip needs an `ok` status, and a transient HTTP 429 without an exhausted window is not a cap either; the prelimit skip follows the same rule and never fires without a fresh reading. An explicit harness/model spawn is never prelimit-checked. When every entry is rejected, limited or prelimited the pool does not loop: it falls back to the first skipped entry and the notice says every configured default entry is unhealthy. The Spawn dialog
 prefills the next available choice and remains editable. Roles are global
 only, with no per-project roles.
 
@@ -1486,7 +1486,7 @@ keeps CLI discovery separate from bounded model choices.
 | --- | --- | --- | --- |
 | Claude Code | Yes | Yes | Native and Docker |
 | Codex | Yes | Yes | Native and Docker |
-| Pi | Yes | Yes | Native only; Docker uses a turn-scoped URL for attachments |
+| Pi | Yes | Yes | Native and Docker |
 | OpenCode | Yes | Yes | Native and Docker (the launcher must forward environment variables) |
 | Mistral Vibe | Yes | Yes | Native and Docker (the launcher must forward environment variables) |
 

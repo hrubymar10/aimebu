@@ -29,6 +29,7 @@ export class ProjectStore {
     this.detailsBusy = signal(false);
     this.flags = { autoResume: signal({ checked: false, disabled: true }), worktrees: signal({ checked: false, disabled: true }), homeLeadOnly: signal({ checked: false, disabled: true }), workerRecoveryToLead: signal({ checked: false, disabled: true }) };
     this.workerRecoveryMinutes = signal({ value: 30, disabled: true });
+    this.usageSkipThreshold = signal({ value: 90, disabled: true });
     this.commitGuard = signal({ saved: '', disabled: true });
     this.commandGuard = signal({ saved: '', disabled: true });
     this.commandEnv = signal({ saved: '', disabled: true });
@@ -74,6 +75,7 @@ export class ProjectStore {
       this.projectID.value = id || ''; this.revision.value++; this.error.value = ''; this.lifecycleBusy.value = ''; this.lifecycleTurn++;
       for (const flag of Object.values(this.flags)) flag.value = { checked: false, disabled: true };
       this.workerRecoveryMinutes.value = { value: 30, disabled: true };
+      this.usageSkipThreshold.value = { value: 90, disabled: true };
       this.commitGuard.value = { saved: '', disabled: true };
       this.commandGuard.value = { saved: '', disabled: true };
       this.commandEnv.value = { saved: '', disabled: true };
@@ -89,6 +91,7 @@ export class ProjectStore {
       if (!this.alive || generation !== this.generation) return;
       for (const name of Object.keys(this.flags)) this.flags[name].value = { checked: flagValue(name, settings), disabled: false };
       this.workerRecoveryMinutes.value = { value: settings.worker_recovery_escalate_minutes || 30, disabled: false };
+      this.usageSkipThreshold.value = { value: settings.usage_skip_threshold || 90, disabled: false };
       this.maxLiveAgents.value = { value: settings.max_live_agents || 10, disabled: false };
       this.dispatcherWorkerQuota.value = { value: settings.dispatcher_worker_quota || 0, disabled: false };
       this.commitGuard.value = { saved: settings.commit_guard_patterns || '', disabled: false };
@@ -140,6 +143,19 @@ export class ProjectStore {
       if (this.alive && generation === this.generation) this.workerRecoveryMinutes.value = { value: settings.worker_recovery_escalate_minutes, disabled: false };
     } catch (failure) {
       if (this.alive && generation === this.generation) { this.workerRecoveryMinutes.value = previous; this.error.value = failure.message; }
+    }
+  }
+
+  async saveUsageSkipThreshold(value) {
+    const id = this.projectID.peek(), generation = this.generation, previous = this.usageSkipThreshold.peek();
+    const threshold = Number(value);
+    if (!Number.isInteger(threshold) || threshold < 1 || threshold > 100) { this.error.value = 'Usage prelimit threshold must be 1 to 100.'; return; }
+    this.usageSkipThreshold.value = { value: threshold, disabled: true };
+    try {
+      const settings = await this.source.update(id, { usage_skip_threshold: threshold });
+      if (this.alive && generation === this.generation) this.usageSkipThreshold.value = { value: settings.usage_skip_threshold, disabled: false };
+    } catch (failure) {
+      if (this.alive && generation === this.generation) { this.usageSkipThreshold.value = previous; this.error.value = failure.message; }
     }
   }
 

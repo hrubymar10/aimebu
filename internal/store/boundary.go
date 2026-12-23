@@ -378,6 +378,9 @@ func (s *Store) DecideBoundary(ctx context.Context, itemID, userID, key, choice 
 						return "", err
 					}
 				}
+				if err := tx.cleanupSwitchHandoff(agentID); err != nil {
+					return "", err
+				}
 				if _, err := tx.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, agentID); err != nil {
 					return "", err
 				}

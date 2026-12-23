@@ -34,6 +34,8 @@ type AgentSwitch struct {
 	CanCancel       bool            `json:"can_cancel"`
 	CanRetry        bool            `json:"can_retry"`
 	CanContinue     bool            `json:"can_continue"`
+	ForceHandoff    bool            `json:"force_handoff"`
+	CanForceHandoff bool            `json:"can_force_handoff"`
 	// CompletedAt is the time the switch finished: the "started" state carries it while switchStartedVisibleWindow lasts.
 	CompletedAt string `json:"completed_at,omitempty"`
 }
@@ -45,14 +47,15 @@ func (item *AgentSwitch) setContinuityActions(turnOpen bool) {
 	// continue action.
 	item.CanContinue = item.CanCancel && item.HandoffStatus != "kept"
 	item.CanRetry = item.State == "draining" && item.HandoffStatus == "automatic" && !turnOpen
+	item.CanForceHandoff = item.State == "draining" && (item.HandoffStatus == "waiting" || item.HandoffStatus == "pending") && !item.ForceHandoff
 }
 
 var errSwitchTargetUnavailable = errors.New("target machine is no longer approved")
 
 func (s *Store) agentSwitch(ctx context.Context, id string) (*AgentSwitch, error) {
 	var item AgentSwitch
-	err := s.readDB.QueryRowContext(ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error FROM agent_switch WHERE agent_id=?`, id).
-		Scan(&item.State, &item.Tool, &item.Variant, &item.Model, &item.MachineID, &item.Error)
+	err := s.readDB.QueryRowContext(ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error,force_handoff FROM agent_switch WHERE agent_id=?`, id).
+		Scan(&item.State, &item.Tool, &item.Variant, &item.Model, &item.MachineID, &item.Error, &item.ForceHandoff)
 	if errors.Is(err, sql.ErrNoRows) {
 		var status, completedAt string
 		if err := s.readDB.QueryRowContext(ctx, `SELECT status,COALESCE(completed_at,'') FROM switch_handoff WHERE agent_id=?`, id).Scan(&status, &completedAt); errors.Is(err, sql.ErrNoRows) {
@@ -170,7 +173,17 @@ func (tx *Tx) BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, mod
 	if err != nil {
 		return AgentCard{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO agent_switch(agent_id,room_id,tool,variant,launcher_id,model,provider,machine_id,checkout_path,state,requested_at) VALUES (?,?,?,?,?,?,?,?,?,'draining',?)`, id, roomID, tool, variant, nullableString(launcherID), model, provider, machineID, nullableString(checkoutPath), timestamp()); err != nil {
+	var effortCell any
+	if effort != nil {
+		value := *effort
+		if value != "" {
+			if err := ValidateEffort(&value); err != nil {
+				return AgentCard{}, err
+			}
+		}
+		effortCell = value
+	}
+	if _, err := tx.Exec(`INSERT INTO agent_switch(agent_id,room_id,tool,variant,launcher_id,model,provider,machine_id,checkout_path,state,requested_at,effort_preference) VALUES (?,?,?,?,?,?,?,?,?,'draining',?,?)`, id, roomID, tool, variant, nullableString(launcherID), model, provider, machineID, nullableString(checkoutPath), timestamp(), effortCell); err != nil {
 		return AgentCard{}, err
 	}
 	if _, err := tx.Exec(`UPDATE agent SET desired='not_accepting',desired_rev=desired_rev+1 WHERE id=?`, id); err != nil {
@@ -181,17 +194,6 @@ func (tx *Tx) BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, mod
 	// have queued it on, and brings the project's pool card back in line (the agent may have been its last affected one).
 	if _, err := tx.Exec(`UPDATE agent SET pool_origin='explicit',pool_kept_sig=NULL WHERE id=? AND pool_origin IN ('pool','unknown')`, id); err != nil {
 		return AgentCard{}, err
-	}
-	if effort != nil {
-		value := *effort
-		if value != "" {
-			if err := ValidateEffort(&value); err != nil {
-				return AgentCard{}, err
-			}
-		}
-		if _, err := tx.Exec(`UPDATE agent SET effort_preference=? WHERE id=?`, nullableString(value), id); err != nil {
-			return AgentCard{}, err
-		}
 	}
 	if _, err := tx.Exec(`DELETE FROM pool_respawn WHERE agent_id=?`, id); err != nil {
 		return AgentCard{}, err
@@ -358,11 +360,33 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 							controls = append(controls, card)
 						}
 					}
-					if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=?`, "the target machine is refused by server policy (remote machines disabled)", item.id); err != nil {
+					if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error=?,force_handoff=0 WHERE agent_id=?`, "the target machine is refused by server policy (remote machines disabled)", item.id); err != nil {
 						return err
 					}
 					if _, err := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); err != nil {
 						return err
+					}
+					continue
+				}
+				var machineApproved, machineRevoked bool
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT approved,revoked_at IS NOT NULL FROM machine WHERE id=?`, machineID).Scan(&machineApproved, &machineRevoked); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=?,force_handoff=0 WHERE agent_id=?`, errSwitchTargetUnavailable.Error(), item.id); updateErr != nil {
+							return updateErr
+						}
+						if _, eventErr := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); eventErr != nil {
+							return eventErr
+						}
+						continue
+					}
+					return err
+				}
+				if !machineApproved || machineRevoked {
+					if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=?,force_handoff=0 WHERE agent_id=?`, errSwitchTargetUnavailable.Error(), item.id); updateErr != nil {
+						return updateErr
+					}
+					if _, eventErr := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); eventErr != nil {
+						return eventErr
 					}
 					continue
 				}
@@ -402,7 +426,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 							return err
 						}
 					}
-					if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error='Supervisor rejected the new adapter.' WHERE agent_id=?`, item.id); err != nil {
+					if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error='Supervisor rejected the new adapter.',force_handoff=0 WHERE agent_id=?`, item.id); err != nil {
 						return err
 					}
 					if _, err := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, AgentID: item.id, PayloadJSON: "{}"}); err != nil {
@@ -422,6 +446,28 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 						}
 						if _, err := tx.AppendEvent(Event{Kind: "agent_control_requested", ProjectID: projectID, AgentID: item.id,
 							PayloadJSON: payloadJSON(map[string]string{"desired": "not_accepting", "actor_kind": "system", "actor_id": "agent_switch"})}); err != nil {
+							return err
+						}
+					}
+					var requestedEffort sql.NullString
+					if err := tx.tx.QueryRowContext(tx.ctx, `SELECT effort_preference FROM agent_switch WHERE agent_id=?`, item.id).Scan(&requestedEffort); err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return err
+					}
+					if requestedEffort.Valid {
+						if _, err := tx.Exec(`UPDATE agent SET effort_preference=? WHERE id=?`, nullableString(requestedEffort.String), item.id); err != nil {
+							return err
+						}
+					}
+					var effectiveEffort sql.NullString
+					if err := tx.tx.QueryRowContext(tx.ctx, `SELECT effort_preference FROM agent WHERE id=?`, item.id).Scan(&effectiveEffort); err != nil {
+						return err
+					}
+					if effectiveEffort.Valid && effectiveEffort.String != "" && !adapter.EffortSupported(item.tool, effectiveEffort.String) {
+						if _, err := tx.Exec(`UPDATE agent SET effort_preference=NULL WHERE id=?`, item.id); err != nil {
+							return err
+						}
+						if _, err := tx.InsertMessage(Message{RoomID: item.roomID, AuthorKind: "system", AuthorID: "system",
+							Body: "Reasoning effort preference was cleared because the new harness cannot use it."}); err != nil {
 							return err
 						}
 					}
@@ -453,7 +499,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 				return err
 			}
 			if !roomOpen {
-				if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error='Room closed during the switch.' WHERE agent_id=?`, item.id); err != nil {
+				if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error='Room closed during the switch.',force_handoff=0 WHERE agent_id=?`, item.id); err != nil {
 					return err
 				}
 				if _, err := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); err != nil {
@@ -470,7 +516,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			}
 			if err := tx.guardActiveWorktree(item.id); err != nil {
 				if errors.Is(err, ErrResumeWorktreeGone) {
-					if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=?`, "The room's worktree was removed; reopen the room and start a worktree again before switching the agent.", item.id); updateErr != nil {
+					if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=?,force_handoff=0 WHERE agent_id=?`, "The room's worktree was removed; reopen the room and start a worktree again before switching the agent.", item.id); updateErr != nil {
 						return updateErr
 					}
 					if _, eventErr := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); eventErr != nil {
@@ -489,7 +535,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 				if item.machineID != currentMachine {
 					if err := tx.moveSwitchCheckout(item.id, projectID, item.machineID, item.checkoutPath); err != nil {
 						if errors.Is(err, ErrScopeMismatch) || errors.Is(err, ErrInvalidTransition) || errors.Is(err, errSwitchTargetUnavailable) {
-							if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=?`, err.Error(), item.id); updateErr != nil {
+							if _, updateErr := tx.Exec(`UPDATE agent_switch SET state='failed',error=?,force_handoff=0 WHERE agent_id=?`, err.Error(), item.id); updateErr != nil {
 								return updateErr
 							}
 							if _, eventErr := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); eventErr != nil {
@@ -551,19 +597,6 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			if err := tx.failPendingAgentCompact(item.id, "agent session switched before compaction ran"); err != nil {
 				return err
 			}
-			var effort sql.NullString
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT effort_preference FROM agent WHERE id=?`, item.id).Scan(&effort); err != nil {
-				return err
-			}
-			if effort.Valid && !adapter.EffortSupported(item.tool, effort.String) {
-				if _, err := tx.Exec(`UPDATE agent SET effort_preference=NULL WHERE id=?`, item.id); err != nil {
-					return err
-				}
-				if _, err := tx.InsertMessage(Message{RoomID: item.roomID, AuthorKind: "system", AuthorID: "system",
-					Body: "Reasoning effort preference was cleared because the new harness cannot use it."}); err != nil {
-					return err
-				}
-			}
 			if _, err := tx.Exec(`UPDATE switch_handoff SET successor_generation=? WHERE agent_id=?`, generation+1, item.id); err != nil {
 				return err
 			}
@@ -616,14 +649,29 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 // The handoff is room-local: content from other joined rooms must never be
 // copied into this room. The addressed system message creates a queued note.
 func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel string, moved bool) error {
-	change := fmt.Sprintf("%s/%s/%s/%s to %s/%s/%s/%s", oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel)
-	var slug string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT slug FROM agent WHERE id=?`, agentID).Scan(&slug); err != nil {
+	var slug, finalMachine string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT slug,COALESCE(machine_id,'') FROM agent WHERE id=?`, agentID).Scan(&slug, &finalMachine); err != nil {
 		return err
 	}
-	var source, raw string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT source,body_json FROM switch_handoff WHERE agent_id=? AND status IN ('ready','automatic')`, agentID).Scan(&source, &raw)
+	if err := tx.dropQueuedSwitchHandoffNotes(agentID); err != nil {
+		return err
+	}
+	change := fmt.Sprintf("%s/%s/%s/%s to %s/%s/%s/%s", oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel)
+	var source, raw, storedTool, storedVariant, storedProvider, storedModel, storedMachine string
+	var storedMoved bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT source,body_json,old_tool,old_variant,old_provider,old_model,old_machine_id,moved_checkout FROM switch_handoff WHERE agent_id=? AND status IN ('ready','automatic')`, agentID).
+		Scan(&source, &raw, &storedTool, &storedVariant, &storedProvider, &storedModel, &storedMachine, &storedMoved)
 	if err == nil {
+		if storedTool != "" {
+			oldTool, oldVariant, oldProvider, oldModel = storedTool, storedVariant, storedProvider, storedModel
+		}
+		if storedMachine != "" && storedMachine != finalMachine || storedMoved {
+			moved = true
+		}
+		if _, err := tx.Exec(`UPDATE switch_handoff SET moved_checkout=? WHERE agent_id=?`, moved, agentID); err != nil {
+			return err
+		}
+		change = fmt.Sprintf("%s/%s/%s/%s to %s/%s/%s/%s", oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel)
 		var handoff SwitchHandoffBody
 		if err := json.Unmarshal([]byte(raw), &handoff); err != nil {
 			return err
@@ -688,6 +736,10 @@ func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvi
 // insertKeptSwitchNotice posts the one-line notice a kept switch announces with: the model changed, the native session
 // continues with its history, and no handoff was needed. It addresses the agent alone, like the handoff summary would.
 func (tx *Tx) insertKeptSwitchNotice(agentID, roomID, oldModel, newModel string) error {
+	var storedOldModel string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT old_model FROM switch_handoff WHERE agent_id=?`, agentID).Scan(&storedOldModel); err == nil && storedOldModel != "" {
+		oldModel = storedOldModel
+	}
 	body := fmt.Sprintf("Switched model from %s to %s; the native session continues with its history. No handoff was needed.", oldModel, newModel)
 	_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{agentID}})
 	return err

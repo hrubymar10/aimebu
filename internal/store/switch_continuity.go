@@ -102,8 +102,35 @@ func formatSwitchHandoffBody(body SwitchHandoffBody) string {
 // session the new model.
 func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant, model, provider string, effort *string, machineID, checkoutPath, launcherID string, rev int64, freshSession bool) (AgentCard, error) {
 	var prior string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired FROM agent WHERE id=?`, id).Scan(&prior); err != nil {
+	var currentTool, currentVariant, currentProvider, currentModel, currentMachine string
+	var generation int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired,tool,variant,provider,model,COALESCE(machine_id,''),generation FROM agent WHERE id=?`, id).
+		Scan(&prior, &currentTool, &currentVariant, &currentProvider, &currentModel, &currentMachine, &generation); err != nil {
 		return AgentCard{}, err
+	}
+	var priorSwitch string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT state FROM agent_switch WHERE agent_id=?`, id).Scan(&priorSwitch); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AgentCard{}, err
+	}
+	oldTool, oldVariant, oldProvider, oldModel, oldMachine := currentTool, currentVariant, currentProvider, currentModel, currentMachine
+	var oldMoved bool
+	if priorSwitch == "failed" {
+		var storedTool, storedVariant, storedProvider, storedModel, storedMachine string
+		var storedMoved, spawnFailed bool
+		var successorGeneration int
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT old_tool,old_variant,old_provider,old_model,old_machine_id,moved_checkout,successor_generation,
+			EXISTS(SELECT 1 FROM event e WHERE e.agent_id=? AND e.kind='agent_spawn_failed' AND json_extract(e.payload_json,'$.generation')=?) FROM switch_handoff WHERE agent_id=?`, id, generation, id).
+			Scan(&storedTool, &storedVariant, &storedProvider, &storedModel, &storedMachine, &storedMoved, &successorGeneration, &spawnFailed)
+		if err == nil && successorGeneration > 0 && successorGeneration == generation && spawnFailed {
+			if storedTool != "" {
+				oldTool, oldVariant, oldProvider, oldModel, oldMachine, oldMoved = storedTool, storedVariant, storedProvider, storedModel, storedMachine, storedMoved
+			}
+			if err := tx.dropQueuedSwitchHandoffNotes(id); err != nil {
+				return AgentCard{}, err
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return AgentCard{}, err
+		}
 	}
 	// The prior handoff record gives way to this switch; its card line is already gone after switchStartedVisibleWindow.
 	if _, err := tx.Exec(`DELETE FROM switch_handoff WHERE agent_id=?`, id); err != nil {
@@ -130,7 +157,8 @@ func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant,
 	if keep {
 		status = "kept"
 	}
-	if _, err := tx.Exec(`INSERT INTO switch_handoff(agent_id,room_id,status,requested_at,overall_deadline,prior_desired) VALUES (?,?,?,?,?,?)`, id, roomID, status, now.Format(timestampLayout), now.Add(switchOverallWindow).Format(timestampLayout), prior); err != nil {
+	if _, err := tx.Exec(`INSERT INTO switch_handoff(agent_id,room_id,status,requested_at,overall_deadline,prior_desired,old_tool,old_variant,old_provider,old_model,old_machine_id,moved_checkout) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, roomID, status, now.Format(timestampLayout), now.Add(switchOverallWindow).Format(timestampLayout), prior, oldTool, oldVariant, oldProvider, oldModel, oldMachine, oldMoved); err != nil {
 		return AgentCard{}, err
 	}
 	switch {
@@ -203,6 +231,36 @@ func (tx *Tx) switchKeepDecision(id, tool, variant, machineID, checkoutPath, lau
 	return true, "", err
 }
 
+// cleanupSwitchHandoff removes a pending switch's handoff marker and its not-yet-dispatched turn. A handing-off turn keeps its mapping so a late answer can be consumed and discarded.
+func (tx *Tx) cleanupSwitchHandoff(agentID string) error {
+	var status string
+	var turnID sql.NullString
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT status,turn_id FROM switch_handoff WHERE agent_id=?`, agentID).Scan(&status, &turnID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if turnID.Valid && turnID.String != "" && status != "handing_off" {
+		if _, err := tx.Exec(`UPDATE turn SET exec='killed',settle='settled',ended_at=? WHERE id=? AND exec='pending'`, timestamp(), turnID.String); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM switch_handoff_turn WHERE turn_id=?`, turnID.String); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`DELETE FROM switch_handoff WHERE agent_id=?`, agentID)
+	return err
+}
+
+func (tx *Tx) dropQueuedSwitchHandoffNotes(agentID string) error {
+	_, err := tx.Exec(`UPDATE note SET state='dropped' WHERE agent_id=? AND state='queued' AND message_id IN (
+		SELECT id FROM message WHERE switch_handoff_json IS NOT NULL
+		OR (author_kind='system' AND author_id='system' AND body LIKE 'Switched model from % to %; the native session continues with its history. No handoff was needed.'))`, agentID)
+	return err
+}
+
 func (tx *Tx) switchAutomaticHandoff(agentID, roomID, reason string) error {
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT author_id,body FROM message WHERE room_id=? ORDER BY seq DESC LIMIT 8`, roomID)
 	if err != nil {
@@ -230,11 +288,21 @@ func (tx *Tx) switchAutomaticHandoff(agentID, roomID, reason string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`UPDATE agent_switch SET force_handoff=0 WHERE agent_id=?`, agentID); err != nil {
+		return err
+	}
 	_, err = tx.Exec(`UPDATE switch_handoff SET status='automatic',source='automatic',body_json=?,error=? WHERE agent_id=?`, string(encoded), reason, agentID)
 	return err
 }
 
 func (tx *Tx) beginSwitchHandoffTurn(agentID, roomID string, generation int) error {
+	var exists bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM switch_handoff_turn ht JOIN turn t ON t.id=ht.turn_id WHERE ht.agent_id=? AND (t.exec IN ('pending','running') OR t.settle='pending'))`, agentID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
 	var sessionID string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM session WHERE agent_id=? AND generation=?`, agentID, generation).Scan(&sessionID); err != nil {
 		return err
@@ -246,8 +314,20 @@ func (tx *Tx) beginSwitchHandoffTurn(agentID, roomID string, generation int) err
 	if _, err := tx.Exec(`INSERT INTO switch_handoff_turn(turn_id,agent_id) VALUES (?,?)`, turn.ID, agentID); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE switch_handoff SET status='pending',turn_id=? WHERE agent_id=?`, turn.ID, agentID)
-	return err
+	res, err := tx.Exec(`UPDATE switch_handoff SET status='pending',turn_id=? WHERE agent_id=? AND status='waiting' AND turn_id IS NULL`, turn.ID, agentID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		if _, err := tx.Exec(`DELETE FROM switch_handoff_turn WHERE turn_id=?`, turn.ID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM turn WHERE id=? AND exec='pending'`, turn.ID)
+		return err
+	}
+	return nil
 }
 
 func (tx *Tx) switchHandoffStatus(agentID string) (status, roomID, deadline, turnID string, err error) {
@@ -261,6 +341,9 @@ func (tx *Tx) switchHandoffStatus(agentID string) (status, roomID, deadline, tur
 func (tx *Tx) finishSwitchHandoff(agentID, roomID string, source string, body SwitchHandoffBody) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE agent_switch SET force_handoff=0 WHERE agent_id=?`, agentID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE switch_handoff SET status='ready',source=?,body_json=? WHERE agent_id=?`, source, string(encoded), agentID); err != nil {
@@ -322,7 +405,8 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 	err := func() error {
 		var projectID, desired, prior, state, status, roomID, turnID string
 		var currentRev int64
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.desired,a.desired_rev,h.prior_desired,sw.state,h.status,h.room_id,COALESCE(h.turn_id,'') FROM agent a JOIN agent_switch sw ON sw.agent_id=a.id JOIN switch_handoff h ON h.agent_id=a.id WHERE a.id=?`, agentID).Scan(&projectID, &desired, &currentRev, &prior, &state, &status, &roomID, &turnID); err != nil {
+		var forceHandoff bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.desired,a.desired_rev,h.prior_desired,sw.state,h.status,h.room_id,COALESCE(h.turn_id,''),sw.force_handoff FROM agent a JOIN agent_switch sw ON sw.agent_id=a.id JOIN switch_handoff h ON h.agent_id=a.id WHERE a.id=?`, agentID).Scan(&projectID, &desired, &currentRev, &prior, &state, &status, &roomID, &turnID, &forceHandoff); err != nil {
 			return err
 		}
 		if rev != currentRev {
@@ -346,6 +430,14 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 				if _, err := tx.Exec(`UPDATE turn SET exec='killed',settle='settled',ended_at=? WHERE id=? AND exec='pending'`, timestamp(), turnID); err != nil {
 					return err
 				}
+				if status == "pending" {
+					if _, err := tx.Exec(`DELETE FROM switch_handoff_turn WHERE turn_id=?`, turnID); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := tx.Exec(`UPDATE agent_switch SET force_handoff=0 WHERE agent_id=?`, agentID); err != nil {
+				return err
 			}
 			if _, err := tx.Exec(`UPDATE switch_handoff SET status='cancelled' WHERE agent_id=?`, agentID); err != nil {
 				return err
@@ -386,6 +478,9 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 			if status != "automatic" {
 				return ErrInvalidTransition
 			}
+			if _, err := tx.Exec(`UPDATE agent_switch SET force_handoff=0 WHERE agent_id=?`, agentID); err != nil {
+				return err
+			}
 			if turnID != "" {
 				var open bool
 				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT exec IN ('pending','running') OR settle='pending' FROM turn WHERE id=?`, turnID).Scan(&open); err != nil {
@@ -403,6 +498,15 @@ func (tx *Tx) SwitchContinuityAction(agentID, actorID, action string, rev int64)
 					return err
 				}
 				if _, err := tx.Exec(`UPDATE agent SET desired='active',desired_rev=desired_rev+1 WHERE id=?`, agentID); err != nil {
+					return err
+				}
+			}
+		case "force-handoff":
+			if status != "waiting" && status != "pending" {
+				return ErrInvalidTransition
+			}
+			if !forceHandoff {
+				if _, err := tx.Exec(`UPDATE agent_switch SET force_handoff=1 WHERE agent_id=? AND state='draining' AND force_handoff=0`, agentID); err != nil {
 					return err
 				}
 			}
@@ -435,6 +539,8 @@ type SwitchPreview struct {
 	CanCancel        bool   `json:"can_cancel"`
 	CanRetry         bool   `json:"can_retry"`
 	CanContinue      bool   `json:"can_continue"`
+	ForceHandoff     bool   `json:"force_handoff"`
+	CanForceHandoff  bool   `json:"can_force_handoff"`
 	// SessionPlan is the plan this switch will follow: "keep" when the native session is kept under the new model, "fresh"
 	// when a new session starts with a handoff summary. The plan follows the request's session_plan: an empty one keeps where
 	// possible and falls back to fresh with the reason in SessionPlanReason.
@@ -476,7 +582,8 @@ func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID
 			out.HandoffStatus = "automatic"
 		}
 		var status, turnID, switchState string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT h.status,COALESCE(h.turn_id,''),sw.state FROM switch_handoff h JOIN agent_switch sw ON sw.agent_id=h.agent_id WHERE h.agent_id=?`, agentID).Scan(&status, &turnID, &switchState)
+		var forceHandoff bool
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT h.status,COALESCE(h.turn_id,''),sw.state,sw.force_handoff FROM switch_handoff h JOIN agent_switch sw ON sw.agent_id=h.agent_id WHERE h.agent_id=?`, agentID).Scan(&status, &turnID, &switchState, &forceHandoff)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -487,6 +594,8 @@ func (s *Store) AgentSwitchPreview(ctx context.Context, agentID, actorID, roomID
 			// continue action (the same rule as the card's setContinuityActions).
 			out.CanContinue = out.CanCancel && status != "kept"
 			out.CanRetry = switchState == "draining" && status == "automatic"
+			out.ForceHandoff = forceHandoff
+			out.CanForceHandoff = switchState == "draining" && (status == "waiting" || status == "pending") && !forceHandoff
 			if out.CanRetry && turnID != "" {
 				var open bool
 				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT exec IN ('pending','running') OR settle='pending' FROM turn WHERE id=?`, turnID).Scan(&open); err != nil {

@@ -1214,6 +1214,7 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .switch-preview p { margin: var(--space-3) 0; color: var(--text-secondary); font-size: var(--font-md); }
 .agent-switch-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-2) 0 var(--space-4); }
 .agent-switch-actions .btn { padding: var(--space-2) var(--space-4); font-size: var(--font-sm); }
+.agent-switch-forced { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--orange); font-size: var(--font-sm); }
 
 /* A composer that cannot be used yet (the project setup is not finished, so it is inert) is dimmed as a whole: formatting, attach, emoji and send, not only the one control that
    happens to be disabled, so none of them looks usable. */

@@ -87,3 +87,59 @@ func TestAgentSwitchRefusesGenuineRecoveryUntilResolved(t *testing.T) {
 		t.Fatalf("switch after recovery resolved: %d %+v", status, raw)
 	}
 }
+
+// A draining handoff exposes the one-shot force action over HTTP and replays
+// the stored card for the same idempotency key without a duplicate turn.
+func TestAgentSwitchForceHandoffActionAndReplay(t *testing.T) {
+	f, card := recoverySwitchFixture(t)
+	if status, raw := recoverySwitchPost(t, f, card, "force-handoff-request"); status != 202 {
+		t.Fatalf("request %d %+v", status, raw)
+	}
+	pending, err := f.db.AgentCardByID(t.Context(), card.ID)
+	if err != nil || pending.Switch == nil || !pending.Switch.CanForceHandoff {
+		t.Fatalf("pending %+v %v", pending.Switch, err)
+	}
+	action := func(key string, rev int64) (int, map[string]any) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"rev": rev})
+		req, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/agents/"+card.ID+"/switch/force-handoff", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", f.csrf)
+		req.Header.Set("Idempotency-Key", key)
+		req.AddCookie(f.cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var raw map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, raw
+	}
+	status, forced := action("force-handoff-action", pending.DesiredRev)
+	if status != 200 || forced["switch"] == nil {
+		t.Fatalf("force %d %+v", status, forced)
+	}
+	state, _ := forced["switch"].(map[string]any)
+	if state["force_handoff"] != true || state["can_force_handoff"] != false {
+		t.Fatalf("forced switch %+v", state)
+	}
+	status, replay := action("force-handoff-action", pending.DesiredRev)
+	if status != 200 || replay["desired_rev"] != forced["desired_rev"] {
+		t.Fatalf("replay %d %+v", status, replay)
+	}
+	state, _ = replay["switch"].(map[string]any)
+	if state["force_handoff"] != true || state["can_force_handoff"] != false {
+		t.Fatalf("replayed switch %+v", state)
+	}
+	status, again := action("force-handoff-again", pending.DesiredRev)
+	if status != 200 {
+		t.Fatalf("repeat %d %+v", status, again)
+	}
+	state, _ = again["switch"].(map[string]any)
+	if state["force_handoff"] != true || state["can_force_handoff"] != false {
+		t.Fatalf("repeated switch %+v", state)
+	}
+}

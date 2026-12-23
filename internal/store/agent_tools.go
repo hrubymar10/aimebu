@@ -962,8 +962,8 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 	}
 	if err == nil {
 		var item AgentSwitch
-		switchErr := tx.tx.QueryRowContext(tx.ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error FROM agent_switch WHERE agent_id=?`, id).
-			Scan(&item.State, &item.Tool, &item.Variant, &item.Model, &item.MachineID, &item.Error)
+		switchErr := tx.tx.QueryRowContext(tx.ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error,force_handoff FROM agent_switch WHERE agent_id=?`, id).
+			Scan(&item.State, &item.Tool, &item.Variant, &item.Model, &item.MachineID, &item.Error, &item.ForceHandoff)
 		if switchErr == nil {
 			card.Switch = &item
 		} else if !errors.Is(switchErr, sql.ErrNoRows) {
@@ -1029,7 +1029,10 @@ func (tx *Tx) SetAgentDesiredSystemStopped(agentID, reason string) (AgentCard, e
 		FROM agent a WHERE a.id=?`, agentID).Scan(&projectID, &roomID); err != nil {
 		return AgentCard{}, err
 	}
-	if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=? AND state IN ('draining','starting')`, reason, agentID); err != nil {
+	if err := tx.cleanupSwitchHandoff(agentID); err != nil {
+		return AgentCard{}, err
+	}
+	if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error=?,force_handoff=0 WHERE agent_id=? AND state IN ('draining','starting')`, reason, agentID); err != nil {
 		return AgentCard{}, err
 	}
 	if _, err := tx.Exec(`UPDATE agent SET desired='stopped',desired_rev=desired_rev+1 WHERE id=?`, agentID); err != nil {

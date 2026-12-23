@@ -48,7 +48,8 @@ export function ProjectPage({ store }) {
       <h3 id="project-scope-control-title">Agents in this project</h3><div class="settings-card"><${ScopeControl} store=${store.scope} /></div>
       <${LiveAgents} store=${store} />
       <${DispatcherQuota} store=${store} /></section>
-    <section id="project-usage-limit" class="usage-limit settings-subsection" aria-labelledby="project-usage-limit-title"><${UsageLimit} store=${store.limit} /></section>
+    <section id="project-usage-limit" class="usage-limit settings-subsection" aria-labelledby="project-usage-limit-title"><${UsageLimit} store=${store.limit} />
+      <div class="settings-row"><div class="settings-row-info"><label class="settings-label" for="project-usage-skip-threshold">Usage prelimit threshold (%)</label><span class="settings-desc" id="project-usage-skip-threshold-desc">Percent of a session or weekly usage window at or above which the role spawn pool's default pick skips that provider and tries the next entry (1 to 100; default 90). It uses the latest fresh reading, at most 15 minutes old. Explicit harness/model choices and role picks on machines other than the one you chose are not skipped.</span></div><div class="settings-control"><input id="project-usage-skip-threshold" class="settings-text-input" type="number" min="1" max="100" step="1" aria-describedby="project-usage-skip-threshold-desc" value=${store.usageSkipThreshold.value.value} disabled=${store.usageSkipThreshold.value.disabled || !['owner', 'operator'].includes(store.project.value?.role)} onChange=${event => store.saveUsageSkipThreshold(event.currentTarget.value)} /></div></div></section>
     <${RoleDefaults} store=${store} />
     <${RolePrompts} store=${store} />
     <${TeamFlowSettings} flow=${store.flow} project=${store.project.value} canEdit=${!!store.project.value && ['owner', 'operator'].includes(store.project.value.role)} />

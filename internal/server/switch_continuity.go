@@ -58,7 +58,7 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	if machineID == "" {
 		machineID = card.MachineID
 	}
-	selectedConn, machineInfo, err := s.selectedMachine(r.Context(), machineID, req.Tool, req.Variant, req.LauncherID)
+	selectedConn, machineInfo, err := s.selectedMachineForProject(r.Context(), card.ProjectID, machineID, req.Tool, req.Variant, req.LauncherID)
 	if err != nil {
 		machineSelectionError(w, machineInfo, err)
 		return
@@ -122,7 +122,7 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	if req.Effort != nil {
 		target["effort"] = *req.Effort
 	}
-	out := map[string]any{"handoff_status": preview.HandoffStatus, "history_window": preview.HistoryWindow, "room_id": req.RoomID, "handbook_included": preview.HandbookIncluded, "can_cancel": preview.CanCancel, "can_retry": preview.CanRetry, "can_continue": preview.CanContinue, "session_plan": preview.SessionPlan, "keep_possible": preview.KeepPossible, "target": target}
+	out := map[string]any{"handoff_status": preview.HandoffStatus, "history_window": preview.HistoryWindow, "room_id": req.RoomID, "handbook_included": preview.HandbookIncluded, "can_cancel": preview.CanCancel, "can_retry": preview.CanRetry, "can_continue": preview.CanContinue, "force_handoff": preview.ForceHandoff, "can_force_handoff": preview.CanForceHandoff, "session_plan": preview.SessionPlan, "keep_possible": preview.KeepPossible, "target": target}
 	// A requested plan needs no reason; only a fallback the preview chose itself carries one.
 	if preview.SessionPlanReason != "" {
 		out["session_plan_reason"] = preview.SessionPlanReason
@@ -149,7 +149,7 @@ func (s *Server) agentSwitchProgress(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) agentSwitchAction(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
-	if action != "cancel" && action != "retry-handoff" && action != "continue" {
+	if action != "cancel" && action != "retry-handoff" && action != "continue" && action != "force-handoff" {
 		apiError(w, 404, "not_found", "unknown switch action")
 		return
 	}
@@ -167,7 +167,7 @@ func (s *Server) agentSwitchAction(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", id, action, req.Rev)))
 	request := store.RequestKey{ActorKind: "user", ActorID: userID(r), Kind: "switch", Key: key, Digest: hex.EncodeToString(digest[:])}
-	_, _, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
+	result, reused, err := s.Store.WithRequestKey(r.Context(), request, func(tx *store.Tx) (string, error) {
 		card, err := tx.SwitchContinuityAction(id, userID(r), action, req.Rev)
 		if err != nil {
 			return "", err
@@ -179,11 +179,13 @@ func (s *Server) agentSwitchAction(w http.ResponseWriter, r *http.Request) {
 		spawnError(w, err)
 		return
 	}
-	card, err := s.Store.AgentCardByID(r.Context(), id)
-	if err != nil {
+	var card store.AgentCard
+	if err := json.Unmarshal([]byte(result), &card); err != nil {
 		fail(w, err)
 		return
 	}
-	_ = s.sendMachineControl(card.MachineID, protocol.Frame{V: protocol.Version, Type: protocol.Control, AgentID: id, Generation: card.Generation, DesiredRev: card.DesiredRev, DesiredState: card.Desired})
+	if !reused && action != "force-handoff" {
+		_ = s.sendMachineControl(card.MachineID, protocol.Frame{V: protocol.Version, Type: protocol.Control, AgentID: id, Generation: card.Generation, DesiredRev: card.DesiredRev, DesiredState: card.Desired})
+	}
 	writeJSON(w, 200, card)
 }

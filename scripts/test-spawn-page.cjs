@@ -35,7 +35,7 @@ const roles = [{ role_key: 'worker', label: 'Worker', emoji: '🔧', cap_is_lead
 const stable = (extra = {}) => ({ 'GET /api/projects/p1/machine-folders': { folders: [{ machine_id: 'm2', folder: '/srv/p1' }] }, 'GET /api/machines?project_id=p1': machines, 'GET /api/roles': roles,
   'GET /api/projects/p1/settings': { reviewer_agents_enabled: true, home_lead_only: true },
   'GET /api/projects/p1/team-flow': { key: 'custom', rev: 1, review_pending: false, template: { key: 'custom', join_rules: [] } },
-  'GET /api/rooms/r1/agent-name': { name: 'nova' }, 'GET /api/spawn-catalog?machine_id=m1': catalog, 'GET /api/spawn-catalog?machine_id=m2': catalog, 'GET /api/projects/p1/role-spawn-defaults/worker/next': { available: false }, 'GET /api/projects/p1/role-spawn-defaults/leader/next': { available: false },
+  'GET /api/rooms/r1/agent-name': { name: 'nova' }, 'GET /api/spawn-catalog?machine_id=m1': catalog, 'GET /api/spawn-catalog?machine_id=m2': catalog, 'GET /api/projects/p1/role-spawn-defaults/worker/next?machine_id=m1': { available: false }, 'GET /api/projects/p1/role-spawn-defaults/leader/next?machine_id=m1': { available: false },
   'GET /api/rooms/r1/agents': [agent('a1', 'ada')], 'GET /api/rooms/r1/members': { humans: [] },
   'POST /api/agents/a1/switch/preview': { room_id: 'r1', handoff_status: 'available', history_window: 40, handbook_included: false, can_cancel: true, can_retry: true, can_continue: true, session_plan: 'keep', session_plan_reason: '', keep_possible: true, keep_blocked_reason: '', target: { tool: 'codex', model: 'gpt-6-mini' } },
   'GET /api/rooms/r2/agent-name': { name: 'luna' }, 'GET /api/rooms/r2/agents': [agent('a9', 'zed', { room_id: 'r2' })], 'GET /api/rooms/r2/members': { humans: [] }, ...extra });
@@ -307,7 +307,7 @@ async function main() {
   // The role's next pool choice preselects its effort along with the model.
   {
     const levels = { tools: [{ tool: 'codex', variant: 'native', label: 'Codex', launcher_id: 'l1', available: true, models: [{ id: 'gpt-6-sol', label: 'GPT-6 Sol', default: true, effort_levels: ['low', 'high'] }, { id: 'gpt-6-mini', label: 'GPT-6 Mini', effort_levels: ['low', 'high'] }] }] };
-    const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/projects/p1/role-spawn-defaults/worker/next': { available: true, launcher_id: 'l1', model: 'gpt-6-mini', effort: 'high', machine_id: 'm1' } }) });
+    const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/projects/p1/role-spawn-defaults/worker/next?machine_id=m1': { available: true, launcher_id: 'l1', model: 'gpt-6-mini', effort: 'high', machine_id: 'm1' } }) });
     await open(page); await ready(page);
     assert.deepEqual(await page.evaluate(() => [document.querySelector('#spawn-form').elements.model.value, document.querySelector('#spawn-form [name=effort]').value]), ['gpt-6-mini', 'high']);
     await page.close();
@@ -360,7 +360,7 @@ async function main() {
     const template = { key: 'leader-dispatcher', join_rules: [{ room_kind: 'routing', allowed_roles: ['leader', 'dispatcher'] }, { room_kind: 'general', allowed_roles: ['worker', 'dispatcher'] }, { room_kind: 'task', allowed_roles: ['worker'] }] };
     const auto = stable({ 'GET /api/rooms/routing/agent-name': { name: 'route' }, 'GET /api/roles': [...roles, { role_key: 'dispatcher', label: 'Dispatcher', emoji: '📣', cap_is_lead: false }],
       'GET /api/projects/p1/team-flow': { key: template.key, rev: 2, review_pending: false, template },
-      'GET /api/projects/p1/role-spawn-defaults/dispatcher/next': { available: false } });
+      'GET /api/projects/p1/role-spawn-defaults/dispatcher/next?machine_id=m1': { available: false } });
     const routing = await mount({ current: room('routing', { team_flow_room_key: 'routing' }), auto });
     await open(routing); await ready(routing);
     assert.deepEqual((await form(routing)).roles, ['🧭 Leader', '📣 Dispatcher']);
@@ -1039,7 +1039,7 @@ async function main() {
   {
     const two = { machines: [...machines.machines, { id: 'm3', name: 'Third', approved: true, connected: true, project_allowed: true }] };
     const page = await mount({ auto: stable({ 'GET /api/machines?project_id=p1': two, 'GET /api/projects/p1/machine-folders': { folders: [{ machine_id: 'm2', folder: '/srv/p1' }, { machine_id: 'm3', folder: '/srv/p3' }] },
-      'GET /api/spawn-catalog?machine_id=m3': catalog, 'GET /api/projects/p1/role-spawn-defaults/leader/next': undefined, 'PUT /api/projects/p1/machine-folders/m2': undefined, 'PUT /api/projects/p1/machine-folders/m3': undefined }) });
+      'GET /api/spawn-catalog?machine_id=m3': catalog, 'GET /api/projects/p1/role-spawn-defaults/leader/next?machine_id=m2': undefined, 'PUT /api/projects/p1/machine-folders/m2': undefined, 'PUT /api/projects/p1/machine-folders/m3': undefined }) });
     await open(page); await ready(page);
     await select(page, 'machine', 'm2');
     await page.waitForFunction(() => !document.querySelector('#spawn-form button[type=submit]').disabled);
@@ -1049,7 +1049,7 @@ async function main() {
     const disabled = () => page.$eval('#spawn-save-folder', node => node.disabled), status = () => page.$eval('#spawn-folder-status', node => node.textContent);
     assert.equal(await disabled(), true);
     await select(page, 'role', 'leader');
-    const preview = await waitRequest(page, 'GET', '/api/projects/p1/role-spawn-defaults/leader/next');
+    const preview = await waitRequest(page, 'GET', '/api/projects/p1/role-spawn-defaults/leader/next?machine_id=m2');
     await answer(page, preview, 200, { available: true, machine_id: 'm3', launcher_id: 'l1', model: 'gpt-6-mini' });
     await page.waitForFunction(() => document.querySelector('#spawn-form [name=machine]').value === 'm3' && !document.querySelector('#spawn-form button[type=submit]').disabled);
     assert.equal(await disabled(), false, 'the role default made another machine the one on show, and its Save is available');
@@ -1217,10 +1217,10 @@ async function main() {
     assert.equal((await state(page)).tools, 0, 'a destroyed panel keeps no tool');
     await page.close();
     // The suggested name, and the role's default.
-    page = await mount({ auto: stable({ 'GET /api/rooms/r1/agent-name': undefined, 'GET /api/projects/p1/role-spawn-defaults/worker/next': undefined }) });
+    page = await mount({ auto: stable({ 'GET /api/rooms/r1/agent-name': undefined, 'GET /api/projects/p1/role-spawn-defaults/worker/next?machine_id=m1': undefined }) });
     await open(page);
     const suggestion = await waitRequest(page, 'GET', '/api/rooms/r1/agent-name');
-    const preview = await waitRequest(page, 'GET', '/api/projects/p1/role-spawn-defaults/worker/next');
+    const preview = await waitRequest(page, 'GET', '/api/projects/p1/role-spawn-defaults/worker/next?machine_id=m1');
     const before = await page.evaluate(() => window.__requests.length);
     await page.evaluate(() => window.__panel.destroy());
     await answer(page, suggestion, 200, { name: 'late' }); await answer(page, preview, 200, { available: true, machine_id: 'm2', launcher_id: 'l2', model: 'opus' }); await settle(page);

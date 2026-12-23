@@ -1167,6 +1167,9 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 		return AgentCard{}, ErrInvalidTransition
 	}
 	if switchState != "" && (desired == "stopped" || switchState == "failed" && desired == "active") {
+		if err := tx.cleanupSwitchHandoff(id); err != nil {
+			return AgentCard{}, err
+		}
 		if _, err := tx.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, id); err != nil {
 			return AgentCard{}, err
 		}

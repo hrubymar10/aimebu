@@ -83,8 +83,8 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 		t.Fatalf("switch activation: %+v %v", controls, err)
 	}
 	card := controls[0]
-	if card.ID != agent.ID || card.Generation != 1 || card.Tool != "claude" || card.Model != "haiku" || card.Switch == nil || card.Switch.State != "starting" || card.EffortPreference != nil {
-		t.Fatalf("new generation %+v", card)
+	if card.ID != agent.ID || card.Generation != 1 || card.Tool != "claude" || card.Model != "haiku" || card.Switch == nil || card.Switch.State != "starting" || card.EffortPreference == nil || *card.EffortPreference != "xhigh" {
+		t.Fatalf("starting generation must keep the outgoing effort until confirmation: %+v", card)
 	}
 	var ended string
 	if err := s.db.QueryRow(`SELECT ended_at FROM session WHERE agent_id=? AND generation=0`, agent.ID).Scan(&ended); err != nil || ended == "" {
@@ -104,8 +104,8 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 			clearedEffort = true
 		}
 	}
-	if !clearedEffort {
-		t.Fatal("the switch did not tell the room it cleared unsupported effort")
+	if clearedEffort {
+		t.Fatal("the unconfirmed switch cleared effort before the successor was confirmed")
 	}
 	if handoff.ID == "" || !strings.Contains(handoff.Body, "finish the feature") || strings.Contains(handoff.Body, "private secret 123") {
 		t.Fatalf("handoff %+v", handoff)
@@ -140,8 +140,21 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	card, err = s.AgentCardByID(ctx, agent.ID)
-	if err != nil || card.Switch != nil {
+	if err != nil || card.Switch != nil || card.EffortPreference != nil {
 		t.Fatalf("completed switch %+v %v", card, err)
+	}
+	messages, err = s.ListMessagesAfter(ctx, room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearedEffort = false
+	for _, message := range messages {
+		if strings.Contains(message.Body, "Reasoning effort preference was cleared") {
+			clearedEffort = true
+		}
+	}
+	if !clearedEffort {
+		t.Fatal("the confirmed switch did not tell the room it cleared unsupported effort")
 	}
 	// A switched leader's new native session receives the durable handbook on
 	// its first delivery, even when the handoff already has room context.
@@ -367,6 +380,102 @@ func TestFailedSwitchStopReactivateAndSameTargetRetry(t *testing.T) {
 			}
 			if _, ready, err := s.PrepareDispatch(ctx, agent.ID, ""); err != nil || !ready {
 				t.Fatalf("dispatch did not resume: ready=%t %v", ready, err)
+			}
+		})
+	}
+}
+
+func TestFailedMovedSwitchRetryKeepsOriginalMetadataAndMoveNotice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		firstMachine, firstPath string
+		firstMoved              bool
+		retryMachine, retryPath string
+	}{
+		{"different_machine", "mch_move_a", "/remote/a", true, "mch_move_b", "/remote/b"},
+		{"same_machine", "mch_move_a", "/remote/a", true, "mch_move_a", "/remote/a"},
+		{"newly_moves", "mch_wake", "/tmp/wake", false, "mch_move_b", "/remote/b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, project, room, agent := continuityFixture(t, false)
+			ctx := context.Background()
+			if _, err := s.db.Exec(`UPDATE agent SET desired='not_accepting',observed='idle' WHERE id=?`, agent.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, machine := range []struct{ id, folder string }{{"mch_move_a", "/remote/a"}, {"mch_move_b", "/remote/b"}} {
+				if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved) VALUES (?,?,'hash',1)`, machine.id, machine.id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,?)`, project.ID, machine.id, machine.folder); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.db.Exec(`INSERT INTO project_machine_allowed(project_id,machine_id,approved_by,approved_at) VALUES (?,?,?,?)`, project.ID, machine.id, "usr_switch_cont", timestamp()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			card, err := s.AgentCardByID(ctx, agent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var requested AgentCard
+			if err := s.Tx(ctx, func(tx *Tx) error {
+				var err error
+				requested, err = tx.BeginAgentSwitchWithContinuity(agent.ID, "usr_switch_cont", room.ID, "claude", "native", "haiku", "anthropic", nil, tc.firstMachine, tc.firstPath, "", card.DesiredRev, true)
+				return err
+			}); err != nil {
+				t.Fatalf("move request: %v", err)
+			}
+			if requested.Switch == nil {
+				t.Fatalf("move request did not start: %+v", requested)
+			}
+			controls, err := s.AdvanceAgentSwitches(ctx)
+			if err != nil || len(controls) != 1 || controls[0].Generation != 1 {
+				t.Fatalf("move cutover %+v %v", controls, err)
+			}
+			var moved bool
+			if err := s.db.QueryRow(`SELECT moved_checkout FROM switch_handoff WHERE agent_id=?`, agent.ID).Scan(&moved); err != nil || moved != tc.firstMoved {
+				t.Fatalf("first switch moved_checkout=%t want %t err=%v", moved, tc.firstMoved, err)
+			}
+			if err := s.FailSpawn(ctx, agent.ID, 1, "adapter unavailable"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AdvanceAgentSwitches(ctx); err != nil {
+				t.Fatal(err)
+			}
+			failed, err := s.AgentCardByID(ctx, agent.ID)
+			if err != nil || failed.Switch == nil || failed.Switch.State != "failed" {
+				t.Fatalf("failed moved switch %+v %v", failed, err)
+			}
+			if err := s.Tx(ctx, func(tx *Tx) error {
+				_, err := tx.BeginAgentSwitchWithContinuity(agent.ID, "usr_switch_cont", room.ID, "claude", "native", "haiku", "anthropic", nil, tc.retryMachine, tc.retryPath, "", failed.DesiredRev, true)
+				return err
+			}); err != nil {
+				t.Fatalf("retry request: %v", err)
+			}
+			controls, err = s.AdvanceAgentSwitches(ctx)
+			if err != nil || len(controls) != 1 || controls[0].Generation != 2 {
+				t.Fatalf("retry cutover %+v %v", controls, err)
+			}
+			var oldTool, oldVariant, oldProvider, oldModel, oldMachine string
+			if err := s.db.QueryRow(`SELECT old_tool,old_variant,old_provider,old_model,old_machine_id,moved_checkout FROM switch_handoff WHERE agent_id=?`, agent.ID).
+				Scan(&oldTool, &oldVariant, &oldProvider, &oldModel, &oldMachine, &moved); err != nil {
+				t.Fatal(err)
+			}
+			if oldTool != "fake" || oldVariant != "test" || oldProvider != "test" || oldModel != "test" || oldMachine != "mch_wake" || !moved {
+				t.Fatalf("retry metadata old=%s/%s/%s/%s machine=%s moved=%t", oldTool, oldVariant, oldProvider, oldModel, oldMachine, moved)
+			}
+			var body, meta string
+			if err := s.db.QueryRow(`SELECT body,switch_handoff_json FROM message WHERE room_id=? AND switch_handoff_json IS NOT NULL ORDER BY seq DESC LIMIT 1`, room.ID).Scan(&body, &meta); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(body, "Switched from fake/test/test/test to claude/native/anthropic/haiku") ||
+				!strings.Contains(body, "Machine changed; verify files in the target checkout.") {
+				t.Fatalf("retry notice body: %q", body)
+			}
+			if !strings.Contains(meta, `"old_tool":"fake"`) || !strings.Contains(meta, `"old_model":"test"`) ||
+				!strings.Contains(meta, `"new_tool":"claude"`) || !strings.Contains(meta, `"new_model":"haiku"`) {
+				t.Fatalf("retry notice metadata: %s", meta)
 			}
 		})
 	}

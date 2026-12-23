@@ -1084,6 +1084,26 @@ async function main() {
       await page.waitForFunction(() => window.__calls.some(call => call[0] === 'update' && call[2]?.worker_recovery_escalate_minutes === 45));
       await page.close();
     }
+    // The usage prelimit threshold exposes the existing project setting on the settings page,
+    // saves a valid 1-100 integer, refuses an out-of-range value without a request, and is read-only for a viewer.
+    {
+      const page = await mount({ settings: { worktree_mode: 'auto' } });
+      await ready(page);
+      assert.deepEqual(await page.$eval('#project-usage-skip-threshold', el => [el.value, el.disabled, el.min, el.max, el.getAttribute('aria-describedby')]),
+        ['90', false, '1', '100', 'project-usage-skip-threshold-desc'], 'the threshold defaults to 90 and is editable by the owner');
+      assert.ok((await page.$eval('#project-usage-skip-threshold-desc', el => el.textContent)).includes('15 minutes'), 'the description states the fresh-reading scope');
+      await page.$eval('#project-usage-skip-threshold', el => { el.value = '75'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.waitForFunction(() => window.__calls.some(call => call[0] === 'update' && call[2]?.usage_skip_threshold === 75));
+      await page.waitForFunction(() => !document.querySelector('#project-usage-skip-threshold').disabled);
+      await page.$eval('#project-usage-skip-threshold', el => { el.value = '101'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent === 'Usage prelimit threshold must be 1 to 100.');
+      assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'update' && call[2]?.usage_skip_threshold !== undefined).length), 1, 'an out-of-range threshold sends nothing');
+      await page.close();
+      const viewer = await mount({ role: 'viewer', settings: { worktree_mode: 'auto', usage_skip_threshold: 80 } });
+      await viewer.waitForFunction(() => document.querySelector('#project-usage-skip-threshold')?.value === '80');
+      assert.equal(await viewer.$eval('#project-usage-skip-threshold', el => el.disabled), true, 'a viewer cannot change the threshold');
+      await viewer.close();
+    }
     // The commit guard field: it shows the saved patterns, saves the text with the icon button, keeps the text when the server names a bad line,
     // reads back after a reload, and is read-only for someone who cannot edit the project.
     {

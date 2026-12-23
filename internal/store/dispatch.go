@@ -74,7 +74,32 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if err != nil {
 			return err
 		}
-		if s.ToolHold(tool) != "" || s.dispatchHeldForSwitch(tool) {
+		var special Turn
+		var handoffTurn bool
+		var lifecycle, roomGate, projectGate string
+		var parentID sql.NullString
+		selErr := tx.tx.QueryRowContext(tx.ctx, `SELECT t.id,t.session_id,t.generation,t.room_id,t.parent_turn_id,t.attempt,t.mode,t.exec,t.compact_session,
+			r.lifecycle,r.gate,p.gate,EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id) FROM turn t JOIN room r ON r.id=t.room_id JOIN agent ag ON ag.id=t.agent_id JOIN project p ON p.id=ag.project_id
+			WHERE t.agent_id=? AND t.exec='pending' AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') AND (t.mode IN ('correction','diagnostic')
+			OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id)
+			OR (t.mode='normal' AND t.parent_turn_id IS NOT NULL AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_kept_fallback_continuation','turn_uncached_limit_continuation','turn_resource_retry','turn_resource_continuation'))))
+			AND COALESCE((SELECT json_extract(e.payload_json,'$.next_attempt_at') FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_resource_retry','turn_resource_continuation') LIMIT 1),'')<=?
+			ORDER BY t.id LIMIT 1`, agentID, s.resourceNow().Format(timestampLayout)).
+			Scan(&special.ID, &special.SessionID, &special.Generation, &special.RoomID, &parentID, &special.Attempt, &special.Mode, &special.Exec, &special.CompactSession, &lifecycle, &roomGate, &projectGate, &handoffTurn)
+		if selErr != nil && !errors.Is(selErr, sql.ErrNoRows) {
+			return selErr
+		}
+		forcedHandoff := false
+		if selErr == nil && handoffTurn && special.Mode == "normal" {
+			var forced bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent_switch sw JOIN switch_handoff h ON h.agent_id=sw.agent_id
+				JOIN switch_handoff_turn ht ON ht.agent_id=sw.agent_id AND ht.turn_id=h.turn_id
+				WHERE sw.agent_id=? AND sw.state='draining' AND sw.force_handoff=1 AND h.status='pending' AND h.turn_id=?)`, agentID, special.ID).Scan(&forced); err != nil {
+				return err
+			}
+			forcedHandoff = forced
+		}
+		if s.dispatchHeldForSwitch(tool) || (!forcedHandoff && s.ToolHold(tool) != "") {
 			// The limit guard judges the host machine's account, so only agents on the host wait for it: a remote machine
 			// has its own login and its own quota.
 			var onHost bool
@@ -85,12 +110,14 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				return nil
 			}
 		}
-		limited, err := tx.providerLimitBlocked(agentID, tool, func() string { return s.HostLogin(tool) }, s.ProviderLimitHeadroom)
-		if err != nil {
-			return err
-		}
-		if limited {
-			return nil
+		if !forcedHandoff {
+			limited, err := tx.providerLimitBlocked(agentID, tool, func() string { return s.HostLogin(tool) }, s.ProviderLimitHeadroom)
+			if err != nil {
+				return err
+			}
+			if limited {
+				return nil
+			}
 		}
 		var switchPending bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent_switch WHERE agent_id=? AND state IN ('starting','failed'))`, agentID).Scan(&switchPending); err != nil {
@@ -106,21 +133,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if gate != "open" {
 			return nil
 		}
-		var special Turn
-		var handoffTurn bool
-		var lifecycle, roomGate, projectGate string
-		var parentID sql.NullString
-		err = tx.tx.QueryRowContext(tx.ctx, `SELECT t.id,t.session_id,t.generation,t.room_id,t.parent_turn_id,t.attempt,t.mode,t.exec,t.compact_session,
-			r.lifecycle,r.gate,p.gate,EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id) FROM turn t JOIN room r ON r.id=t.room_id JOIN agent ag ON ag.id=t.agent_id JOIN project p ON p.id=ag.project_id
-			WHERE t.agent_id=? AND t.exec='pending' AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') AND (t.mode IN ('correction','diagnostic')
-			OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id)
-			OR (t.mode='normal' AND t.parent_turn_id IS NOT NULL AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_kept_fallback_continuation','turn_uncached_limit_continuation','turn_resource_retry','turn_resource_continuation'))))
-			AND COALESCE((SELECT json_extract(e.payload_json,'$.next_attempt_at') FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_resource_retry','turn_resource_continuation') LIMIT 1),'')<=?
-			ORDER BY t.id LIMIT 1`, agentID, s.resourceNow().Format(timestampLayout)).
-			Scan(&special.ID, &special.SessionID, &special.Generation, &special.RoomID, &parentID, &special.Attempt, &special.Mode, &special.Exec, &special.CompactSession, &lifecycle, &roomGate, &projectGate, &handoffTurn)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+		err = selErr
 		if err == nil {
 			special.ParentTurnID = parentID.String
 			if special.Mode == "normal" && !handoffTurn {
@@ -346,6 +359,11 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
 			if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 				return err
+			}
+			if forcedHandoff {
+				if _, err := tx.Exec(`UPDATE agent_switch SET force_handoff=0 WHERE agent_id=? AND force_handoff=1`, agentID); err != nil {
+					return err
+				}
 			}
 			ready = true
 			return nil

@@ -531,7 +531,8 @@ func (s *Server) projectRoleSpawnDefaultNext(w http.ResponseWriter, r *http.Requ
 		definitionError(w, err)
 		return
 	}
-	item, available, err := s.nextRoleSpawnDefault(r.Context(), projectID, roleKey, "")
+	machineID := r.URL.Query().Get("machine_id")
+	item, available, err := s.nextRoleSpawnDefault(r.Context(), projectID, roleKey, machineID)
 	if err != nil {
 		definitionError(w, err)
 		return

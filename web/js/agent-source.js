@@ -62,7 +62,7 @@ export class MockAgentSource {
   }
   async switchPreview(id, params) { return { room_id: params.room_id, handoff_status: 'available', history_window: 40, handbook_included: this.agents.get(id)?.role_key === 'leader', can_cancel: true, can_retry: true, can_continue: true, target: params }; }
   async switchProgress(id) { const agent = this.agents.get(id); return { switch: agent?.switch || null, desired_rev: agent?.desired_rev || 0 }; }
-  async switchAction(id, action) { const agent = this.agents.get(id); if (!agent) throw new Error('Agent not found'); if (action === 'cancel') { clearTimeout(this.switchTimers.get(id)); this.switchTimers.delete(id); delete agent.switch; } else if (agent.switch) agent.switch.handoff_status = action === 'retry-handoff' ? 'pending' : 'automatic'; this.notify(); return { ...agent }; }
+  async switchAction(id, action) { const agent = this.agents.get(id); if (!agent) throw new Error('Agent not found'); if (action === 'cancel') { clearTimeout(this.switchTimers.get(id)); this.switchTimers.delete(id); delete agent.switch; } else if (action === 'force-handoff') { if (agent.switch) { agent.switch.force_handoff = true; agent.switch.can_force_handoff = false; } } else if (agent.switch) agent.switch.handoff_status = action === 'retry-handoff' ? 'pending' : 'automatic'; this.notify(); return { ...agent }; }
   async remove(id) {
     if (!this.agents.has(id)) throw new Error('Agent not found');
     this.agents.delete(id); this.notify();

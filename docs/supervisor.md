@@ -1266,10 +1266,11 @@ bridge next to the agent's files, so a file it cannot return inline (a zip, a
 PDF, text over 64 KB; at most 10 MB) is written, only when the agent asks for
 it, to `<checkout>/.aimebu/attachments/<attachment_id>/<name>` with mode 0600 (as readable as the checkout when the supervisor saves it, below)
 (see [the adapter guide](adapter.md)). The other channels run the tool in the
-server, which asks this supervisor to save it with `attachment_save` (below). Pi Docker has no MCP credential channel, so its private turn input
-includes a turn-scoped HTTP bearer and a server URL reachable from the
-container. That bearer is not journaled or included in receipts, and loses
-access when the turn ends or the agent leaves the room.
+server, which asks this supervisor to save it with `attachment_save` (below). Pi Docker reaches the same HTTP MCP endpoint as the other Docker harnesses
+through its private `mcp.json` and a forwarded key variable; its private turn
+input also includes a turn-scoped HTTP bearer and a server URL reachable from
+the container for attachment reads. That bearer is not journaled or included
+in receipts, and loses access when the turn ends or the agent leaves the room.
 The attachment delivery change requires wire protocol v2. Upgrade standalone
 supervisors together with the server; older supervisors cannot connect.
 If the supervisor restarts after an answer receipt but before recording process

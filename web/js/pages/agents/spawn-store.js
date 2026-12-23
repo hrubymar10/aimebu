@@ -205,7 +205,8 @@ export class SpawnStore {
     if (this.resume.peek() || !room?.project_id || !role) return;
     const token = this.defaultPreviewToken = this.defaultPreviewToken + 1;
     try {
-      const choice = await request(`/api/projects/${encodeURIComponent(room.project_id)}/role-spawn-defaults/${encodeURIComponent(role)}/next`);
+      const machineID = this.machine.id.peek();
+      const choice = await request(`/api/projects/${encodeURIComponent(room.project_id)}/role-spawn-defaults/${encodeURIComponent(role)}/next${machineID ? `?machine_id=${encodeURIComponent(machineID)}` : ''}`);
       if (!this.alive || token !== this.defaultPreviewToken || !this.dialog.open || this.role.peek() !== role || !choice.available) return;
       if (choice.machine_id && this.machine.id.peek() !== choice.machine_id) {
         this.machine.select(choice.machine_id);

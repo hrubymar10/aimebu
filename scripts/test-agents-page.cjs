@@ -33,7 +33,7 @@ const people = { humans: [{ id: 'usr_me', login: 'me', role: 'owner' }, { id: 'u
 function installFetch(auto) {
   window.__requests = []; window.__auto = auto;
   window.fetch = (input, options = {}) => new Promise(resolve => {
-    const request = { path: String(input), method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined, answered: false };
+    const request = { path: String(input), method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined, headers: options.headers || {}, answered: false };
     request.answer = (status, body, headers = {}) => { request.answered = true; resolve(new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })); };
     window.__requests.push(request);
     const rule = window.__auto[`${request.method} ${request.path}`];
@@ -328,6 +328,46 @@ async function main() {
     await page.$eval('[data-agent-id=a2] .agent-expand', node => node.click());
     await settle(page);
     assert.equal(await page.$eval('[data-agent-id=a2] .agent-context', node => node.title), 'Context 38 / 100 tokens (compaction point not known yet) · Input — · Output — · Cost so far —', 'a default-only install says the compaction point is not known yet, not that the window is it');
+    await page.close();
+  }
+
+  // A draining handoff exposes Force handoff only when the server permits it, posts the person's
+  // force-handoff action, and swaps the button for a static non-clickable indicator once forced.
+  {
+    const page = await mount();
+    const waiting = agent('a1', 'ada', { observed: 'in_turn', desired_rev: 7, switch: { state: 'draining', tool: 'claude', model: 'opus', handoff_status: 'waiting', can_cancel: true, can_continue: true, can_retry: false, can_force_handoff: true, force_handoff: false } });
+    const notAllowed = agent('a2', 'bert', { observed: 'in_turn', switch: { state: 'draining', tool: 'claude', model: 'opus', handoff_status: 'waiting', can_cancel: true, can_continue: true, can_retry: false, can_force_handoff: false, force_handoff: false } });
+    await show(page, 'r1', [waiting, notAllowed]);
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/profile'), 200, {});
+    const forceButton = await page.evaluate(() => {
+      const force = document.querySelector('[data-agent-id=a1] .agent-switch-force');
+      return [force?.tagName, force?.getAttribute('aria-label'), force?.title, !!force?.querySelector('.icon-mask-switch'), document.querySelector('[data-agent-id=a1] .agent-switch-forced')];
+    });
+    assert.deepEqual(forceButton, ['BUTTON', 'Force handoff', 'Force handoff: lets the dedicated handoff turn skip the host tool hold and an ordinary provider-limit hold. It is one-shot, does not interrupt the current turn, and does not bypass safety holds, dispatch gates, recovery blocks, or other switch gates.', true, null], 'a permitted handoff offers the force button with its real one-shot scope');
+    assert.ok(!forceButton[2].includes('hand off the current turn now'), 'the force tooltip must not promise interrupting the outgoing turn');
+    const limited = await mount();
+    await show(limited, 'r1', [notAllowed]);
+    await limited.$eval('[data-agent-id=a2] .agent-expand', node => node.click());
+    await answer(limited, await waitRequest(limited, 'GET', '/api/rooms/r1/agents/a2/profile'), 200, {});
+    assert.equal(await limited.$('[data-agent-id=a2] .agent-switch-force'), null, 'a handoff the server does not permit shows no force button');
+    assert.equal(await limited.$('[data-agent-id=a2] .agent-switch-forced'), null, 'and no forced indicator');
+    await limited.close();
+    await page.$eval('[data-agent-id=a1] .agent-switch-force', node => node.click());
+    const forceRequest = await waitRequest(page, 'POST', '/api/agents/a1/switch/force-handoff');
+    const sent = await page.evaluate(index => ({ body: window.__requests[index].body, key: window.__requests[index].headers['Idempotency-Key'] }), forceRequest);
+    assert.equal(sent.body.rev, 7, 'force sends the current revision');
+    assert.ok(sent.key, 'force sends an idempotency key');
+    const forced = { ...waiting, switch: { ...waiting.switch, force_handoff: true, can_force_handoff: false } };
+    await answer(page, forceRequest, 200, forced);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [forced, notAllowed]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [forced, notAllowed]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => {
+      const forced = document.querySelector('[data-agent-id=a1] .agent-switch-forced');
+      return [document.querySelector('[data-agent-id=a1] .agent-switch-force'), forced?.tagName, forced?.textContent.trim(), forced?.title.includes('without authorizing a second turn'), !!forced?.querySelector('.icon-mask-switch'), forced?.onclick];
+    }), [null, 'SPAN', 'Handoff forced', true, true, null], 'a forced handoff is a static indicator, never a clickable refused button');
     await page.close();
   }
 

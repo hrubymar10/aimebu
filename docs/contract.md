@@ -1104,9 +1104,10 @@ first), so a stale card it can withdraw with `withdraw_ask` is never hidden
 from it. The hook is registered per session and
 never written to the harness's own configuration home.
 - **agent_switch**(agent_id UNIQUE, room_id, tool, variant, launcher_id?, model,
-  provider, machine_id?, checkout_path?, state[draining|starting|failed],
-  error, requested_at) — durable target for an in-place tool, model, or
-  machine change; an omitted machine target retains the agent's machine
+  provider, machine_id?, checkout_path?, effort_preference?, force_handoff=0,
+  state[draining|starting|failed], error, requested_at) — durable target for an
+  in-place tool, model, or machine change; an omitted machine target retains the
+  agent's machine
 
 Machines and workspace
 - **machine**(id, name, key_hash, approved, is_host, scope_mode[all|listed],
@@ -1711,6 +1712,9 @@ Inbox, usage, events, settings
   usage_skip_threshold=90) (migration 173; 1–100, the percent of a session or
   weekly usage window at or above which the role spawn pool's default pick
   passes the provider over when its reading is at most 15 minutes fresh);
+  The threshold is editable in project settings (1–100, default 90); the control
+  is scoped to the role spawn pool's default pick only, and explicit spawns and
+  safety holds are unaffected.
   **global_setting** holds reviewer_agents_enabled
   (absent means on); **cleanup_log**(id, seq, category, target, project_id,
   reason, bytes, action, actor, created_at) (the cleanup log: what each cleanup
@@ -2566,13 +2570,13 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   stopped or recovery-blocked agent or a closing/closed room. A quota-only
   limit-guard hold does not by itself block an otherwise eligible switch; a
   genuine recovery block is refused with 409 `invalid_transition` until its
-  recovery item is resolved and the block clears. An optional
-  `effort` on the switch request writes the agent's reasoning-effort
-  preference in the switch transaction: an empty value clears it back to the
-  harness default, and a level is stored only when the target harness's
-  static level list supports it (the same check spawn makes; otherwise 400
-  `invalid_effort`); an absent field keeps the stored preference, subject to
-  the existing rule that a preference the new harness cannot pass is cleared.
+  recovery item is resolved and the block clears.
+  A switch's `effort_preference` is the same tri-state as spawn: NULL keeps the
+  outgoing agent's preference, an empty value clears it, and a level sets it;
+  it is validated against the target harness and stored on the pending switch,
+  then applied to the agent only when the successor generation is confirmed. The
+  outgoing agent keeps its own preference while it drains, and a cancelled,
+  denied, or otherwise abandoned switch leaves that preference unchanged.
   The switch request may carry `session_plan`: `"keep"` asks for the kept
   session above, `"fresh"` asks for today's handoff path, and an absent field
   keeps the session where possible. The plan joins the request key, so a
@@ -2594,6 +2598,23 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   cumulative report subtracts the rebased baseline. Claude Code reports its
   own cumulative cost, so its remembered total stays as reported. Pool respawns keep the
   session where possible; a team-flow migration starts fresh.
+  A person may force a pending switch handoff with
+  `POST /api/agents/{id}/switch/force-handoff`, `{rev}`, and an Idempotency-Key.
+  The switch is offered this action as `can_force_handoff` on its draining card;
+  only an explicit person action triggers it — never automatically. For a
+  `waiting` handoff (no turn yet) the flag applies to the future
+  `beginSwitchHandoffTurn`; for a `pending` handoff the existing turn uses the
+  flag without creating a duplicate. The flag is consumed when that turn is
+  dispatched; it never authorizes a second turn. The flag permits that switch's
+  dedicated `switch_handoff_turn` to pass the host `ToolHold` and an ordinary
+  provider-limit hold, and never `dispatchHeldForSwitch`, a switch gate,
+  `recovery_block`, or the lifecycle, room, project, generation, observed, or
+  open-turn gates. A running turn is refused unless already forced; replaying
+  the key returns the same card, and repeating with a new key while the flag is
+  set is a no-op. If the provider actually refuses the forced turn, the single
+  automatic-summary fallback applies and a retry-handoff resets the flag,
+  requiring a fresh explicit force. `continue` remains the person's manual skip
+  to the automatic summary, and a kept switch offers neither force nor continue.
   `POST /api/agents/{id}/compact` with `{rev}` queues manual compaction for the agent’s next turn boundary and returns the agent card. The project owner, an operator, or a person who is an active member of a room containing the agent may request it. The session, pending-request, and supervisor-capability refusals are the same as for `compact_agent`.
 - **Set effort preference** (owner/operator): `PUT /api/agents/{id}/effort`
   with `{effort}` sets (`"high"`) or clears (`""`) the agent's

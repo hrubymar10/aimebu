@@ -228,16 +228,17 @@ func TestSwitchWritesTheEffortPreference(t *testing.T) {
 		t.Fatalf("spawn %d %+v", status, card)
 	}
 	// The switch's effort is checked against the switch's target harness, so the cases move between harnesses that both
-	// support the level (claude and codex): the first switch writes the preference, an absent field keeps it, an empty
-	// value clears it, and a level outside the vocabulary is refused before anything is written.
+	// support the level (claude and codex). The preference is deferred to the confirmed successor, so the request leaves
+	// the outgoing agent's effort untouched until cutover is confirmed, and a level outside the vocabulary is refused
+	// before anything is written.
 	steps := []struct {
 		tool, variant, model string
 		effort               any // nil: absent from the body; "": the clear
 		wantCode             int
 		wantPreference       *string
 	}{
-		{"claude", "native", "haiku", "high", 202, strPtr("high")},
-		{"codex", "native", "gpt-6-sol", nil, 202, strPtr("high")},
+		{"claude", "native", "haiku", "high", 202, nil},
+		{"codex", "native", "gpt-6-sol", nil, 202, nil},
 		{"claude", "native", "haiku", "", 202, nil},
 	}
 	for i, step := range steps {
