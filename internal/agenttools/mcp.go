@@ -808,12 +808,17 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		body = map[string]string{"scope": scope, "room_id": roomID, "scope_key": scopeKey, "body": content, "source_message_id": getString("source_message_id")}
 	case "memory_list", "memory_update", "memory_remove":
 		scope, roomID, scopeKey := getString("scope"), getString("room_id"), getString("scope_key")
-		if scope != "project" && scope != "task" && scope != "user_profile" && scope != "agent_shared_notes" || scope == "task" && !strings.HasPrefix(roomID, "room_") || scope == "user_profile" && scopeKey == "" || scope == "agent_shared_notes" && scopeKey != "global" {
+		// The list defaults an omitted shared-notes scope key to the global bucket, like the server's list route and the
+		// tool description say; a write names the key, because the update and remove routes keep the strict scope rule.
+		if scope != "project" && scope != "task" && scope != "user_profile" && scope != "agent_shared_notes" || scope == "task" && !strings.HasPrefix(roomID, "room_") || scope == "user_profile" && scopeKey == "" || scope == "agent_shared_notes" && scopeKey != "global" && !(name == "memory_list" && scopeKey == "") {
 			return toolResult("invalid memory scope or scope key", true)
 		}
 		values := url.Values{"scope": []string{scope}}
 		if roomID != "" {
 			values.Set("room_id", roomID)
+		}
+		if scopeKey == "" && name == "memory_list" && scope == "agent_shared_notes" {
+			scopeKey = "global"
 		}
 		if scopeKey != "" {
 			values.Set("scope_key", scopeKey)
