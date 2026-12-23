@@ -508,6 +508,9 @@ func (tx *Tx) roomClosePermission(projectID, roomID, kind, actor string) error {
 	if err == nil {
 		if kind == "task" && active {
 			if err := tx.agentMayManage(actor, "room", roomID, "close"); err != nil {
+				if errors.Is(err, ErrRoomNotOwned) {
+					return err
+				}
 				if errors.Is(err, ErrForbidden) {
 					return ErrForbidden
 				}

@@ -88,7 +88,9 @@ func (s *Store) AddExistingAgentToTaskRoom(ctx context.Context, actorID, roomID,
 			return err
 		}
 		if err := tx.agentMayManage(actorID, "room", roomID, "join"); err != nil {
-			return ErrForbidden
+			// The typed room-ownership refusal keeps its own shape so the
+			// handler can name the gate; it still matches ErrForbidden.
+			return err
 		}
 		// The own-both rule binds non-lead actors only: a lead may seat any
 		// project agent in any open task room of its project.

@@ -162,7 +162,13 @@ Projects, rooms, people
   restricted 0|1, purpose[task|research|general], assigner_agent_id? (migration 212)) — `assigner_agent_id` is the durable owner of a task
   or routing room (NULL is owned by the project's lead); routing rooms belong
   to their dispatcher, migration 212 backfilled existing task rooms and routing
-  rooms, and closing a routing room clears it. `purpose` (migration 126) is
+  rooms, and closing a routing room clears it. A research task room a
+  dispatcher creates through the create-room tool belongs to that dispatcher
+  (`assigner_agent_id` stores its id), so its track can spawn into it, add
+  existing agents and close it; a research room a person or the project's lead
+  creates stays unowned (it follows whoever is lead later), and task-purpose
+  rooms keep the rule that a lead-created room stores the lead's id. `purpose`
+  (migration 126) is
   what a task room is for and is set when it is created (`create_room`'s optional
   `purpose` defaults to `task`; a team flow's general, routing and advice rooms and a
   project's first `general` room are `general`); it is never inferred from members
@@ -284,7 +290,11 @@ Projects, rooms, people
   rooms and workers a leader started before a switch to this flow stay its to
   close and stop. A lead may close any open task room directly under the home
   room or a flow's `general` room, member or not; a dispatcher may do so only
-  for a room its track owns. Acting on a room (closing it, or a `spawn_agent`
+  for a room its track owns. A coordinator acting on a task room its track
+  does not own — spawning into it, adding an agent to it, or closing it — is
+  refused with 403 `room_not_owned` naming the action it can take instead:
+  spawn or add into a room its track owns, or ask the project leader to close
+  or reassign the room. Acting on a room (closing it, or a `spawn_agent`
   that succeeds into it) also joins its owner dispatcher to it when needed, so
   it can brief there; a refused spawn joins nothing, and an existing membership,
   quiet or not, is left as it is. No agent can close the home room or a flow's
@@ -4571,7 +4581,9 @@ agent of the same project to an open task room with
 `add_agent_to_room(room_id, agent_id)` (agent tool route
 `POST /api/agent/rooms/{room_id}/agents`, body `{agent_id}`). A non-lead actor
 must own both the room and the target agent (`assigner_agent_id`); a dispatcher
-cannot move another track's agent into its room (403 `forbidden`). The target
+cannot move another track's agent into its room (403 `forbidden`), and an actor
+whose coordinator does not own the room is refused with 403 `room_not_owned`
+naming the reassign alternative. The target
 must exist in the project, must not be stopped or revoked, and its role must be
 allowed to join that room by the current team flow. The operation
 validates and joins in one transaction through the ordinary room membership

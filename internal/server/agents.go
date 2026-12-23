@@ -1710,6 +1710,8 @@ func spawnError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "invalid_scope", "bulk controls are unavailable in private chats")
 	case errors.Is(err, store.ErrResumeWorktreeGone):
 		apiError(w, 409, "worktree_gone", worktreeGoneMessage)
+	case errors.Is(err, store.ErrRoomNotOwned):
+		apiError(w, 403, "room_not_owned", "this room is owned by another coordinator; spawn into a room your track owns, or ask the project leader to reassign it to your track")
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "actor is not allowed to manage this agent")
 	case errors.As(err, new(*store.AgentCommandsOpenError)):

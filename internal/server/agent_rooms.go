@@ -265,6 +265,8 @@ func (s *Server) agentToolCloseRoom(w http.ResponseWriter, r *http.Request) {
 
 func toolRoomError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrRoomNotOwned):
+		apiError(w, 403, "room_not_owned", "this room is owned by another coordinator; ask the project leader to close it or reassign it to your track")
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "you must belong to the parent or task room, or have created the task room")
 	case errors.Is(err, store.ErrLastDispatcher):

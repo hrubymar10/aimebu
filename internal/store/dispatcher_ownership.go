@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // routingRoomKeySQL builds the one SQL predicate for a routing-room key:
@@ -82,6 +83,14 @@ func loadManagementActor(ctx context.Context, q rowQuerier, actorID string) (man
 	return a, err
 }
 
+// ErrRoomNotOwned is the room-ownership refusal for an active dispatcher (or
+// flow coordinator) that acts on a room whose durable assigner_agent_id names
+// another coordinator: the lead's, or another track's. It wraps ErrForbidden,
+// so every generic forbidden branch and test keeps matching, while the spawn,
+// add and close tool handlers can answer with the gate that actually failed
+// instead of a bare forbidden.
+var ErrRoomNotOwned = fmt.Errorf("room owned by another coordinator: %w", ErrForbidden)
+
 // agentMayManage is the single management predicate for agent and room
 // actions: the lead keeps project-wide reach, while every other actor (a
 // dispatcher or a flow coordinator) acts only on an agent or room whose
@@ -144,6 +153,9 @@ func agentMayManageQ(ctx context.Context, q rowQuerier, actorID, targetKind, tar
 		return err
 	}
 	if owner == "" || owner != actorID {
+		if targetKind == "room" {
+			return ErrRoomNotOwned
+		}
 		return ErrForbidden
 	}
 	return nil
@@ -283,12 +295,15 @@ func (tx *Tx) inferAgentOwner(projectID, createdBy, roleKey string, isLead bool)
 }
 
 // inferTaskRoomOwner chooses the assigner_agent_id for a newly created open
-// task room: an agent creator owns it directly; a person-created task room in
-// a single-dispatcher project goes to that dispatcher, else the sole lead,
-// else stays NULL. Home, general, research, dm and flow rooms stay NULL until
-// their owner is installed.
+// task room: an agent creator owns it directly — in a research room only a
+// non-lead one, so a dispatcher track owns the research rooms it opens while
+// a lead-created research room stays NULL and follows whoever is lead later.
+// A person-created research room stays NULL too. A person-created task room
+// in a single-dispatcher project goes to that dispatcher, else the sole lead,
+// else stays NULL. Home, general, dm and flow rooms stay NULL until their
+// owner is installed.
 func (tx *Tx) inferTaskRoomOwner(projectID, createdBy, kind, purpose, title string) (string, error) {
-	if kind != "task" || purpose == RoomPurposeGeneral || purpose == RoomPurposeResearch || title == GeneralRoomTitle {
+	if kind != "task" || purpose == RoomPurposeGeneral || title == GeneralRoomTitle {
 		return "", nil
 	}
 	var system int
@@ -307,8 +322,20 @@ func (tx *Tx) inferTaskRoomOwner(projectID, createdBy, kind, purpose, title stri
 			return "", err
 		}
 		if isAgent == 1 {
+			if purpose == RoomPurposeResearch {
+				var leadCap bool
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, createdBy).Scan(&leadCap); err != nil {
+					return "", err
+				}
+				if leadCap {
+					return "", nil
+				}
+			}
 			return createdBy, nil
 		}
+	}
+	if purpose == RoomPurposeResearch {
+		return "", nil
 	}
 	dispatchers, leads, err := tx.backfillCandidateIDs(projectID)
 	if err != nil {
