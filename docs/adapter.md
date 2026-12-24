@@ -280,12 +280,25 @@ consumer: the supervisor drains the events channel until it closes, and the
 helper bounds only what it owns — the scan and the drains — while the exit
 record's own send, like any event's, blocks on a channel nobody drains, and a
 handler waited for inside `Emit` is bounded by the turn's cancel, not by the
-cap. Second,
+cap — but only once that emission is stuck, past `stuckEmitDelay` inside `Emit`:
+the cancel cuts a handler parked in a full event channel, and a passing emission
+is never worth cutting, so a cancel that lands on an ordinary drain — a cancel
+after the process has ended, the no-op the conformance contract requires — leaves
+it running to its own grace and cap. Second,
 the cap is the intended trade-off: a stream's unread tail is lost, so output
 written but not handled within the cap is dropped — a final answer behind a
 stalled consumer is not: a handler queueing it is inside `Emit` and waited for,
 so only a stalled sink, a handler blocked outside `Emit`, or the turn's own
-cancel can still cost a turn its answer. Third, a stderr sink blocked in Write cannot
+cancel — cutting a stuck emission — can still cost a turn its answer. That cap
+bounds `Finish` alone: after
+it returns, the adapters still wait on the scan's own end (`Done`) before they
+classify anything and close the events channel, and a handler that never returns
+outside `Emit` holds that wait — and so the turn's end — past any cap, until the
+handler returns or the process holding it dies; the supervisor's timeout reaches
+it only through a `Cancel` that closes the turn's cancel channel, which bounds a
+handler stuck inside `Emit` but not one parked elsewhere — and the `Finish` wait
+that bounds a handler inside `Emit` is not the later `Done` wait, which still
+lasts until the consumer drains the channel and the last handler returns. Third, a stderr sink blocked in Write cannot
 be interrupted by closing the read end, so a drain may outlive its cap while its
 sink is stuck in Write; the production sink is a local file append, which does
 not block.
@@ -334,8 +347,10 @@ priority over the echo.
 `adapter/adaptertest.Run` checks event order and unique IDs, cancellation
 (including a repeated cancel, a cancel after the process has exited, and a cancel
 in the gap between the process being reaped and the exit being reported, which
-must all be no-ops that record no cancel intent), zero exit without terminal evidence, and crash after an
-unreported effect. Every adapter signals its process group through
+must all be no-ops that record no cancel intent — the cancel channel is still
+closed by a reap-window `Cancel`, but the closed channel bounds only a handler
+stuck inside `Emit` and never abandons an ordinary drain), zero exit without
+terminal evidence, and crash after an unreported effect. Every adapter signals its process group through
 `adapter.SignalGroup` and records the reap with `adapter.Reaper`: a reaped process
 is never signalled, and a group that is already gone (Linux answers `ESRCH`, macOS
 may answer `EPERM`) is success once the process has been reaped, while a

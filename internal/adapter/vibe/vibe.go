@@ -710,8 +710,12 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	t.scanGate.Store(scan)
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
-	if err := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh); err != nil {
-		s.scanError = err
+	scanError := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh)
+	// The scan has ended — its last handler call has returned — before any scan state is read or written: an abandoned
+	// handler can still be writing vibeScan, including its own scanError (adapter.StdoutScan.Done).
+	<-scan.Done()
+	if scanError != nil {
+		s.scanError = scanError
 	}
 	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	exit := adapter.ExitInfo{}

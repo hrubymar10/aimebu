@@ -29,6 +29,15 @@ const (
 // queueing what it holds, so its emissions land before the exit record the adapter emits once Finish returns.
 const abandonSettle = 100 * time.Millisecond
 
+// stuckEmitDelay is how long a single handler must sit inside Emit before Finish treats that emission as stuck and lets
+// the turn's cancel cut the scan. A passing emission — one whose event lands in a channel the consumer still drains —
+// takes microseconds, so an ordinary drain never reaches the threshold and a cancel that lands on one, a cancel after
+// the process has ended included, cannot abandon it: the drain runs out its grace and cap and the turn ends as it would
+// have uncancelled. A blocked one — queued behind a full event channel with no consumer — sits past the threshold
+// indefinitely, and that is the wait only the turn's cancel may bound. The threshold is what lets Finish tell the two
+// apart: the emit entry nudge alone cannot, since every handled line enters and leaves Emit.
+const stuckEmitDelay = 25 * time.Millisecond
+
 // OwnStreams gives a harness command stdout and stderr pipes the adapter owns instead of cmd.StdoutPipe and
 // cmd.StderrPipe: os.Pipe ends whose write side the child inherits and start closes once the process is up. cmd.Wait
 // then reaps the harness without closing a read end a drain goroutine still reads, and a descendant that inherited a
@@ -156,9 +165,13 @@ func (s *StdoutScan) released() {
 // handler that never returns is not waited past that cap either. One wait is exempt: a handler inside Emit, queueing the
 // turn's own output into a full event channel, is the turn's progress — its emissions are the turn's answer, and cutting
 // it would drop a finished turn's answer behind a consumer that merely stalled — so the cap neither bounds that wait nor
-// counts the handler's time in Emit against it; the turn's own cancel does. cancel is the channel the adapter closes
-// when the turn is asked to end (its Cancel, its context's end), and Finish cuts as soon as it closes, handler inside
-// Emit or not. The time handlers spent inside Emit is added back to the cap, so the backlog a stalled consumer held up
+// counts the handler's time in Emit against it; the turn's own cancel does — but only once that emission is stuck,
+// past stuckEmitDelay inside Emit: a passing emission is never cut by the cancel, so a cancel that lands while the
+// scan drains — a cancel after the process has ended, the adapters' contract's no-op — cannot abandon the drain, and
+// one that lands on a blocked emission does. A cancel closed before a handler enters Emit still cuts, once that
+// emission crosses the threshold: the entry nudge makes Finish re-derive the state, and the not-yet-stuck wait
+// carries the threshold moment as its deadline, so no busy loop is needed on an already-closed channel. cancel is the
+// channel the adapter closes when the turn is asked to end (its Cancel, its context's end). The time handlers spent inside Emit is added back to the cap, so the backlog a stalled consumer held up
 // still gets the full cap to drain once the consumer returns. A handler blocked on anything else — a sink, a slow
 // parse — keeps the cap. At the cut the read end is closed, which ends the scanner, and the scan is marked abandoned:
 // later handler calls are dropped before they run, so nothing queues behind the line in hand, and once that call returns
@@ -232,7 +245,7 @@ func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration, cancel <-chan
 	reap := time.Now()
 	for {
 		s.mu.Lock()
-		busy, idle, emitting, emitWait := s.busy, s.lastProgress, s.emitting > 0, s.emitWait
+		busy, idle, emitting, emitWait, emitSince := s.busy, s.lastProgress, s.emitting > 0, s.emitWait, s.emitSince
 		s.mu.Unlock()
 		if reap.After(idle) {
 			idle = reap
@@ -240,11 +253,19 @@ func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration, cancel <-chan
 		// The effective cap is the absolute cap plus the time handlers spent inside Emit: a consumer that stalls holds
 		// the handler — and the backlog behind it — for that long, and the resumed backlog still gets the full cap.
 		capAt := reap.Add(StdoutMaxDrain).Add(emitWait)
+		// The cancel is armed only while an emission is stuck: past stuckEmitDelay inside Emit, queued behind a full
+		// event channel, it is the one wait only the turn's cancel may bound. A passing emission never arms it, so a
+		// cancel closed while the scan drains — the reap-window cancel of the adapters' contract — cannot abandon it.
+		stuck := emitting && time.Since(emitSince) >= stuckEmitDelay
 		var deadline time.Time
 		switch {
 		case busy && emitting:
-			// A handler is inside Emit, queueing the turn's own output into the event channel: it is waited for, and the
-			// turn's cancel — never the cap — bounds the wait. No deadline: only done, progress or cancel ends the loop.
+			// A handler is inside Emit, queueing the turn's own output into the event channel: it is waited for, and —
+			// once the emission is stuck — the turn's cancel, never the cap, bounds the wait. Until the threshold the
+			// wait runs to the arming moment, so a cancel already closed cuts as soon as the emission qualifies.
+			if !stuck {
+				deadline = emitSince.Add(stuckEmitDelay)
+			}
 		case busy:
 			// A handler in hand may never return; the turn's end may not hang on it, so only the cap bounds this wait.
 			deadline = capAt
@@ -260,6 +281,10 @@ func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration, cancel <-chan
 			timer = time.NewTimer(time.Until(deadline))
 			timeout = timer.C
 		}
+		var cancelWait <-chan struct{}
+		if stuck {
+			cancelWait = cancel
+		}
 		select {
 		case err := <-s.done:
 			if timer != nil {
@@ -272,13 +297,14 @@ func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration, cancel <-chan
 				timer.Stop()
 			}
 			continue
-		case <-cancel:
+		case <-cancelWait:
 			if timer != nil {
 				timer.Stop()
 			}
-			// The turn is over: cut even while a handler is inside Emit — the emissions it still holds are dropped by
-			// the seal, and a consumer that never drains may not hold the turn's end past its own cancel. The marking
-			// and the busy read are one locked step, so a handler that is about to start is dropped, not waited for.
+			// The turn is over, and a stuck emission is what the cut is for: the emissions it still holds are dropped
+			// by the seal, and a consumer that never drains may not hold the turn's end past its own cancel. The
+			// marking and the busy read are one locked step, so a handler that is about to start is dropped, not
+			// waited for.
 			s.mu.Lock()
 			s.abandoned = true
 			busy = s.busy

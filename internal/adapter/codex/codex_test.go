@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -666,6 +667,15 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 			if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
 				t.Fatal(err)
 			}
+			// Hold the turn in the gap between the reap and the end: the hook, not a sleep, sets the window the cancel
+			// lands in, so the test cannot pass with the cancel arriving before the process was reaped.
+			reached, release := make(chan struct{}), make(chan struct{})
+			var holdOnce sync.Once
+			restore := adapter.HoldAfterReap(func() {
+				holdOnce.Do(func() { close(reached) })
+				<-release
+			})
+			defer restore()
 			a := New(filepath.Join(root, "runtime"))
 			a.Command, a.AllowNative, a.AuthPath = path, true, ""
 			tr, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-after-reap-chan", Agent: adapter.AgentSpec{ID: "agt_test", Model: "gpt-6-sol"},
@@ -674,7 +684,11 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 				t.Fatal(err)
 			}
 			ct := tr.(*turn)
-			time.Sleep(4 * time.Second)
+			select {
+			case <-reached:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the process was not reaped")
+			}
 			if err := end(ct); err != nil {
 				t.Fatalf("%s after the reap: %v", name, err)
 			}
@@ -683,6 +697,7 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 			default:
 				t.Fatalf("a %s after the reap did not close the turn's cancel channel: a handler stuck in Emit would be unbounded", name)
 			}
+			close(release)
 			var events []adapter.Event
 			done := make(chan struct{})
 			go func() {
@@ -796,5 +811,75 @@ func TestCodexPerTurnOutputSchemaByRole(t *testing.T) {
 	byContext := adapter.TurnSpec{TurnID: "t3", Agent: adapter.AgentSpec{ID: "agt_context", Tool: "codex"}, ContextJSON: json.RawMessage(`{"you_are":{"role":"dispatcher"}}`)}
 	if string(codexSchemaFor(byContext)) != string(dispatcherResponseSchema) {
 		t.Fatal("dispatcher context fallback did not select the dispatcher schema")
+	}
+}
+
+// A cancel that lands in the gap between the reap and the end is a no-op for the drain: the turn ends as the successful
+// one it was, and the final answer the harness wrote — still unhandled at the reap, since it is the last thing the
+// harness writes — is kept. On a tree whose Cancel closes the turn's cancel channel before the reaped early-return and
+// whose Finish cuts on an already-closed cancel, this fails: the drain is abandoned at entry and the answer is dropped.
+func TestCancelInTheReapWindowKeepsTheFinishedAnswer(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "codex")
+	// Two thousand tool items and then the answer and the turn's end, so the answer is the last thing the harness
+	// writes: at the reap it is still in the pipe, and a cut the cancel triggered on entry would drop exactly it.
+	// Tool items are what emit an activity event each; an agent_message item sets the candidate and emits nothing.
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}' '{\"type\":\"turn.started\"}'\n")
+	b.WriteString("i=0\nwhile [ $i -lt 2000 ]; do\n  printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"id\":\"c'$i'\",\"status\":\"completed\"}}'\n  i=$((i+1))\ndone\n")
+	b.WriteString("printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"messages\\\":[{\\\"room\\\":\\\"canary\\\",\\\"body\\\":\\\"nonce BLUE-314\\\"}]}\"}}' '{\"type\":\"turn.completed\",\"usage\":{}}'\n")
+	if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	restore := adapter.HoldAfterReap(func() {
+		holdOnce.Do(func() { close(reached) })
+		<-release
+	})
+	defer restore()
+	a := New(filepath.Join(root, "runtime"))
+	a.Command, a.AllowNative, a.AuthPath = path, true, ""
+	tr, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-reap-window-answer", Agent: adapter.AgentSpec{ID: "agt_test", Model: "gpt-6-sol"},
+		CheckoutPath: root, Mode: adapter.ModeCorrection, NotesJSON: json.RawMessage(`[]`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The consumer drains from the start, so the event channel never fills and no emission is stuck: the drain this
+	// cancel must not abandon is an ordinary one.
+	var events []adapter.Event
+	consumed := make(chan struct{})
+	go func() {
+		defer close(consumed)
+		for event := range tr.Events() {
+			events = append(events, event)
+		}
+	}()
+	select {
+	case <-reached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the process was not reaped")
+	}
+	if err := tr.Cancel(); err != nil {
+		t.Fatalf("cancel in the reap window: %v", err)
+	}
+	close(release)
+	exit, err := tr.Wait()
+	if err != nil {
+		t.Fatalf("wait after a cancel in the reap window: %v", err)
+	}
+	<-consumed
+	if !exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("a cancel in the reap window changed how the turn ended: %+v", exit)
+	}
+	var answer string
+	for _, event := range events {
+		if event.Kind == adapter.EventFinalAnswer {
+			answer = string(event.Answer)
+		}
+	}
+	if !strings.Contains(answer, "BLUE-314") {
+		t.Fatalf("cancel in the reap window dropped the written final answer: %q", answer)
 	}
 }

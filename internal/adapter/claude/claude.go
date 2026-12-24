@@ -620,6 +620,9 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	// A scan error that no forced close caused has already ended the process group through the reaped guard
 	// (adapter.ScanStdout), before the wait could hang on a child blocked writing into the unread pipe.
 	scanError := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh)
+	// The scan has ended — its last handler call has returned — before any scan state is read: an abandoned handler
+	// can still be writing runState (adapter.StdoutScan.Done).
+	<-scan.Done()
 	t.conclude(s, scanError)
 	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. The drain is
 	// bounded once the process has been reaped (adapter.DrainStderr): what the harness wrote is still drained, what a descendant

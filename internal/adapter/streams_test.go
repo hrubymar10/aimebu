@@ -523,6 +523,129 @@ func TestFinishWaitsForAHandlerInsideEmitPastTheCap(t *testing.T) {
 	}
 }
 
+// The cancel cuts only a stuck emission. Closed before Finish enters, it must cut a handler that is sitting inside Emit
+// past stuckEmitDelay — a consumer that never drains may not hold the turn's end past its own cancel — and it must
+// leave an ordinary drain alone: a cancel after the process has ended is a no-op, and the lines the scan has not yet
+// handled are still delivered within the grace and the cap.
+func TestFinishWithAnAlreadyClosedCancel(t *testing.T) {
+	t.Run("cuts a handler stuck inside Emit", func(t *testing.T) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pw.Close() //nolint:errcheck
+		var gate emitGate
+		release := make(chan struct{})
+		var mu sync.Mutex
+		var lines []string
+		scan := ScanStdout(pr, 0, func() bool { return true }, func(line []byte) {
+			text := string(line)
+			gate.Emit(func() {
+				if text == "one" {
+					<-release
+				}
+				mu.Lock()
+				lines = append(lines, text)
+				mu.Unlock()
+			})
+		})
+		gate.scan.Store(scan)
+		if _, err := pw.Write([]byte("one\ntwo\n")); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for !insideEmit(scan) && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !insideEmit(scan) {
+			t.Fatal("the handler never reached its emission")
+		}
+		// The emission is already past the threshold: the handler entered Emit before the write of "two" was even
+		// picked up, and the wait below only adds to its stay. The cancel is closed before Finish enters.
+		time.Sleep(stuckEmitDelay + 20*time.Millisecond)
+		cancel := make(chan struct{})
+		close(cancel)
+		started := time.Now()
+		finished := make(chan error, 1)
+		go func() { finished <- scan.Finish(pr, StdoutGrace, cancel) }()
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatalf("a cancel cut is not a scan error, got %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			close(release)
+			<-scan.Done()
+			t.Fatal("Finish did not cut a stuck emission on an already-closed cancel")
+		}
+		if elapsed := time.Since(started); elapsed > stuckEmitDelay+abandonSettle+time.Second {
+			t.Fatalf("Finish returned %v after the cancel: the cut did not bound the wait", elapsed)
+		}
+		close(release) // the abandoned handler is released and returns; the goroutine stops reading behind it
+		<-scan.Done()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(lines) == 0 || lines[0] != "one" || len(lines) > 2 {
+			t.Fatalf("lines = %q, want the held line first and no backlog beyond what was read", lines)
+		}
+	})
+	t.Run("drains normally when no handler is inside Emit", func(t *testing.T) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pw.Close() //nolint:errcheck
+		var handled atomic.Int64
+		parked := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		// The scanner is held at the seam between reading a line and deciding what to do with it, so Finish enters on a
+		// scan with three lines read and none handled: no handler inside Emit, no line in hand — exactly the state a
+		// cancel after the process has ended finds.
+		scanTestPause = func() {
+			once.Do(func() {
+				close(parked)
+				<-release
+			})
+		}
+		defer func() { scanTestPause = nil }()
+		scan := ScanStdout(pr, 0, func() bool { return true }, func(line []byte) {
+			handled.Add(1)
+		})
+		if _, err := pw.Write([]byte("one\ntwo\nthree\n")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-parked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the scanner never reached the seam")
+		}
+		cancel := make(chan struct{})
+		close(cancel)
+		finished := make(chan error, 1)
+		// A grace of 2s, not StdoutGrace: the beat below must sit inside the idle grace with room to spare even on a
+		// slow machine, and the point here is the no-op, not the grace's length — the cap still bounds the drain.
+		go func() { finished <- scan.Finish(pr, 2*time.Second, cancel) }()
+		// The cancel is already closed, and nothing is in hand: the cut must not have fired on entry. The scanner is
+		// let go after a beat well inside the grace — long enough for an entry cut (which fires at once) to have
+		// landed and closed the read end, short enough to leave the whole drain inside the grace.
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatalf("scan error: %v", err)
+			}
+		case <-time.After(StdoutMaxDrain + 3*time.Second):
+			t.Fatal("Finish did not return after the drain")
+		}
+		<-scan.Done()
+		if got := handled.Load(); got != 3 {
+			t.Fatalf("a cancel closed before Finish entered dropped the drain: handled %d of 3 lines", got)
+		}
+	})
+}
+
 // The turn's cancel bounds the wait for a handler inside Emit: with the handler still blocked in its emission, closing
 // the cancel — and nothing else — makes Finish return within the settle, not on the handler's release and not at the
 // cap. Only then is the handler released, and the scan's end awaited.

@@ -240,6 +240,9 @@ func (w *codexWarmSession) read(stdout, stderr io.ReadCloser) {
 	}
 	w.mu.Unlock()
 	scanError := scan.Finish(stdout, adapter.StdoutGrace, cancel)
+	// The scan has ended — its last handler call has returned — before any scan state is read: an abandoned handler
+	// can still be routing notifications into the current turn (adapter.StdoutScan.Done).
+	<-scan.Done()
 	if scanError != nil {
 		w.mu.Lock()
 		w.hardKilled = true

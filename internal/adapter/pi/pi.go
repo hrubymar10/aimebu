@@ -802,6 +802,10 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
 	scanError := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh)
+	// The scan has ended — its last handler call has returned — before any scan state is read: an abandoned handler
+	// (cut at the cap, or its settle) can still be writing what the handler paths own, and the classification below
+	// reads it (adapter.StdoutScan.Done).
+	<-scan.Done()
 	if s.submitted != nil {
 		s.candidate = s.submitted
 	}

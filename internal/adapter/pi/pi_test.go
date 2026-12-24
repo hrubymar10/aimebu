@@ -904,6 +904,15 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 	if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Hold the turn in the gap between the reap and the end: the hook, not a sleep, sets the window the cancel lands
+	// in, so the test cannot pass with the cancel arriving before the process was reaped.
+	reached, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	restore := adapter.HoldAfterReap(func() {
+		holdOnce.Do(func() { close(reached) })
+		<-release
+	})
+	defer restore()
 	tr, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-after-reap-chan",
 		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
 		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`)})
@@ -911,7 +920,11 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	pt := tr.(*turn)
-	time.Sleep(4 * time.Second)
+	select {
+	case <-reached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the process was not reaped")
+	}
 	if err := tr.Cancel(); err != nil {
 		t.Fatalf("cancel after the reap: %v", err)
 	}
@@ -920,6 +933,7 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 	default:
 		t.Fatal("a cancel after the reap did not close the turn's cancel channel: a handler stuck in Emit would be unbounded")
 	}
+	close(release)
 	var events []adapter.Event
 	done := make(chan struct{})
 	go func() {
@@ -943,6 +957,80 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 // answer is inside Emit, waited for — the cap does not cut it — so the answer survives a consumer that sleeps longer
 // than the cap and then drains, and the process exit stays the last event. On a tree that still cut the wait at the
 // cap this fails: the scan is abandoned mid-backlog, and the final answer is never read at all.
+// A cancel that lands in the gap between the reap and the end is a no-op for the drain: the turn ends as the successful
+// one it was, and the final answer the harness wrote — still unhandled at the reap, since it is the last thing the
+// harness writes — is kept. On a tree whose Cancel closes the turn's cancel channel before the reaped early-return and
+// whose Finish cuts on an already-closed cancel, this fails: the drain is abandoned at entry and the answer is dropped.
+func TestCancelInTheReapWindowKeepsTheFinishedAnswer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi")
+	fixture, err := filepath.Abs(filepath.Join("testdata", "print.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two thousand activity lines and then the answer, so the answer is the last thing the harness writes: at the reap
+	// it is still in the pipe, and a cut the cancel triggered on entry would drop exactly it.
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("i=0\nwhile [ $i -lt 2000 ]; do\n  printf '%s\\n' '{\"type\":\"tool_execution_start\",\"toolCallId\":\"x\",\"toolName\":\"bash\"}'\n  i=$((i+1))\ndone\n")
+	b.WriteString("cat " + fixture + "\n")
+	if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	restore := adapter.HoldAfterReap(func() {
+		holdOnce.Do(func() { close(reached) })
+		<-release
+	})
+	defer restore()
+	tr, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-reap-window-answer",
+		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The consumer drains from the start, so the event channel never fills and no emission is stuck: the drain this
+	// cancel must not abandon is an ordinary one.
+	var events []adapter.Event
+	consumed := make(chan struct{})
+	go func() {
+		defer close(consumed)
+		for event := range tr.Events() {
+			events = append(events, event)
+		}
+	}()
+	select {
+	case <-reached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the process was not reaped")
+	}
+	if err := tr.Cancel(); err != nil {
+		t.Fatalf("cancel in the reap window: %v", err)
+	}
+	close(release)
+	exit, err := tr.Wait()
+	if err != nil {
+		t.Fatalf("wait after a cancel in the reap window: %v", err)
+	}
+	<-consumed
+	if !exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("a cancel in the reap window changed how the turn ended: %+v", exit)
+	}
+	var answer string
+	for _, event := range events {
+		if event.Kind == adapter.EventFinalAnswer {
+			answer = string(event.Answer)
+		}
+	}
+	if !strings.Contains(answer, "BLUE-314") {
+		t.Fatalf("cancel in the reap window dropped the written final answer: %q", answer)
+	}
+}
+
 func TestTurnSurvivesAConsumerStalledPastTheCap(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")
@@ -1007,9 +1095,10 @@ func TestTurnSurvivesAConsumerStalledPastTheCap(t *testing.T) {
 	}
 }
 
-// A handler the cap cut loose can outlive the settle and still be running when the run reports the process exit: its
-// next emission must be dropped by the seal (adapter.StdoutScan.Seal) instead of queueing behind the exit record, so
-// the exit record stays the last event the consumer sees whatever the handler does afterwards.
+// A handler the cap cut loose can still be running when the run reports the process exit — blocked outside Emit, in a
+// slow conversation record: the run waits for the scan's own end before it classifies anything, so the handler finishes
+// first and its emission lands before the seal, and the exit record stays the last event the consumer sees whatever the
+// handler does afterwards (adapter.StdoutScan.Seal).
 func TestProcessExitStaysLastWhenAHandlerIsCutLoose(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")
@@ -1074,4 +1163,70 @@ func (s *slowConversationSink) Record(kind adapter.ConversationKind, text string
 	s.mu.Lock()
 	s.got++
 	s.mu.Unlock()
+}
+
+// A handler the cap cut loose can still be writing the state the exit is classified from when the run reads it: the
+// handler here is blocked in a slow conversation record for longer than the cap, the cut abandons the scan, and only
+// then does the handler write the turn-end state and return. The run waits for the scan's own end right after Finish
+// (adapter.StdoutScan.Done), before it reads any of it — so the late turn-end state is still classified, the final
+// answer is delivered, and the process exit stays last. Without that wait the run reads the state mid-write: under
+// -race this fails with a data race, and the answer the handler wrote after the cut is lost.
+func TestTurnWaitsForTheScanToEndBeforeItClassifiesTheExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi")
+	// The session, turn framing and settle are handled at once; the turn_end line's conversation record is the sink's
+	// first, and it stalls past the cap — so the handler that writes sawTurnEnd and the candidate is still inside it
+	// when the cap cuts the scan, and it writes the state only after the cut has landed.
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' '{\"type\":\"session\",\"id\":\"" + testSession + "\"}'\n" +
+		"printf '%s\\n' '{\"type\":\"turn_start\"}'\n" +
+		"printf '%s\\n' '{\"type\":\"agent_settled\",\"aborted\":false}'\n" +
+		"printf '%s\\n' '{\"type\":\"turn_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"messages\\\":[{\\\"room\\\":\\\"canary\\\",\\\"body\\\":\\\"nonce BLUE-314\\\"}]}\"}],\"usage\":{\"input\":11,\"output\":7,\"cost\":{\"total\":0.01}}}}'\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	sink := &slowConversationSink{}
+	turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "late-state-write",
+		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`), ConversationSink: sink})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotAnswer bool
+	var answer string
+	var events []adapter.Event
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range turn.Events() {
+			events = append(events, event)
+			if event.Kind == adapter.EventFinalAnswer {
+				gotAnswer = true
+				answer = string(event.Answer)
+			}
+		}
+		_, _ = turn.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		_ = turn.Cancel()
+		t.Fatal("the turn did not finish after its abandoned handler returned")
+	}
+	if !gotAnswer {
+		t.Fatal("the turn-end state the abandoned handler wrote after the cut was not classified: the final answer was lost")
+	}
+	if !strings.Contains(answer, "BLUE-314") {
+		t.Fatalf("the final answer is not the one the handler wrote after the cut: %q", answer)
+	}
+	if len(events) == 0 || events[len(events)-1].Kind != adapter.EventProcessExit {
+		kinds := make([]string, 0, len(events))
+		for _, event := range events {
+			kinds = append(kinds, string(event.Kind))
+		}
+		t.Fatalf("the process exit is not the turn's last event: kinds=%v", kinds)
+	}
 }

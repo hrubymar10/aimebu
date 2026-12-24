@@ -386,6 +386,10 @@ func (w *warmSession) run(stdout, stderr io.ReadCloser) {
 	}
 	w.mu.Unlock()
 	scanError := scan.Finish(stdout, adapter.StdoutGrace, cancel)
+	// The scan has ended — its last handler call has returned — before any scan state is read: an abandoned handler
+	// can still be writing runState, and the handler's own finish below serializes behind this wait too
+	// (adapter.StdoutScan.Done).
+	<-scan.Done()
 	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	w.mu.Lock()
 	if err != nil {

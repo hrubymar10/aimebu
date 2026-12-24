@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -214,12 +215,25 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	path, _ := script(t, root, "cat "+flood)
+	// Hold the turn in the gap between the reap and the end: the hook, not a sleep, sets the window the cancel lands
+	// in, so the test cannot pass with the cancel arriving before the process was reaped.
+	reached, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	restore := adapter.HoldAfterReap(func() {
+		holdOnce.Do(func() { close(reached) })
+		<-release
+	})
+	defer restore()
 	tr, err := (&Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(), spec(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ot := tr.(*turn)
-	time.Sleep(4 * time.Second)
+	select {
+	case <-reached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the process was not reaped")
+	}
 	if err := tr.Cancel(); err != nil {
 		t.Fatalf("cancel after the reap: %v", err)
 	}
@@ -228,6 +242,7 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 	default:
 		t.Fatal("a cancel after the reap did not close the turn's cancel channel: a handler stuck in Emit would be unbounded")
 	}
+	close(release)
 	var events []adapter.Event
 	done := make(chan struct{})
 	go func() {
