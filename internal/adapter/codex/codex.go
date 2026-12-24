@@ -2,7 +2,6 @@
 package codex
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -239,11 +238,10 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
+	// stdout and stderr are pipes we own (adapter.OwnStreams): cmd.Wait must reap the harness without waiting on, or closing, the
+	// read ends the scan and the drain still use — a descendant that inherited a write end would otherwise hold the turn open past
+	// the harness's own exit.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +250,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err := ensureSchema(schemaFile, codexSchemaFor(spec)); err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	rolloutHome := runtimeDir
@@ -583,13 +581,16 @@ type turn struct {
 	mu                         sync.Mutex
 	cancel                     bool
 	reap                       adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
-	exit                       adapter.ExitInfo
-	err                        error
-	next                       int
-	stderrCapture              io.Writer
-	stdoutCapture              io.Writer
-	conv                       *adapter.Conversation // the turn's conversation log, nil when it has none
-	codexHome                  string                // private CODEX_HOME, or the Docker launcher's reported home
+	// scanGate is the turn's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): emit consults
+	// it, and run seals it right before the exit record, so nothing queues behind that record.
+	scanGate      atomic.Pointer[adapter.StdoutScan]
+	exit          adapter.ExitInfo
+	err           error
+	next          int
+	stderrCapture io.Writer
+	stdoutCapture io.Writer
+	conv          *adapter.Conversation // the turn's conversation log, nil when it has none
+	codexHome     string                // private CODEX_HOME, or the Docker launcher's reported home
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
@@ -695,180 +696,196 @@ func (t *turn) Wait() (adapter.ExitInfo, error) {
 	return t.exit, t.err
 }
 
-func (t *turn) run(stdout, stderr io.Reader) {
+// codexScan carries what one pass over the harness's stdout produced, beside the state the scan's own loop needs: the answer
+// candidate, whether the turn completed or failed, a non-transient error event waiting for what follows it, the thread the
+// stream named, the usage the turn.completed events reported, and the logical scan error a changed thread ID sets.
+type codexScan struct {
+	candidate    []byte
+	completed    bool
+	failed       bool
+	pendingError json.RawMessage // a non-transient error event: fatal unless turn.completed follows it
+	errorEvent   string
+	sawThread    bool
+	threadID     string
+	pendingUsage []*adapter.Usage
+	scanError    error
+}
+
+// scanLine handles one line of the harness's stdout for the scan goroutine: the events of the stream, the conversation log, and
+// the per-line state the turn's outcome is computed from once the scan ends.
+func (t *turn) scanLine(s *codexScan, line []byte) {
+	t.lastOutput.Store(time.Now().UnixNano())
+	if t.stdoutCapture != nil {
+		_, _ = t.stdoutCapture.Write(line)
+		_, _ = t.stdoutCapture.Write([]byte{'\n'})
+	}
+	event, known := harness.ParseCodex(line)
+	if !known {
+		if t.conv.Active() && len(bytes.TrimSpace(line)) > 0 {
+			if event.Type == "" {
+				t.conv.Event("(not an event)")
+			} else {
+				t.conv.Event(event.Type)
+			}
+		}
+		return
+	}
+	switch event.Type {
+	case "thread.compacted":
+		t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{}})
+	case "thread.started":
+		id := harness.CodexThreadID(event)
+		if id == "" || t.started && id != t.expectedSession || s.sawThread && id != s.threadID {
+			s.scanError = fmt.Errorf("Codex thread ID missing or changed")
+			return
+		}
+		if s.sawThread {
+			return
+		}
+		s.sawThread = true
+		s.threadID = id
+		if !t.started {
+			t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: id})
+		}
+	case "turn.started":
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
+	case "item.started", "item.updated", "item.completed":
+		if event.Type != "item.updated" {
+			transcribeItem(t.conv, event.Type, itemOf(event.Raw), event.Type == "item.completed")
+		}
+		if text, ok := harness.CodexAgentMessage(event); ok {
+			s.candidate = append(s.candidate[:0], text...)
+		} else {
+			activity := adapter.Event{Kind: adapter.EventActivity, Summary: event.Type}
+			if id, tool := harness.CodexToolItem(event); tool && event.Type != "item.updated" {
+				activity.Tools = []adapter.ToolEvent{{ID: id, Done: event.Type == "item.completed"}}
+			}
+			t.emit(activity)
+		}
+	case "turn.completed":
+		s.completed = true
+		if s.pendingError != nil {
+			// The turn went on to complete: the error was a notice, not its end.
+			transcribeNotice(t.conv, s.pendingError, true)
+			s.pendingError = nil
+		}
+		input, output := harness.CodexUsage(event)
+		cached := harness.CodexCachedInput(event)
+		written := harness.CodexCacheWrite(event)
+		consistent := input != nil && *input >= 0
+		if consistent {
+			shares := int64(0)
+			if cached != nil {
+				shares += *cached
+			}
+			if written != nil {
+				shares += *written
+			}
+			consistent = shares >= 0 && shares <= *input
+		}
+		// Codex reports input_tokens as the whole input, cached part included (cached_input_tokens is a share of it, as in the
+		// Responses API it passes through). Cache writes are another share. Split the three categories so a cost estimate and
+		// usage view do not count either cache share as ordinary input as well.
+		if input != nil && (cached != nil || written != nil) {
+			fresh := *input
+			if cached != nil {
+				fresh -= *cached
+			}
+			if written != nil {
+				fresh -= *written
+			}
+			fresh = max(fresh, 0)
+			input = &fresh
+		}
+		usage := &adapter.Usage{TokensIn: input, TokensOut: output, TokensCacheRead: cached, TokensCacheWrite: written}
+		if consistent {
+			// The figures are the thread's running totals, not one request's own: whether that request crossed the model's
+			// long-prompt threshold is unknown, so the estimate prices them at the base rate and stays an estimate. The store
+			// charges each turn the difference from the session's previous total, and totals priced at the base rate on both
+			// sides keep every difference a turn's own spend instead of repricing the whole history at the long rates.
+			if cost := pricing.EstimateAtBaseRate(t.model, input, output, cached, written); cost != nil {
+				usage.CostEstimate, usage.CostSource = cost, "estimated"
+			}
+		}
+		// exec reports the thread's running totals in turn.completed.usage, not the turn's own: the figures include every earlier
+		// turn of a resumed thread (the same totals the warm path baselines against), so the store subtracts the session's previous
+		// totals. A thread's first turn is its own usage, and marking it cumulative too seeds the store's baseline with it.
+		usage.TokensCumulative = true
+		if usage.CostEstimate != nil {
+			usage.CostCumulative = true
+		}
+		s.pendingUsage = append(s.pendingUsage, usage)
+	case "turn.failed":
+		s.failed = true
+		s.errorEvent = adapter.SanitizeStderr(string(event.Raw))
+		transcribeFailure(t.conv, event.Raw)
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
+	case "error":
+		// Codex prints "Reconnecting... N/5" as an error while it retries; that, or any error a turn.completed follows, must not
+		// withhold the answer. A transient notice is a warning at once; another error waits for what follows.
+		s.errorEvent = adapter.SanitizeStderr(string(event.Raw))
+		if transientError(failureMessage(event.Raw)) {
+			transcribeNotice(t.conv, event.Raw, true)
+		} else {
+			if s.pendingError != nil {
+				transcribeFailure(t.conv, s.pendingError)
+			}
+			s.pendingError = append(json.RawMessage(nil), event.Raw...)
+		}
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
+	}
+}
+
+func (t *turn) run(stdout, stderr io.ReadCloser) {
 	var tail adapter.StderrTail
 	output := io.Writer(&tail)
 	if t.stderrCapture != nil {
 		output = io.MultiWriter(&tail, t.stderrCapture)
 	}
 	stderrDone := make(chan struct{})
+	stderrProgress := make(chan struct{}, 1)
 	go func() {
-		_, _ = io.Copy(output, stderr)
-		close(stderrDone)
+		defer close(stderrDone)
+		adapter.CopyStderr(output, stderr, stderrProgress)
 	}()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	var candidate []byte
-	completed := false
-	failed := false
-	pendingError := json.RawMessage(nil) // a non-transient error event: fatal unless turn.completed follows it
-	errorEvent := ""
-	sawThread := false
-	threadID := ""
-	var pendingUsage []*adapter.Usage
-	var scanError error
-	for scanner.Scan() {
-		t.lastOutput.Store(time.Now().UnixNano())
-		if t.stdoutCapture != nil {
-			_, _ = t.stdoutCapture.Write(scanner.Bytes())
-			_, _ = t.stdoutCapture.Write([]byte{'\n'})
-		}
-		event, known := harness.ParseCodex(scanner.Bytes())
-		if !known {
-			if t.conv.Active() && len(bytes.TrimSpace(scanner.Bytes())) > 0 {
-				if event.Type == "" {
-					t.conv.Event("(not an event)")
-				} else {
-					t.conv.Event(event.Type)
-				}
-			}
-			continue
-		}
-		switch event.Type {
-		case "thread.compacted":
-			t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{}})
-		case "thread.started":
-			id := harness.CodexThreadID(event)
-			if id == "" || t.started && id != t.expectedSession || sawThread && id != threadID {
-				scanError = fmt.Errorf("Codex thread ID missing or changed")
-				continue
-			}
-			if sawThread {
-				continue
-			}
-			sawThread = true
-			threadID = id
-			if !t.started {
-				t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: id})
-			}
-		case "turn.started":
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
-		case "item.started", "item.updated", "item.completed":
-			if event.Type != "item.updated" {
-				transcribeItem(t.conv, event.Type, itemOf(event.Raw), event.Type == "item.completed")
-			}
-			if text, ok := harness.CodexAgentMessage(event); ok {
-				candidate = append(candidate[:0], text...)
-			} else {
-				activity := adapter.Event{Kind: adapter.EventActivity, Summary: event.Type}
-				if id, tool := harness.CodexToolItem(event); tool && event.Type != "item.updated" {
-					activity.Tools = []adapter.ToolEvent{{ID: id, Done: event.Type == "item.completed"}}
-				}
-				t.emit(activity)
-			}
-		case "turn.completed":
-			completed = true
-			if pendingError != nil {
-				// The turn went on to complete: the error was a notice, not its end.
-				transcribeNotice(t.conv, pendingError, true)
-				pendingError = nil
-			}
-			input, output := harness.CodexUsage(event)
-			cached := harness.CodexCachedInput(event)
-			written := harness.CodexCacheWrite(event)
-			consistent := input != nil && *input >= 0
-			if consistent {
-				shares := int64(0)
-				if cached != nil {
-					shares += *cached
-				}
-				if written != nil {
-					shares += *written
-				}
-				consistent = shares >= 0 && shares <= *input
-			}
-			// Codex reports input_tokens as the whole input, cached part included (cached_input_tokens is a share of it, as in the
-			// Responses API it passes through). Cache writes are another share. Split the three categories so a cost estimate and
-			// usage view do not count either cache share as ordinary input as well.
-			if input != nil && (cached != nil || written != nil) {
-				fresh := *input
-				if cached != nil {
-					fresh -= *cached
-				}
-				if written != nil {
-					fresh -= *written
-				}
-				fresh = max(fresh, 0)
-				input = &fresh
-			}
-			usage := &adapter.Usage{TokensIn: input, TokensOut: output, TokensCacheRead: cached, TokensCacheWrite: written}
-			if consistent {
-				// The figures are the thread's running totals, not one request's own: whether that request crossed the model's
-				// long-prompt threshold is unknown, so the estimate prices them at the base rate and stays an estimate. The store
-				// charges each turn the difference from the session's previous total, and totals priced at the base rate on both
-				// sides keep every difference a turn's own spend instead of repricing the whole history at the long rates.
-				if cost := pricing.EstimateAtBaseRate(t.model, input, output, cached, written); cost != nil {
-					usage.CostEstimate, usage.CostSource = cost, "estimated"
-				}
-			}
-			// exec reports the thread's running totals in turn.completed.usage, not the turn's own: the figures include every earlier
-			// turn of a resumed thread (the same totals the warm path baselines against), so the store subtracts the session's previous
-			// totals. A thread's first turn is its own usage, and marking it cumulative too seeds the store's baseline with it.
-			usage.TokensCumulative = true
-			if usage.CostEstimate != nil {
-				usage.CostCumulative = true
-			}
-			pendingUsage = append(pendingUsage, usage)
-		case "turn.failed":
-			failed = true
-			errorEvent = adapter.SanitizeStderr(string(event.Raw))
-			transcribeFailure(t.conv, event.Raw)
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
-		case "error":
-			// Codex prints "Reconnecting... N/5" as an error while it retries; that, or any error a turn.completed follows, must not
-			// withhold the answer. A transient notice is a warning at once; another error waits for what follows.
-			errorEvent = adapter.SanitizeStderr(string(event.Raw))
-			if transientError(failureMessage(event.Raw)) {
-				transcribeNotice(t.conv, event.Raw, true)
-			} else {
-				if pendingError != nil {
-					transcribeFailure(t.conv, pendingError)
-				}
-				pendingError = append(json.RawMessage(nil), event.Raw...)
-			}
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
-		}
+	// The scan runs beside the wait, not before it (adapter.ScanStdout): Codex may exit while a descendant that inherited stdout
+	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps
+	// the process first, then gives the scan a drain grace to finish the lines it can still read; on timeout the helper closes the
+	// read end under the scanner. A forced close is the end of the stream, not a scan error, so an answer parsed before it stays
+	// terminal.
+	var s codexScan
+	scan := adapter.ScanStdout(stdout, t.cmd.Process.Pid, t.reap.Reaped, func(line []byte) {
+		t.scanLine(&s, line)
+	})
+	t.scanGate.Store(scan)
+	waitErr := t.cmd.Wait()
+	t.reap.MarkReaped()
+	if err := scan.Finish(stdout, adapter.StdoutGrace); err != nil {
+		s.scanError = err
 	}
-	if err := scanner.Err(); err != nil {
-		scanError = err
-		// Once scanning stops, an active child could block forever writing
-		// to the unread stdout pipe. End its process group before Wait.
-		if t.cmd.Process != nil {
-			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
-		}
+	if s.pendingError != nil {
+		s.failed = true
+		transcribeFailure(t.conv, s.pendingError)
 	}
-	if pendingError != nil {
-		failed = true
-		transcribeFailure(t.conv, pendingError)
-	}
-	if len(pendingUsage) > 0 {
-		if threadID != "" && t.codexHome != "" && scanError == nil {
-			used, window := codexRolloutContext(t.codexHome, threadID)
-			for _, usage := range pendingUsage {
+	if len(s.pendingUsage) > 0 {
+		if s.threadID != "" && t.codexHome != "" && s.scanError == nil {
+			used, window := codexRolloutContext(t.codexHome, s.threadID)
+			for _, usage := range s.pendingUsage {
 				usage.ContextUsed, usage.ContextWindow = used, window
 			}
 		}
-		for _, usage := range pendingUsage {
+		for _, usage := range s.pendingUsage {
 			t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: usage})
 		}
 	}
-	terminal := sawThread && completed && !failed && candidate != nil && scanError == nil
+	terminal := s.sawThread && s.completed && !s.failed && s.candidate != nil && s.scanError == nil
 	if terminal {
-		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
+		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: s.candidate})
 	}
-	<-stderrDone
-	waitErr := t.cmd.Wait()
-	t.reap.MarkReaped()
+	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. The drain is
+	// bounded once the process has been reaped (adapter.DrainStderr): what the harness wrote is still drained, what a descendant
+	// writes after it is not waited for.
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	exit := adapter.ExitInfo{TerminalEvent: terminal}
 	if waitErr != nil {
 		if status, ok := waitErr.(*exec.ExitError); ok {
@@ -879,18 +896,44 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	}
 	if !terminal {
 		exit.StderrTail = tail.String()
-		exit.ErrorEvent = errorEvent
+		exit.ErrorEvent = s.errorEvent
 	}
 	t.mu.Lock()
 	exit.CancelIntent = t.cancel
-	t.exit, t.err = exit, scanError
+	t.exit, t.err = exit, s.scanError
 	t.mu.Unlock()
-	t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal): a handler the cap cut loose can
+	// keep running, but its emissions are dropped from here on, so nothing queues behind the exit record whatever it
+	// does. Queueing the exit record still needs a consumer that drains the events channel — the helper bounds the
+	// scan and the drains it owns, not this send.
+	scan.Seal()
+	t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// An abandoned scan's last handler may still be parked in emit: the exit record queued behind it stays last, and the
+	// events channel is closed only once that send has returned (adapter.StdoutScan.Done).
+	<-scan.Done()
 	close(t.events)
 	close(t.done)
 }
 
+// emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): run seals the scan right
+// before it emits the exit record, and an emission the seal drops can never queue behind that record, whatever a
+// handler the cap cut loose goes on to do. An emission the gate runs holds the scan's lock while it queues, so it
+// lands wholly before the exit record or not at all.
 func (t *turn) emit(event adapter.Event) {
+	if gate := t.scanGate.Load(); gate != nil {
+		gate.Emit(func() { t.enqueue(event) })
+		return
+	}
+	t.enqueue(event)
+}
+
+// emitExit queues the exit record itself: the seal exists to guard it, so it bypasses the gate.
+func (t *turn) emitExit(event adapter.Event) {
+	t.enqueue(event)
+}
+
+// enqueue assigns the event its source id and queues it.
+func (t *turn) enqueue(event adapter.Event) {
 	t.mu.Lock()
 	if event.SourceEventID == "" {
 		event.SourceEventID = fmt.Sprintf("%s:%04d", t.id, t.next)
