@@ -30,12 +30,14 @@ const (
 const abandonSettle = 100 * time.Millisecond
 
 // stuckEmitDelay is how long a single handler must sit inside Emit before Finish treats that emission as stuck and lets
-// the turn's cancel cut the scan. A passing emission — one whose event lands in a channel the consumer still drains —
-// takes microseconds, so an ordinary drain never reaches the threshold and a cancel that lands on one, a cancel after
-// the process has ended included, cannot abandon it: the drain runs out its grace and cap and the turn ends as it would
-// have uncancelled. A blocked one — queued behind a full event channel with no consumer — sits past the threshold
-// indefinitely, and that is the wait only the turn's cancel may bound. The threshold is what lets Finish tell the two
-// apart: the emit entry nudge alone cannot, since every handled line enters and leaves Emit.
+// the turn's cancel cut the scan. The threshold is a 25 ms wall-clock heuristic, not a proof: a passing emission — one
+// whose event lands in a channel the consumer still drains — normally takes microseconds, so an ordinary drain never
+// comes near it and the turn ends as it would have uncancelled. But a consumer that stalls past it inside an emission
+// under an already-closed cancel — a scheduler or consumer pause under load — is cut like a stuck one, and the cut can
+// drop the unread tail, the final answer included: that is the price of bounding the blocked one, queued behind a full
+// event channel with no consumer, whose wait would otherwise sit past the threshold indefinitely and is the wait only
+// the turn's cancel may bound. The threshold is what lets Finish tell the two apart: the emit entry nudge alone cannot,
+// since every handled line enters and leaves Emit.
 const stuckEmitDelay = 25 * time.Millisecond
 
 // OwnStreams gives a harness command stdout and stderr pipes the adapter owns instead of cmd.StdoutPipe and
@@ -166,9 +168,10 @@ func (s *StdoutScan) released() {
 // turn's own output into a full event channel, is the turn's progress — its emissions are the turn's answer, and cutting
 // it would drop a finished turn's answer behind a consumer that merely stalled — so the cap neither bounds that wait nor
 // counts the handler's time in Emit against it; the turn's own cancel does — but only once that emission is stuck,
-// past stuckEmitDelay inside Emit: a passing emission is never cut by the cancel, so a cancel that lands while the
-// scan drains — a cancel after the process has ended, the adapters' contract's no-op — cannot abandon the drain, and
-// one that lands on a blocked emission does. A cancel closed before a handler enters Emit still cuts, once that
+// past stuckEmitDelay inside Emit: a passing emission normally takes microseconds, so a cancel that lands while the
+// scan drains — a cancel after the process has ended, the adapters' contract's no-op — ends nothing; but the threshold
+// is a wall-clock heuristic, and a consumer that stalls past it inside an emission under an already-closed cancel is
+// cut with the blocked ones, the unread tail dropped with it. A cancel closed before a handler enters Emit still cuts, once that
 // emission crosses the threshold: the entry nudge makes Finish re-derive the state, and the not-yet-stuck wait
 // carries the threshold moment as its deadline, so no busy loop is needed on an already-closed channel. cancel is the
 // channel the adapter closes when the turn is asked to end (its Cancel, its context's end). The time handlers spent inside Emit is added back to the cap, so the backlog a stalled consumer held up
@@ -254,8 +257,10 @@ func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration, cancel <-chan
 		// the handler — and the backlog behind it — for that long, and the resumed backlog still gets the full cap.
 		capAt := reap.Add(StdoutMaxDrain).Add(emitWait)
 		// The cancel is armed only while an emission is stuck: past stuckEmitDelay inside Emit, queued behind a full
-		// event channel, it is the one wait only the turn's cancel may bound. A passing emission never arms it, so a
-		// cancel closed while the scan drains — the reap-window cancel of the adapters' contract — cannot abandon it.
+		// event channel, it is the one wait only the turn's cancel may bound. A passing emission normally takes
+		// microseconds, so a cancel closed while the scan drains — the reap-window cancel of the adapters' contract —
+		// is a no-op on the drain; the threshold is a wall-clock heuristic, so a consumer that stalls past it inside
+		// an emission under an already-closed cancel is cut with it, the unread tail dropped.
 		stuck := emitting && time.Since(emitSince) >= stuckEmitDelay
 		var deadline time.Time
 		switch {

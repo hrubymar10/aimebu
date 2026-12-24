@@ -281,10 +281,13 @@ helper bounds only what it owns — the scan and the drains — while the exit
 record's own send, like any event's, blocks on a channel nobody drains, and a
 handler waited for inside `Emit` is bounded by the turn's cancel, not by the
 cap — but only once that emission is stuck, past `stuckEmitDelay` inside `Emit`:
-the cancel cuts a handler parked in a full event channel, and a passing emission
-is never worth cutting, so a cancel that lands on an ordinary drain — a cancel
-after the process has ended, the no-op the conformance contract requires — leaves
-it running to its own grace and cap. Second,
+the cancel cuts a handler parked in a full event channel. The threshold is a
+25 ms wall-clock heuristic: a passing emission normally takes microseconds, so a
+cancel that lands on an ordinary drain — a cancel after the process has ended,
+the no-op the conformance contract requires — ends nothing; but when a cancel is
+already closed and the consumer stalls past the threshold inside an emission — a
+scheduler or consumer pause under load — the cut fires on an emission that would
+have passed, and it can drop the unread tail, the final answer included. Second,
 the cap is the intended trade-off: a stream's unread tail is lost, so output
 written but not handled within the cap is dropped — a final answer behind a
 stalled consumer is not: a handler queueing it is inside `Emit` and waited for,
@@ -349,8 +352,11 @@ priority over the echo.
 in the gap between the process being reaped and the exit being reported, which
 must all be no-ops that record no cancel intent — the cancel channel is still
 closed by a reap-window `Cancel`, but the closed channel bounds only a handler
-stuck inside `Emit` and never abandons an ordinary drain), zero exit without
-terminal evidence, and crash after an unreported effect. Every adapter signals its process group through
+stuck inside `Emit`: an ordinary drain that does not stall past the threshold is
+left alone, one that does is cut with its unread tail (the threshold is a 25 ms
+wall-clock heuristic, so a consumer pause under load can cost a drain its tail,
+the final answer included). The same paragraph checks zero exit without
+terminal evidence and crash after an unreported effect. Every adapter signals its process group through
 `adapter.SignalGroup` and records the reap with `adapter.Reaper`: a reaped process
 is never signalled, and a group that is already gone (Linux answers `ESRCH`, macOS
 may answer `EPERM`) is success once the process has been reaped, while a

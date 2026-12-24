@@ -633,8 +633,6 @@ func TestKeepAliveTurnRunsWithTheRealTurnsArguments(t *testing.T) {
 	}
 }
 
-// Terminate asks a Codex turn to end with SIGTERM and kills it only if it does not: a launcher that traps the signal exits 143 on its own (a confirmed
-// end), one that ignores it is killed after the grace. Without it a containerized Codex ping could only be cancelled, which confirms nothing.
 // A cancel that arrives after the harness has been reaped but before the turn has ended still closes the turn's cancel
 // channel: Cancel (and the terminate and kill paths with it) closes it before the reaped early-return, so the scan's
 // wait inside Emit — a handler queueing the turn's output into a full event channel with no consumer — is bounded by
@@ -719,6 +717,8 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 	}
 }
 
+// Terminate asks a Codex turn to end with SIGTERM and kills it only if it does not: a launcher that traps the signal exits 143 on its own (a confirmed
+// end), one that ignores it is killed after the grace. Without it a containerized Codex ping could only be cancelled, which confirms nothing.
 func TestTurnTerminateEndsOnTheSignalOrIsKilledAfterTheGrace(t *testing.T) {
 	// The script says it is ready (its trap is in place) by creating a file; the signal is sent only after that. A fixed wait instead raced the
 	// shell's start: on a slow start the TERM arrived before the trap and the process died of the signal (exit code -1) instead of exiting 143.

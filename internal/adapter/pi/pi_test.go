@@ -834,7 +834,7 @@ func TestDockerLayeringRefusedByAnOldImageNamesTheRebuild(t *testing.T) {
 // harness has been reaped: the handler is inside Emit, queueing the turn's own output, so it is waited for — the cap
 // does not cut it — and once a consumer returns, the whole backlog it had held up is delivered, the process exit last.
 // The turn's own cancel is what would end such a wait without a consumer (the helper's own tests cover that cut).
-func TestTurnClosesWhenTheEventChannelIsFullAfterTheReap(t *testing.T) {
+func TestFullEventChannelAfterTheReapStillDeliversTheWholeBacklog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")
 	}
@@ -953,10 +953,6 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 	}
 }
 
-// A consumer that stalls past the absolute drain cap must not cost the turn its answer: the handler queueing the final
-// answer is inside Emit, waited for — the cap does not cut it — so the answer survives a consumer that sleeps longer
-// than the cap and then drains, and the process exit stays the last event. On a tree that still cut the wait at the
-// cap this fails: the scan is abandoned mid-backlog, and the final answer is never read at all.
 // A cancel that lands in the gap between the reap and the end is a no-op for the drain: the turn ends as the successful
 // one it was, and the final answer the harness wrote — still unhandled at the reap, since it is the last thing the
 // harness writes — is kept. On a tree whose Cancel closes the turn's cancel channel before the reaped early-return and
@@ -1031,6 +1027,10 @@ func TestCancelInTheReapWindowKeepsTheFinishedAnswer(t *testing.T) {
 	}
 }
 
+// A consumer that stalls past the absolute drain cap must not cost the turn its answer: the handler queueing the final
+// answer is inside Emit, waited for — the cap does not cut it — so the answer survives a consumer that sleeps longer
+// than the cap and then drains, and the process exit stays the last event. On a tree that still cut the wait at the
+// cap this fails: the scan is abandoned mid-backlog, and the final answer is never read at all.
 func TestTurnSurvivesAConsumerStalledPastTheCap(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")

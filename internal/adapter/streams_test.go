@@ -699,7 +699,7 @@ func TestFinishCutsInsideEmitWhenTheTurnIsCancelled(t *testing.T) {
 		<-scan.Done()
 		t.Fatal("Finish did not return on the turn's cancel while the handler was still blocked in Emit")
 	}
-	if elapsed := time.Since(started); elapsed > abandonSettle+time.Second {
+	if elapsed := time.Since(started); elapsed > stuckEmitDelay+abandonSettle+500*time.Millisecond {
 		t.Fatalf("Finish returned %v after the cancel: the cut did not bound the wait", elapsed)
 	}
 	close(release) // the abandoned handler is released and returns; the goroutine stops reading behind it
