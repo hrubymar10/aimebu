@@ -3,6 +3,7 @@
 // that replaced the hand-written view. Part of `make test-ui`.
 'use strict';
 const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -108,8 +109,8 @@ async function main() {
       const idle = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#inbox-toggle')); return [s.borderTopColor, s.backgroundColor]; });
       await page.evaluate(() => window.__inbox.show());
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-view').hidden, document.querySelector('.chat').hidden, document.querySelector('#app-view').classList.contains('inbox-open'), document.querySelector('#inbox-toggle').getAttribute('aria-pressed')]), [false, true, true, 'true'], 'the Inbox button is the marked one while the Inbox is open');
-      // The pressed look rides a transition (v1's .btn-icon transitions everything over 0.15s); read it after it has settled.
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+      // The pressed look rides a transition (v1's .btn-icon transitions everything over 0.15s); read it after the button's own transitions have settled.
+      await settleColour(page, ['#inbox-toggle']);
       assert.notDeepEqual(await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#inbox-toggle')); return [s.borderTopColor, s.backgroundColor]; }), idle, 'the open Inbox reads as pressed on the top-bar button (the accent edge and tint)');
       await page.evaluate(() => window.__inbox.hide());
       assert.equal(await page.evaluate(() => document.querySelector('#inbox-toggle').getAttribute('aria-pressed')), 'false', 'and not once it is closed');

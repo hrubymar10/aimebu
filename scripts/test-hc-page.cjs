@@ -3,6 +3,7 @@
 // v2 added (the top-bar badge, the composer's emoji and format buttons, the health chip) is set in that palette and stays readable (4.5:1).
 // `AUTH_BINARY` shares a built binary.
 const { gotoPage } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const { giveLinuxHeadlessAMouse } = require('./chromium-path.cjs');
 giveLinuxHeadlessAMouse(); // the hover rules sit behind (hover: hover), which headless Chromium on Linux does not report
@@ -100,12 +101,11 @@ async function main() {
       await page.evaluate(() => {
         for (const [id, off] of [['hc-probe', false], ['hc-probe-off', true]]) { let el = document.getElementById(id); if (!el) { el = document.createElement('button'); el.id = id; el.className = 'btn'; el.textContent = 'x'; el.disabled = off; el.style.cssText = `position:fixed;top:${off ? 60 : 10}px;left:10px;z-index:99999`; document.body.append(el); } }
       });
-      const wait = ms => page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), ms); // (a button's colours fade over a moment)
-      await wait(400);
+      await settleColour(page, ['#hc-probe', '#hc-probe-off']); // the buttons' colours fade over --duration (base.css button, tokens.css --duration)
       const plain = await page.evaluate(() => { const style = el => getComputedStyle(el), on = document.getElementById('hc-probe'), off = document.getElementById('hc-probe-off'); const probe = document.createElement('i'); probe.style.color = 'var(--accent)'; document.body.append(probe); const accent = style(probe).color; probe.remove();
         const resolve = name => { const el = document.createElement('i'); el.style.backgroundColor = `var(${name})`; document.body.append(el); const value = style(el).backgroundColor; el.remove(); return value; };
         return { on: [style(on).backgroundColor, style(on).color, style(on).borderTopStyle, style(on).borderTopColor], off: [style(off).backgroundColor, style(off).opacity], accent, tertiary: resolve('--bg-tertiary') }; });
-      await page.hover('#hc-probe'); await wait(400);
+      await page.hover('#hc-probe'); await settleColour(page, ['#hc-probe']); // the hover outline rides the same transition
       const hovered = await page.evaluate(() => getComputedStyle(document.getElementById('hc-probe')).borderTopColor);
       await page.mouse.move(0, 0);
       assert.deepEqual([plain.on[0], plain.on[1], plain.on[2], plain.on[3]], [plain.tertiary, more.text, 'solid', plain.on[3]], `a plain button has the tertiary fill and the primary text in ${theme}`);
@@ -121,11 +121,11 @@ async function main() {
         }
       });
       const hoverPalette = await page.evaluate(() => { const node = document.createElement('i'); node.style.color = 'var(--border-hover)'; document.body.append(node); const border = getComputedStyle(node).color; node.style.color = 'var(--accent)'; const accent = getComputedStyle(node).color; node.style.backgroundColor = 'var(--bg-hover)'; const background = getComputedStyle(node).backgroundColor; node.remove(); return { border, accent, background }; });
-      await page.hover('#hc-bubble'); await wait(400);
+      await page.hover('#hc-bubble'); await settleColour(page, ['#hc-bubble']); // the bubble's border transitions (components-v1.css .chat-msg-bubble)
       assert.equal(await page.$eval('#hc-bubble', node => getComputedStyle(node).borderTopColor), hoverPalette.border, `message hover keeps v1's border in ${theme}`);
-      await page.hover('#hc-card'); await wait(400);
+      await page.hover('#hc-card'); await settleColour(page, ['#hc-card']); // the card's border transitions (components-v1.css .agent-card)
       assert.equal(await page.$eval('#hc-card', node => getComputedStyle(node).borderTopColor), hoverPalette.border, `agent card hover keeps v1's border in ${theme}`);
-      await page.hover('#hc-room'); await wait(400);
+      await page.hover('#hc-room'); await settleColour(page, ['#hc-room']); // the room row's background transitions (components-v1.css .room-item)
       const roomHover = await page.$eval('#hc-room', node => { const style = getComputedStyle(node); return { background: style.backgroundColor, outline: style.outlineColor, outlineStyle: style.outlineStyle }; });
       if (theme === 'high-contrast-dark') assert.deepEqual([roomHover.outline, roomHover.outlineStyle], [hoverPalette.accent, 'dotted'], 'the room hover has the high-contrast accent outline');
       else assert.equal(roomHover.background, hoverPalette.background, 'the room hover uses v1’s background');

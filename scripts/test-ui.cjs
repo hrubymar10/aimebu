@@ -1,4 +1,5 @@
 const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -1229,7 +1230,7 @@ async function main() {
     assert.deepEqual([askHistory.reopened, askHistory.plain], [{ history: 0, live: 1 }, 0], 'an open ask swaps the history for live buttons; a message without an ask gets nothing');
     await first.evaluate(() => { window.__priorTheme = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'high-contrast-dark'; const button = document.createElement('button'); button.id = 'answer-hover-check'; button.className = 'btn proposed-answer-btn'; button.textContent = 'Proceed'; button.style.cssText = 'position:fixed;top:80px;left:80px;z-index:100'; document.body.append(button); });
     await first.hover('#answer-hover-check');
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await settleColour(first, ['#answer-hover-check']); // .proposed-answer-btn transitions border-color and background over --duration (components-app.css .proposed-answer-btn, tokens.css --duration)
     const answerHover = await first.$eval('#answer-hover-check', el => { const style = getComputedStyle(el); return { colors: [style.color, style.backgroundColor, style.borderTopColor], hoverCapable: matchMedia('(hover: hover)').matches }; });
     assert.deepEqual(answerHover.colors, ['rgb(255, 255, 255)', 'rgb(10, 10, 10)', answerHover.hoverCapable ? 'rgb(243, 133, 24)' : 'rgb(111, 195, 223)'], 'answer text stays readable; its accent hover border applies only on hover-capable devices');
     await first.evaluate(() => { document.querySelector('#answer-hover-check').remove(); document.documentElement.dataset.theme = window.__priorTheme; });
@@ -2283,7 +2284,7 @@ async function main() {
     await first.mouse.move(2, 2); // not hovered: the hover colour is the lighter green
     for (const theme of ['', 'high-contrast-dark', 'high-contrast-light']) {
       await first.evaluate(theme => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, theme);
-      await new Promise(resolve => setTimeout(resolve, 400)); // past the colour transition
+      await settleColour(first, ['#thread-composer button.btn-primary', '#composer button[type=submit]']); // :where(.btn, .btn-icon) transitions background, border-color and color over --duration (components-extra.css, tokens.css --duration)
       for (const selector of ['#thread-composer button.btn-primary', '#composer button[type=submit]']) {
         const look = await sendLook(selector);
         assert.ok(look.square && look.dx <= 1 && look.dy <= 1 && look.green && look.text === '', `${selector} is a green square with a centred icon in ${theme || 'the default theme'}: ${JSON.stringify(look)}`);
@@ -5193,17 +5194,17 @@ async function main() {
     assert.deepEqual(strays, [], `buttons outside the button system: ${strays.join(', ')}`);
     const topBefore = await agentPage.$eval('#inbox-toggle', el => { const cs = getComputedStyle(el); return { border: cs.borderTopColor, colour: cs.color }; });
     const hoverCapable = await agentPage.evaluate(() => matchMedia('(hover: hover)').matches);
-    await agentPage.hover('#inbox-toggle'); await new Promise(resolve => setTimeout(resolve, 400)); // past the colour transition
+    await agentPage.hover('#inbox-toggle'); await settleColour(agentPage, ['#inbox-toggle']); // the hover colours of .btn-icon transition over --duration (components-extra.css, tokens.css --duration)
     const topAfter = await agentPage.evaluate(() => { const cs = getComputedStyle(document.querySelector('#inbox-toggle')); return { border: cs.borderTopColor, colour: cs.color, primary: getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim() }; });
     assert.ok(hoverCapable ? topAfter.border !== topBefore.border && topAfter.border === topAfter.colour : topAfter.border === topBefore.border && topAfter.colour === topBefore.colour, `the top-bar hover follows pointer capability: ${JSON.stringify([topBefore, topAfter, hoverCapable])}`);
-    await agentPage.mouse.move(5, 5); await new Promise(resolve => setTimeout(resolve, 400)); // the Inbox button just lost its hover; let the colour transition finish
+    await agentPage.mouse.move(5, 5); await settleColour(agentPage, ['#inbox-toggle']); // the Inbox button just lost its hover; let its own colour transition finish
     // Room header icon buttons share one style; the workspace bar uses its own v1-sized transparent buttons.
     const iconButtons = await agentPage.evaluate(() => [...document.querySelectorAll('.sidebar header button.btn-icon, .chat header button.btn-icon, .room-controls button.btn-icon')].filter(el => el.getClientRects().length && !el.matches('.btn-primary, .btn-danger')).map(el => { const cs = getComputedStyle(el), r = el.getBoundingClientRect(), svg = el.querySelector('svg'); return { id: el.id, size: [Math.round(r.width), Math.round(r.height)], border: cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor, radius: cs.borderTopLeftRadius, background: cs.backgroundColor, icon: svg ? [Math.round(svg.getBoundingClientRect().width), Math.round(svg.getBoundingClientRect().height)].join('x') : 'text' }; }));
     assert.ok(iconButtons.length >= 6, `header icon buttons found: ${JSON.stringify(iconButtons.map(item => item.id))}`);
     // (v1's panel-fold toggles have no fill until hovered, and the other header buttons have one: the fold toggles are left out of the background check.)
     for (const key of ['size', 'border', 'radius', 'background']) assert.equal(new Set(iconButtons.filter(item => key !== 'background' || !['rooms-fold', 'edge-rooms', 'edge-agents'].includes(item.id)).map(item => JSON.stringify(item[key]))).size, 1, `header icon buttons differ in ${key}: ${JSON.stringify(iconButtons)}`);
     const iconBefore = await agentPage.$eval('#room-info', el => ({ fill: getComputedStyle(el).backgroundColor, colour: getComputedStyle(el).color }));
-    await agentPage.hover('#room-info'); await new Promise(resolve => setTimeout(resolve, 400)); // past the colour transition
+    await agentPage.hover('#room-info'); await settleColour(agentPage, ['#room-info']); // the icon colour transitions over --duration (.btn-icon, components-extra.css)
     assert.deepEqual(await agentPage.$eval('#room-info', (el, was) => { const cs = getComputedStyle(el); return { fillKept: cs.backgroundColor === was.fill, iconBrightens: cs.color !== was.colour }; }, iconBefore), { fillKept: true, iconBrightens: hoverCapable }, 'hover brightens the icon only with a hover-capable pointer and keeps the fill');
     await agentPage.mouse.move(5, 5);
     // The members header sits on the same row as the chat header: no empty band above it.
@@ -5799,7 +5800,7 @@ async function main() {
         const { nodeId } = await client.send('DOM.querySelector', { nodeId: root.nodeId, selector });
         await client.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
         await first.waitForFunction((target, color) => getComputedStyle(document.querySelector(target)).color !== color, { timeout: 5000 }, selector, rest).catch(() => {});
-        await new Promise(resolve => setTimeout(resolve, 300));
+        await settleColour(first, [selector]); // the forced hover's colour transition: await the element's own transitions (the waitForFunction above only saw it start)
         const look = await first.$eval(selector, el => { const cs = getComputedStyle(el); return { borderWidth: cs.borderTopWidth, background: cs.backgroundColor, outline: cs.outlineStyle, color: cs.color, hovered: el.matches(':hover') }; });
         await client.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
         return look;
@@ -5837,7 +5838,7 @@ async function main() {
     await first.mouse.move(2, 2);
     const otherRowButton = await first.$('#projects .room-collapse');
     if (otherRowButton) {
-      await otherRowButton.hover(); await new Promise(resolve => setTimeout(resolve, 350));
+      await otherRowButton.hover(); await settleColour(first, ['#projects .room-collapse']); // the hover border of .row-btn transitions over --duration (base.css .row-btn, tokens.css --duration)
       assert.notEqual(await first.$eval('#projects .room-collapse', el => getComputedStyle(el).borderTopColor), 'rgba(0, 0, 0, 0)', 'other row buttons lost their hover border');
       await first.mouse.move(2, 2);
     }

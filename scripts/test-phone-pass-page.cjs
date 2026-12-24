@@ -3,6 +3,7 @@
 // code-block copy icon is visible in the light themes. web/ is served as is; no Go server. Part of `make test-ui`.
 'use strict';
 const { gotoPage } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -75,12 +76,12 @@ async function main() {
     // The copy icon is not white in the light themes (v1 draws #fff on a pale grey there).
     for (const theme of ['light', 'blue-light']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      await new Promise(resolve => setTimeout(resolve, 500)); // the button's colour is transitioned
+      await settleColour(page, ['.md-copy-btn']); // the button's colour is transitioned (base.css button, tokens.css --duration)
       const color = await page.evaluate(() => getComputedStyle(document.querySelector('.md-copy-btn')).color);
       assert.notEqual(color, 'rgb(255, 255, 255)', `the copy button's icon is not white in ${theme}`);
     }
     await page.evaluate(() => { delete document.documentElement.dataset.theme; });
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await settleColour(page, ['.md-copy-btn']); // and back in the dark theme
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.md-copy-btn')).color), 'rgb(255, 255, 255)', 'dark keeps v1\'s white icon');
     console.log('phone pass page tests passed');
   } finally { await browser.close(); server.close(); }

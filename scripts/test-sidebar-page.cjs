@@ -3,6 +3,7 @@
 // the page that replaced the hand-written list. Part of `make test-ui`.
 'use strict';
 const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -766,11 +767,11 @@ async function main() {
     const mark = () => page.$eval('[data-room-id=rm_gen] > .room-item', row => ({ background: getComputedStyle(row).backgroundColor, name: getComputedStyle(row.querySelector('.room-item-name')).color }));
     const marked = await mark();
     await page.evaluate(() => document.querySelector('#app-view').classList.add('inbox-open'));
-    await new Promise(resolve => setTimeout(resolve, 400)); // past the row's background transition
+    await settleColour(page, ['[data-room-id=rm_gen] > .room-item', '[data-room-id=rm_gen] .room-item-name']); // the row highlight and the .row-btn name button both transition (components-v1.css .room-item, base.css .row-btn)
     const unmarked = await mark();
     assert.ok(unmarked.background === 'rgba(0, 0, 0, 0)' && unmarked.background !== marked.background && unmarked.name !== marked.name, `the open room is not highlighted under the Inbox: ${JSON.stringify({ marked, unmarked })}`);
     await page.evaluate(() => document.querySelector('#app-view').classList.remove('inbox-open'));
-    await new Promise(resolve => setTimeout(resolve, 400));
+    await settleColour(page, ['[data-room-id=rm_gen] > .room-item', '[data-room-id=rm_gen] .room-item-name']); // the highlight returns over the same transitions
     assert.deepEqual(await mark(), marked, 'the highlight returns with the room view');
     // The open room says so to assistive tech, and the member count says what it counts.
     assert.deepEqual(await page.$$eval('.room-item-name[aria-current]', nodes => nodes.map(node => node.closest('[data-room-id]').dataset.roomId)), ['rm_gen']);
@@ -2185,17 +2186,16 @@ async function main() {
     const box = await page.$eval('.context-menu', node => { const rect = node.getBoundingClientRect(); return [rect.left, rect.top, rect.right, rect.bottom]; });
     assert.ok(box[0] >= 8 && box[1] >= 8 && box[2] <= 892 && box[3] <= 492, `the menu is clamped into the viewport: ${box}`);
     for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light']) {
-      const got = await page.evaluate(async theme => {
-        document.documentElement.dataset.theme = theme;
-        await new Promise(resolve => setTimeout(resolve, 300)); // buttons fade their colours over .15s
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await settleColour(page, ['.context-menu', '.context-menu-item']); // the menu's and the item's colours fade over --duration (base.css button, tokens.css --duration)
+      await page.evaluate(() => document.querySelector('.context-menu-item').focus());
+      await settleColour(page, ['.context-menu-item']); // the focus colours fade over the same --duration (base.css button, tokens.css --duration)
+      const got = await page.evaluate(() => {
         const lum = text => { const [r, g, b] = text.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
         const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
-        const menu = getComputedStyle(document.querySelector('.context-menu')), item = document.querySelector('.context-menu-item');
-        item.focus();
-        await new Promise(resolve => setTimeout(resolve, 300));
-        const focused = getComputedStyle(item);
-        return { text: ratio(getComputedStyle(item).color, menu.backgroundColor), focus: focused.outlineStyle !== 'none' || focused.backgroundColor !== menu.backgroundColor, border: menu.borderTopWidth };
-      }, theme);
+        const menu = getComputedStyle(document.querySelector('.context-menu')), focused = getComputedStyle(document.querySelector('.context-menu-item'));
+        return { text: ratio(focused.color, menu.backgroundColor), focus: focused.outlineStyle !== 'none' || focused.backgroundColor !== menu.backgroundColor, border: menu.borderTopWidth };
+      });
       assert.ok(got.text >= 4.5, `${theme}: menu text contrast ${got.text.toFixed(2)}`);
       assert.ok(got.focus, `${theme}: the focused item is marked`);
       if (theme.startsWith('high-contrast')) assert.equal(got.border, '2px', `${theme}: the menu has a strong border`);
@@ -2345,7 +2345,7 @@ async function main() {
       if (focused) { await page.mouse.move(1200, 780); await page.focus('[data-room-id=rm_ah] > .room-item .room-item-name'); }
       else await page.hover('[data-room-id=rm_ah] > .room-item');
       await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-room-id=rm_ah] .room-item-actions')).opacity === '1');
-      await new Promise(resolve => setTimeout(resolve, 180)); // the row's background transition finishes after the action fade
+      await settleColour(page, ['[data-room-id=rm_ah] > .room-item', '[data-room-id=rm_ah] .room-item-name']); // the row's background transition finishes after the action fade (components-v1.css .room-item, base.css .row-btn)
       const geometry = await page.$eval('[data-room-id=rm_ah] > .room-item', row => {
         const actions = row.querySelector('.room-item-actions').getBoundingClientRect();
         const name = row.querySelector('.room-item-name'), nameBox = name.getBoundingClientRect();

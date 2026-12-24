@@ -3,6 +3,7 @@
 // unchanged against the page that replaced the hand-written chat. Part of `make test-ui`.
 'use strict';
 const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -3690,7 +3691,7 @@ async function main() {
       assert.ok(seen.closeGap >= 0 && seen.closeGap <= 16, `the close button is at the thread header's right edge in ${theme}: ${seen.closeGap}px`);
       // A pressed format button reads as pressed in every theme (in the high-contrast ones it used to look like the others).
       const look = () => page.evaluate(() => { const style = getComputedStyle(document.querySelector('#thread-composer .composer-format')); return [style.backgroundColor, style.borderTopColor].join('|'); });
-      const flip = async value => { await page.evaluate(value => document.querySelector('#thread-composer .composer-format').setAttribute('aria-pressed', value), value); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300))); return look(); }; // (colours fade over a moment)
+      const flip = async value => { await page.evaluate(value => document.querySelector('#thread-composer .composer-format').setAttribute('aria-pressed', value), value); await settleColour(page, ['#thread-composer .composer-format']); return look(); }; // (colours fade over a moment: await the button's own transitions, base.css button)
       const pressed = { off: await flip('false'), on: await flip('true') }; await flip('false');
       assert.notEqual(pressed.on, pressed.off, `a pressed format button looks different in ${theme}: ${JSON.stringify(pressed)}`);
     }

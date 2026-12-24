@@ -3,6 +3,7 @@
 // nothing in what it receives holds a query string, a token or a message body. Part of `make test-ui`.
 'use strict';
 const { gotoPage } = require('./page-goto.cjs');
+const { settleColour } = require('./settle-colour.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -325,7 +326,7 @@ async function popup() {
     // High contrast has no opacity, so the off state is the theme's own muted text colour (v1's --text-muted): text, values, icons and borders all that grey, nothing in the accent or
     // the theme's cyan outline, and no stripe at the edge.
     await page.evaluate(() => { document.documentElement.dataset.theme = 'high-contrast-dark'; });
-    await new Promise(resolve => setTimeout(resolve, 500)); // the controls' colours transition
+    await settleColour(page, ['#telemetry-dsn', '#telemetry-dsn-reset', '#telemetry-save', '#telemetry-fingerprint', '#telemetry-fingerprint-copy', '#telemetry-fingerprint-roll', '#telemetry-sample-rate']); // the controls' colours transition over --duration (base.css button, tokens.css --duration)
     off = await dependent();
     assert.equal(off.opacity, '1', 'high contrast keeps full opacity...'); assert.notEqual(off.mutedLabel, off.masterLabel, '...and mutes by colour');
     const grey = await page.evaluate(everything => {
