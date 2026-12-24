@@ -33,6 +33,16 @@ func TestIDLessOldBuildNextToTheCurrentBuildIsWaitedForThenHandedOver(t *testing
 	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start without a supervisor: %d %q %q", code, out, errOut)
 	}
+	// The seed below writes through its own store connection, a second writer
+	// next to the server's: the store's transactions are deferred and
+	// Tx.CreateRoom reads before it writes, so a server commit in between
+	// makes SQLite refuse the read-to-write upgrade at once, busy timeout or
+	// not. Nothing in the seed needs a live server, so the server stops
+	// first (the way side_by_side_test.go seeds) and the store here is the
+	// only writer from then on.
+	if code, out, errOut := runServerAction("stop"); code != 0 {
+		t.Fatalf("stop before seeding: %d %q %q", code, out, errOut)
+	}
 	credential, err := readHostMachineKey(filepath.Join(root, "server", "host-machine.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -66,9 +76,6 @@ func TestIDLessOldBuildNextToTheCurrentBuildIsWaitedForThenHandedOver(t *testing
 		return err
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if code, out, errOut := runServerAction("stop"); code != 0 {
-		t.Fatalf("stop after seeding: %d %q %q", code, out, errOut)
 	}
 	// The journal the old build will hold, with a turn in it that only the journal knows: this is what keeps an old build from leaving on
 	// retire_at_idle, and what the server's store counts as its work while it runs.
