@@ -235,8 +235,45 @@ whole of the harness's stderr into `TurnSpec.StderrSink` when the supervisor
 sets one (the per-agent output log, see
 [the supervisor](supervisor.md#agent-output)); a sink that fails never stops
 the stderr pipe from being read. Once the harness process has exited and been
-reaped, stderr draining is bounded: a descendant that inherited the pipe and
-still holds it open cannot hold the turn's `ProcessExit`.
+reaped, what is still unread is drained bounded: a descendant that inherited a
+pipe and still holds it open cannot hold the turn's `ProcessExit`. The adapters
+own the harness's stdout and stderr pipes (adapter.OwnStreams), the stdout scan
+runs beside the process wait (adapter.ScanStdout), and the stderr copy runs
+beside the turn (adapter.CopyStderr) until adapter.DrainStderr — the stderr
+drain — ends it, both bounded the same way once the process has been reaped:
+their idle clock starts at the later of the stream's last progress and the
+reap, so there is always a full grace (adapter.StdoutGrace, adapter.StderrGrace)
+of post-reap drain before the first cut and a final line the harness wrote is
+never lost; the wait is never cut while the stream still moves — a line waiting
+in the pipe or in a handler, a copy still writing, keeps it going — but progress
+may only extend the wait to an absolute cap measured from the reap
+(adapter.StdoutMaxDrain, adapter.StderrMaxDrain), so a descendant that inherited
+a pipe and keeps writing is cut there, and a handler that never returns — the
+event channel full with no consumer — cannot hold the scan past it either. At
+the cut the read end is closed, which ends the scan or the copy, the scan is
+marked abandoned so later handler calls are dropped before they run, and the
+call in hand gets a short moment to finish queueing what it holds; the adapter
+then seals the scan (adapter.StdoutScan.Seal) right before it emits the exit
+record, and from that moment every emission a still-running handler makes
+through the gate (adapter.StdoutScan.Emit) is dropped, so the exit record stays
+the last event the consumer sees whatever the handler does afterwards — not by
+timing, but because an emission either completes wholly before the seal or is
+dropped. The scan goroutine ends once that call returns, and the adapters close
+the channel their handlers emit into only after it has (adapter.StdoutScan.Done),
+so the close never races the last blocked send, and the read ends are closed on
+the scan's own end and after the stderr copy just as on a cut, so a finished
+turn never leaks the descriptor.
+
+Three limits are part of this contract. First, closing a turn requires an active
+consumer: the supervisor drains the events channel until it closes, and the
+helper bounds only what it owns — the scan and the drains — while the exit
+record's own send, like any event's, blocks on a channel nobody drains. Second,
+the cap is the intended trade-off: a stream's unread tail is lost, so output
+written but not handled within the cap is dropped, including a final answer
+behind a stalled consumer or sink. Third, a stderr sink blocked in Write cannot
+be interrupted by closing the read end, so a drain may outlive its cap while its
+sink is stuck in Write; the production sink is a local file append, which does
+not block.
 Every adapter also writes the turn's conversation to `TurnSpec.ConversationSink`
 when the supervisor sets one (the per-agent conversation log, see
 [the supervisor](supervisor.md#conversation-log)): the model's text and
