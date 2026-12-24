@@ -1,6 +1,7 @@
 package usages
 
 import (
+	"bytes"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,11 +21,19 @@ func TestForAdminKeepsLimitsAndDropsAccountIdentity(t *testing.T) {
 	full.Providers = []Provider{{ProviderName: "claude-code", Label: "Claude Code", OrderNumber: 1, Enabled: true, Available: true, EnterpriseHost: "https://ghe.example.com", TokenConfigured: true, CookieConfigured: true, APIKeyConfigured: true, AuthMode: "cookie",
 		Profiles: []Profile{{ProfileName: "main", AlertIdentity: "id-1", AlertCredential: "cred-1", Active: true, HasCredentials: true, Email: "owner@example.com", Status: "ok", Plan: "max",
 			Windows: []Window{{Key: "session", PercentUsed: 38, ResetAt: &reset}}, Credits: &Credits{Label: "credits", Balance: 4}, Error: "token sk-ant-leak was rejected", ErrorDetail: &providers.ErrorDetail{Fields: map[string]string{"header": "Authorization: Bearer leak"}}}}}}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"profile_name":"main"`), []byte(`"profile_name":"main","needs_login":true`), 1)
+	if err := json.Unmarshal(raw, &full); err != nil {
+		t.Fatal(err)
+	}
 	shown, err := json.Marshal(full.ForAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leak := range []string{"owner@example.com", "ghe.example.com", "sk-ant-leak", "Bearer leak", "secret-schedule", "reauth_required", "id-1", "cred-1", "cookie", "token_configured", "api_key", "auth_mode", "credential_alerts", "\"switcher_enabled\":true", "\"claude\":{"} {
+	for _, leak := range []string{"owner@example.com", "ghe.example.com", "sk-ant-leak", "Bearer leak", "secret-schedule", "reauth_required", "id-1", "cred-1", "cookie", "token_configured", "api_key", "auth_mode", "credential_alerts", "needs_login", "\"switcher_enabled\":true", "\"claude\":{"} {
 		if strings.Contains(string(shown), leak) {
 			t.Errorf("an admin's view holds %q: %s", leak, shown)
 		}
@@ -53,7 +62,7 @@ func TestForAdminAllowListCoversEveryField(t *testing.T) {
 	}{
 		{"Response", fields(Response{}), []string{"Providers", "Settings", "SwitcherEnabled", "CredentialAlerts"}},
 		{"Provider", fields(Provider{}), []string{"ProviderName", "Label", "OrderNumber", "Enabled", "Available", "EnterpriseHost", "TokenConfigured", "CookieConfigured", "APIKeyConfigured", "AuthMode", "Profiles"}},
-		{"Profile", fields(Profile{}), []string{"ProfileName", "AlertIdentity", "AlertCredential", "ToolMigrated", "Active", "HasCredentials", "Email", "ExpiresAt", "LoginSource", "Status", "Plan", "Windows", "Credits", "LastRefreshAt", "Stale", "ErrorKind", "RetryAt", "Error", "ErrorDetail", "TokenTail"}},
+		{"Profile", fields(Profile{}), []string{"ProfileName", "AlertIdentity", "AlertCredential", "ToolMigrated", "Active", "HasCredentials", "Email", "ExpiresAt", "LoginSource", "Status", "NeedsLogin", "Plan", "Windows", "Credits", "LastRefreshAt", "Stale", "ErrorKind", "RetryAt", "Error", "ErrorDetail", "TokenTail"}},
 		{"Window", fields(Window{}), []string{"Key", "PercentUsed", "ResetAt", "WindowDurationSeconds", "Pace", "History", "RejectedAt"}},
 		{"Pace", fields(Pace{}), []string{"ExpectedPercent", "DeltaPercent", "State", "EtaSeconds", "LastsToReset"}},
 		{"Credits", fields(Credits{}), []string{"Label", "Balance", "SpendLimit"}},

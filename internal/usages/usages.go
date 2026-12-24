@@ -65,8 +65,16 @@ type Profile struct {
 	// fallback). Empty means the ordinary file story or no login at all; it
 	// names no credential and is dropped from an admin's redacted snapshot
 	// (ForAdmin), which never says how an account signs in.
-	LoginSource   string     `json:"login_source,omitempty"`
-	Status        string     `json:"status"`
+	LoginSource string `json:"login_source,omitempty"`
+	Status      string `json:"status"`
+	// NeedsLogin is the server's judgement that a stored account needs a new
+	// login or forced install: its refresh token is parked, or its access token
+	// expired while the tool's refresh path is blocked, even if it is also
+	// backing off after refresh_failed. It is false for a bare expired token
+	// (including one only backing off after refresh_failed) and on the link
+	// model. A stored profile always holds a full credential.
+	// switcher.OverlayUsages sets it.
+	NeedsLogin    bool       `json:"needs_login,omitempty"`
 	Plan          string     `json:"plan,omitempty"`
 	Windows       []Window   `json:"windows,omitempty"`
 	Credits       *Credits   `json:"credits,omitempty"`

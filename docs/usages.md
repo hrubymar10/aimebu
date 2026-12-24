@@ -531,7 +531,7 @@ the inactive ones that confirms and calls `POST /api/switcher/{tool}/use`.
 The panel and Settings → Server → Accounts draw the same view (v1's tiles: a tile per provider, its accounts one under the other, each limit a
 bar with the expected-pace tick, a hairline of the last 48 hours, the numbers, the pace words and the daily target, the credits under the account),
 from a store of the panel's own. In Settings the owner also gets a gear on each tile (Enable, order, Add profile, Import, the credential setup forms),
-rename and delete on an account, and Install anyway for an account that needs re-authentication. The panel is view-only as v1's was: none of those, only
+rename and delete on an account, and Install anyway for an account the server marks `needs_login`: a parked `reauth_required` or `needs_relogin_soon` alert, or an expired access token whose refresh path is blocked (`refresher_conflict`), even with a `refresh_failed` alert. The store requires full credentials, so a token-only stored profile is not a supported state; an expired access token with a usable refresh token keeps the ordinary switch (the switch refreshes it first), and a transient `refresh_failed` without a blocked refresh path or an expiring/expired warning keeps it too. The panel is view-only as v1's was: none of those, only
 Switch on an inactive profile (no Install anyway either), the header's refresh and group-by buttons, and a failed action's message above the view. A switcher that cannot be read
 counts as none and the figures still show. With every provider off the panel offers an Open Settings → Usages button. A push is held while a field has focus, so a setup form being typed is not redrawn.
 

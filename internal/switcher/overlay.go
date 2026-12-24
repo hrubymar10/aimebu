@@ -52,6 +52,10 @@ func (m *Manager) OverlayUsages(response *usages.Response) error {
 				item.ProfileName, item.Active, item.HasCredentials, item.Email, item.ExpiresAt, item.AlertIdentity = profile.Name, true, profile.HasCreds, profile.Email, profile.ExpiresAt, profile.AlertIdentity
 			}
 			item.ToolMigrated = migrated
+			item.NeedsLogin = false
+			if migrated && !profile.Active && profile.HasCreds {
+				item.NeedsLogin = profileNeedsLogin(tool, profile, item, response.CredentialAlerts)
+			}
 			configured = append(configured, item)
 		}
 		if len(configured) > 0 {
@@ -59,4 +63,37 @@ func (m *Manager) OverlayUsages(response *usages.Response) error {
 		}
 	}
 	return nil
+}
+
+// profileNeedsLogin decides whether the stored account needs a new login or a
+// forced install rather than an ordinary switch. A parked refresh token always
+// qualifies. A bare token_expired does not: it qualifies only while another
+// refresher blocks the tool's refresh path, even if the account is also backing
+// off after a refresh_failed. A refresh_failed alone keeps the ordinary switch.
+// Stored profiles always hold a full credential, so there is no token-only store
+// case.
+func profileNeedsLogin(tool string, profile Profile, row usages.Profile, alerts []usages.CredentialAlert) bool {
+	parked, toolBlocked := false, false
+	for _, alert := range alerts {
+		if alert.Tool != tool {
+			continue
+		}
+		switch alert.Kind {
+		case usages.AccountReauthRequired, usages.AccountNeedsReloginSoon:
+			if alert.Role == "store" && alert.Profile == profile.Name {
+				parked = true
+			}
+		case "refresher_conflict":
+			if alert.Role == "live" {
+				toolBlocked = true
+			}
+		}
+	}
+	if parked {
+		return true
+	}
+	if row.Status != "token_expired" {
+		return false
+	}
+	return toolBlocked
 }

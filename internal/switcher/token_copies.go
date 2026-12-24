@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -39,6 +40,10 @@ var ErrMigrationRaced = errors.New("the credential migration finished while this
 // ErrIncomingRefresh: the incoming profile is due for a refresh and the refresh
 // failed, so the switch is refused rather than handing sessions a dying account.
 var ErrIncomingRefresh = errors.New("cannot refresh the incoming profile")
+
+// ErrRefresherBlocked: another refresher owns the tool's live credential file,
+// so this process refused to refresh the incoming profile.
+var ErrRefresherBlocked = errors.New("credential refresher blocked")
 
 // PendingLogin is an external target holding a login nobody imported (see credtarget.PendingLogin).
 type PendingLogin = credtarget.PendingLogin
@@ -334,6 +339,24 @@ func defaultRefreshLead(tool string) time.Duration {
 	return usages.TargetLeadClaude
 }
 
+// shellQuote makes one word for a POSIX shell: single quotes, with each quote
+// inside closed, escaped and reopened.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// forceInstallCLI is the pasteable command that installs stored credentials
+// without refreshing the incoming profile.
+func forceInstallCLI(tool, name string) string {
+	return fmt.Sprintf("aimebu switcher use %s %s --force", tool, shellQuote(name))
+}
+
+// forceInstallHint names both ways to install stored credentials without
+// refreshing them, for a refusal whose ordinary switch cannot proceed.
+func forceInstallHint(tool, name string) string {
+	return fmt.Sprintf("; to switch anyway, choose Install anyway in Settings → Server → Accounts or run %s", forceInstallCLI(tool, name))
+}
+
 // refreshIncomingIfDue asks the refresher to bring the incoming profile up to
 // date; the refresher decides whether it is due and returns nil when it is not.
 // Missing or empty profiles are skipped (an empty profile has nothing to
@@ -353,7 +376,10 @@ func (m *Manager) refreshIncomingIfDue(tool, name string) error {
 			return nil
 		}
 		// A due profile with no refresher must not be handed to sessions as is.
-		return fmt.Errorf("%w %s/%s: it is due for a refresh and this process has no refresher; start the aimebu server (it refreshes due profiles) or switch from the web UI once it is running", ErrIncomingRefresh, tool, name)
+		// An unexpired due profile has no parked alert or needs_login, so the UI
+		// offers no Install anyway button here; name only the CLI --force path.
+		return fmt.Errorf("%w %s/%s: it is due for a refresh and this process has no refresher; start the aimebu server (it refreshes due profiles) or switch from the web UI once it is running; to install the stored credentials without refreshing, run %s",
+			ErrIncomingRefresh, tool, name, forceInstallCLI(tool, name))
 	}
 	// Longer than a CLI run (4 min), so the refresher's own timeout decides: a
 	// cancelled parent would be classified as an unknown outcome and park the
@@ -361,6 +387,9 @@ func (m *Manager) refreshIncomingIfDue(tool, name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	if err := m.copyHooks.RefreshIncoming(ctx, tool, name); err != nil {
+		if errors.Is(err, usages.ErrAccountNeedsLogin) || errors.Is(err, ErrRefresherBlocked) {
+			return fmt.Errorf("%w %s/%s: %w%s", ErrIncomingRefresh, tool, name, err, forceInstallHint(tool, name))
+		}
 		return fmt.Errorf("%w %s/%s: %w", ErrIncomingRefresh, tool, name, err)
 	}
 	return nil

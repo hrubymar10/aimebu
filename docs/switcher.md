@@ -85,9 +85,24 @@ them without refreshing the incoming profile. It still uses the normal safe
 swap or token-only fan-out, never clears a credential because it is expired,
 and may leave the selected account needing a fresh login. The CLI asks for
 confirmation; `-y` skips the prompt. The owner can choose **Install anyway**
-on a profile with a `reauth_required` alert in Settings → Server → Accounts. The switch
-API accepts `{"name":"<profile>","force":true}`. Ordinary switches still
-refresh due incoming profiles before installing them.
+in Settings → Server → Accounts on a stored account the server marks
+`needs_login`: a parked account (`reauth_required` or `needs_relogin_soon`),
+or an expired access token whose tool refresh path is blocked
+(`refresher_conflict`), even when a `refresh_failed` alert is also set. The
+profile store requires a full credential (every supported write path rejects a
+token-only stored login), so an expired access token with no refresh token is
+not a supported store state; it is covered only once the refresher parks the
+account or the refresh path is blocked. An expired access token with a usable
+refresh token keeps the ordinary switch (the switch refreshes it first), and a
+transient `refresh_failed` without a blocked refresh path, an expiring or plain
+expired warning, and an account with no stored credentials do not offer it.
+The switch API accepts `{"name":"<profile>","force":true}`. Ordinary switches
+still refresh due incoming profiles before installing them; when a parked account
+or a blocked refresh path (`refresher_conflict`) refuses one, the error names
+**Install anyway** in Settings → Server → Accounts and
+`aimebu switcher use <tool> <profile> --force`, with the profile name
+shell-quoted (single quotes, any quote in it written as `'\''`). A blocked
+refusal keeps its prefix naming the other refresher and appends that hint.
 
 Errors carry hints: a disabled switcher points at `aimebu switcher enable`,
 and switching with no active profile points at `aimebu switcher import` first.
@@ -394,8 +409,14 @@ to close it with); a change landing inside it can still publish or be removed.
   stale decision and evaluates again.
   An explicit forced switch skips only the incoming refresh; it still requires
   stored credentials and runs the same locks, validation, fan-out and state
-  update. An account in `reauth_required` does not receive retry advice because
-  that state requires a new login.
+  update. An account parked in `reauth_required` or `needs_relogin_soon`, or a
+  tool whose refresh path another refresher blocks (`refresher_conflict`),
+  refuses an ordinary switch with 409; the error keeps its original text and
+  then names **Install anyway** in Settings → Server → Accounts or
+  `aimebu switcher use <tool> <profile> --force`, with the profile name
+  shell-quoted. A blocked refusal keeps the sentence naming the other refresher.
+  A parked account does not receive retry advice because that state requires a
+  new login.
 - The **server** keeps targets current. Every live-target write takes the
   switcher lock and re-reads the active profile under it, so a switch landing
   meanwhile is never overwritten. `server/credential-targets.json` lists extra
@@ -419,7 +440,11 @@ to close it with); a change landing inside it can still publish or be removed.
   can be the only refresher of the tree. A v1 server must not share a migrated
   tree with a running v2 server: two refreshers would spend the same token. A
   process with no refresher (the `aimebu switcher use` CLI) still refuses a
-  switch to a profile inside its refresh lead.
+  switch to a profile inside its refresh lead; the refusal names only the
+  shell-quoted CLI `aimebu switcher use <tool> <profile> --force` as the way to
+  install the stored credential without refreshing, because an unexpired due
+  profile has no parked state or `needs_login` and the UI offers no Install
+  anyway button for it.
 
 ## Returning a tool to the link model (un-migrate)
 
@@ -477,7 +502,9 @@ Outcomes: a request that never left the machine backs the account off 5 minutes,
 doubling to 30, and is retried. A CLI that ran and failed with no proof the request
 was not sent is **never retried**: the account is parked as `needs_relogin_soon`,
 the tokens run to expiry and a human logs in. A provider rejection
-(`invalid_grant`) parks it as `reauth_required`. Nothing is ever wiped. A crash
+(`invalid_grant`) parks it as `reauth_required`. Nothing is ever wiped; a forced
+switch skips the incoming refresh and never spends a parked refresh token again.
+A crash
 between the spend and the commit is finished on the next start from the journal
 and the rescue file, never by spending again. `refresh-state.json` holds the
 journal and the parked accounts, `refresh-last.json` the last rotation per

@@ -60,7 +60,7 @@ export function WindowRow({ window, usedDisplay, fetchedAt, stale }) {
   </div>`;
 }
 
-function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, tool, affected, eligible, hasActive, token, manage, readOnly, reauth }) {
+function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, tool, affected, eligible, hasActive, token, manage, readOnly, needsInstall }) {
   const name = maskName(profile.profile_name || 'local');
   const switchable = isSwitchable(tool);
   const configured = (state.profiles || []).some(item => item.tool === tool && item.name === profile.profile_name);
@@ -77,7 +77,7 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
       <span class="switcher-tile-name" title=${badge?.title || ''}>${name}</span>
       ${badge && html`<span class=${badge.className} title=${badge.title} data-level=${badge.dataset.level} dangerouslySetInnerHTML=${{ __html: badge.innerHTML }}></span>`}
       ${!view.hidden && html`<${IconButton} name="switch" label=${view.title || `Switch to ${name}`} className="usages-b-switch" disabled=${view.disabled} onClick=${use} />`}
-      ${reauth && !readOnly && profile.has_credentials && !view.hidden && html`<${IconButton} name="key-off" label="Install anyway: use the stored credentials without refreshing them" className="usages-b-install-anyway" disabled=${view.disabled} onClick=${installAnyway} />`}
+      ${needsInstall && !readOnly && profile.has_credentials && !view.hidden && html`<${IconButton} name="key-off" label="Install anyway: use the stored credentials without refreshing them" className="usages-b-install-anyway" disabled=${view.disabled} onClick=${installAnyway} />`}
       ${managed && html`<${IconButton} name="edit" label=${`Rename ${name}`} className="usages-b-rename" onClick=${rename} />`}
       ${managed && html`<${IconButton} name="trash" label="Delete profile" danger className="usages-b-remove" onClick=${remove} />`}
       ${profile.active ? html`<span class="switcher-tile-active">Active</span>` : html`<span class="usages-b-inactive">Inactive</span>`}
@@ -115,6 +115,10 @@ function Tile({ store, provider, profiles, order, providers, state, usedDisplay,
   const eligible = (state.eligibility || []).find(item => item.tool === tool);
   const hasActive = (state.profiles || []).some(item => item.tool === tool && item.active);
   const oldest = profiles.map(profile => profile.last_refresh_at).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  // Install anyway fits an account the server marks needs_login (parked, or an expired access token
+  // whose refresh path is blocked) or a parked alert; stored profiles are full credentials, so bare
+  // token_expired keeps the ordinary switch when a refresh token can renew it, and refresh_failed keeps it too.
+  const needsInstall = profile => !!profile.needs_login || alerts.some(alert => (alert.kind === 'reauth_required' || alert.kind === 'needs_relogin_soon') && alert.tool === tool && alert.profile === profile.profile_name && alert.role === 'store');
   const updated = oldest ? `Updated ${ageOf(oldest)} ago` : !provider.available ? 'Unavailable' : !provider.enabled ? 'Not configured' : String(profiles[0]?.status || 'No snapshot').replaceAll('_', ' ');
   const profileAction = async (label, method) => {
     const name = await promptDialog('Profile name', { title: label, label: 'Profile name', required: true, confirm: label === 'Add profile' ? 'Add' : 'Import' });
@@ -152,7 +156,7 @@ function Tile({ store, provider, profiles, order, providers, state, usedDisplay,
       ${key === 'ollama-cloud' && html`<div class="usage-provider-actions"><${OllamaSetup} store=${store} provider=${provider} configured=${configured} key=${`ollama-${revision}`} /></div>`}
     </div>`}
     ${profiles.map(profile => html`<${ProfileRow} key=${profileKey(key, profile)} store=${store} provider=${provider} profile=${profile} state=${state} usedDisplay=${usedDisplay} refreshSec=${refreshSec} tool=${tool}
-      affected=${affected} eligible=${eligible} hasActive=${hasActive} manage=${manage} readOnly=${readOnly} reauth=${alerts.some(alert => alert.kind === 'reauth_required' && alert.tool === tool && alert.profile === profile.profile_name && alert.role === 'store')} token=${tokens.find(item => item.tool === tool && item.profile === profile.profile_name && item.role === 'store')} />`)}
+      affected=${affected} eligible=${eligible} hasActive=${hasActive} manage=${manage} readOnly=${readOnly} needsInstall=${needsInstall(profile)} token=${tokens.find(item => item.tool === tool && item.profile === profile.profile_name && item.role === 'store')} />`)}
   </article>`;
 }
 

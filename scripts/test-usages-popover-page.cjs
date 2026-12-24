@@ -153,7 +153,11 @@ async function main() {
       const page = await mount(true);
       await page.evaluate(() => {
         const list = window.__popover.source.list.bind(window.__popover.source);
-        window.__popover.source.list = async () => ({ ...(await list()), credential_alerts: [{ kind: 'reauth_required', tool: 'codex', profile: 'backup', role: 'store', message: 'Sign in again' }] });
+        window.__popover.source.list = async () => {
+          const out = await list();
+          out.providers.find(item => item.provider_name === 'codex').profiles.find(item => item.profile_name === 'backup').needs_login = true;
+          return { ...out, credential_alerts: [{ kind: 'reauth_required', tool: 'codex', profile: 'backup', role: 'store', message: 'Sign in again' }] };
+        };
         window.__opened = 0; window.__popover.openSettings = () => { window.__opened++; };
       });
       await page.$eval('#usages-toggle', node => node.click());

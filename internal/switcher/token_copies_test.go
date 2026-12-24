@@ -259,11 +259,42 @@ func TestTokenCopySwitchRefusesADueIncomingProfileWithoutARefreshHook(t *testing
 	m, live, fanned := tokenCopyManager(t)
 	must(t, os.WriteFile(m.profileCredPath(ToolClaude, "b"), []byte(fullClaude("tok-b", "ref-b", time.Now().Add(5*time.Minute))), 0o600))
 	liveBefore := readFile(t, live)
-	if _, _, err := m.Switch(ToolClaude, "b"); !errors.Is(err, ErrIncomingRefresh) {
+	_, _, err := m.Switch(ToolClaude, "b")
+	if !errors.Is(err, ErrIncomingRefresh) {
 		t.Fatalf("Switch = %v, want ErrIncomingRefresh", err)
+	}
+	if !strings.Contains(err.Error(), "aimebu switcher use claude 'b' --force") {
+		t.Fatalf("refusal %q does not carry the shell-quoted force command", err)
+	}
+	if strings.Contains(err.Error(), "Install anyway") || strings.Contains(err.Error(), "Settings → Server") {
+		t.Fatalf("a due profile with no refresher must not promise a web Install anyway button: %q", err)
 	}
 	if readFile(t, live) != liveBefore || len(*fanned) != 0 {
 		t.Fatal("a refused switch changed the live file")
+	}
+}
+
+func TestTokenCopySwitchWithoutRefresherQuotesTheForceCommand(t *testing.T) {
+	for _, tc := range []struct{ name, quoted string }{
+		{"Work Laptop", "'Work Laptop'"},
+		{"O'Brien", `'O'\''Brien'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := tokenCopyManager(t)
+			must(t, m.Add(ToolClaude, tc.name))
+			must(t, os.WriteFile(m.profileCredPath(ToolClaude, tc.name), []byte(fullClaude("tok-"+tc.name, "ref-"+tc.name, time.Now().Add(5*time.Minute))), 0o600))
+			_, _, err := m.Switch(ToolClaude, tc.name)
+			if !errors.Is(err, ErrIncomingRefresh) {
+				t.Fatalf("Switch = %v, want ErrIncomingRefresh", err)
+			}
+			want := "aimebu switcher use claude " + tc.quoted + " --force"
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("refusal %q does not contain %q", err, want)
+			}
+			if strings.Contains(err.Error(), "Install anyway") {
+				t.Fatalf("refusal %q promises a web button for a due but unexpired profile", err)
+			}
+		})
 	}
 }
 

@@ -199,22 +199,60 @@ async function main() {
       await click(page, '#app-dialog .app-dialog-cancel');
       await page.close();
     }
-    // A stored account needing reauthentication offers an explicit install path.
-    {
+    // A stored account that needs a new login offers an explicit install path: the server's needs_login
+    // judgement (parked accounts and expired access tokens with no refresh possible), or a parked alert.
+    for (const scenario of [
+      { name: 'needs_login field', alerts: [], needsLogin: true },
+      { name: 'reauth_required alert', alerts: [{ kind: 'reauth_required', tool: 'codex', profile: 'backup', role: 'store', message: 'Sign in again' }] },
+      { name: 'needs_relogin_soon alert', alerts: [{ kind: 'needs_relogin_soon', tool: 'codex', profile: 'backup', role: 'store', message: 'Log in again before it expires' }] },
+    ]) {
       const page = await mount({ load: false });
-      await page.evaluate(async () => {
+      await page.evaluate(async scenario => {
         const list = window.__source.list.bind(window.__source);
-        window.__source.list = async () => ({ ...(await list()), credential_alerts: [{ kind: 'reauth_required', tool: 'codex', profile: 'backup', role: 'store', message: 'Sign in again' }] });
+        window.__source.list = async () => {
+          const out = await list();
+          if (scenario.needsLogin) {
+            const backup = out.providers.find(item => item.provider_name === 'codex').profiles.find(item => item.profile_name === 'backup');
+            backup.status = 'token_expired'; backup.error_kind = 'token_expired'; backup.needs_login = true;
+          }
+          return { ...out, credential_alerts: scenario.alerts };
+        };
         await window.__usages.load();
-      });
+      }, scenario);
       const selector = `${cardOf('codex')} .usages-b-profile[data-profile=backup] .usages-b-install-anyway`;
-      assert.match(await page.$eval(selector, el => el.title), /^Install anyway/);
+      assert.match(await page.$eval(selector, el => el.title), /^Install anyway:/, `${scenario.name} offers Install anyway`);
       await click(page, selector);
       await dialog(page);
       assert.match(await page.$eval('#app-dialog .app-dialog-message', el => el.textContent), /Switching will affect Example room: 1 worker; Second room: 1 worker, and 1 agent in 1 project not visible to you\. Install backup's stored credentials without refreshing/);
       await click(page, '#app-dialog .app-dialog-ok');
       await page.waitForFunction(() => window.__calls.some(call => call[0] === 'use'));
       assert.deepEqual(await page.evaluate(() => window.__calls.find(call => call[0] === 'use')), ['use', 'codex', 'backup', true]);
+      await page.close();
+    }
+    // An expired access token alone does not offer Install anyway: a usable refresh token keeps the ordinary
+    // switch, refresh_failed keeps it too, and expiring/expired warnings are not a login need.
+    for (const scenario of [
+      { name: 'expired access token with a usable refresh token', expired: true, alerts: [] },
+      { name: 'refresh_failed with an expired access token', expired: true, alerts: [{ kind: 'refresh_failed', tool: 'codex', profile: 'backup', role: 'store', message: 'Refreshing keeps failing' }] },
+      { name: 'expiring and plain expired warnings', expired: false, alerts: [
+        { kind: 'expiring', tool: 'codex', profile: 'main', role: 'store', message: 'Expires soon' },
+        { kind: 'expired', tool: 'claude', profile: 'local', role: 'store', message: 'Expired' },
+      ] },
+    ]) {
+      const page = await mount({ load: false });
+      await page.evaluate(async scenario => {
+        const list = window.__source.list.bind(window.__source);
+        window.__source.list = async () => {
+          const out = await list();
+          if (scenario.expired) {
+            const backup = out.providers.find(item => item.provider_name === 'codex').profiles.find(item => item.profile_name === 'backup');
+            backup.status = 'token_expired'; backup.error_kind = 'token_expired'; backup.needs_login = false;
+          }
+          return { ...out, credential_alerts: scenario.alerts };
+        };
+        await window.__usages.load();
+      }, scenario);
+      assert.equal(await page.$(`${cardOf('codex')} .usages-b-install-anyway`), null, `${scenario.name} does not offer Install anyway`);
       await page.close();
     }
     // Settings refetches both the usage cards and switcher list after its own

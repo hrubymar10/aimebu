@@ -154,7 +154,7 @@ func (s *Server) StartTokenCopies(ctx context.Context, configure ...func(*usages
 	tr.SetAlertHook(s.credentialAlertSink(false))
 	mgr.SetRefreshIncoming(func(ctx context.Context, tool, profile string) error {
 		if reason := blocked(tool); reason != "" {
-			return fmt.Errorf("credential refresher blocked for %s: %s", tool, reason)
+			return fmt.Errorf("%w for %s: %s", switcher.ErrRefresherBlocked, tool, reason)
 		}
 		return tr.RefreshIncoming(ctx, tool, profile)
 	})

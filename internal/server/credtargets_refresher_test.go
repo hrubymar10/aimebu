@@ -337,6 +337,189 @@ func (c failingCLI) Refresh(context.Context, string, string) error {
 	return fmt.Errorf("the CLI said refresh_token=%s", c.secret)
 }
 
+// parkingCLI records how often it was asked to refresh and fails with a fixed
+// answer, so a test can prove a parked token is never handed to it again.
+type parkingCLI struct {
+	mu    sync.Mutex
+	count int
+	err   error
+}
+
+func (c *parkingCLI) Refresh(context.Context, string, string) error {
+	c.mu.Lock()
+	c.count++
+	c.mu.Unlock()
+	return c.err
+}
+
+func (c *parkingCLI) calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count
+}
+
+// A refused ordinary switch to a parked account says how to proceed: Install
+// anyway in the UI, or the --force CLI command. The forced switch installs the
+// stored credential without refreshing or spending its parked token.
+func TestSwitcherUseRefusalNamesForceForAccountsThatNeedLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, cliErr string
+	}{
+		{"needs relogin soon", usages.AccountNeedsReloginSoon, "the refresh CLI failed without saying the request was sent"},
+		{"reauth required", usages.AccountReauthRequired, "invalid_grant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, m, live := startupEnv(t, 6*time.Hour)
+			if err := m.Add(switcher.ToolClaude, "B"); err != nil {
+				t.Fatal(err)
+			}
+			storedPath := m.StoredCredPath(switcher.ToolClaude, "B")
+			if err := os.WriteFile(storedPath, []byte(startupClaudeCreds("acc-B0", "ref-B0", time.Now().Add(20*time.Minute))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			migrateClaude(t, m)
+			cli := &parkingCLI{err: fmt.Errorf("%s", tc.cliErr)}
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(func() { cancel(); f.srv.WaitTokenCopies() })
+			tr := f.srv.StartTokenCopies(ctx, func(tr *usages.TargetRefresher) {
+				tr.SetExecutor("claude", cli)
+				tr.SetPreflight(func() bool { return true }, func(context.Context) bool { return true })
+			})
+			if tr == nil {
+				t.Fatal("StartTokenCopies did not build a refresher")
+			}
+			var parked bool
+			for deadline := time.Now().Add(20 * time.Second); !parked && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				parked = tr.AccountStates()["claude/B"] == tc.state
+			}
+			if !parked {
+				t.Fatalf("account state = %q, want %q (CLI calls %d)", tr.AccountStates()["claude/B"], tc.state, cli.calls())
+			}
+			if got := cli.calls(); got != 1 {
+				t.Fatalf("CLI calls to park = %d, want 1", got)
+			}
+			resp := f.request(http.MethodPost, "/api/switcher/claude/use", map[string]any{"name": "B"}, true)
+			raw, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusConflict {
+				t.Fatalf("ordinary switch status = %d, want 409: %s", resp.StatusCode, raw)
+			}
+			var refused struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(raw, &refused); err != nil {
+				t.Fatal(err)
+			}
+			prefix := fmt.Sprintf("cannot refresh the incoming profile claude/B: usages: the account needs a new login; its refresh token is not spent again (%s)", tc.state)
+			command := "aimebu switcher use claude 'B' --force"
+			if !strings.HasPrefix(refused.Message, prefix) {
+				t.Fatalf("refusal %q does not start with %q", refused.Message, prefix)
+			}
+			if !strings.Contains(refused.Message, "Install anyway") || !strings.Contains(refused.Message, command) {
+				t.Fatalf("refusal %q must name Install anyway and %q", refused.Message, command)
+			}
+			if got := cli.calls(); got != 1 {
+				t.Fatalf("refused ordinary switch spent the parked CLI %d times, want 1", got)
+			}
+
+			resp = f.request(http.MethodPost, "/api/switcher/claude/use", map[string]any{"name": "B", "force": true}, true)
+			raw, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("forced switch status = %d, want 200: %s", resp.StatusCode, raw)
+			}
+			var switched struct {
+				Active   string `json:"active"`
+				Switched bool   `json:"switched"`
+			}
+			if err := json.Unmarshal(raw, &switched); err != nil {
+				t.Fatal(err)
+			}
+			if !switched.Switched || switched.Active != "B" {
+				t.Fatalf("forced switch = %+v, want active B", switched)
+			}
+			if got, err := os.ReadFile(live); err != nil || !strings.Contains(string(got), "acc-B0") || refreshTokenInFile.Match(got) {
+				t.Fatalf("live file after forced switch = %s, %v", got, err)
+			}
+			if got := cli.calls(); got != 1 {
+				t.Fatalf("forced switch spent the parked CLI %d times, want 1", got)
+			}
+			if stored, err := os.ReadFile(storedPath); err != nil || !strings.Contains(string(stored), "ref-B0") {
+				t.Fatalf("forced switch rewrote the stored credential: %s %v", stored, err)
+			}
+		})
+	}
+}
+
+// An ordinary switch whose tool refresh path is blocked by another refresher
+// refuses with the sentence naming that refresher, then the same way-out hint:
+// Install anyway in the UI or the shell-quoted --force command.
+func TestSwitcherUseRefusalNamesForceWhenAnotherRefresherBlocks(t *testing.T) {
+	f, m, _ := startupEnv(t, 20*time.Minute)
+	migrateClaude(t, m)
+	// Another refresher holds the claim on the live file.
+	claimPath, err := m.LiveClaimPath(switcher.ToolClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := os.OpenFile(claimPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { foreign.Close() })
+	if err := syscall.Flock(int(foreign.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); f.srv.WaitTokenCopies() })
+	tr := f.srv.StartTokenCopies(ctx, func(tr *usages.TargetRefresher) {
+		tr.SetPreflight(func() bool { return false }, func(context.Context) bool { return false })
+	})
+	if tr == nil {
+		t.Fatal("StartTokenCopies did not build a refresher")
+	}
+
+	const name = "Work Laptop"
+	if err := m.Add(switcher.ToolClaude, name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.StoredCredPath(switcher.ToolClaude, name), []byte(startupClaudeCreds("acc-W0", "ref-W0", time.Now().Add(20*time.Minute))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := f.request(http.MethodPost, "/api/switcher/claude/use", map[string]any{"name": name}, true)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("ordinary switch status = %d, want 409: %s", resp.StatusCode, raw)
+	}
+	var refused struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &refused); err != nil {
+		t.Fatal(err)
+	}
+	reason := f.srv.refresherBlocked(switcher.ToolClaude)
+	if reason == "" {
+		t.Fatal("the other refresher's claim is not reported as a block")
+	}
+	prefix := fmt.Sprintf("cannot refresh the incoming profile claude/%s: credential refresher blocked for claude: %s", name, reason)
+	if !strings.HasPrefix(refused.Message, prefix) {
+		t.Fatalf("refusal %q does not start with %q", refused.Message, prefix)
+	}
+	if !strings.Contains(refused.Message, "another token refresher already owns") {
+		t.Fatalf("refusal %q does not name the other refresher", refused.Message)
+	}
+	command := "aimebu switcher use claude 'Work Laptop' --force"
+	hint := "; to switch anyway, choose Install anyway in Settings → Server → Accounts or run " + command
+	if !strings.HasSuffix(refused.Message, hint) {
+		t.Fatalf("refusal %q does not end with the way-out hint %q", refused.Message, hint)
+	}
+}
+
 // credential_alerts reach the usages response only while the refresher is on, and
 // never carry CLI text.
 func TestUsagesResponseCarriesCredentialAlertsOnlyWhenTheRefresherIsOn(t *testing.T) {
