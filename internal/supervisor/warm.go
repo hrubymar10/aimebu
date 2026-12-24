@@ -1814,9 +1814,9 @@ func (c *Client) processState(pid int) (ProcessStartState, string) {
 func ProcessStart(pid int) string { return processStart(pid) }
 
 // ProcessStartState is what the system said about a process's start: it ran and reports one (StartKnown, with the start string), it ran
-// and reports no such process (StartGone), or it could not tell (StartUnknown: ps missing, not runnable, out of permission, or answering
-// anything else). Only StartGone, and a StartKnown whose start differs, prove a pid's process changed; StartUnknown proves nothing and
-// must never be read as either.
+// and reports no such process (StartGone), or it could not tell (StartUnknown: neither the ps query nor Linux procfs gave a usable start,
+// for example because both are missing, not runnable, out of permission, or answering anything else). Only StartGone, and a StartKnown
+// whose start differs, prove a pid's process changed; StartUnknown proves nothing and must never be read as either.
 type ProcessStartState = processid.StartState
 
 const (
@@ -1825,8 +1825,8 @@ const (
 	StartUnknown = processid.StartUnknown
 )
 
-// processStartState is processStart with three outcomes: the start string when ps reports one, gone only when the system confirms the
-// pid is absent, and unknown when neither can be established. The old callers of processStart keep reading "" for both gone and unknown.
+// processStartState is processStart with three outcomes: the start string when the lookup reports one, gone only when the system confirms
+// the pid is absent, and unknown when neither can be established. The old callers of processStart keep reading "" for both gone and unknown.
 func processStartState(pid int) (ProcessStartState, string) { return processid.State(pid) }
 
 // processStart is the system's own record of when a process started, for telling a process from a later one that reuses its pid.

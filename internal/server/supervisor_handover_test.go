@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/processid"
 )
 
 // fakeClock moves only when the handover waits on it: each wait advances it by what was asked, after a moment of real time, so that a
@@ -81,13 +82,7 @@ func (c *stubbornChild) holds(pid int) (bool, error) {
 	return pid == c.cmd.Process.Pid && !c.exited, nil
 }
 
-func testProcessStart(pid int) string {
-	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
+func testProcessStart(pid int) string { return processid.Start(pid) }
 
 type handoverLog struct {
 	mu    sync.Mutex

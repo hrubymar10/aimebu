@@ -114,7 +114,7 @@ func (c *Client) settleDeadTurns(ctx context.Context, includeLegacy bool) (int, 
 				return settled, err
 			}
 		default: // StartUnknown
-			// ps could not tell: nothing is proved, nothing is signalled, the row stays running for the next check.
+			// process lookup could not tell: nothing is proved, nothing is signalled, the row stays running for the next check.
 			c.logUnknownStart(turn.TurnID)
 		}
 	}
@@ -183,7 +183,7 @@ func (c *Client) settleAnsweredTurn(ctx context.Context, turn TurnProcess) (int,
 		}
 		return c.recordAnsweredExit(ctx, turn.TurnID)
 	default: // StartUnknown
-		log.Printf("supervisor: the process identity of answered turn %s could not be checked (ps could not tell); the turn is left running for the next check", turn.TurnID)
+		log.Printf("supervisor: the process identity of answered turn %s could not be checked (process lookup could not tell); the turn is left running for the next check", turn.TurnID)
 		return 0, nil
 	}
 }
@@ -277,7 +277,7 @@ func (c *Client) logUnknownStart(turnID string) {
 	if _, loaded := c.unknownStarts.LoadOrStore(turnID, true); loaded {
 		return
 	}
-	log.Printf("supervisor: the process identity of turn %s could not be checked (ps could not tell); the turn is left running for the next check", turnID)
+	log.Printf("supervisor: the process identity of turn %s could not be checked (process lookup could not tell); the turn is left running for the next check", turnID)
 }
 
 // recordTurnProcess journals the identity of the process a turn's adapter just started, so a later supervisor can tell that process from

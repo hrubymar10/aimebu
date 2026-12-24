@@ -9,13 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/processid"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
@@ -158,13 +159,9 @@ func writeTestOperationMarker(t *testing.T, root, op, target string, pid int, st
 
 func currentProcessStartString(t *testing.T) string {
 	t.Helper()
-	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(os.Getpid())).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := strings.TrimSpace(string(out))
+	start := processid.Start(os.Getpid())
 	if start == "" {
-		t.Fatal("ps did not report this process's start")
+		t.Fatal("could not determine this process's start")
 	}
 	return start
 }
@@ -329,11 +326,14 @@ func TestUnknownOperationMarkerOwnerBlocksRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	markerPath := writeTestOperationMarker(t, root, "ensure", item.Path, os.Getpid(), "unknown-owner-start", "unknown-owner")
-	bin := t.TempDir()
-	if err := testenv.WriteExecutable(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
+	originalState := processState
+	processState = func(pid int) (processid.StartState, string) {
+		if pid != os.Getpid() {
+			t.Errorf("processState pid=%d, want marker pid %d", pid, os.Getpid())
+		}
+		return processid.StartUnknown, ""
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() { processState = originalState })
 	_, err = Remove(context.Background(), root, "room_marker_unknown", item.BaseRef, false)
 	if code := testWorktreeErrorCode(err); code != "worktree_operation_active" {
 		t.Fatalf("Remove error=%v code=%q, want worktree_operation_active", err, code)
@@ -343,6 +343,64 @@ func TestUnknownOperationMarkerOwnerBlocksRemoval(t *testing.T) {
 	}
 	if _, err := os.Stat(markerPath); err != nil {
 		t.Fatalf("unknown-state marker was removed: %v", err)
+	}
+}
+
+func fakeBusyBoxPS(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case " $* " in
+  *" -o "*|*" -p "*|*" lstart="*) echo "ps: bad -o argument" >&2; exit 1;;
+esac
+echo "ps: bad -p argument" >&2
+exit 1
+`
+	if err := testenv.WriteExecutable(filepath.Join(bin, "ps"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// On a Linux host whose ps rejects the lstart query (BusyBox), a live marker owner is still identified through procfs: the
+// marker blocks removal as an active operation and an unmarked leftover trash is swept by the next operation. Red on the
+// parent, where the failed ps left the marker owner unknown and the sweep skipped.
+func TestBusyBoxPSResolvesLiveMarkerAndSweepsTrash(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the procfs fallback is Linux-only")
+	}
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_busybox_live", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := currentProcessStartString(t)
+	markerPath := writeTestOperationMarker(t, root, "ensure", item.Path, os.Getpid(), start, "busybox-live")
+	fakeBusyBoxPS(t)
+	_, err = Remove(ctx, root, "room_busybox_live", item.BaseRef, false)
+	if code := testWorktreeErrorCode(err); code != "worktree_operation_active" || !strings.Contains(err.Error(), "is active") {
+		t.Fatalf("Remove error=%v code=%q, want an active-operation refusal from the resolved marker owner", err, code)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("Remove touched the worktree while the live marker owner was resolved: %v", err)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("live marker was removed: %v", err)
+	}
+	trashRoot := filepath.Join(root, ".aimebu", "worktrees")
+	trash := filepath.Join(trashRoot, ".trash-fedcba9876543210fedcba9876543210")
+	if err := os.MkdirAll(trash, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trash, "file.txt"), []byte("sweep\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(ctx, root, "room_busybox_next", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(trash); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unmarked leftover trash survived the next operation while a live marker was resolved via procfs: %v", err)
 	}
 }
 

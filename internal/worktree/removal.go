@@ -80,7 +80,9 @@ func preflightWorktreeRegistration(ctx context.Context, root, common, worktreeRo
 // removeWorktreeAtomically moves target to a hidden trash name, unregisters only target's exact confined Git worktree admin entry
 // (or runs a confined prune fallback when no exact entry matches), then deletes the trash and verifies both paths are absent.
 // If deleting the trash fails, the original path remains absent and the hidden trash remains on disk (reserved, never listed or
-// removed as an orphan, and not cleaned automatically); the error says the removal failed and the caller must not report it removed.
+// removed as an orphan): sweepLeftoverTrashLocked sweeps it on the next locked mutating worktree operation unless a live
+// operation marker names it or the marker folder cannot be read safely, and a sweep failure is left for the next operation.
+// The error says the removal failed and the caller must not report it removed.
 func removeWorktreeAtomically(ctx context.Context, root, common, target string) error {
 	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
 	if err := preflightWorktreeRegistration(ctx, root, common, worktreeRoot, target); err != nil {

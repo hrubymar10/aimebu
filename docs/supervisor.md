@@ -427,9 +427,10 @@ name. Only a process whose pid and start time both match the journal's
 record is ever signalled, and only the process group of that one turn: the
 turns and warm processes of a side-by-side instance live in that instance's
 own journal and are never touched. A lookup that cannot tell — `ps` missing,
-not runnable, out of permission, or answering nothing usable — proves
-nothing: the turn is left running until the next check, is never signalled
-on its word, and is logged once per turn per process run.
+not runnable, out of permission, or answering nothing usable, and the Linux
+`/proc` fallback unavailable, unreadable or malformed — proves nothing: the
+turn is left running until the next check, is never signalled on its word, and
+is logged once per turn per process run.
 
 The owner pairs a remote machine from the browser's **Add machine** action.
 It issues a one-use token valid for ten minutes and shows a command to paste

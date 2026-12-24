@@ -69,8 +69,18 @@ func init() {
 	os.Exit(0)
 }
 
-// gone says a process no longer runs: it is not in the process table, or only as a zombie nobody has reaped yet.
+// gone says a process no longer runs: it is not in the process table, or only as a zombie nobody has reaped yet. On Linux
+// /proc/<pid>/stat gives the state without depending on the host's ps; other platforms fall back to ps.
 func gone(pid int) bool {
+	if data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); err == nil {
+		text := string(data)
+		if end := strings.LastIndexByte(text, ')'); end >= 0 && end+1 < len(text) {
+			if fields := strings.Fields(text[end+1:]); len(fields) > 0 {
+				state := fields[0]
+				return strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
+			}
+		}
+	}
 	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	state := strings.TrimSpace(string(out))
 	return err != nil || state == "" || strings.HasPrefix(state, "Z")

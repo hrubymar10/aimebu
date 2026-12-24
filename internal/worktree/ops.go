@@ -30,6 +30,8 @@ var (
 	createOperationTemp = os.CreateTemp
 	renameOperationTemp = os.Rename
 	readOperationDir    = os.ReadDir
+	// processState is a seam for tests to inject an operation marker owner's state without depending on the host's ps or procfs.
+	processState = processid.State
 )
 
 // operationMarker is one mutating worktree operation's ownership record under .aimebu/worktrees/.ops. The pid and its start
@@ -256,7 +258,7 @@ func checkActiveOperations(opsRoot string, own *operationMarker) error {
 			if own != nil && !operationTargetsOverlap(own.Target, marker.Target) {
 				continue
 			}
-			state, start := processid.State(marker.PID)
+			state, start := processState(marker.PID)
 			switch state {
 			case processid.StartKnown:
 				if marker.ProcessStart == "" || start == marker.ProcessStart {
@@ -317,7 +319,7 @@ func liveOperationTargets(opsRoot string) ([]string, error) {
 			if marker.Nonce == "" || marker.PID <= 0 || marker.Target == "" {
 				return nil, errors.New("incomplete worktree operation marker")
 			}
-			state, start := processid.State(marker.PID)
+			state, start := processState(marker.PID)
 			switch state {
 			case processid.StartKnown:
 				if marker.ProcessStart == "" || start == marker.ProcessStart {
