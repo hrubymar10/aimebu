@@ -1851,15 +1851,43 @@ generated from a project setting and carried by the harness itself.
     reference-transaction hook and its git shim (`CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the shim reaches the container as
     `HARNESS_DOCKER_PATH_PREPEND`) and the commit guard's two hooks with the container's own server endpoint (`commitGuardURL`,
     internal/adapter/commitguard.go, resolved through `DockerMCPAt`), both riding the same injected `GIT_CONFIG_*` git config. A warm Codex
-    reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed guard ends that process. If the
-    `codex` binary is installed a test runs `codex execpolicy check -r <file> <tokens>` against the generated file.
+    reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed guard ends that process. The rules
+    file is parsed in unit tests against the Starlark string literal grammar (Starlark specification, `spec.md`, "Strings" and "String
+    escapes"); when the `codex` binary is installed, a test also runs `codex execpolicy check -r <file> <tokens>` against the generated
+    file. Every pattern token and the refusal is a valid double-quoted text literal, and invalid UTF-8 in a stored pattern becomes the
+    replacement character instead of a `\xNN` escape, which the Starlark specification rejects above decimal 127. Codex 0.180.0's real
+    parser accepted the `\xff` and `\x80` escapes in a probe of generated patterns with quotes, spaces, backslashes, newlines, controls,
+    valid Unicode, U+200B, and invalid UTF-8; every shape parsed and matched, so no failure was observed in that binary. The change keeps
+    the file within the Starlark specification, and upstream issue #67761 remains the reason a parse error would be costly: it disables
+    every command rule.
+
+    Codex's own limits remain, and the guard is a slip guard, not a boundary. On Codex 0.180.0, probed with a mock model, a `forbidden`
+    prefix rule refused a plain `true && touch ...`; `bash -c 'touch ...'`, `sh -c 'true && touch ...'`, and `env touch ...` all ran.
+    `PreToolUse` receives the raw command string with no splitting or unwrapping, so a hook cannot recover the prefix form either.
+    `write_stdin` text bypasses hooks and, in the same probe, the rules. Upstream tracks the gaps in issues #68407 (`env` and
+    redirections), #63384 (`~` and `$HOME`), #67761 (one unparseable rules file disables all command rules in `codex app-server`), #66013
+    and #69010 (`write_stdin`), all open as of 2026-12-23. The per-turn parsing hook planned for v2.1 is not available and has no ticket
+    number here.
   - **Claude Code:** `Bash(<pattern>)` entries appended to the normal turn's existing `--disallowedTools` value, so a denied bash call never
-    starts. A changed setting changes that argument, which ends a warm process through its fingerprint.
+    starts. A changed setting changes that argument, which ends a warm process through its fingerprint. The Claude Code permissions
+    documentation says a deny or ask Bash rule is checked against each subcommand of a compound command, split on `&&`, `||`, `;`, `|`,
+    `|&`, `&`, and newlines, including a command nested in a subshell, a command substitution, or a control-flow body such as a `for` loop:
+    a chain is therefore stopped when one subcommand matches the pattern. A prefix rule does not cover the same program invoked in another
+    form: the documented examples have `Bash(rm *)` stop `rm -rf build/` but not `bash -c 'rm -rf build/'`, and `Bash(curl *)` not stop
+    `sh -c 'curl ...'`. Before matching, Claude Code strips `timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, and zsh's
+    `noglob`, and deny/ask rules match past leading environment assignments (`FOO=bar rm ...`); `env` itself is not in the stripped list,
+    so a prefix rule does not cover `env <program>`. A `*` at the end with a space and the `:*` suffix are the same prefix rule. A rule
+    with a leading `*` (for example aimebu's `*cargo test*`) matches command text after those splits and strips: the docs show
+    `Bash(* --version)` matching `bash -c 'echo hi' --version`, meaning the leading `*` matches across the whole command text including
+    the quoted argument up to the literal tail. Whether such a rule matches text inside the quotes is unverified, and it is not a
+    boundary. These are documented limits from the Claude Code permissions page, checked against how `commandGuardRules` emits
+    `Bash(<pattern>)`; no running Claude Code harness was used, and the `env` wrapper and inside-quote cases are unverified.
 - **Verified offline only.** These carriers are asserted by unit tests only (the generated configuration, the generated extension and rules
-  files, the argument list, and the harness's own rule parser and config printer where the binary is installed). Whether Claude Code's
-  `Bash(...)` rule matches a `timeout`-prefixed command, whether it holds under `bypassPermissions`, and whether Codex's `forbidden` holds
-  under `--dangerously-bypass-approvals-and-sandbox` are checked against the running harnesses by hand, not by a test: no test here starts a
-  harness against a model.
+  files, and the argument list; the generated rules file's Starlark grammar test, plus `codex execpolicy check` when that binary is
+  installed; the OpenCode config printer where its binary is installed). Whether Claude Code's `Bash(...)` rule holds
+  under `bypassPermissions`, whether a rule written with a stripped wrapper such as `timeout` matches after wrapper stripping, and whether
+  Codex's `forbidden` holds under `--dangerously-bypass-approvals-and-sandbox` are not exercised by a test: no test here starts a harness
+  against a model.
 - **It is a slip guard, not a security boundary**, like the commit guard. An agent can pass the same command through `run_command` (which is
   the point), rename it into a script, or use another tool; the guard makes the obvious inline slip unprofitable, and it leaves a project
   that does not set a pattern exactly as it was — except on Pi, whose extension is written even then, so every bash call still gets the
