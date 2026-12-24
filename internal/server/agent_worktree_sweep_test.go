@@ -468,3 +468,74 @@ func TestAgentToolResumeWaitsForTheAgentWorktreeLock(t *testing.T) {
 		t.Fatalf("the resumed agent is desired active: %+v err=%v", card, err)
 	}
 }
+
+// The stopped-agent sweep follows the closed-room keeps for the shared .aimebu/scratch and .aimebu/logs exemption: a clean
+// agent worktree with only those plus ignored build output is removed, a loose .aimebu file keeps the worktree, and a dirty
+// kept worktree still gives back its exempt scratch/logs and build output.
+func TestAgentSweepReclaimsScratchAndLogsForCleanAndKeepsLooseAndDirty(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore build")
+	room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Agent scratch sweep", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(base, rel, content string) {
+		t.Helper()
+		path := filepath.Join(base, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean, cleanPath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_scratch_clean", "scratchclean", "stopped", "stopped")
+	write(cleanPath, ".aimebu/scratch/x.log", "scratch\n")
+	write(cleanPath, ".aimebu/logs/run.log", "log\n")
+	write(cleanPath, "target/out", "built\n")
+	loose, loosePath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_scratch_loose", "scratchloose", "stopped", "stopped")
+	write(loosePath, ".aimebu/note.txt", "mine\n")
+	dirty, dirtyPath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_scratch_dirty", "scratchdirty", "stopped", "stopped")
+	if err := os.WriteFile(filepath.Join(dirtyPath, "tracked.txt"), []byte("uncommitted\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write(dirtyPath, ".aimebu/scratch/x.log", "scratch\n")
+	write(dirtyPath, ".aimebu/logs/run.log", "log\n")
+	write(dirtyPath, "target/out", "built\n")
+
+	f.srv.sweepStoppedAgentWorktrees(t.Context())
+
+	if _, err := os.Stat(cleanPath); !os.IsNotExist(err) {
+		t.Fatalf("a clean agent worktree with scratch, logs and build output survived the sweep: %v", err)
+	}
+	if own, found, err := f.db.AgentWorktreeOf(t.Context(), clean.AgentID); err != nil || !found || own.State != "removed" {
+		t.Fatalf("clean agent=%+v found=%v err=%v", own, found, err)
+	}
+	if _, err := os.Stat(loosePath); err != nil {
+		t.Fatalf("a loose .aimebu file did not keep the agent worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(loosePath, ".aimebu", "note.txt")); err != nil {
+		t.Fatalf("the loose note was removed: %v", err)
+	}
+	if own, found, err := f.db.AgentWorktreeOf(t.Context(), loose.AgentID); err != nil || !found || own.State != "preserved" {
+		t.Fatalf("loose agent=%+v found=%v err=%v", own, found, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dirtyPath, "tracked.txt")); err != nil || string(data) != "uncommitted\n" {
+		t.Fatalf("the dirty tracked file changed: %q err=%v", data, err)
+	}
+	for _, rel := range []string{".aimebu/scratch", ".aimebu/logs", "target"} {
+		if _, err := os.Stat(filepath.Join(dirtyPath, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("exempt or build dir %s survived the kept agent worktree reclaim: %v", rel, err)
+		}
+	}
+	if own, found, err := f.db.AgentWorktreeOf(t.Context(), dirty.AgentID); err != nil || !found || own.State != "preserved" {
+		t.Fatalf("dirty agent=%+v found=%v err=%v", own, found, err)
+	}
+}

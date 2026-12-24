@@ -1685,3 +1685,105 @@ func TestForcedRemoveRemovesATreeA0000DirectoryKeptBehind(t *testing.T) {
 		t.Fatalf("branch tip=%s want %s", got, tip)
 	}
 }
+
+// Ignored content under .aimebu/scratch and .aimebu/logs is reclaimable scratch for the closed-room sweep, like .aimebu/tmp and
+// build output: a clean worktree holding only those and target/ is removed. A loose file directly in .aimebu/ still keeps it.
+func TestRemoveClosedRoomTreatsScratchAndLogsAsSweepExempt(t *testing.T) {
+	ctx := context.Background()
+	t.Run("clean worktree removed", func(t *testing.T) {
+		root := repoFixture(t)
+		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", ".gitignore")
+		gitIn(t, root, "commit", "-qm", "ignore build")
+		item, err := Ensure(ctx, root, "room_scratch_logs", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := func(rel, content string) {
+			t.Helper()
+			path := filepath.Join(item.Path, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(".aimebu/scratch/x.log", "scratch\n")
+		write(".aimebu/logs/run.log", "log\n")
+		write("target/out", "built\n")
+		removed, err := RemoveClosedRoom(ctx, root, "room_scratch_logs", item.BaseRef, DefaultReclaimableBuildDirs)
+		if err != nil || removed.State != "removed" {
+			t.Fatalf("scratch, logs and build output kept the worktree: %+v err=%v", removed, err)
+		}
+		if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+			t.Fatalf("worktree path still exists after removal: %v", err)
+		}
+	})
+	t.Run("loose aimebu file keeps it", func(t *testing.T) {
+		root := repoFixture(t)
+		item, err := Ensure(ctx, root, "room_loose_note", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		note := filepath.Join(item.Path, ".aimebu", "note.txt")
+		if err := os.MkdirAll(filepath.Dir(note), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(note, []byte("mine\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := RemoveClosedRoom(ctx, root, "room_loose_note", item.BaseRef, DefaultReclaimableBuildDirs)
+		if err != nil || kept.State != "preserved" {
+			t.Fatalf("loose .aimebu/note.txt did not keep the worktree: %+v err=%v", kept, err)
+		}
+		if _, err := os.Stat(item.Path); err != nil {
+			t.Fatalf("worktree path gone after preserved removal: %v", err)
+		}
+		if _, err := os.Stat(note); err != nil {
+			t.Fatalf("the loose note was removed: %v", err)
+		}
+	})
+	t.Run("dirty worktree kept and exempt dirs reclaimed", func(t *testing.T) {
+		root := repoFixture(t)
+		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", ".gitignore")
+		gitIn(t, root, "commit", "-qm", "ignore build")
+		item, err := Ensure(ctx, root, "room_dirty_reclaim", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("uncommitted\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		write := func(rel, content string) {
+			t.Helper()
+			path := filepath.Join(item.Path, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(".aimebu/scratch/x.log", "scratch\n")
+		write(".aimebu/logs/run.log", "log\n")
+		write("target/out", "built\n")
+		kept, err := RemoveClosedRoom(ctx, root, "room_dirty_reclaim", item.BaseRef, DefaultReclaimableBuildDirs)
+		if err != nil || kept.State != "preserved" {
+			t.Fatalf("dirty worktree was not kept: %+v err=%v", kept, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(item.Path, "tracked.txt")); err != nil || string(data) != "uncommitted\n" {
+			t.Fatalf("the dirty tracked file changed: %q err=%v", data, err)
+		}
+		for _, rel := range []string{".aimebu/scratch", ".aimebu/logs", "target"} {
+			if _, err := os.Stat(filepath.Join(item.Path, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+				t.Fatalf("exempt or build dir %s survived the reclaim: %v", rel, err)
+			}
+		}
+	})
+}

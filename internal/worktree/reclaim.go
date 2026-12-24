@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 type ReclaimedDir struct {
@@ -104,6 +106,7 @@ func ReclaimBuildOutputGuarded(ctx context.Context, path string, reclaimable []s
 			if err := checkActiveOperations(filepath.Join(projectRoot, ".aimebu", "worktrees", operationMarkerDir), marker); err != nil {
 				return Result{}, err
 			}
+			sweepLeftoverTrashLocked(projectRoot)
 		}
 		result.Reclaimed, result.CleanupIssues, err = reclaimBuildOutputLocked(ctx, root, reclaimable, dryRun)
 		return Result{}, err
@@ -117,9 +120,6 @@ func ReclaimBuildOutputGuarded(ctx context.Context, path string, reclaimable []s
 // removal failed (that candidate's issue names it, and what was removed before it is in the answer).
 func reclaimBuildOutputLocked(ctx context.Context, root string, reclaimable []string, dryRun bool) (reclaimed []ReclaimedDir, issues []CleanupIssue, err error) {
 	set := reclaimableSet(reclaimable)
-	if len(set) == 0 {
-		return nil, nil, nil
-	}
 	output, err := GitCommand(ctx, root, "status", "--porcelain=v1", "-z", "--ignored=matching").Output()
 	if err != nil {
 		return nil, nil, err
@@ -147,12 +147,15 @@ func reclaimBuildOutputLocked(ctx context.Context, root string, reclaimable []st
 		}
 		if rel == ".aimebu" {
 			// Git collapses the whole .aimebu into one ignored entry when nothing inside is tracked, hiding what is below
-			// it: the reserved scratch directory inside it is still a candidate, the runtime files beside it never are.
-			rel = ".aimebu/tmp"
+			// it: the sweep-exempt directories inside it are still candidates, the runtime files beside them never are.
+			for _, dir := range runtimeignore.SweepIgnoredDirs {
+				candidates = append(candidates, ".aimebu/"+dir)
+			}
+			continue
 		}
-		if rel == ".aimebu/tmp" || strings.HasPrefix(rel, ".aimebu/tmp/") {
-			// Reserved scratch and cache below .aimebu/tmp is reclaimable like build output; the safeguard below still
-			// proves the tree plain before anything is removed.
+		if sweepIgnoredPath(name) {
+			// Exempt scratch, cache and logs below the shared sweep directories are reclaimable like build output; the
+			// safeguard below still proves the tree plain before anything is removed.
 		} else if strings.HasPrefix(rel, ".aimebu/") {
 			continue
 		} else if !reclaimableTarget(name, set) {

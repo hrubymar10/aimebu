@@ -16,6 +16,12 @@ import (
 // looking kept for ever, and a list entry without a producer is dead weight a review reads out of the diff.
 var RuntimeDirs = []string{"commands", "attachments", "pi-sessions", "pi", "opencode", "vibe", "guard", "codex-schemas"}
 
+// SweepIgnoredDirs are the directory names under a checkout's .aimebu/ whose ignored content the closed-room and stopped-agent
+// worktree sweeps treat as regenerable scratch rather than work: reserved scratch and cache under tmp, and tool scratch and logs
+// under scratch and logs. Only content under these directories is exempt; a loose file directly in .aimebu/ beside them still
+// keeps the worktree. The worktree sweep and reclaim rules read this one list, so both sweeps share it.
+var SweepIgnoredDirs = []string{"tmp", "scratch", "logs"}
+
 // RuntimeComponents returns the checkout-relative path components of one runtime directory, for the os.Root walkers that descend one
 // level at a time and cannot use a joined absolute path.
 func RuntimeComponents(name string) []string {

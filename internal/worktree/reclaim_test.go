@@ -344,3 +344,77 @@ func TestReclaimBuildOutputMakesAReadOnlyTreeRemovable(t *testing.T) {
 		t.Fatalf("target survived the reclaim: %v", statErr)
 	}
 }
+
+// The shared sweep-exempt directories under .aimebu (tmp, scratch, logs) are reclaimable in both Git shapes and even when the
+// project's reclaimable build directory list is empty; anything else under .aimebu, such as another agent evidence directory,
+// stays untouched.
+func TestReclaimBuildOutputReclaimsSharedSweepDirsInBothGitShapes(t *testing.T) {
+	ctx := context.Background()
+	write := func(t *testing.T, itemPath, rel, content string) {
+		t.Helper()
+		path := filepath.Join(itemPath, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(t *testing.T, itemPath string) {
+		t.Helper()
+		for _, rel := range []string{".aimebu/scratch", ".aimebu/logs", ".aimebu/tmp"} {
+			if _, err := os.Stat(filepath.Join(itemPath, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+				t.Fatalf("%s survived the reclaim: %v", rel, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(itemPath, ".aimebu", "evidence", "e.txt")); err != nil {
+			t.Fatalf("non-exempt .aimebu evidence was removed: %v", err)
+		}
+	}
+	t.Run("named", func(t *testing.T) {
+		root := repoFixture(t)
+		if err := os.MkdirAll(filepath.Join(root, ".aimebu"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".aimebu", "keep.txt"), []byte("tracked\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", "-f", ".aimebu/keep.txt")
+		gitIn(t, root, "commit", "-qm", "a tracked runtime file")
+		item, err := Ensure(ctx, root, "room_sweep_dirs_named", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, item.Path, ".aimebu/scratch/s.txt", "scratch\n")
+		write(t, item.Path, ".aimebu/logs/l.txt", "log\n")
+		write(t, item.Path, ".aimebu/tmp/t.txt", "cache\n")
+		write(t, item.Path, ".aimebu/evidence/e.txt", "keep\n")
+		reclaimed, err := ReclaimBuildOutput(ctx, item.Path, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reclaimed.Reclaimed) != 3 {
+			t.Fatalf("named shape reclaimed=%+v issues=%+v", reclaimed.Reclaimed, reclaimed.CleanupIssues)
+		}
+		check(t, item.Path)
+	})
+	t.Run("collapsed", func(t *testing.T) {
+		root := repoFixture(t)
+		item, err := Ensure(ctx, root, "room_sweep_dirs_collapsed", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, item.Path, ".aimebu/scratch/s.txt", "scratch\n")
+		write(t, item.Path, ".aimebu/logs/l.txt", "log\n")
+		write(t, item.Path, ".aimebu/tmp/t.txt", "cache\n")
+		write(t, item.Path, ".aimebu/evidence/e.txt", "keep\n")
+		reclaimed, err := ReclaimBuildOutput(ctx, item.Path, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reclaimed.Reclaimed) != 3 {
+			t.Fatalf("collapsed shape reclaimed=%+v issues=%+v", reclaimed.Reclaimed, reclaimed.CleanupIssues)
+		}
+		check(t, item.Path)
+	})
+}

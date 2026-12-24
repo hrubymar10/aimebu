@@ -412,6 +412,7 @@ func RemoveOrphanGuardedWithOptions(ctx context.Context, root, path string, opts
 		if reservedTrashPath(worktreeRoot, target) {
 			return Result{}, problem("unsafe_path", "the hidden worktree trash is not an orphan worktree")
 		}
+		sweepLeftoverTrashLocked(root)
 		rootCommon, err := commonDir(ctx, root)
 		if err != nil {
 			return Result{}, err

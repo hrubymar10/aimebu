@@ -382,3 +382,79 @@ func TestForceOrphanRemovalRefusesGitdirPointerOutsideRepo(t *testing.T) {
 		t.Fatalf("target with a foreign .git pointer was touched: %v", err)
 	}
 }
+
+// A hidden trash left behind when its deletion failed is swept by the next worktree operation; the failure of the sweep itself
+// never fails that operation.
+func TestLeftoverTrashIsSweptOnNextWorktreeOperation(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_trash_sweep", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trashRoot := filepath.Join(root, ".aimebu", "worktrees")
+	orig := removeAll
+	failures := 2 // removeTree tries removeAll once and once again after forceWritable
+	removeAll = func(path string) error {
+		if strings.HasPrefix(filepath.Base(path), ".trash-") && failures > 0 {
+			failures--
+			return errors.New("injected trash removal failure")
+		}
+		return orig(path)
+	}
+	t.Cleanup(func() { removeAll = orig })
+	_, err = Remove(ctx, root, "room_trash_sweep", item.BaseRef, true)
+	if code := testWorktreeErrorCode(err); code != "worktree_remove_failed" {
+		t.Fatalf("first removal error=%v code=%q, want worktree_remove_failed", err, code)
+	}
+	leftover := ""
+	entries, err := os.ReadDir(trashRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".trash-") {
+			leftover = filepath.Join(trashRoot, entry.Name())
+		}
+	}
+	if leftover == "" {
+		t.Fatal("failed trash deletion left no hidden trash to sweep")
+	}
+	// The next operation (removing the now-visible-missing room worktree) sweeps the leftover trash first.
+	second, err := Remove(ctx, root, "room_trash_sweep", item.BaseRef, true)
+	if err != nil || second.State != "removed" {
+		t.Fatalf("second removal=%+v err=%v", second, err)
+	}
+	if _, err := os.Lstat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover trash survived the next operation: %v", err)
+	}
+}
+
+func TestLeftoverTrashNamedByLiveOperationMarkerIsSkipped(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	trashRoot := filepath.Join(root, ".aimebu", "worktrees")
+	trash := filepath.Join(trashRoot, ".trash-0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(trash, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trash, "file.txt"), []byte("keep\\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := writeTestOperationMarker(t, root, "remove", trash, os.Getpid(), currentProcessStartString(t), "live-trash")
+	if _, err := Ensure(ctx, root, "room_trash_live", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(trash, "file.txt")); err != nil {
+		t.Fatalf("trash named by a live operation marker was swept: %v", err)
+	}
+	if err := os.Remove(markerPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(ctx, root, "room_trash_live", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(trash); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("trash was not swept after its live marker went away: %v", err)
+	}
+}

@@ -70,31 +70,46 @@ func TestRemoveClosedRoomKeepsIgnoredFileNamedBuild(t *testing.T) {
 	}
 }
 
-// The adapter-allowlist and the shared runtime list must not drift: ignoredAdapterPath accepts exactly the RuntimeDirs names (plus
-// .aimebu itself and its own .gitignore), so a producer built from a name the list lacks — or a list entry no producer writes — fails
-// this test instead of leaving a closed worktree looking kept for ever.
+// The adapter-allowlist and the shared runtime and sweep lists must not drift: ignoredAdapterPath accepts exactly the RuntimeDirs
+// names in every mode (plus .aimebu itself and its own .gitignore), and exactly the SweepIgnoredDirs names in closed-room mode as well,
+// so a producer built from a name the list lacks — or a list entry no producer writes — fails this test instead of leaving a closed
+// worktree looking kept for ever or letting a loose file named like a directory be dropped.
 func TestIgnoredAdapterPathAcceptsExactlyTheRuntimeDirs(t *testing.T) {
-	probes := append(append([]string{}, runtimeignore.RuntimeDirs...), "tmp", "scratch", "notes", "uploads")
-	accepted := make(map[string]bool, len(runtimeignore.RuntimeDirs))
-	for _, name := range probes {
-		if ignoredAdapterPath(".aimebu/" + name + "/entry") {
-			accepted[name] = true
+	probes := append(append([]string{}, runtimeignore.RuntimeDirs...), "notes", "uploads")
+	probes = append(probes, runtimeignore.SweepIgnoredDirs...)
+	for _, closedRoom := range []bool{false, true} {
+		accepted := make(map[string]bool, len(probes))
+		for _, name := range probes {
+			if ignoredAdapterPath(".aimebu/"+name+"/entry", closedRoom) {
+				accepted[name] = true
+			}
+		}
+		for _, name := range runtimeignore.RuntimeDirs {
+			if !accepted[name] {
+				t.Errorf("closedRoom=%v: runtime dir %q is not accepted by ignoredAdapterPath", closedRoom, name)
+			}
+		}
+		for _, name := range runtimeignore.SweepIgnoredDirs {
+			if accepted[name] != closedRoom {
+				t.Errorf("closedRoom=%v: sweep dir %q accepted=%v", closedRoom, name, accepted[name])
+			}
+		}
+		for name := range accepted {
+			if !slices.Contains(runtimeignore.RuntimeDirs, name) && !(closedRoom && slices.Contains(runtimeignore.SweepIgnoredDirs, name)) {
+				t.Errorf("closedRoom=%v: ignoredAdapterPath accepts %q, which no shared list entry names", closedRoom, name)
+			}
 		}
 	}
-	for _, name := range runtimeignore.RuntimeDirs {
-		if !accepted[name] {
-			t.Errorf("runtime dir %q is not accepted by ignoredAdapterPath", name)
-		}
-	}
-	for name := range accepted {
-		if !slices.Contains(runtimeignore.RuntimeDirs, name) {
-			t.Errorf("ignoredAdapterPath accepts %q, which no RuntimeDirs entry names", name)
-		}
-	}
-	if !ignoredAdapterPath(".aimebu") || !ignoredAdapterPath(".aimebu/.gitignore") {
+	if !ignoredAdapterPath(".aimebu", true) || !ignoredAdapterPath(".aimebu/.gitignore", true) {
 		t.Error(".aimebu itself and its .gitignore must stay accepted")
 	}
-	if ignoredAdapterPath("cmd/output.log") || ignoredAdapterPath("aimebu/commands/x") {
+	if ignoredAdapterPath("cmd/output.log", true) || ignoredAdapterPath("aimebu/commands/x", true) {
 		t.Error("paths outside .aimebu/ must stay refused")
+	}
+	if ignoredAdapterPath(".aimebu/scratch", true) || ignoredAdapterPath(".aimebu/logs", true) {
+		t.Error("an ignored regular file named like a sweep directory directly in .aimebu/ must still keep the worktree")
+	}
+	if !ignoredAdapterPath(".aimebu/scratch/", true) || !ignoredAdapterPath(".aimebu/logs/", true) {
+		t.Error("sweep directories reported with a trailing slash must be accepted in closed-room mode")
 	}
 }

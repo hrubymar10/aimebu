@@ -2671,9 +2671,12 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   (default `target, node_modules, dist, build, .venv, __pycache__, .gradle`,
   comma separated); aimebu's own `.aimebu/` runtime directories never keep it,
   while a loose scratch file directly under `.aimebu/` does. Content under
-  `.aimebu/tmp/` is reserved scratch and cache: it never keeps a swept
-  worktree, in the closed-room sweep and in the agent worktree sweep below,
-  while the scratch inspection still lists it. The
+  `.aimebu/tmp/`, `.aimebu/scratch/` and `.aimebu/logs/` is reserved scratch
+  and cache: it never keeps a swept worktree, in the closed-room sweep and in
+  the agent worktree sweep below, a worktree kept for another reason still
+  gives it back together with its build output, and the scratch inspection
+  still lists it. A file or symlink with one of those names directly under
+  `.aimebu/` still keeps the worktree. The
   server sends the list with the worktree remove frame, and a supervisor that
   ignores the field keeps every ignored file, as before. The
   dispatcher's sweep runs it after the close, at most once a minute and a few
@@ -2756,8 +2759,9 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   worktree included — whatever state its room is in, ready rows in the minute
   pass and preserved rows in the hourly rotation beside the room rows. It
   removes by the same clean rule: no active process may use it, and the folder
-  may hold nothing but aimebu's ignored runtime files, reserved `.aimebu/tmp/`
-  content and reclaimable build output; the room's own live records still hold
+  may hold nothing but aimebu's ignored runtime files, reserved `.aimebu/tmp/`,
+  `.aimebu/scratch/` and `.aimebu/logs/` content and reclaimable build output;
+  the room's own live records still hold
   the removal the same way. The removal holds the agent's worktree lock and
   re-reads the row under it. If the agent is started while the folder is being
   taken away, the row is left exactly as it was — never marked removed — but
@@ -2805,8 +2809,10 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   when every prunable entry is provably in that folder, then deletes the hidden
   trash and verifies both paths absent. If deleting the trash fails, the
   original path stays absent, the hidden trash remains on disk (reserved, never
-  listed or removed as an orphan, and not cleaned automatically), and the
-  removal reports an error instead of success; `.trash-` names
+  listed or removed as an orphan) until the next locked mutating worktree
+  operation deletes it; a trash that a live operation marker names, or whose
+  marker cannot be read, is left alone. The removal reports an error instead of
+  success; `.trash-` names
   are reserved and are never listed as orphan worktrees. The owner may request
   worktree removal from a live room; the request starts its normal archive and
   proceeds when closure finishes immediately. Dirty, ignored (the manual rule

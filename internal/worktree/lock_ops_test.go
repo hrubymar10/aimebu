@@ -563,3 +563,64 @@ func TestBeginOperationBoundsRetriesWhenOperationDirectoryKeepsDisappearing(t *t
 		t.Fatalf("beginOperation attempts=%d, want %d", attempts, operationMarkerDirectoryRetryLimit+1)
 	}
 }
+
+func TestCheckActiveOperationsTreatsVanishedOpsDirectoryAsNoMarkers(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_check_vanish")
+	opsRoot := markerFolder(t, root)
+	marker, err := beginOperation(root, "test", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.remove()
+	orig := readOperationDir
+	calls := 0
+	readOperationDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == opsRoot && calls == 0 {
+			calls++
+			if err := os.RemoveAll(opsRoot); err != nil {
+				t.Errorf("remove ops directory in read seam: %v", err)
+			}
+			return nil, &os.PathError{Op: "readdir", Path: opsRoot, Err: syscall.EINVAL}
+		}
+		return orig(dir)
+	}
+	t.Cleanup(func() { readOperationDir = orig })
+	if err := checkActiveOperations(opsRoot, marker); err != nil {
+		t.Fatalf("a vanished .ops during read must be no markers, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("read seam calls=%d, want 1", calls)
+	}
+}
+
+func TestCheckActiveOperationsRetriesAndReadsReplacedOpsDirectory(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_check_replace")
+	opsRoot := markerFolder(t, root)
+	marker, err := beginOperation(root, "test", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := readOperationDir
+	calls := 0
+	readOperationDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == opsRoot && calls == 0 {
+			calls++
+			if err := os.RemoveAll(opsRoot); err != nil {
+				t.Errorf("remove ops directory in read seam: %v", err)
+			}
+			writeTestOperationMarker(t, root, "ensure", target, os.Getpid(), currentProcessStartString(t), "recreated-live")
+			return nil, &os.PathError{Op: "readdir", Path: opsRoot, Err: syscall.EINVAL}
+		}
+		return orig(dir)
+	}
+	t.Cleanup(func() { readOperationDir = orig })
+	err = checkActiveOperations(opsRoot, marker)
+	if code := testWorktreeErrorCode(err); code != "worktree_operation_active" {
+		t.Fatalf("checkActiveOperations error=%v code=%q, want worktree_operation_active from the recreated .ops", err, code)
+	}
+	if calls != 1 {
+		t.Fatalf("read seam calls=%d, want 1", calls)
+	}
+}

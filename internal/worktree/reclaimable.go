@@ -104,8 +104,9 @@ func reclaimableTarget(name string, reclaimable map[string]bool) bool {
 }
 
 // closedRoomWork reports what keeps a closed room's worktree as work: uncommitted and untracked non-ignored entries, and ignored entries
-// that are neither reclaimable build output nor aimebu's own .aimebu/ runtime files nor reserved scratch under .aimebu/tmp. kept is the
-// ignored entries that keep it, in the order git prints them, for the preserved reason. A status that fails is an error, as in dirtyCount.
+// that are neither reclaimable build output nor aimebu's own .aimebu/ runtime files nor sweep-exempt content under the shared
+// runtimeignore.SweepIgnoredDirs directories. kept is the ignored entries that keep it, in the order git prints them, for the preserved
+// reason. A status that fails is an error, as in dirtyCount.
 func closedRoomWork(ctx context.Context, path string, reclaimable map[string]bool) (dirty int, kept []string, err error) {
 	status, err := statusWork(ctx, path, reclaimable, 0, true)
 	if err != nil {
@@ -115,9 +116,12 @@ func closedRoomWork(ctx context.Context, path string, reclaimable map[string]boo
 }
 
 // ignoredAdapterPath says whether an ignored path is aimebu's own runtime file, which is not the room's work: the adapter writes command
-// logs, attachments, harness session state and the git guard's shim under .aimebu/ in subdirectories of its own. A loose file directly in
-// .aimebu/ (anything but its own .gitignore) is a person's scratch file, not aimebu's, so it keeps the worktree.
-func ignoredAdapterPath(name string) bool {
+// logs, attachments, harness session state and the git guard's shim under .aimebu/ in subdirectories of its own. In closed-room mode
+// (used by the room and stopped-agent sweeps) the ignored content under runtimeignore.SweepIgnoredDirs is not work either, because the
+// sweep reclaims it. A loose file directly in .aimebu/ (anything but its own .gitignore, including a regular file named like a runtime
+// or sweep directory) is a person's scratch file, not aimebu's, so it keeps the worktree.
+func ignoredAdapterPath(name string, closedRoom bool) bool {
+	raw := name
 	name = strings.TrimSuffix(name, "/")
 	if name == ".aimebu" {
 		return true
@@ -134,7 +138,33 @@ func ignoredAdapterPath(name string) bool {
 	// logs, attachments, the harnesses' session and marker directories, the git guard's shim, codex schemas — and every producer of
 	// those paths builds them from that package's helpers. A new harness that writes a runtime directory under .aimebu/ must add it
 	// there, or its closed worktrees will look kept for ever.
-	return slices.Contains(runtimeignore.RuntimeDirs, first)
+	if slices.Contains(runtimeignore.RuntimeDirs, first) {
+		return true
+	}
+	// The sweeps' shared exemption list lives beside RuntimeDirs; content inside those directories is regenerable scratch. The
+	// directory itself only counts when git reports it as a directory (a trailing slash), so an ignored regular file with the same
+	// name directly in .aimebu/ stays a person's file.
+	if !closedRoom || !slices.Contains(runtimeignore.SweepIgnoredDirs, first) {
+		return false
+	}
+	return strings.Contains(rest, "/") || strings.HasSuffix(raw, "/")
+}
+
+// sweepIgnoredPath says whether an ignored path is content under one of runtimeignore.SweepIgnoredDirs: the directory itself when git
+// reports it with a trailing slash, or any path below it. The reclaim uses this to pick the same exempt directories the sweep's
+// cleanliness check ignores.
+func sweepIgnoredPath(name string) bool {
+	raw := name
+	name = strings.TrimSuffix(name, "/")
+	rest, ok := strings.CutPrefix(name, ".aimebu/")
+	if !ok {
+		return false
+	}
+	first, _, _ := strings.Cut(rest, "/")
+	if !slices.Contains(runtimeignore.SweepIgnoredDirs, first) {
+		return false
+	}
+	return strings.Contains(rest, "/") || strings.HasSuffix(raw, "/")
 }
 
 // looseAdapterFiles lists the files directly under .aimebu/ other than its own .gitignore: aimebu keeps its runtime in subdirectories

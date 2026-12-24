@@ -174,6 +174,47 @@ func removeTree(path string) error {
 	return removeAll(path)
 }
 
+// sweepLeftoverTrashLocked removes leftover hidden .trash-* directories under the project's worktrees folder. The caller holds
+// the worktree lock. A trash directory that overlaps a live operation marker's target is left alone, and a marker folder that
+// cannot be read safely skips the whole sweep. Cleanup failures are left for the next worktree operation; they never fail the
+// operation that tried to sweep.
+func sweepLeftoverTrashLocked(root string) {
+	if !realWorktreesFolder(root) {
+		return
+	}
+	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	entries, err := os.ReadDir(worktreeRoot)
+	if err != nil {
+		return
+	}
+	live, err := liveOperationTargets(filepath.Join(worktreeRoot, operationMarkerDir))
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, trashPrefix) {
+			continue
+		}
+		trash := filepath.Join(worktreeRoot, name)
+		info, err := os.Lstat(trash)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		named := false
+		for _, target := range live {
+			if operationTargetsOverlap(trash, target) {
+				named = true
+				break
+			}
+		}
+		if named {
+			continue
+		}
+		_ = removeTree(trash)
+	}
+}
+
 func reserveTrashPath(worktreeRoot string) (string, error) {
 	for i := 0; i < 8; i++ {
 		nonce, err := newOperationNonce()

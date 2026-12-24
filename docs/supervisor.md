@@ -719,9 +719,11 @@ advertises `supports_worktree_orphans` accepts three more `worktree_op`
 actions: `orphans` lists unowned worktree folders under the project's worktree
 root (nested ones included; a worktree registered elsewhere is never listed),
 `reclaim` removes ignored reclaimable
-build directories under `worktree_target` (each matched by its own name;
-dry-run when `worktree_dry_run` is true), refusing a target that is not itself
-a Git worktree root with `not_worktree_root` and changing nothing, and
+build directories under `worktree_target` (each matched by its own name, plus
+the shared sweep-exempt `.aimebu/tmp/`, `.aimebu/scratch/` and `.aimebu/logs/`
+directories; dry-run when `worktree_dry_run` is true), refusing a target that
+is not itself a Git worktree root with `not_worktree_root` and changing
+nothing, and
 `remove_orphan` removes one unowned folder with the normal keep
 rules and `worktree_force`. Before `reclaim`, `remove_orphan`, or an agent
 worktree removal changes anything under its worktree lock, the supervisor sends
@@ -862,9 +864,11 @@ folder, so a person's outside worktree registration is never pruned. The
 removal then deletes the hidden trash with `os.RemoveAll` and verifies both the
 original path and the trash are absent. If deleting the trash fails, the
 original path stays absent, the hidden trash remains on disk (reserved, never
-listed or removed as an orphan, and not cleaned automatically), and the
-removal reports an error instead of success. `.trash-` names are reserved
-and are never listed or removed as orphan worktrees.
+listed or removed as an orphan), and the removal reports an error instead of
+success; the next locked mutating worktree operation sweeps leftover
+`.trash-*` directories under the worktree lock, leaving any trash named by a
+live operation marker, or whose marker cannot be read, alone. `.trash-` names
+are reserved and are never listed or removed as orphan worktrees.
 
 The close sweep's removal of a closed room's worktree treats ignored files
 differently from a manual removal: an ignored file keeps the worktree unless one of the path's directory components is one of the
@@ -879,7 +883,12 @@ and first few paths, e.g. `3 ignored files kept (1.2 MB): scratch.go, gen/...`,
 so a person can clean them up by hand. A loose file directly under `.aimebu/`
 is such a scratch file; aimebu's own runtime in `.aimebu/` subdirectories
 (command logs, attachments, session state, the guard shim) never keeps a
-worktree. The server sends the directory names with the `remove` frame
+worktree. Ignored content under the shared sweep-exempt list
+(`runtimeignore.SweepIgnoredDirs`: `.aimebu/tmp/`, `.aimebu/scratch/` and
+`.aimebu/logs/`) never keeps a swept worktree either and is reclaimed from a
+kept worktree too, while a loose regular file directly in `.aimebu/` named like
+one of those directories still keeps it and the scratch inspection still lists
+the exempt content. The server sends the directory names with the `remove` frame
 (`worktree_closed`, `worktree_reclaimable`); a supervisor that ignores the
 fields, or one under an older server, keeps every ignored file as before, so a
 newer supervisor removes fewer worktrees until both are upgraded.

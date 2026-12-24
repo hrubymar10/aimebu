@@ -92,9 +92,12 @@ entry matches, stale registrations are cleaned with `git worktree prune
 a person's outside worktree registration is never pruned. The hidden trash is
 then deleted and both the original path and the trash are checked absent. If
 deleting the trash fails, the original path stays absent, the hidden trash
-remains on disk (reserved, never listed or removed as an orphan, and not
-cleaned automatically), and the removal reports an error instead of success.
-`.trash-` names are reserved and are never listed as orphan worktrees.
+remains on disk (reserved, never listed or removed as an orphan), and the
+removal reports an error instead of success; the next locked mutating worktree
+operation sweeps leftover `.trash-*` directories under the worktree lock,
+leaving any trash named by a live operation marker, or whose marker cannot be
+read, alone. `.trash-` names are reserved and are never listed as orphan
+worktrees.
 
 **The daily cleanup never removes a worktree.** The server removes one on its
 own once, outside this routine: when a task room's closure finishes, a sweep
@@ -120,9 +123,12 @@ such as a file named `build`, is not build output and keeps the worktree. Any
 other ignored file,
 including a loose scratch file directly under `.aimebu/`, keeps it, and the
 preserved reason names those files' size and first paths so a person can clean
-them up by hand. Reserved content under `.aimebu/tmp/` is the one exception:
-the sweep reclaims it instead of keeping the worktree for it, while the
-scratch inspection still lists it. For a **manual** removal, the branch counts as merged when
+them up by hand. Ignored content under the shared sweep-exempt list
+(`runtimeignore.SweepIgnoredDirs`: `.aimebu/tmp/`, `.aimebu/scratch/` and
+`.aimebu/logs/`) is the exception: the sweep reclaims it instead of keeping
+the worktree for it, while the scratch inspection still lists it. An ignored
+regular file directly in `.aimebu/` named like one of those directories is
+still a loose scratch file and keeps the worktree. For a **manual** removal, the branch counts as merged when
 every commit the branch has that the base lacks has a patch-equivalent commit
 in the base (`git cherry` prints no `+` line), so a cherry-picked or
 re-created pin counts; the check passes when `git cherry` prints no `+` line
@@ -196,8 +202,9 @@ and branch pruning stays with `aimebu prune-branches`.
 
 The same sweep also removes the own worktree of a fully stopped agent, whatever
 state its room is in: no active process may use it, and the folder may hold
-nothing but aimebu's ignored runtime files, reserved `.aimebu/tmp/` content and
-reclaimable build output — the branch's merge state is not a gate, and the
+nothing but aimebu's ignored runtime files, ignored content under the shared
+sweep-exempt directories (`.aimebu/tmp/`, `.aimebu/scratch/`, `.aimebu/logs/`)
+and reclaimable build output — the branch's merge state is not a gate, and the
 branch is kept under its own name either way. The branch-shape rules above
 apply to the agent's own worktree the same way: a proven-clean one on the
 agent's own local branch is removed with both branches kept, and the other
@@ -225,16 +232,19 @@ worktree would drown the host log — and a refusal whose reason changes is
 logged again; every other sweep error keeps its telemetry report once per run
 beside the log line.
 
-The close sweep and the daily cleanup also reclaim regenerable build output
-inside worktrees that stay preserved. When a closed room's worktree is kept
-because it has uncommitted or untracked files or a non-build ignored file, its
-ignored reclaimable build directories (the same project setting, matched by
-each directory's own name, so a listed parent does not make an ignored child
-reclaimable) are removed and logged as `worktree_build` entries with each
-directory's path and bytes; the worktree itself and the files that kept it stay. The daily
-cleanup does the same for a preserved closed-room worktree once its room is no
-longer active, and for an unowned orphan worktree older than 24 hours. Before
-either removes a build directory, the server checks again that no active agent
+The close sweep, the stopped-agent sweep and the daily cleanup also reclaim
+regenerable build output and the sweep-exempt directories inside worktrees that
+stay preserved. When a closed room's or stopped agent's worktree is kept for
+another reason — uncommitted or untracked files, a non-build ignored file, a
+branch-shape keep — its ignored reclaimable build directories (the same project
+setting, matched by each directory's own name, so a listed parent does not make
+an ignored child reclaimable) and the sweep-exempt directories
+(`.aimebu/tmp/`, `.aimebu/scratch/`, `.aimebu/logs/`, reclaimed even when the
+build list is empty) are removed and logged as `worktree_build` entries with
+each directory's path and bytes; the worktree itself and the files that kept it
+stay. The daily cleanup does the same for a preserved closed-room worktree once
+its room is no longer active, and for an unowned orphan worktree older than 24
+hours. Before any of them removes a candidate, the server checks again that no active agent
 checkout or queued/running `run_command` works inside the target and that no
 room or agent record owns a folder inside it; an owned or in-use folder is
 refused (`worktree_owned` or `worktree_in_use`) and stays untouched. Preserved
@@ -276,8 +286,10 @@ show a **Scratch files** control for a ready or preserved worktree
 (`GET /api/rooms/{room}/worktree/scratch`): it lists the untracked
 non-ignored paths and the ignored non-build paths that also keep the closed
 sweep's worktree, while ignored build output (the project's "reclaimable build
-dirs") and aimebu's own `.aimebu/` runtime directories are not scratch; a loose
-file directly under `.aimebu/` is scratch. Each category is capped at 200 paths
+dirs") and aimebu's own `.aimebu/` runtime directories are not scratch; content
+under the sweep-exempt `.aimebu/tmp/`, `.aimebu/scratch/` and `.aimebu/logs/`
+directories is still listed by the scratch inspection, and a loose file directly
+under `.aimebu/` is scratch. Each category is capped at 200 paths
 and carries its total and a `scratch_truncated` flag, and the list carries a
 `paths_digest` over the shown paths and their lstat metadata. Discard is per
 category (`POST /api/rooms/{room}/worktree/scratch/discard` with
@@ -342,7 +354,7 @@ One routine decides, and it plans and removes with the same code:
 | Supervisor events | a `supervisor_activity` or `supervisor_usage` event older than **48 hours** whose turn has settled | younger ones, the newest activity row of every turn, and everything of a turn that has not settled; every other event kind and table stays |
 | Gone supervisor instances | beyond the three newest gone instances per machine, with no turn, command or current machine journal naming them | the newest three and any instance still named by one of those records |
 | Raw answer copies | after **10 days**, clear `candidate_raw` in a settled, non-held receipt and `body` in its committed outbox rows | younger values, held receipts, receipts of unsettled turns, and bodies of outbox rows that are not committed; receipt results and message history stay |
-| Reclaimable build dirs | inside a preserved closed-room worktree, or an unowned orphan worktree older than 24 hours, when the folder is still unused and unowned (reserved `.aimebu/tmp/` content counts as a candidate there too) | active or owned folders, non-ignored files, and every other ignored file |
+| Reclaimable build dirs and sweep-exempt dirs | inside a preserved closed-room worktree or an unowned orphan worktree older than 24 hours, when the folder is still unused and unowned (`.aimebu/tmp/`, `.aimebu/scratch/` and `.aimebu/logs/` content counts as a candidate too; the stopped-agent sweep reclaims the same dirs from a kept agent worktree) | active or owned folders, non-ignored files, and every other ignored file |
 | Cleanup log | entries older than 90 days | |
 
 **Attachments:** the age counts from when the attachment **arrived in v2** (`attachment.arrived_at`): when it was uploaded, or, for one imported from v1 or already here when retention came in, when it was imported or the migration ran. A year-old v1 attachment is therefore kept for the retention after the import, never removed by the first run. The file is removed, but the attachment record and the message
@@ -354,9 +366,10 @@ last of them. If the file cannot be deleted at that moment, the record is still
 marked and the file is an orphan the next sweep collects.
 
 **Never:** a message, a room, a reaction, memory, a worktree, a branch.
-(The daily cleanup may remove ignored reclaimable build directories inside a
-preserved closed-room or unused orphan worktree as described above, but it
-never removes the worktree folder itself.)
+(The daily cleanup may remove ignored reclaimable build directories and
+sweep-exempt `.aimebu/tmp/`, `.aimebu/scratch/` and `.aimebu/logs/` content
+inside a preserved closed-room or unused orphan worktree as described above,
+but it never removes the worktree folder itself.)
 The raw-answer window is fixed, like the supervisor-event window. After it passes,
 the debug view shows an empty `candidate_raw` and `candidate_raw_trimmed: true`
 for trimmed receipts; receipt results and delivery metadata remain readable.

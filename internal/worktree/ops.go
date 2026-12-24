@@ -24,10 +24,12 @@ const operationMarkerDirectoryRetryLimit = 128
 
 var (
 	afterDirectoryMkdir = func(string) {}
-	// createOperationTemp and renameOperationTemp are seams for tests to inject the macOS directory-removal race
-	// (EINVAL from create or rename in a directory another goroutine is removing), which Linux cannot produce.
+	// createOperationTemp, renameOperationTemp and readOperationDir are seams for tests to inject the macOS
+	// directory-removal race (EINVAL from creating, renaming or reading in a directory another goroutine is removing),
+	// which Linux cannot produce.
 	createOperationTemp = os.CreateTemp
 	renameOperationTemp = os.Rename
+	readOperationDir    = os.ReadDir
 )
 
 // operationMarker is one mutating worktree operation's ownership record under .aimebu/worktrees/.ops. The pid and its start
@@ -203,56 +205,131 @@ func newOperationNonce() (string, error) {
 // process with the recorded start, or when the process state cannot be determined. Markers whose owner is gone or whose pid
 // was reused by a process with a different start are stale and are cleaned. The operation's own marker is excluded.
 func checkActiveOperations(opsRoot string, own *operationMarker) error {
-	entries, err := os.ReadDir(opsRoot)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, operationTempPrefix) || !strings.HasSuffix(name, operationMarkerSuffix) {
-			continue
-		}
-		path := filepath.Join(opsRoot, name)
-		data, err := os.ReadFile(path)
+	for attempt := 0; ; attempt++ {
+		retry := attempt < operationMarkerDirectoryRetryLimit
+		opsInfo, err := os.Lstat(opsRoot)
 		if errors.Is(err, os.ErrNotExist) {
-			continue
+			return nil
 		}
 		if err != nil {
-			return problem("worktree_operation_active", "cannot read a worktree operation marker that may belong to an active operation: "+name)
+			return err
 		}
-		var marker operationMarker
-		if err := json.Unmarshal(data, &marker); err != nil {
-			return problem("worktree_operation_active", "an unreadable worktree operation marker may belong to an active operation: "+name)
-		}
-		if own != nil && marker.Nonce == own.Nonce {
-			continue
-		}
-		if marker.Nonce == "" || marker.PID <= 0 || marker.Target == "" {
-			return problem("worktree_operation_active", "a worktree operation marker is incomplete and may belong to an active operation: "+name)
-		}
-		if own != nil && !operationTargetsOverlap(own.Target, marker.Target) {
-			continue
-		}
-		state, start := processid.State(marker.PID)
-		switch state {
-		case processid.StartKnown:
-			if marker.ProcessStart == "" || start == marker.ProcessStart {
-				return operationActiveError(marker)
+		entries, err := readOperationDir(opsRoot)
+		if err != nil {
+			// The same directory-removal race beginOperation handles: a concurrent operation can remove or replace .ops
+			// between the marker write and this read, and on macOS read then fails with EINVAL rather than ENOENT. Recheck
+			// the directory identity before deciding; a replaced .ops is read again so its new markers are seen.
+			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+				continue
 			}
-			_ = os.Remove(path)
-		case processid.StartGone:
-			_ = os.Remove(path)
-		default:
-			return problem("worktree_operation_active", fmt.Sprintf("cannot tell whether another worktree operation (%s on %s, pid %d) is still running", marker.Op, marker.Target, marker.PID))
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
 		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, operationTempPrefix) || !strings.HasSuffix(name, operationMarkerSuffix) {
+				continue
+			}
+			path := filepath.Join(opsRoot, name)
+			data, err := os.ReadFile(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return problem("worktree_operation_active", "cannot read a worktree operation marker that may belong to an active operation: "+name)
+			}
+			var marker operationMarker
+			if err := json.Unmarshal(data, &marker); err != nil {
+				return problem("worktree_operation_active", "an unreadable worktree operation marker may belong to an active operation: "+name)
+			}
+			if own != nil && marker.Nonce == own.Nonce {
+				continue
+			}
+			if marker.Nonce == "" || marker.PID <= 0 || marker.Target == "" {
+				return problem("worktree_operation_active", "a worktree operation marker is incomplete and may belong to an active operation: "+name)
+			}
+			if own != nil && !operationTargetsOverlap(own.Target, marker.Target) {
+				continue
+			}
+			state, start := processid.State(marker.PID)
+			switch state {
+			case processid.StartKnown:
+				if marker.ProcessStart == "" || start == marker.ProcessStart {
+					return operationActiveError(marker)
+				}
+				_ = os.Remove(path)
+			case processid.StartGone:
+				_ = os.Remove(path)
+			default:
+				return problem("worktree_operation_active", fmt.Sprintf("cannot tell whether another worktree operation (%s on %s, pid %d) is still running", marker.Op, marker.Target, marker.PID))
+			}
+		}
+		return nil
 	}
-	return nil
+}
+
+// liveOperationTargets returns the targets named by live operation markers under opsRoot, for the leftover-trash sweep: a trash
+// directory that overlaps one of them is left alone. An unreadable, incomplete or unknown-owner marker keeps the caller from
+// sweeping anything (the error is returned; when unsure, keep). A gone .ops is no markers, and a read race is retried with the
+// same directory-identity check as checkActiveOperations.
+func liveOperationTargets(opsRoot string) ([]string, error) {
+	for attempt := 0; ; attempt++ {
+		retry := attempt < operationMarkerDirectoryRetryLimit
+		opsInfo, err := os.Lstat(opsRoot)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		entries, err := readOperationDir(opsRoot)
+		if err != nil {
+			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+				continue
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		var targets []string
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || strings.HasPrefix(name, operationTempPrefix) || !strings.HasSuffix(name, operationMarkerSuffix) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(opsRoot, name))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			var marker operationMarker
+			if err := json.Unmarshal(data, &marker); err != nil {
+				return nil, err
+			}
+			if marker.Nonce == "" || marker.PID <= 0 || marker.Target == "" {
+				return nil, errors.New("incomplete worktree operation marker")
+			}
+			state, start := processid.State(marker.PID)
+			switch state {
+			case processid.StartKnown:
+				if marker.ProcessStart == "" || start == marker.ProcessStart {
+					targets = append(targets, marker.Target)
+				}
+			case processid.StartGone:
+			default:
+				return nil, errors.New("cannot tell whether a worktree operation marker owner is still running")
+			}
+		}
+		return targets, nil
+	}
 }
 
 func operationActiveError(marker operationMarker) error {

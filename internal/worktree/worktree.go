@@ -636,6 +636,7 @@ func ensure(ctx context.Context, root, roomID, baseRef string, guard Guard, guar
 			return Result{}, err
 		}
 		defer marker.remove()
+		sweepLeftoverTrashLocked(root)
 		if err := ensureDirectories(root); err != nil {
 			return Result{}, err
 		}
@@ -974,6 +975,7 @@ func remove(ctx context.Context, root, roomID, baseRef, baseCommit string, force
 		if err := checkActiveOperations(filepath.Join(root, ".aimebu", "worktrees", operationMarkerDir), marker); err != nil {
 			return Result{}, err
 		}
+		sweepLeftoverTrashLocked(root)
 		result := Result{Path: path, Branch: branch, BaseRef: baseRef, BaseCommit: baseCommit, State: "removed"}
 		// keepPreserved keeps the worktree with its reason and still reclaims the build output it safely can, so the preserved
 		// state and what it did reclaim both survive a reclaim that cannot finish (the issues name what stayed and why).
@@ -1151,6 +1153,7 @@ func Retire(ctx context.Context, root, roomID string) (Result, error) {
 			return Result{}, err
 		}
 		defer marker.remove()
+		sweepLeftoverTrashLocked(root)
 		result := Result{Path: path, State: "removed"}
 		if _, err := os.Lstat(path); err == nil {
 			return Result{}, problem("worktree_exists", "the worktree is still there: remove it before its branch is set aside")
