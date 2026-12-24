@@ -35,17 +35,22 @@ func (u codexTokenUsage) minus(before codexTokenUsage) codexTokenUsage {
 }
 
 type codexWarmTurn struct {
-	id, model           string
-	serverTurnID        string
-	warm                *codexWarmSession
-	events              chan adapter.Event
-	done                chan struct{}
-	once                sync.Once
-	mu                  sync.Mutex
-	next                int
-	exit                adapter.ExitInfo
-	err                 error
-	cancel              atomic.Bool
+	id, model    string
+	serverTurnID string
+	warm         *codexWarmSession
+	events       chan adapter.Event
+	done         chan struct{}
+	once         sync.Once
+	mu           sync.Mutex
+	next         int
+	exit         adapter.ExitInfo
+	err          error
+	cancel       atomic.Bool
+	// cancelCh is closed exactly once when the turn is asked to end (Cancel, Terminate, Kill): the session scan's
+	// Finish waits on it instead of the cap while a handler is inside Emit, so a cancelled turn's end does not hang on
+	// a consumer that never drains.
+	cancelCh            chan struct{}
+	stopOnce            sync.Once
 	errorText           string
 	lastOutput          atomic.Int64
 	candidate, fallback []byte
@@ -94,7 +99,7 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 		return nil, fmt.Errorf("Codex warm thread differs from the requested session")
 	}
 	t := &codexWarmTurn{id: spec.TurnID, model: spec.Agent.Model, warm: w, firstResumed: w.threadID == "" && spec.NativeSessionStarted,
-		events: make(chan adapter.Event, 128), done: make(chan struct{}), conv: adapter.ConversationFor(spec), autoCompact: w.autoCompactLimit()}
+		events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), conv: adapter.ConversationFor(spec), autoCompact: w.autoCompactLimit()}
 	t.scanGate.Store(w.scanGate.Load())
 	w.cur = t
 	threadID := w.threadID
@@ -187,13 +192,24 @@ func (t *codexWarmTurn) Cancel() error {
 	default:
 	}
 	t.cancel.Store(true)
+	t.signalStop()
 	if pid := t.warm.Pid(); pid > 0 {
 		return adapter.SignalGroup(pid, syscall.SIGTERM, t.warm.reap.Reaped)
 	}
 	return nil
 }
-func (t *codexWarmTurn) Kill() error                        { return t.warm.Kill() }
-func (t *codexWarmTurn) Terminate(grace time.Duration) bool { return t.warm.Close(grace) == nil }
+func (t *codexWarmTurn) Kill() error {
+	t.signalStop()
+	return t.warm.Kill()
+}
+func (t *codexWarmTurn) Terminate(grace time.Duration) bool {
+	t.signalStop()
+	return t.warm.Close(grace) == nil
+}
+
+// signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the session scan's wait inside
+// Emit is bounded by the turn's own cancel rather than the cap.
+func (t *codexWarmTurn) signalStop() { t.stopOnce.Do(func() { close(t.cancelCh) }) }
 
 // emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): the session's read seals the
 // scan right before it emits the exit record, and an emission the seal drops can never queue behind that record,

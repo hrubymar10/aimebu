@@ -118,7 +118,7 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 		go container.ReadEndReport(endRead)
 		endRead = nil
 	}
-	w := &warmSession{fp: l.fingerprint(), cmd: cmd, stdin: stdin, exited: make(chan struct{}), capture: adapter.JoinWriters(spec.StderrSink, a.stderrCapture), containerized: containerized, container: container, onBackground: spec.OnBackgroundResult, configDir: l.configDir, account: l.account}
+	w := &warmSession{fp: l.fingerprint(), cmd: cmd, stdin: stdin, exited: make(chan struct{}), stopCh: make(chan struct{}), capture: adapter.JoinWriters(spec.StderrSink, a.stderrCapture), containerized: containerized, container: container, onBackground: spec.OnBackgroundResult, configDir: l.configDir, account: l.account}
 	w.lastOutput.Store(time.Now().UnixNano())
 	w.waitDone = make(chan error, 1)
 	go func() { w.waitDone <- cmd.Wait() }()
@@ -174,6 +174,10 @@ type warmSession struct {
 	// waitDone is cmd.Wait's own end, run beside the scan (see run); run takes the reap from here instead of waiting
 	// behind the scan.
 	waitDone chan error
+	// stopCh is closed exactly once when the session is asked to end (Close, Kill): the session scan's Finish waits on
+	// it instead of the cap while a handler is inside Emit and no turn is active to cancel.
+	stopCh   chan struct{}
+	stopOnce sync.Once
 	// configDir is the Claude state directory the process was started with (the launch's, compaction.go): each turn reads the
 	// agent's auto-compact configuration from it afresh, so a /autocompact change applies to the next turn.
 	configDir string
@@ -305,7 +309,7 @@ func (w *warmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 		w.mu.Unlock()
 		return nil, adapter.ErrWarmBusy
 	}
-	t := &turn{id: spec.TurnID, warm: w, echoMarker: `{"turn_id":` + string(marker), expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted || w.confirmed, events: make(chan adapter.Event, 32), done: make(chan struct{}), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(w.configDir, w.account)}
+	t := &turn{id: spec.TurnID, warm: w, echoMarker: `{"turn_id":` + string(marker), expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted || w.confirmed, events: make(chan adapter.Event, 32), done: make(chan struct{}), cancelCh: make(chan struct{}), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(w.configDir, w.account)}
 	t.cmd = w.cmd
 	w.cur, w.state = t, newRunState()
 	t.scanGate.Store(w.scanGate.Load())
@@ -371,8 +375,17 @@ func (w *warmSession) run(stdout, stderr io.ReadCloser) {
 	err := <-w.waitDone
 	w.reap.MarkReaped()
 	// A scan error that no forced close caused has already killed the group (ScanStdout), and Finish's own close ends a
-	// scan that a descendant's held pipe would otherwise hold past the session's death.
-	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	// scan that a descendant's held pipe would otherwise hold past the session's death. The wait inside Emit is bounded
+	// by the active turn's cancel when one is current, by the session's own stop channel when none is.
+	w.mu.Lock()
+	var cancel <-chan struct{}
+	if t := w.cur; t != nil {
+		cancel = t.cancelCh
+	} else {
+		cancel = w.stopCh
+	}
+	w.mu.Unlock()
+	scanError := scan.Finish(stdout, adapter.StdoutGrace, cancel)
 	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	w.mu.Lock()
 	if err != nil {
@@ -457,6 +470,7 @@ var containerReportedTermGrace = adapter.ContainerReportedTermGrace
 // was closed or, for a launcher with `stop_on_signal`, exited 143 after the terminate (see containerTermConfirmedStatus), and
 // ErrContainerSideUnconfirmed otherwise.
 func (w *warmSession) Close(grace time.Duration) error {
+	w.signalStop()
 	_ = w.stdin.Close()
 	if !w.waitEnd(grace) {
 		w.mu.Lock()
@@ -543,6 +557,7 @@ func (w *warmSession) EndReportEnabled() bool { return w.container.ReportEnabled
 
 // Kill ends the process group at once. For a session in a container that is only the host side, so it is never confirmed.
 func (w *warmSession) Kill() error {
+	w.signalStop()
 	w.mu.Lock()
 	w.hardKilled = true
 	w.mu.Unlock()
@@ -558,3 +573,7 @@ func (w *warmSession) killGroup() {
 		_ = adapter.SignalGroup(pid, syscall.SIGKILL, w.reap.Reaped)
 	}
 }
+
+// signalStop closes the session's stop channel exactly once: the session has been asked to end, so the scan's wait
+// inside Emit — while no turn is active to cancel — is bounded by the session's own end rather than the cap.
+func (w *warmSession) signalStop() { w.stopOnce.Do(func() { close(w.stopCh) }) }

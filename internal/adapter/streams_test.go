@@ -57,7 +57,7 @@ func startHarness(t *testing.T, body string, handle func(line []byte)) *harnessR
 func (h *harnessRun) waitAndDrain(stderrDone chan struct{}, stderrProgress chan struct{}) error {
 	_ = h.cmd.Wait()
 	h.reaped.Store(true)
-	if err := h.scan.Finish(h.stdout, StdoutGrace); err != nil {
+	if err := h.scan.Finish(h.stdout, StdoutGrace, nil); err != nil {
 		return err
 	}
 	DrainStderr(stderrDone, h.stderr, stderrProgress, StderrGrace)
@@ -356,7 +356,7 @@ func TestIdleHarnessKeepsItsFinalLine(t *testing.T) {
 	})
 	time.Sleep(StdoutGrace + 100*time.Millisecond) // the harness ran quiet longer than the grace before it exited
 	p.put("final\n")                               // its last bytes, already written at the reap
-	if err := scan.Finish(p, StdoutGrace); err != nil {
+	if err := scan.Finish(p, StdoutGrace, nil); err != nil {
 		t.Fatalf("scan error: %v", err)
 	}
 	mu.Lock()
@@ -379,7 +379,7 @@ func TestFinishCutsAChattyDescendantAtTheCap(t *testing.T) {
 	run.reaped.Store(true)
 	started := time.Now()
 	done := make(chan error, 1)
-	go func() { done <- run.scan.Finish(run.stdout, StdoutGrace) }()
+	go func() { done <- run.scan.Finish(run.stdout, StdoutGrace, nil) }()
 	var err error
 	select {
 	case err = <-done:
@@ -415,7 +415,7 @@ func TestFinishReturnsWhenTheHandlerIsBlocked(t *testing.T) {
 	run.reaped.Store(true)
 	started := time.Now()
 	done := make(chan error, 1)
-	go func() { done <- run.scan.Finish(run.stdout, StdoutGrace) }()
+	go func() { done <- run.scan.Finish(run.stdout, StdoutGrace, nil) }()
 	var err error
 	select {
 	case err = <-done:
@@ -434,6 +434,196 @@ func TestFinishReturnsWhenTheHandlerIsBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a cut is not a scan error, got %v", err)
 	}
+}
+
+// emitGate stores the scan a test's handler emits through: the handler may fire before the test has the scan in hand,
+// and an emission through a nil gate is simply not made.
+type emitGate struct {
+	scan atomic.Pointer[StdoutScan]
+}
+
+func (g *emitGate) Emit(fn func()) {
+	if s := g.scan.Load(); s != nil {
+		s.Emit(fn)
+	}
+}
+
+// insideEmit reports whether a handler is inside Emit right now, so a test can hold its setup until the wait it means
+// to exercise has begun.
+func insideEmit(scan *StdoutScan) bool {
+	scan.mu.Lock()
+	defer scan.mu.Unlock()
+	return scan.emitting > 0
+}
+
+// A handler inside Emit is queueing the turn's own output into the event channel: it is waited for past the absolute
+// cap — its emissions are the turn's answer, not a stalled stream — and the time it spends there is added back to the
+// cap, so the line waiting in the pipe behind it is still delivered once the consumer releases the handler.
+func TestFinishWaitsForAHandlerInsideEmitPastTheCap(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Close() //nolint:errcheck
+	var gate emitGate
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var lines []string
+	scan := ScanStdout(pr, 0, func() bool { return true }, func(line []byte) {
+		text := string(line)
+		gate.Emit(func() {
+			if text == "one" {
+				<-release // the consumer is not draining: the emission cannot land until it does
+			}
+			mu.Lock()
+			lines = append(lines, text)
+			mu.Unlock()
+		})
+	})
+	gate.scan.Store(scan)
+	if _, err := pw.Write([]byte("one\n")); err != nil {
+		t.Fatal(err)
+	}
+	// The handler is now inside Emit, blocked on the release; the next line waits in the pipe behind it.
+	deadline := time.Now().Add(5 * time.Second)
+	for !insideEmit(scan) && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !insideEmit(scan) {
+		t.Fatal("the handler never reached its emission")
+	}
+	if _, err := pw.Write([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	started := time.Now()
+	go func() { finished <- scan.Finish(pr, StdoutGrace, nil) }()
+	// Past the absolute cap the wait is still going: a handler inside Emit is not cut at the cap.
+	time.Sleep(StdoutMaxDrain + 300*time.Millisecond)
+	select {
+	case err := <-finished:
+		t.Fatalf("Finish cut a handler inside Emit at the cap after %v: %v", time.Since(started), err)
+	default:
+	}
+	// The consumer releases: the emission lands, the line behind it is drained within the cap the emit time extended,
+	// and the scan ends on its own.
+	close(release)
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("scan error: %v", err)
+		}
+	case <-time.After(StdoutMaxDrain + 3*time.Second):
+		t.Fatal("Finish did not return once the consumer had drained")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got, want := strings.Join(lines, ","), "one,two"; got != want {
+		t.Fatalf("stdout lines = %q, want %q: the answer or the line behind it was dropped", got, want)
+	}
+}
+
+// The turn's cancel bounds the wait for a handler inside Emit: with the handler still blocked in its emission, closing
+// the cancel — and nothing else — makes Finish return within the settle, not on the handler's release and not at the
+// cap. Only then is the handler released, and the scan's end awaited.
+func TestFinishCutsInsideEmitWhenTheTurnIsCancelled(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Close() //nolint:errcheck
+	var gate emitGate
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var lines []string
+	scan := ScanStdout(pr, 0, func() bool { return true }, func(line []byte) {
+		text := string(line)
+		gate.Emit(func() {
+			if text == "one" {
+				<-release
+			}
+			mu.Lock()
+			lines = append(lines, text)
+			mu.Unlock()
+		})
+	})
+	gate.scan.Store(scan)
+	if _, err := pw.Write([]byte("one\ntwo\n")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !insideEmit(scan) && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !insideEmit(scan) {
+		t.Fatal("the handler never reached its emission")
+	}
+	cancel := make(chan struct{})
+	finished := make(chan error, 1)
+	started := time.Now()
+	go func() { finished <- scan.Finish(pr, StdoutGrace, cancel) }()
+	close(cancel) // the turn's cancel: the only thing that may end Finish while the handler stays blocked
+	// The handler stays blocked in Emit until the assertions below are done: only the cancel can end Finish, so this
+	// is the cancel cut and nothing else — a handler that never returns inside Emit is the other branch of the same
+	// cut, covered by TestFinishReturnsWhenTheHandlerIsBlocked (no cancel, the cap).
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("a cancel cut is not a scan error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		<-scan.Done()
+		t.Fatal("Finish did not return on the turn's cancel while the handler was still blocked in Emit")
+	}
+	if elapsed := time.Since(started); elapsed > abandonSettle+time.Second {
+		t.Fatalf("Finish returned %v after the cancel: the cut did not bound the wait", elapsed)
+	}
+	close(release) // the abandoned handler is released and returns; the goroutine stops reading behind it
+	<-scan.Done()
+	mu.Lock()
+	defer mu.Unlock()
+	// The cut is what the test proves — Finish bounded by the cancel while the handler was still blocked. The released
+	// emission lands after the cut, so what survives is the line it held and at most the one behind it.
+	if len(lines) == 0 || lines[0] != "one" || len(lines) > 2 {
+		t.Fatalf("lines = %q, want the held line first and no backlog beyond what was read", lines)
+	}
+}
+
+// A chatty descendant behind a slow consumer is tracked, not cut: the handler is inside Emit most of the time, so the
+// cap — extended by the emit time — does not end the scan while the consumer still drains, however long that takes;
+// the turn's cancel is what ends it. On the cap the descendant's chatter would cut the turn's own answer off.
+func TestFinishTracksAChattyDescendantBehindASlowConsumerUntilTheCancel(t *testing.T) {
+	var gate emitGate
+	body := "printf 'one\\n'\n( while sleep 0.05; do echo chatter; done ) &\nprintf '%s' \"$!\" > descendant.pid\n"
+	run := startHarness(t, body, func(line []byte) {
+		gate.Emit(func() { time.Sleep(50 * time.Millisecond) }) // a consumer that drains, slowly
+	})
+	gate.scan.Store(run.scan)
+	killDescendantAfter(t, run.cmd.Dir+"/descendant.pid")
+	stderrDone, stderrProgress := stderrGoroutine(run.stderr, nil, nil)
+	_ = run.cmd.Wait()
+	run.reaped.Store(true)
+	cancel := make(chan struct{})
+	finished := make(chan error, 1)
+	go func() { finished <- run.scan.Finish(run.stdout, StdoutGrace, cancel) }()
+	// Past the absolute cap the scan is still tracking the consumer's pace: a handler inside Emit is not cut at the cap.
+	time.Sleep(StdoutMaxDrain + 500*time.Millisecond)
+	select {
+	case err := <-finished:
+		t.Fatalf("Finish cut a scan whose handler was inside Emit at the cap: %v", err)
+	default:
+	}
+	close(cancel)
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("a cancel cut is not a scan error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Finish did not return on the turn's cancel")
+	}
+	DrainStderr(stderrDone, run.stderr, stderrProgress, StderrGrace)
 }
 
 // slowSink is a stderr destination that takes pause to accept every write, the way a slow sink slows the copy.
@@ -558,7 +748,7 @@ func TestFinishDropsAHandlerCallThatStartsAfterTheCut(t *testing.T) {
 		t.Fatal("the scanner never reached the seam")
 	}
 	finished := make(chan error, 1)
-	go func() { finished <- scan.Finish(reader, time.Millisecond) }()
+	go func() { finished <- scan.Finish(reader, time.Millisecond, nil) }()
 	// The cut closes the read end; wait for that before releasing the scanner, so the scanner resumes onto a cut that
 	// has fully landed.
 	deadline := time.Now().Add(5 * time.Second)
@@ -596,7 +786,7 @@ func TestSealDropsEmissionsFromTheMomentItIsCalled(t *testing.T) {
 		t.Fatalf("Emit did not run a caller before the seal")
 	}
 	// An idle scan is cut once its grace has passed; the cut leaves the scan sealed-ready but not sealed.
-	if err := scan.Finish(pr, time.Millisecond); err != nil {
+	if err := scan.Finish(pr, time.Millisecond, nil); err != nil {
 		t.Fatalf("Finish on an idle scan: %v", err)
 	}
 	scan.Seal()

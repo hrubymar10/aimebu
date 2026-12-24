@@ -49,6 +49,27 @@ func TestWarmContainerEndEvidenceAfterTerm(t *testing.T) {
 	}
 }
 
+// killGroup records the kill under the session's lock: EndEvidence reports kill_sent=true, and confirmed() no longer
+// accepts a zero exit once the escalation timer (the 2 s one in warmTurn) has fired — a killed process that still
+// reports a clean exit is not a confirmed end.
+func TestWarmKillGroupRecordsTheKill(t *testing.T) {
+	w := &codexWarmSession{containerized: true, cmd: &exec.Cmd{}, exited: make(chan struct{})}
+	w.killGroup()
+	w.mu.Lock()
+	hardKilled := w.hardKilled
+	w.mu.Unlock()
+	if !hardKilled {
+		t.Fatal("killGroup did not record the kill: EndEvidence would report kill_sent=false")
+	}
+	if ev := w.EndEvidence(); !strings.Contains(ev, "kill_sent=true") {
+		t.Fatalf("EndEvidence after killGroup = %q, want kill_sent=true", ev)
+	}
+	w.exitCode = 0
+	if err := w.confirmed(); err == nil {
+		t.Fatal("confirmed() accepted a zero exit after the kill fired")
+	}
+}
+
 func TestWarmContainerEndReportOverridesLauncherStatus(t *testing.T) {
 	identity := &adapter.ContainerIdentity{}
 	identity.EnableEndReport()

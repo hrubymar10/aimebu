@@ -627,6 +627,53 @@ func TestTurnEndsWhenDescendantHoldsStdout(t *testing.T) {
 	})
 }
 
+// A cancel that arrives after the harness has been reaped still closes the turn's cancel channel: Cancel closes it
+// before its reaped early-return, so the scan's wait inside Emit stays bounded by the turn's own cancel whatever the
+// order of the reap and the cancel.
+func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "claude")
+	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}'\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-after-reap-chan",
+		Agent: adapter.AgentSpec{ID: "agt_test", Tool: "claude", Model: "haiku"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+		NotesJSON: json.RawMessage(`[]`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := tr.(*turn)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range tr.Events() {
+		}
+		_, _ = tr.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn did not end on its own")
+	}
+	select {
+	case <-ct.cancelCh:
+		t.Fatal("the turn's own end closed the cancel channel")
+	default:
+	}
+	if err := tr.Cancel(); err != nil {
+		t.Fatalf("cancel after the reap: %v", err)
+	}
+	select {
+	case <-ct.cancelCh:
+	default:
+		t.Fatal("a cancel after the reap did not close the turn's cancel channel: a handler stuck in Emit would be unbounded")
+	}
+}
+
 func TestOversizedStdoutLineKillsProcessGroupBeforeWait(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "claude")

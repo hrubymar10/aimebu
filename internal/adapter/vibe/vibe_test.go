@@ -171,6 +171,64 @@ func usageOf(events []adapter.Event) *adapter.Usage {
 	return nil
 }
 
+// A cancel that arrives after the harness has been reaped but before the turn has ended still closes the turn's cancel
+// channel: Cancel closes it before the reaped early-return, so the scan's wait inside Emit — a handler queueing the
+// turn's output into a full event channel with no consumer — is bounded by the turn's own cancel whatever the order of
+// the reap and the cancel.
+func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
+	root := t.TempDir()
+	// One `cat` of a file that fits the pipe buffer: the script exits while the scan is still consuming, so the harness is
+	// reaped while the scan is stuck in Emit on the full event channel (cap 64) — the reaped-but-not-ended window. The
+	// first line opens the turn, the rest repeat the answer line with fresh ids so every line yields an event.
+	data, err := os.ReadFile(fixture(t, "ok.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var b strings.Builder
+	b.WriteString(lines[0] + "\n")
+	for i := 0; i < 100; i++ {
+		b.WriteString(strings.Replace(lines[len(lines)-1], `"id":"e3"`, `"id":"e`+strconv.Itoa(i+10)+`"`, 1) + "\n")
+	}
+	flood := filepath.Join(root, "flood.jsonl")
+	if err := os.WriteFile(flood, []byte(b.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := script(t, root, "cat "+flood)
+	a, _ := adapterFor(t, root, path)
+	tr, err := a.Start(context.Background(), spec(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vt := tr.(*turn)
+	time.Sleep(4 * time.Second)
+	if err := tr.Cancel(); err != nil {
+		t.Fatalf("cancel after the reap: %v", err)
+	}
+	select {
+	case <-vt.cancelCh:
+	default:
+		t.Fatal("a cancel after the reap did not close the turn's cancel channel: a handler stuck in Emit would be unbounded")
+	}
+	var events []adapter.Event
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range tr.Events() {
+			events = append(events, event)
+		}
+		_, _ = tr.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never ended")
+	}
+	if len(events) == 0 || events[len(events)-1].Kind != adapter.EventProcessExit {
+		t.Fatalf("the process exit is not the turn's last event: last=%v", events[len(events)-1])
+	}
+}
+
 func TestTurnPromptSeparatesInboxAskFromAttention(t *testing.T) {
 	prompt, err := turnInput(adapter.TurnSpec{TurnID: "prompt", Agent: adapter.AgentSpec{ID: "agt_prompt"}, NotesJSON: json.RawMessage(`[]`)})
 	if err != nil {

@@ -37,6 +37,10 @@ type codexWarmSession struct {
 	// waitDone is cmd.Wait's own end, run beside the scan (see read): read takes the reap from here instead of waiting
 	// behind the scan.
 	waitDone chan error
+	// stopCh is closed exactly once when the session is asked to end (Close, Kill): the session scan's Finish waits on
+	// it instead of the cap while a handler is inside Emit and no turn is active to cancel.
+	stopCh   chan struct{}
+	stopOnce sync.Once
 	tail     adapter.StderrTail
 
 	writeMu                    sync.Mutex
@@ -96,7 +100,7 @@ func newWarmSession(cmd *exec.Cmd, stdin io.WriteCloser, fp, runtimeDir, cwd, au
 	initial, _ := readCodexWarmAuth(authPath)
 	return &codexWarmSession{cmd: cmd, stdin: stdin, fp: fp, runtimeDir: runtimeDir, authPath: authPath, initialAuth: initial,
 		cwd: cwd, containerized: containerized, otel: otel, capture: capture, stdoutCapture: stdoutCapture,
-		exited: make(chan struct{}), pending: make(map[int64]chan rpcReply), waitDone: make(chan error, 1)}
+		exited: make(chan struct{}), stopCh: make(chan struct{}), pending: make(map[int64]chan rpcReply), waitDone: make(chan error, 1)}
 }
 
 // Container implements adapter.ContainerSession: the container the launcher said it started the process in.
@@ -225,8 +229,17 @@ func (w *codexWarmSession) read(stdout, stderr io.ReadCloser) {
 	err := <-w.waitDone
 	w.reap.MarkReaped()
 	// A scan error that no forced close caused has already killed the group (ScanStdout), and Finish's own close ends a
-	// scan that a descendant's held pipe would otherwise hold past the session's death.
-	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	// scan that a descendant's held pipe would otherwise hold past the session's death. The wait inside Emit is bounded
+	// by the active turn's cancel when one is current, by the session's own stop channel when none is.
+	w.mu.Lock()
+	var cancel <-chan struct{}
+	if current := w.cur; current != nil {
+		cancel = current.cancelCh
+	} else {
+		cancel = w.stopCh
+	}
+	w.mu.Unlock()
+	scanError := scan.Finish(stdout, adapter.StdoutGrace, cancel)
 	if scanError != nil {
 		w.mu.Lock()
 		w.hardKilled = true
@@ -415,6 +428,10 @@ func (w *codexWarmSession) killGroup() {
 		_ = adapter.SignalGroup(pid, syscall.SIGKILL, w.reap.Reaped)
 	}
 }
+
+// signalStop closes the session's stop channel exactly once: the session has been asked to end, so the scan's wait
+// inside Emit — while no turn is active to cancel — is bounded by the session's own end rather than the cap.
+func (w *codexWarmSession) signalStop() { w.stopOnce.Do(func() { close(w.stopCh) }) }
 func (w *codexWarmSession) confirmed() error {
 	if !w.containerized {
 		return nil
@@ -446,6 +463,7 @@ func (w *codexWarmSession) EndEvidence() string {
 func (w *codexWarmSession) ContainerToken() string { return w.container.Token() }
 func (w *codexWarmSession) EndReportEnabled() bool { return w.container.ReportEnabled() }
 func (w *codexWarmSession) Close(grace time.Duration) error {
+	w.signalStop()
 	idle := true
 	if w.otel {
 		// Every other access of cur holds mu; Close can run while a turn is
@@ -499,6 +517,7 @@ func (w *codexWarmSession) waitEnd(d time.Duration) bool {
 	}
 }
 func (w *codexWarmSession) Kill() error {
+	w.signalStop()
 	w.mu.Lock()
 	w.hardKilled = true
 	w.mu.Unlock()

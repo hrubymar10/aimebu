@@ -347,7 +347,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
-		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	if preCompaction != nil {
 		t.emit(adapter.Event{Kind: adapter.EventCompaction, SourceEventID: spec.TurnID + ":precompact", Compaction: preCompaction,
 			Summary: fmt.Sprintf("session compacted before the turn (%d → %d tokens); the stored session exceeded the model's declared window",
@@ -519,7 +519,12 @@ type turn struct {
 	done                chan struct{}
 	mu                  sync.Mutex
 	cancel              bool
-	reap                adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
+	// cancelCh is closed exactly once when the turn is asked to end (Cancel, or the Start context's end through it):
+	// the scan's Finish waits on it instead of the cap while a handler is inside Emit, so a cancelled turn's end does
+	// not hang on a consumer that never drains.
+	cancelCh chan struct{}
+	stopOnce sync.Once
+	reap     adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
 	// scanGate is the turn's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): emit consults
 	// it, and run seals it right before the exit record, so nothing queues behind that record.
 	scanGate atomic.Pointer[adapter.StdoutScan]
@@ -555,6 +560,11 @@ func (t *turn) Cancel() error {
 		return nil
 	default:
 	}
+	// The channel is closed before the reaped check: a cancel that arrives after the process has been reaped leaves
+	// nothing to signal, but the scan's wait inside Emit — a handler queueing the turn's output into a full event
+	// channel with no deadline — is still bounded by the turn's own cancel, and the supervisor's timeout and stall
+	// paths cancel exactly there.
+	t.signalStop()
 	t.mu.Lock()
 	if t.reap.Reaped() { // nothing left to cancel, and no intent to record for a process that ended by itself
 		t.mu.Unlock()
@@ -571,6 +581,10 @@ func (t *turn) Cancel() error {
 	go adapter.KillAfter(t.cmd.Process.Pid, 5*time.Second, t.done, t.reap.Reaped)
 	return nil
 }
+
+// signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the scan's wait inside Emit is
+// bounded by the turn's own cancel rather than the cap.
+func (t *turn) signalStop() { t.stopOnce.Do(func() { close(t.cancelCh) }) }
 
 // stop ends Pi's process group like Cancel, but records no cancel intent: the turn is not cancelled, it has its answer.
 func (t *turn) stop() {
@@ -787,7 +801,7 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	t.scanGate.Store(scan)
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
-	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	scanError := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh)
 	if s.submitted != nil {
 		s.candidate = s.submitted
 	}

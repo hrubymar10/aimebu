@@ -231,8 +231,18 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	input := l.input
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
-	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir, l.account)}
+	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir, l.account)}
 	t.flushEnvNotes()
+	// The context is the turn's own: exec.CommandContext kills the process when it ends, and closing the turn's cancel
+	// channel then bounds the scan's wait inside Emit the same way a Cancel would, without recording a cancel intent
+	// the process's own end does not carry.
+	go func() {
+		select {
+		case <-ctx.Done():
+			t.signalStop()
+		case <-t.done:
+		}
+	}()
 	go t.run(stdout, stderr)
 	return t, nil
 }
@@ -456,7 +466,12 @@ type turn struct {
 	done            chan struct{}
 	mu              sync.Mutex
 	cancel          bool
-	reap            adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
+	// cancelCh is closed exactly once when the turn is asked to end (Cancel, Terminate, or the Start context's end):
+	// the scan's Finish waits on it instead of the cap while a handler is inside Emit, so a cancelled turn's end does
+	// not hang on a consumer that never drains. A turn in a live warm process gets its own channel the same way.
+	cancelCh chan struct{}
+	stopOnce sync.Once
+	reap     adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
 	// scanGate is the turn's stdout scan, stored as soon as the scan exists (adapter.StdoutScan): emit consults it,
 	// and the run that ends the turn seals it right before the exit record, so nothing queues behind that record. A
 	// turn in a live warm process gets the session's scan here (warm.go startTurn).
@@ -514,8 +529,10 @@ func (t *turn) reaped() bool {
 func (t *turn) Events() <-chan adapter.Event { return t.events }
 
 // Cancel ends the turn's process group. A turn whose process is already reaped, or whose group is already gone, has nothing left to cancel,
-// so cancelling again, or after the exit, is a no-op (see adapter.SignalGroup).
+// so cancelling again, or after the exit, is a no-op (see adapter.SignalGroup); the turn's cancel channel is closed either way, so the scan's
+// wait inside Emit stays bounded by the turn's own cancel whatever the order of the reap and the cancel.
 func (t *turn) Cancel() error {
+	t.signalStop()
 	t.mu.Lock()
 	if t.reaped() { // nothing left to cancel, and no intent to record for a process that ended by itself
 		t.mu.Unlock()
@@ -528,6 +545,10 @@ func (t *turn) Cancel() error {
 	}
 	return adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGKILL, t.reaped)
 }
+
+// signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the scan's wait inside Emit is
+// bounded by the turn's own cancel rather than the cap.
+func (t *turn) signalStop() { t.stopOnce.Do(func() { close(t.cancelCh) }) }
 
 // ProcessIdentity is the process this turn runs in: a cold turn's harness, or the warm session's process a turn in a live process shares.
 // The process leads its own group (Setpgid, in the launcher's command), so the group's id is the pid.
@@ -543,6 +564,7 @@ func (t *turn) ProcessIdentity() (pid, pgid int) {
 // container traps the signal, ends the session in the container and exits 143 once it is gone, which is how a caller tells a confirmed end from a
 // kill. It records the cancel intent like Cancel. It returns whether the process ended on the terminate.
 func (t *turn) Terminate(grace time.Duration) bool {
+	t.signalStop()
 	t.mu.Lock()
 	if t.reaped() {
 		t.mu.Unlock()
@@ -597,7 +619,7 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	t.reap.MarkReaped()
 	// A scan error that no forced close caused has already ended the process group through the reaped guard
 	// (adapter.ScanStdout), before the wait could hang on a child blocked writing into the unread pipe.
-	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	scanError := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh)
 	t.conclude(s, scanError)
 	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. The drain is
 	// bounded once the process has been reaped (adapter.DrainStderr): what the harness wrote is still drained, what a descendant

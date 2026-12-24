@@ -260,7 +260,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			rolloutHome = spec.LauncherCodexHome
 		}
 	}
-	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), codexHome: rolloutHome}
+	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), codexHome: rolloutHome}
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
 	go func() {
 		select {
@@ -580,7 +580,12 @@ type turn struct {
 	done                       chan struct{}
 	mu                         sync.Mutex
 	cancel                     bool
-	reap                       adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
+	// cancelCh is closed exactly once when the turn is asked to end (Cancel, Terminate, Kill, or the Start context's
+	// end through Cancel): the scan's Finish waits on it instead of the cap while a handler is inside Emit, so a
+	// cancelled turn's end does not hang on a consumer that never drains.
+	cancelCh chan struct{}
+	stopOnce sync.Once
+	reap     adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
 	// scanGate is the turn's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): emit consults
 	// it, and run seals it right before the exit record, so nothing queues behind that record.
 	scanGate      atomic.Pointer[adapter.StdoutScan]
@@ -616,6 +621,11 @@ func (t *turn) Cancel() error {
 		return nil
 	default:
 	}
+	// The channel is closed before the reaped check: a cancel that arrives after the process has been reaped leaves
+	// nothing to signal, but the scan's wait inside Emit — a handler queueing the turn's output into a full event
+	// channel with no deadline — is still bounded by the turn's own cancel, and the supervisor's timeout and stall
+	// paths cancel exactly there.
+	t.signalStop()
 	t.mu.Lock()
 	if t.reap.Reaped() { // nothing left to cancel, and no intent to record for a process that ended by itself
 		t.mu.Unlock()
@@ -649,6 +659,9 @@ func (t *turn) Terminate(grace time.Duration) bool {
 		return true
 	default:
 	}
+	// The channel is closed before the reaped check, for the same reason Cancel's is: the scan's wait inside Emit is
+	// bounded by the turn's own cancel whatever the order of the reap and the terminate.
+	t.signalStop()
 	t.mu.Lock()
 	if t.reap.Reaped() {
 		t.mu.Unlock()
@@ -676,6 +689,9 @@ func (t *turn) Kill() error {
 		return nil
 	default:
 	}
+	// The channel is closed before the reaped check, for the same reason Cancel's is: the scan's wait inside Emit is
+	// bounded by the turn's own cancel whatever the order of the reap and the kill.
+	t.signalStop()
 	t.mu.Lock()
 	if t.reap.Reaped() {
 		t.mu.Unlock()
@@ -688,6 +704,10 @@ func (t *turn) Kill() error {
 	}
 	return adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGKILL, t.reap.Reaped)
 }
+
+// signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the scan's wait inside Emit is
+// bounded by the turn's own cancel rather than the cap.
+func (t *turn) signalStop() { t.stopOnce.Do(func() { close(t.cancelCh) }) }
 
 func (t *turn) Wait() (adapter.ExitInfo, error) {
 	<-t.done
@@ -860,7 +880,7 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	t.scanGate.Store(scan)
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
-	if err := scan.Finish(stdout, adapter.StdoutGrace); err != nil {
+	if err := scan.Finish(stdout, adapter.StdoutGrace, t.cancelCh); err != nil {
 		s.scanError = err
 	}
 	if s.pendingError != nil {

@@ -73,9 +73,12 @@ type StdoutScan struct {
 	closeRead sync.Once     // the read end is closed exactly once, on the scan's own end and on a cut alike
 
 	mu           sync.Mutex
-	busy         bool      // a line is in hand: between the scanner returning it and handle returning
-	lastProgress time.Time // the last handler completion; a cut's idle wait is measured from the later of this and the reap
-	abandoned    bool      // Finish gave up at the cap: later handler calls are dropped before they run
+	busy         bool          // a line is in hand: between the scanner returning it and handle returning
+	lastProgress time.Time     // the last handler completion; a cut's idle wait is measured from the later of this and the reap
+	abandoned    bool          // Finish gave up: later handler calls are dropped before they run
+	emitting     int           // handlers inside Emit right now: Finish neither cuts at the cap nor counts the cap while one is
+	emitSince    time.Time     // when the first of the current Emit calls started (valid while emitting > 0)
+	emitWait     time.Duration // the total time handlers have spent inside Emit, added back to Finish's cap
 
 	// sealMu guards sealed on its own, apart from the scan's state above: an emission runs holding this lock, and a
 	// handler blocked in a full event channel must not keep Finish from cutting and abandoning the scan — only Seal,
@@ -142,10 +145,7 @@ func (s *StdoutScan) released() {
 	s.mu.Lock()
 	s.busy, s.lastProgress = false, time.Now()
 	s.mu.Unlock()
-	select {
-	case s.progress <- struct{}{}:
-	default:
-	}
+	s.nudge()
 }
 
 // Finish waits for the scan to end, and is called once the harness has been reaped: from here the idle clock runs from
@@ -153,18 +153,25 @@ func (s *StdoutScan) released() {
 // first cut and a final line the harness left in the pipe is never lost. The wait is bounded twice over: it is never cut
 // while the scan still makes progress — a line waiting in the pipe, or one whose handle is still running, keeps it going
 // — but progress may only extend the wait to the absolute post-reap cap (StdoutMaxDrain) measured from the reap, and a
-// handler that never returns is not waited past that cap either. At the cut the read end is closed, which ends the
-// scanner, and the scan is marked abandoned: later handler calls are dropped before they run, so nothing queues behind
-// the line in hand, and once that call returns the goroutine stops reading and ends — it does not leak. A call still in
-// hand at the cap gets a short settle to finish queueing what it holds, so its emissions land before the exit record the
-// adapter emits once Finish returns. The exit record itself is guarded by Seal: the adapter seals the scan right before
-// it emits, and from then on Emit drops everything, so no emission can queue behind the exit record whatever a
-// still-running handler does. A cut is the end of the stream, not an error, so what was parsed before it — an
-// answer included — keeps its meaning, and the read end is closed on the scan's own end just as on a cut, so a finished
-// turn never leaks the descriptor.
+// handler that never returns is not waited past that cap either. One wait is exempt: a handler inside Emit, queueing the
+// turn's own output into a full event channel, is the turn's progress — its emissions are the turn's answer, and cutting
+// it would drop a finished turn's answer behind a consumer that merely stalled — so the cap neither bounds that wait nor
+// counts the handler's time in Emit against it; the turn's own cancel does. cancel is the channel the adapter closes
+// when the turn is asked to end (its Cancel, its context's end), and Finish cuts as soon as it closes, handler inside
+// Emit or not. The time handlers spent inside Emit is added back to the cap, so the backlog a stalled consumer held up
+// still gets the full cap to drain once the consumer returns. A handler blocked on anything else — a sink, a slow
+// parse — keeps the cap. At the cut the read end is closed, which ends the scanner, and the scan is marked abandoned:
+// later handler calls are dropped before they run, so nothing queues behind the line in hand, and once that call returns
+// the goroutine stops reading and ends — it does not leak. A call still in hand at the cut gets a short settle to finish
+// queueing what it holds, so its emissions land before the exit record the adapter emits once Finish returns. The exit
+// record itself is guarded by Seal: the adapter seals the scan right before it emits, and from then on Emit drops
+// everything, so no emission can queue behind the exit record whatever a still-running handler does. A cut is the end
+// of the stream, not an error, so what was parsed before it — an answer included — keeps its meaning, and the read end
+// is closed on the scan's own end just as on a cut, so a finished turn never leaks the descriptor.
 // Done reports the scan goroutine's own end: it closes once the last handler call has returned and the goroutine has
 // stopped reading. Finish may return before that — an abandoned handler in hand is given a settle, not a wait — so an
-// adapter that closes the channel its handlers emit into waits on Done first, or the last blocked send races the close.
+// adapter waits on Done before it reads anything the handler wrote, and before it closes the channel its handlers emit
+// into, or the last blocked send races the close.
 func (s *StdoutScan) Done() <-chan struct{} { return s.ended }
 
 // Seal closes the scan to emissions. The adapter calls it once, right before it emits its exit record: an emission
@@ -181,51 +188,133 @@ func (s *StdoutScan) Seal() {
 // Emit runs fn unless the scan has been sealed, under the same lock Seal takes: an emission either completes wholly
 // before the adapter seals — landing before the exit record — or is dropped, and never queues behind it. It reports
 // whether fn ran. fn must not call back into the scan.
+// While fn runs the scan records that a handler is inside Emit, and the time it spends there: a handler queueing the
+// turn's own output into a full event channel is the turn's progress, not a stalled stream, so Finish neither counts
+// that time against the cap nor cuts at the cap while it lasts — only the turn's cancel bounds it — and the time is
+// added back to the cap afterwards, so the backlog a stalled consumer held up still gets the full cap to drain once
+// it returns. The entry and the exit both nudge Finish, so a waiting Finish re-derives what it may wait for.
 func (s *StdoutScan) Emit(fn func()) bool {
 	s.sealMu.Lock()
 	defer s.sealMu.Unlock()
 	if s.sealed {
 		return false
 	}
+	s.mu.Lock()
+	s.emitting++
+	if s.emitting == 1 {
+		s.emitSince = time.Now()
+	}
+	s.mu.Unlock()
+	s.nudge()
+	defer func() {
+		s.mu.Lock()
+		s.emitting--
+		if s.emitting == 0 {
+			s.emitWait += time.Since(s.emitSince)
+		}
+		s.mu.Unlock()
+		s.nudge()
+	}()
 	fn()
 	return true
 }
 
-func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration) error {
+// nudge wakes Finish: the state its next wait is derived from has changed. The channel holds one token, so a nudge a
+// busy Finish cannot take yet is kept for its next loop instead of lost.
+func (s *StdoutScan) nudge() {
+	select {
+	case s.progress <- struct{}{}:
+	default:
+	}
+}
+
+func (s *StdoutScan) Finish(stdout io.Closer, grace time.Duration, cancel <-chan struct{}) error {
 	reap := time.Now()
-	capAt := reap.Add(StdoutMaxDrain)
 	for {
 		s.mu.Lock()
-		busy, idle := s.busy, s.lastProgress
+		busy, idle, emitting, emitWait := s.busy, s.lastProgress, s.emitting > 0, s.emitWait
 		s.mu.Unlock()
 		if reap.After(idle) {
 			idle = reap
 		}
-		deadline := idle.Add(grace)
-		if busy {
+		// The effective cap is the absolute cap plus the time handlers spent inside Emit: a consumer that stalls holds
+		// the handler — and the backlog behind it — for that long, and the resumed backlog still gets the full cap.
+		capAt := reap.Add(StdoutMaxDrain).Add(emitWait)
+		var deadline time.Time
+		switch {
+		case busy && emitting:
+			// A handler is inside Emit, queueing the turn's own output into the event channel: it is waited for, and the
+			// turn's cancel — never the cap — bounds the wait. No deadline: only done, progress or cancel ends the loop.
+		case busy:
 			// A handler in hand may never return; the turn's end may not hang on it, so only the cap bounds this wait.
 			deadline = capAt
-		} else if capAt.Before(deadline) {
-			deadline = capAt
+		default:
+			deadline = idle.Add(grace)
+			if capAt.Before(deadline) {
+				deadline = capAt
+			}
 		}
-		timer := time.NewTimer(time.Until(deadline))
+		var timer *time.Timer
+		var timeout <-chan time.Time
+		if !deadline.IsZero() {
+			timer = time.NewTimer(time.Until(deadline))
+			timeout = timer.C
+		}
 		select {
 		case err := <-s.done:
-			timer.Stop()
+			if timer != nil {
+				timer.Stop()
+			}
 			s.closeRead.Do(func() { _ = stdout.Close() })
 			return err
 		case <-s.progress:
-			timer.Stop()
+			if timer != nil {
+				timer.Stop()
+			}
 			continue
-		case <-timer.C:
+		case <-cancel:
+			if timer != nil {
+				timer.Stop()
+			}
+			// The turn is over: cut even while a handler is inside Emit — the emissions it still holds are dropped by
+			// the seal, and a consumer that never drains may not hold the turn's end past its own cancel. The marking
+			// and the busy read are one locked step, so a handler that is about to start is dropped, not waited for.
+			s.mu.Lock()
+			s.abandoned = true
+			busy = s.busy
+			s.mu.Unlock()
+			close(s.forced)
+			s.closeRead.Do(func() { _ = stdout.Close() })
+			if !busy {
+				return <-s.done
+			}
+			// A handler was in hand at the cut: give it a moment to finish queueing what it holds, then return without
+			// it — the turn's end may not wait on a handler that never comes back.
+			settle := time.NewTimer(abandonSettle)
+			select {
+			case err := <-s.done:
+				settle.Stop()
+				return err
+			case <-settle.C:
+				return nil
+			}
+		case <-timeout:
 		}
-		// The deadline passed. Progress may have landed between the state read above and now; re-read before cutting.
+		// The deadline passed. Progress may have landed between the state read above and now; re-read before cutting —
+		// emitWait too: a handler that entered and left Emit since the cap was computed has extended it, and the cut
+		// must compare against the cap as it stands now, not the stale one.
 		s.mu.Lock()
-		busy, idle = s.busy, s.lastProgress
+		busy, idle, emitting, emitWait = s.busy, s.lastProgress, s.emitting > 0, s.emitWait
 		if reap.After(idle) {
 			idle = reap
 		}
+		capAt = reap.Add(StdoutMaxDrain).Add(emitWait)
 		now := time.Now()
+		if busy && emitting {
+			// A handler entered Emit since the deadline was computed: it is waited for now, and the cancel bounds it.
+			s.mu.Unlock()
+			continue
+		}
 		if now.Before(capAt) && (busy || now.Before(idle.Add(grace))) {
 			// Still inside both bounds: the scan moved since the deadline was computed — keep waiting within them.
 			s.mu.Unlock()

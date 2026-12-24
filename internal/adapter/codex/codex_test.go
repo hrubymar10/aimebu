@@ -634,6 +634,76 @@ func TestKeepAliveTurnRunsWithTheRealTurnsArguments(t *testing.T) {
 
 // Terminate asks a Codex turn to end with SIGTERM and kills it only if it does not: a launcher that traps the signal exits 143 on its own (a confirmed
 // end), one that ignores it is killed after the grace. Without it a containerized Codex ping could only be cancelled, which confirms nothing.
+// A cancel that arrives after the harness has been reaped but before the turn has ended still closes the turn's cancel
+// channel: Cancel (and the terminate and kill paths with it) closes it before the reaped early-return, so the scan's
+// wait inside Emit — a handler queueing the turn's output into a full event channel with no consumer — is bounded by
+// the turn's own cancel whatever the order of the reap and the cancel.
+func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	for name, end := range map[string]func(*turn) error{
+		"Cancel": func(tr *turn) error { return tr.Cancel() },
+		"Kill":   func(tr *turn) error { return tr.Kill() },
+		"Terminate": func(tr *turn) error {
+			tr.Terminate(time.Second)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "codex")
+			// Far more activity events than the turn's event channel holds (cap 128), so the scan blocks in a handler inside
+			// Emit with no consumer, and the harness's own exit follows — reaped, but the turn not yet ended. Tool items
+			// are what emit an activity event each; an agent_message item sets the candidate and emits nothing.
+			line := `'{"type":"item.completed","item":{"type":"command_execution","id":"cmd-ID","status":"completed"}}'`
+			var b strings.Builder
+			b.WriteString("#!/bin/sh\ncat >/dev/null\n")
+			b.WriteString("printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}' '{\"type\":\"turn.started\"}'\n")
+			for i := 0; i < 200; i++ {
+				b.WriteString("printf '%s\\n' " + strings.Replace(line, "cmd-ID", "cmd-"+strconv.Itoa(i), 1) + "\n")
+			}
+			if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
+				t.Fatal(err)
+			}
+			a := New(filepath.Join(root, "runtime"))
+			a.Command, a.AllowNative, a.AuthPath = path, true, ""
+			tr, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-after-reap-chan", Agent: adapter.AgentSpec{ID: "agt_test", Model: "gpt-6-sol"},
+				CheckoutPath: root, Mode: adapter.ModeCorrection, NotesJSON: json.RawMessage(`[]`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ct := tr.(*turn)
+			time.Sleep(4 * time.Second)
+			if err := end(ct); err != nil {
+				t.Fatalf("%s after the reap: %v", name, err)
+			}
+			select {
+			case <-ct.cancelCh:
+			default:
+				t.Fatalf("a %s after the reap did not close the turn's cancel channel: a handler stuck in Emit would be unbounded", name)
+			}
+			var events []adapter.Event
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for event := range tr.Events() {
+					events = append(events, event)
+				}
+				_, _ = tr.Wait()
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the turn never ended")
+			}
+			if len(events) == 0 || events[len(events)-1].Kind != adapter.EventProcessExit {
+				t.Fatalf("the process exit is not the turn's last event: last=%v", events[len(events)-1])
+			}
+		})
+	}
+}
+
 func TestTurnTerminateEndsOnTheSignalOrIsKilledAfterTheGrace(t *testing.T) {
 	// The script says it is ready (its trap is in place) by creating a file; the signal is sent only after that. A fixed wait instead raced the
 	// shell's start: on a slow start the TERM arrived before the trap and the process died of the signal (exit code -1) instead of exiting 143.

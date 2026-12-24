@@ -248,8 +248,17 @@ never lost; the wait is never cut while the stream still moves — a line waitin
 in the pipe or in a handler, a copy still writing, keeps it going — but progress
 may only extend the wait to an absolute cap measured from the reap
 (adapter.StdoutMaxDrain, adapter.StderrMaxDrain), so a descendant that inherited
-a pipe and keeps writing is cut there, and a handler that never returns — the
-event channel full with no consumer — cannot hold the scan past it either. At
+a pipe and keeps writing is cut there, and a handler that never returns outside
+`Emit` — parked in a sink, a slow parse — cannot hold the scan past it either.
+One wait is exempt on the stdout side: a handler inside `Emit`, queueing the turn's
+own output into a full event channel, is the turn's progress, so the cap neither
+bounds that handler's wait nor counts its time — the turn's own cancel does
+(each adapter closes a per-turn cancel channel from its `Cancel`, its terminate
+and kill paths, or the turn's context ending, and hands it to the scan's
+`Finish`), and the time spent inside `Emit` is added back to the cap, so a
+backlog a stalled consumer held up still gets the full cap to drain once the
+consumer returns. A handler blocked on anything else — a sink, a slow parse —
+keeps the cap. At
 the cut the read end is closed, which ends the scan or the copy, the scan is
 marked abandoned so later handler calls are dropped before they run, and the
 call in hand gets a short moment to finish queueing what it holds; the adapter
@@ -258,19 +267,25 @@ record, and from that moment every emission a still-running handler makes
 through the gate (adapter.StdoutScan.Emit) is dropped, so the exit record stays
 the last event the consumer sees whatever the handler does afterwards — not by
 timing, but because an emission either completes wholly before the seal or is
-dropped. The scan goroutine ends once that call returns, and the adapters close
-the channel their handlers emit into only after it has (adapter.StdoutScan.Done),
-so the close never races the last blocked send, and the read ends are closed on
+dropped. The scan goroutine ends once that call returns, and the adapters wait
+on that end (adapter.StdoutScan.Done) before they read anything a handler wrote
+and close the channel its handlers emit into, so no adapter reads state an
+abandoned handler could still write, and the close never races the last blocked
+send; the read ends are closed on
 the scan's own end and after the stderr copy just as on a cut, so a finished
 turn never leaks the descriptor.
 
 Three limits are part of this contract. First, closing a turn requires an active
 consumer: the supervisor drains the events channel until it closes, and the
 helper bounds only what it owns — the scan and the drains — while the exit
-record's own send, like any event's, blocks on a channel nobody drains. Second,
+record's own send, like any event's, blocks on a channel nobody drains, and a
+handler waited for inside `Emit` is bounded by the turn's cancel, not by the
+cap. Second,
 the cap is the intended trade-off: a stream's unread tail is lost, so output
-written but not handled within the cap is dropped, including a final answer
-behind a stalled consumer or sink. Third, a stderr sink blocked in Write cannot
+written but not handled within the cap is dropped — a final answer behind a
+stalled consumer is not: a handler queueing it is inside `Emit` and waited for,
+so only a stalled sink, a handler blocked outside `Emit`, or the turn's own
+cancel can still cost a turn its answer. Third, a stderr sink blocked in Write cannot
 be interrupted by closing the read end, so a drain may outlive its cap while its
 sink is stuck in Write; the production sink is a local file append, which does
 not block.
