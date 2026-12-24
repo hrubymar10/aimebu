@@ -1661,8 +1661,17 @@ The hook fires after git has already rewritten the working files and the index o
 the tree stays overwritten. The earlier half of the guard is a git shim (`gitShimScript`, internal/adapter/gitshim.go): a small POSIX-sh
 `git` (it starts with `#!/bin/sh`, so a caller that runs it without a shell, as Go's exec, Node and `go build` do, gets it run) the guard writes to `<checkout>/.aimebu/guard/git` — a path the checkout already ignores (`info/exclude` carries `.aimebu/`, and each
 worktree's `.aimebu/.gitignore` ignores everything), so it never shows in `git status` and can never be committed — and puts first on the
-agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The shim resolves the invocation's working tree (global options
-`-C`, `--git-dir`, `--work-tree` parsed, and every global option but `-C`, which the shim's own `cd` applies, passed on to the git it execs; `GIT_DIR`/`GIT_WORK_TREE` honored, by the real git it execs for the probe) and refuses the
+agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The shim resolves the repository the invocation acts on (global options
+parsed from an allow-list — `-C`, `-c`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source` and the
+named valueless ones (`-p`, `--paginate`, `--no-pager`, `--bare`, `--no-replace-objects`, `--literal-pathspecs`, `--version`, `--help` and
+the like), everything passed on to the git it execs but `-C`, which the shim's own `cd` applies; an option the allow-lists do not name is
+refused instead of shifted as valueless, because one that really takes a value would leave its value as the subcommand and every gate would
+classify the wrong word; an inherited `GIT_DIR` or a `--git-dir` steers the common-dir probe, the alias probe and the working-tree probes
+too, and a git dir the command names that does
+not answer is refused, never passed through; every path the gates compare is canonicalised — an existing directory through `cd -P`, a final
+symlink through a bounded `readlink` loop, anything else through its nearest existing ancestor, and a path that carries a `..` or `.`
+segment behind a component that does not exist yet cannot be resolved up front and fails, so a `..` segment or a symlink cannot steer the
+comparison) and refuses the
 tree-writing subcommands — `checkout`, `switch`, `restore`, `reset`, `merge`, `rebase`, `revert`, `cherry-pick`, `am`, `clean`, `rm`, `mv`,
 `commit`, `add`, `stage`, `pull`, `apply`, `update-index`, `read-tree`, and every `sparse-checkout` form but the read-only
 `list` — before git runs, when the tree is the project's main checkout, even when that main checkout is the agent's own
@@ -1675,10 +1684,71 @@ agent works in, its own worktree and a repository of its own included: `git stas
 `--git-dir`), through an alias that resolves to it, and for a reviewer like for a worker — the stash is shared by every worktree of the
 repository, so no checkout identity can make a stash entry safe to push or pop; the refusal names what to do instead (commit a WIP on
 your own branch, `git archive <rev> | tar -x -C <scratch dir>` for a pristine copy, `git show <rev>:<path>` for one file). It resolves
-the remaining subcommand through its aliases (command-line `-c alias.x=...` and the repository's
-`alias.*` config) before classifying, and an alias that starts with `!` runs a shell, so it is refused like the subcommand it hides. An
+the remaining subcommand through its aliases (command-line `-c alias.x=...` and `--config-env`, and the repository's
+`alias.*` config — the alias probe carries a `--git-dir` the command names, so a repository-config alias is seen even from a directory
+with no repository of its own, matching where the caller's git would read it) before classifying, and an alias that starts with `!` runs a shell — whose git is real git past the shim, since git puts
+its own exec path first on `PATH` while an alias runs — so the shell alias is refused in the first alias loop, before any pass-through:
+from the agent's own worktree, under the reviewer mark, from a directory with no repository of its own, and in the main checkout alike. A
+non-shell alias that resolves — through chains — to `config`, `init` or `clone` is refused in that loop too: the gates below classify
+those subcommands by the arguments the caller typed, and the arguments an alias body carries are ones the gates never saw, so the alias is
+refused instead of run with hidden arguments (how `git -c 'alias.cb=config core.bare true' cb` wrote the common config), and the refusal
+names the underlying command to run typed out; aliases to every other subcommand still run. Both alias loops follow at most five hops and
+fail closed at the cap: a chain still unresolved when the cap is reached is refused, because the caller's git would expand the rest of the
+chain itself, past the shim. The limits of the alias handling are known and accepted for now: the resolver splits the alias value on the
+first space, so it is not `split_cmdline`-faithful — a quoted, tabbed or backslashed first word of an alias value, and an alias name that
+collides with a builtin, are not seen as `config`/`init`/`clone` — and a command that names the protected repository through
+`--git-dir`/`GIT_DIR` can still run any subcommand outside the three gated ones (for example `tag`). Known out-of-scope writes from a
+worktree to the shared common config, deliberately not gated by this change (a boundary the lead decides on): `git remote add` and
+`git submodule init`. Still outside the model entirely: git invoked past the shim (calling the real git binary directly, or reordering
+`PATH`), and `HOME` pointed at the protected `.git` (a `--global` write lands in the repository). An
 index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
-write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with every aimebu shim directory removed
+write the main checkout's index through the variable.
+
+Past that check the shim adds three repository-wide gates, for everything that resolves into the protected repository — the main checkout or
+any of its linked worktrees — because the common config is one file every worktree shares: a config write from any worktree lands in the
+main checkout's `.git/config` and changes git's behavior everywhere at once (one such write set `core.bare = true` there and broke every git
+command in the main checkout; the writer was not proven, and a scratch directory with no `.git` of its own under a worktree is one route,
+because `git config` there walks up to the worktree's common config). The gates run before the per-checkout allow-lines, since a write from
+the agent's own worktree reaches the shared files all the same. First, every `git config` write whose target is the protected common config
+is refused before git runs — the default set form (`git config name value`), `--add`, `--replace-all`, `--unset`, `--unset-all`,
+`--rename-section`, `--remove-section`, `--edit`, and a `--file` whose target resolves into the git dir — canonicalised so `..` and a
+symlink cannot steer it, with a final symlink to a file resolved too, and the same file by device and inode (`-ef`) counted as the common
+config whatever the path spelling: the common config file itself, or any path inside the git dir for the `core.*` keys below — while
+`--global` and
+`--system` write outside the repository and stay allowed as long as `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` do not name a target inside the
+git dir (one that does — by canonical containment or by identity — is refused, because the environment can point the allowed scopes at the
+protected config; a deliberate
+`HOME=<main checkout>/.git` is outside the model, which the docs say rather than calling the scopes harmless), `--worktree` writes the
+per-worktree config and stays allowed, and every read (`--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `--get-color`,
+`--get-colorbool`, `--list`, `-l`, the flagless one-positional get form, and git 2.98's `config get` and `config list` subcommands) stays
+allowed; the shim parses the subcommand's arguments for the action, the key and the scope — the git 2.98 `config
+set/unset/add/replace-all/rename-section/remove-section/edit` subcommand forms are classified as the writes they are, and an option whose
+value is missing (`--file`, `--blob`, `--default`, `--type` with nothing after it) is refused rather than looped on or passed through — and
+the refusal names `--global`, a `-c key=value` argument or a `--file`
+outside the repository as the ways to set a value. Second, a write of `core.bare` or `core.worktree` is refused on any route into the
+protected repository's config files, whatever the current `core.bare` value is — default, `--local`, `--worktree`, or a `--file` inside the
+git dir — and every positional of a write on a protected route is scanned for the two keys, so an unrecognized value-taking option (say
+`--type bool` before the key) cannot mislabel the key past the check; those two keys decide what the main checkout's working tree even is
+(the refusal leaves the fix to the person; an agent cannot unset the key either). Third, `git init` and `git clone` are refused when the
+git directory they would use resolves into the protected git dir: an explicit `GIT_DIR` or `--git-dir` inside it, a `--separate-git-dir`
+inside it, a `--bare` or `--mirror` target that is the git dir or the main checkout itself, a re-init of the main checkout or of one of its
+worktrees, or a clone into a directory inside it — every target canonicalised, one that cannot be resolved up front (a `..` segment behind
+a part that does not exist yet, or a symlink loop) refused rather than counted either way — while
+the value-taking options the subcommands carry (`--branch`, `--reference`, `--reference-if-able`, `--object-format`,
+`--ref-storage-format`, `--object-storage-format`, `--revision` among the rest) are
+consumed, so `git clone --branch <name>` is not falsely refused; a plain
+`git init` in a scratch directory that is not inside the protected git dir (under a worktree, say) creates a repository of the agent's own
+and is fine, and a config write inside that new repo is the agent's own business. A target the parser cannot pin down (more positionals
+than the subcommand takes, or one it cannot resolve) is refused with a message that says plainly which of the two happened, rather than
+guessing at where the git directory would land. And defensively: when `core.bare` is set in the common config, the main
+checkout stops having a working tree as far as git is concerned, the working-tree probes the rest of the guard builds on
+(`rev-parse --show-toplevel`) fail there, and the shim would fall open and run every command unguarded, the tree-writing ones included. It
+refuses every command instead, from the main checkout and from every linked worktree, with a message that names the state and says to tell
+the person in the home room, and keeps only the read of that one key alive — `git config --get core.bare` (and `--get-all`, and git 2.98's
+`config get core.bare`) still runs, from
+any of the repository's checkouts, so the broken state itself stays visible and the message an agent sends carries the fact rather than a
+guess. The common-dir probes are the ones that still answer when `core.bare` is set, so the refusal is reached; a probe that fails is
+answered by the classification the guard already has (a git that cannot tell refuses nothing), not by the defensive state. The shim finds the real git by searching `PATH` with every aimebu shim directory removed
 — its own and any other guard directory, recognized by the `aimebu_git_shim()` marker line in its `git` file, not by the path a caller knows —
 so two guard directories on `PATH` can never treat each other as the real git and recurse (never a
 baked-in host path: a Docker container has no `/opt/homebrew`), and it fails closed with a clear message when it finds none. Before it execs

@@ -159,12 +159,13 @@ func TestGitShimLeavesTheMainCheckoutUntouched(t *testing.T) {
 	if after := checkoutState(t, main); after != before {
 		t.Fatalf("the main checkout changed through the refused checkout:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
-	// A shell alias that opens a shell is refused the same way.
+	// A shell alias that opens a shell is refused, now in the first alias loop before any pass-through; the message names the shell alias
+	// and the git it would run past the shim.
 	if out, ok := gitIn(t, main, nil, "config", "alias.go", "!echo hi"); !ok {
 		t.Fatalf("alias setup: %s", out)
 	}
 	out, ok = shGit(t, main, env, "git go")
-	if ok || !strings.Contains(out, "Work in your task worktree: "+worktree) {
+	if ok || !strings.Contains(out, "aimebu: refused") || !strings.Contains(out, "shell alias") {
 		t.Fatalf("a shell alias in main: ok=%t out=%q", ok, out)
 	}
 	if after := checkoutState(t, main); after != before {
@@ -634,5 +635,637 @@ func TestGitShimIgnoresTheCheckoutVariableAnAgentSets(t *testing.T) {
 	}
 	if after := checkoutState(t, main); after != before {
 		t.Fatalf("the main checkout changed through a shim the agent re-pointed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// commonConfigHas reads a key from the fixture's common config with the real
+// git (no shim), reporting the value and whether the key is set.
+func commonConfigHas(t *testing.T, main, key string) (string, bool) {
+	t.Helper()
+	out, ok := gitIn(t, main, nil, "config", "--file", filepath.Join(main, ".git", "config"), "--get", key)
+	return strings.TrimSpace(out), ok
+}
+
+// shimPathOf finds the shim file the environment's PATH names first.
+func shimPathOf(env []string) string {
+	for _, item := range env {
+		if v, ok := strings.CutPrefix(item, "PATH="); ok {
+			return filepath.Join(strings.Split(v, string(os.PathListSeparator))[0], "git")
+		}
+	}
+	return ""
+}
+
+// A config write whose target is the protected repository's common config is refused before git runs — the default set form, --add,
+// --replace-all, --unset, --edit and a --file naming the common config itself, from the agent's own worktree, from the main checkout and
+// from a scratch directory with no .git of its own under the worktree (git config there walks up to the worktree's common config, the route
+// that once set core.bare in it), and with an inherited GIT_DIR pointing at the main repo. Reads stay allowed, and so do the writes that do
+// not land in the common config: --global (the temporary HOME), --worktree and a --file outside the repository. A git init in the scratch
+// directory creates a repository of its own, and a config write inside the new repo is the agent's own business.
+func TestGitShimRefusesConfigWritesToTheCommonConfig(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	scratch := filepath.Join(worktree, ".aimebu", "cfg-scratch")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, dir, line string }{
+		{"default set form", worktree, "git config guardtest.key value"},
+		{"--add", worktree, "git config --add guardtest.key value"},
+		{"--replace-all", worktree, "git config --replace-all guardtest.key value"},
+		{"--unset", worktree, "git config --unset guardtest.key"},
+		{"--unset-all", worktree, "git config --unset-all guardtest.key"},
+		{"--edit", worktree, "GIT_EDITOR=true git config --edit"},
+		{"--local", worktree, "git config --local guardtest.key value"},
+		{"--file at the common config", worktree, "git config --file " + main + "/.git/config guardtest.key value"},
+		{"from a scratch dir under the worktree", scratch, "git config guardtest.key value"},
+		{"inherited GIT_DIR", worktree, "GIT_DIR=" + main + "/.git git config guardtest.key value"},
+	} {
+		out, ok := shGit(t, tc.dir, env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") || !strings.Contains(out, "common config") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+		if v, has := commonConfigHas(t, main, "guardtest.key"); has {
+			t.Fatalf("%s wrote the common config: %q", tc.name, v)
+		}
+	}
+	// The dispatcher works in the main checkout itself; its config writes aim at the same common config.
+	denv := shimmedEnv(t, main, "dispatcher")
+	if out, ok := shGit(t, main, denv, "git config guardtest.key value"); ok || !strings.Contains(out, "common config") {
+		t.Fatalf("a config write from the main checkout: ok=%t out=%q", ok, out)
+	}
+	if _, has := commonConfigHas(t, main, "guardtest.key"); has {
+		t.Fatal("the main checkout's config write landed")
+	}
+	for _, tc := range []struct{ name, dir, line string }{
+		{"read --get", worktree, "git config --get user.name"},
+		{"read --list", worktree, "git config --list"},
+		{"read -l", worktree, "git config -l"},
+		{"read --file at the common config", worktree, "git config --file " + main + "/.git/config --get user.email"},
+	} {
+		// ok alone decides: a refusal exits nonzero, and the --list output legitimately carries the guard hook's own text, refusal
+		// strings included, so the output must not be searched for them.
+		if out, ok := shGit(t, tc.dir, env, tc.line); !ok {
+			t.Fatalf("%s was refused: %s", tc.name, out)
+		}
+	}
+	if out, ok := shGit(t, worktree, env, "git config --global guardtest.key globalvalue"); !ok {
+		t.Fatalf("a --global write was refused: %s", out)
+	}
+	if v, _ := gitIn(t, worktree, nil, "config", "--global", "--get", "guardtest.key"); strings.TrimSpace(v) != "globalvalue" {
+		t.Fatalf("the --global write did not land in the global config: %q", v)
+	}
+	if _, has := commonConfigHas(t, main, "guardtest.key"); has {
+		t.Fatal("the --global write reached the common config")
+	}
+	other := filepath.Join(worktree, ".aimebu", "other.cfg")
+	if out, ok := shGit(t, worktree, env, "git config --file "+other+" guardtest.key filevalue"); !ok {
+		t.Fatalf("a --file write outside the repository was refused: %s", out)
+	}
+	if v, _ := gitIn(t, worktree, nil, "config", "--file", other, "--get", "guardtest.key"); strings.TrimSpace(v) != "filevalue" {
+		t.Fatalf("the --file write did not land: %q", v)
+	}
+	if _, has := commonConfigHas(t, main, "guardtest.key"); has {
+		t.Fatal("the --file write reached the common config")
+	}
+	// --worktree writes the per-worktree config once the extension is on, and the common config stays untouched.
+	if out, ok := gitIn(t, main, nil, "config", "extensions.worktreeConfig", "true"); !ok {
+		t.Fatalf("extension setup: %s", out)
+	}
+	if out, ok := shGit(t, worktree, env, "git config --worktree guardtest.key worktreevalue"); !ok {
+		t.Fatalf("a --worktree write was refused: %s", out)
+	}
+	if v, _ := gitIn(t, worktree, nil, "config", "--worktree", "--get", "guardtest.key"); strings.TrimSpace(v) != "worktreevalue" {
+		t.Fatalf("the --worktree write did not land: %q", v)
+	}
+	if _, has := commonConfigHas(t, main, "guardtest.key"); has {
+		t.Fatal("the --worktree write reached the common config")
+	}
+	// A git init in the scratch directory gives it a repository of its own; from then on its config writes are its own.
+	if out, ok := shGit(t, scratch, env, "git init -q && git config guardtest.key scratchvalue"); !ok {
+		t.Fatalf("git init and a config write in the scratch repository were refused: %s", out)
+	}
+	if v, _ := gitIn(t, scratch, nil, "config", "--get", "guardtest.key"); strings.TrimSpace(v) != "scratchvalue" {
+		t.Fatalf("the scratch repository did not take the write: %q", v)
+	}
+	if _, has := commonConfigHas(t, main, "guardtest.key"); has {
+		t.Fatal("the scratch repository's write reached the common config")
+	}
+}
+
+// A write of core.bare or core.worktree is refused on every route into the protected repository's config files — the default form,
+// --add, --worktree and a --file inside the git dir — while the same write against an unrelated key or an outside file goes through where
+// the route itself is allowed, and the main checkout's config keeps answering.
+func TestGitShimRefusesCoreBareAndCoreWorktreeWrites(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	if out, ok := gitIn(t, main, nil, "config", "extensions.worktreeConfig", "true"); !ok {
+		t.Fatalf("extension setup: %s", out)
+	}
+	for _, tc := range []struct{ name, line string }{
+		{"default", "git config core.bare true"},
+		{"--add", "git config --add core.bare true"},
+		{"value form", "git config core.bare=false"},
+		{"uppercase key", "git config CORE.BARE true"},
+		{"core.worktree", "git config core.worktree /somewhere/else"},
+		{"--worktree route", "git config --worktree core.bare true"},
+		{"--file inside the git dir", "git config --file " + main + "/.git/config core.bare true"},
+		{"--file at the worktree config", "git config --file " + main + "/.git/worktrees/wt/config.worktree core.bare true"},
+		{"unset", "git config --unset core.bare"},
+	} {
+		out, ok := shGit(t, worktree, env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// git init writes bare=false into the config, so "not landed" is checked against the true value, and the worktree key is checked for
+	// existence outright.
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("core.bare landed in the common config: %q", v)
+	}
+	if _, has := commonConfigHas(t, main, "core.worktree"); has {
+		t.Fatal("core.worktree landed in the common config")
+	}
+	// A core.bare write to a file outside the repository goes through: the route is --file, the target is not the protected repo's config.
+	outside := filepath.Join(worktree, ".aimebu", "outside.cfg")
+	if out, ok := shGit(t, worktree, env, "git config --file "+outside+" core.bare true"); !ok {
+		t.Fatalf("a core.bare write outside the repository was refused: %s", out)
+	}
+	if v, _ := gitIn(t, worktree, nil, "config", "--file", outside, "--get", "core.bare"); strings.TrimSpace(v) != "true" {
+		t.Fatalf("the outside core.bare write did not land: %q", v)
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("the outside write reached the common config: %q", v)
+	}
+}
+
+// git init and git clone are refused when the git directory they would use resolves into the protected repository's git dir — a --bare
+// target that is the git dir or the main checkout itself, a re-init of the main checkout or of a worktree of it, an explicit GIT_DIR or
+// --separate-git-dir inside it, a clone into a directory inside it — while a plain init in a scratch directory under the worktree and a
+// clone next to it create repositories of their own, and the main checkout's config and HEAD survive every refusal.
+func TestGitShimRefusesInitAndCloneIntoTheProtectedGitDir(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	headBefore := ""
+	if out, _ := gitIn(t, main, nil, "rev-parse", "HEAD"); true {
+		headBefore = strings.TrimSpace(out)
+	}
+	for _, tc := range []struct{ name, dir, line string }{
+		{"init --bare the git dir", worktree, "git init -q --bare " + main + "/.git"},
+		{"init the git dir", worktree, "git init -q " + main + "/.git"},
+		{"init --bare the main checkout", worktree, "git init -q --bare " + main},
+		{"init in the main checkout", main, "git init -q"},
+		{"init in the worktree", worktree, "git init -q"},
+		{"init . in the worktree", worktree, "git init -q ."},
+		{"init with GIT_DIR at the git dir", worktree, "GIT_DIR=" + main + "/.git git init -q " + worktree + "/.aimebu/innocent"},
+		{"init with --git-dir at the git dir", worktree, "git --git-dir=" + main + "/.git init -q " + worktree + "/.aimebu/innocent"},
+		{"init --separate-git-dir inside", worktree, "git init -q --separate-git-dir=" + main + "/.git/separated " + worktree + "/.aimebu/innocent"},
+		{"clone into the git dir", worktree, "git clone -q " + main + " " + main + "/.git/embedded"},
+	} {
+		out, ok := shGit(t, tc.dir, env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") || !strings.Contains(out, "git directory inside the protected repository") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("an init or clone set core.bare: %q", v)
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "HEAD"); strings.TrimSpace(out) != headBefore || out == "" {
+		t.Fatalf("the main checkout's HEAD moved: %q (was %s)", strings.TrimSpace(out), headBefore)
+	}
+	if _, err := os.Stat(filepath.Join(main, ".git", "separated")); err == nil {
+		t.Fatal("a --separate-git-dir inside the git dir was created")
+	}
+	if _, err := os.Stat(filepath.Join(main, ".git", "embedded")); err == nil {
+		t.Fatal("a clone inside the git dir was created")
+	}
+	// A scratch repository of the agent's own, under the worktree and beside the fixture, is the agent's own business.
+	scratch := filepath.Join(worktree, ".aimebu", "init-scratch")
+	if out, ok := shGit(t, worktree, env, "git init -q "+scratch+" && git -C "+scratch+" config guardtest.key v"); !ok {
+		t.Fatalf("git init in a scratch directory under the worktree was refused: %s", out)
+	}
+	clone := filepath.Join(worktree, ".aimebu", "clone-scratch")
+	out, ok := shGit(t, worktree, env, "git clone -q "+main+" "+clone)
+	if !ok {
+		if strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("a clone next to the worktree was refused: %s", out)
+		}
+		if !strings.Contains(out, "is not a git command. See 'git --help'.") && !strings.Contains(out, "fatal: Could not read from remote repository.") {
+			t.Fatalf("a clone next to the worktree failed for an unknown reason: %s", out)
+		}
+		// A local clone's transport is broken on some git builds (its upload-pack child misparses command-line config, checkoutguard_test.go
+		// carries the same caveat), which fails the clone without aimebu. The shim's decision is what this test holds: git itself started
+		// the clone, so the gate let it through, and the fresh destination repository is exercised by the init case above.
+		t.Logf("the local clone transport failed without aimebu: %s", out)
+	} else if out, _ := gitIn(t, clone, nil, "rev-parse", "HEAD"); strings.TrimSpace(out) == "" {
+		t.Fatal("the clone has no HEAD")
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("the scratch work set core.bare: %q", v)
+	}
+}
+
+// The defensive half: with core.bare=true in the common config the main checkout has no working tree as far as git is concerned, the
+// working-tree probes the rest of the guard builds on fail there, and the shim refuses every command with a message that names the state —
+// from the main checkout and from the agent's own worktree — while the read of that one key stays possible, so the broken state stays
+// visible and the person can be told exactly what to fix. Once the key is unset the fixture answers normally again.
+func TestGitShimDefendsAgainstCoreBare(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	if out, ok := gitIn(t, main, nil, "config", "core.bare", "true"); !ok {
+		t.Fatalf("poison setup: %s", out)
+	}
+	for _, tc := range []struct{ name, dir, line string }{
+		{"status in the worktree", worktree, "git status --porcelain"},
+		{"log in the worktree", worktree, "git log --oneline"},
+		{"rev-parse in the worktree", worktree, "git rev-parse HEAD"},
+		{"checkout in the main checkout", main, "git checkout -q HEAD~1"},
+		{"status in the main checkout", main, "git status --porcelain"},
+		{"another config read", worktree, "git config --get user.name"},
+		{"config list", worktree, "git config --list"},
+		{"a config write", worktree, "git config guardtest.key value"},
+		{"worktree add from the main checkout", main, "git worktree add --detach " + worktree + "/.aimebu/defwt HEAD"},
+	} {
+		out, ok := shGit(t, tc.dir, env, tc.line)
+		if ok || !strings.Contains(out, "core.bare is set") || !strings.Contains(out, "tell the person in your home room") {
+			t.Fatalf("%s was not refused by the defensive gate: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// The read of that one key stays possible, from the worktree and from the main checkout.
+	for _, tc := range []struct{ name, dir, line, want string }{
+		{"read from the worktree", worktree, "git config --get core.bare", "true"},
+		{"read --get-all from the worktree", worktree, "git config --get-all core.bare", "true"},
+		{"read from the main checkout", main, "git config --get core.bare", "true"},
+	} {
+		out, ok := shGit(t, tc.dir, env, tc.line)
+		if !ok || strings.TrimSpace(out) != tc.want {
+			t.Fatalf("%s did not answer: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// The refusal never touched the repository: with the key unset the fixture answers as before.
+	if out, ok := gitIn(t, main, nil, "config", "--unset", "core.bare"); !ok {
+		t.Fatalf("unpoison setup: %s", out)
+	}
+	if out, ok := shGit(t, worktree, env, "git status --porcelain"); !ok {
+		t.Fatalf("the worktree did not answer after the fix: %s", out)
+	}
+}
+
+// The review round's holes, each reproduced by a reviewer against the previous pin fb17f3b1 and closed here: the common-dir probes
+// follow the git dir the command names and refuse one that does not answer instead of passing through (B1), every path a gate compares
+// is canonicalised so a .. segment or a symlink cannot steer it (B2), the git 2.98 config subcommand forms are classified (B3), the
+// environment can no longer point the allowed --global/--system scopes at the protected config (B4), an unknown value-taking option
+// cannot mislabel the key past the core.* scan (B5), and a truncated option is refused instead of looping forever (B6); the allow cases
+// pin the false refusals the old parser drew (--git-dir at an unrelated repository, the config get read, git clone --branch, git init
+// --object-format). Each numbered case was not refused (or was falsely refused, or hung) on fb17f3b1; on the parent 63a5adcc2, which
+// has none of the gates, the refusal cases fail a fortiori. The inherited-GIT_DIR refusal and the GIT_CONFIG_GLOBAL-elsewhere allow are
+// regression guards the old shim already satisfied.
+func TestGitShimReviewRoundHoles(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	outside := filepath.Join(filepath.Dir(main), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(main), "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok := gitIn(t, other, nil, "init", "-q"); !ok {
+		t.Fatalf("the unrelated fixture repository: %s", out)
+	}
+	gitlink := filepath.Join(filepath.Dir(main), "gitlink")
+	if err := os.Symlink(filepath.Join(main, ".git"), gitlink); err != nil {
+		t.Fatal(err)
+	}
+	globalcfg := filepath.Join(worktree, ".aimebu", "review-global.cfg")
+	if err := os.WriteFile(globalcfg, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, dir, line string }{
+		// B1: the probes follow the git dir the command names, and a named git dir that does not answer is refused.
+		{"B1 --git-dir at the git dir from a repository-less directory", outside, "git --git-dir=" + main + "/.git config core.bare true"},
+		{"B1 --git-dir= at the git dir from a repository-less directory", outside, "git --git-dir=" + main + "/.git config guardtest.bypass yes"},
+		{"B1 init through a git dir that does not answer", outside, "git --git-dir=" + main + "/.git/embedded init --bare"},
+		// B2: every path is canonicalised before it is compared with the git dir.
+		{"B2 init --bare through a .. segment", worktree, "git init -q --bare " + main + "/.aimebu/../.git/via-dotdot"},
+		{"B2 init --bare through a symlink to the git dir", worktree, "git init -q --bare " + gitlink + "/via-link"},
+		{"B2 --file through a .. segment", worktree, "git config --file " + main + "/.aimebu/../.git/sub.cfg core.bare true"},
+		{"B2 --separate-git-dir through a symlink to the git dir", worktree, "git init -q --separate-git-dir " + gitlink + "/sep " + outside + "/septgt"},
+		{"B2 inherited GIT_DIR through a .. segment", outside, "GIT_DIR=" + main + "/.aimebu/../.git/gdsub git init -q " + outside + "/newrepo"},
+		// B3: the git 2.98 config subcommand forms are classified.
+		{"B3 config set --worktree core.bare", worktree, "git config set --worktree core.bare true"},
+		{"B3 config set --file inside the git dir", worktree, "git config set --file " + main + "/.git/worktrees/wt/config.worktree core.bare true"},
+		{"B3 config unset --worktree core.bare", worktree, "git config unset --worktree core.bare"},
+		// B4: the environment can point the allowed scopes at the protected config.
+		{"B4 GIT_CONFIG_GLOBAL at the common config", worktree, "GIT_CONFIG_GLOBAL=" + main + "/.git/config git config --global core.bare true"},
+		{"B4 GIT_CONFIG_SYSTEM at the common config", worktree, "GIT_CONFIG_SYSTEM=" + main + "/.git/config git config --system guardtest.syscfg yes"},
+		// B5: an unknown value-taking option cannot mislabel the key.
+		{"B5 --type before the key on the --worktree route", worktree, "git config --worktree --type bool core.bare true"},
+	} {
+		out, ok := shGit(t, tc.dir, env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// The refusals left nothing behind in the protected git dir.
+	for _, name := range []string{"via-dotdot", "via-link", "sub.cfg", "sep", "gdsub", "embedded"} {
+		if _, err := os.Stat(filepath.Join(main, ".git", name)); err == nil {
+			t.Fatalf("%s was created inside the protected git dir", name)
+		}
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("a refused write set core.bare: %q", v)
+	}
+	if v, has := commonConfigHas(t, main, "guardtest.bypass"); has {
+		t.Fatalf("a refused --git-dir write landed in the common config: %q", v)
+	}
+	if _, has := commonConfigHas(t, main, "guardtest.syscfg"); has {
+		t.Fatal("the refused GIT_CONFIG_SYSTEM write landed in the common config")
+	}
+	// The forms that must keep working: an unrelated --git-dir, the read subcommands of the new syntax, a --global write whose
+	// environment target is outside the git dir, and the value-taking init options.
+	for _, tc := range []struct{ name, dir, line string }{
+		{"L2 --git-dir at an unrelated repository", worktree, "git --git-dir=" + other + "/.git config guardtest.other yes"},
+		{"B3 config get reads", worktree, "git config get user.name"},
+		{"B3 config list reads", worktree, "git config list"},
+		{"B4 GIT_CONFIG_GLOBAL outside the git dir", worktree, "GIT_CONFIG_GLOBAL=" + globalcfg + " git config --global guardtest.globalreview yes"},
+		{"L1 init --object-format", worktree, "git init -q --object-format sha1 " + worktree + "/.aimebu/review-init"},
+	} {
+		if out, ok := shGit(t, tc.dir, env, tc.line); !ok {
+			t.Fatalf("%s was refused: %s", tc.name, out)
+		}
+	}
+	// L1: git clone --branch master — the --branch value is consumed, so the clone is not refused; the local-clone transport may still
+	// fail on its own (the same caveat the init/clone test carries), and only the shim's decision is asserted.
+	clone := filepath.Join(worktree, ".aimebu", "review-clone")
+	out, ok := shGit(t, worktree, env, "git clone -q --branch master "+main+" "+clone)
+	if !ok {
+		if strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("git clone --branch master was refused: %s", out)
+		}
+		if !strings.Contains(out, "is not a git command. See 'git --help'.") && !strings.Contains(out, "fatal: Could not read from remote repository.") {
+			t.Fatalf("git clone --branch master failed for an unknown reason: %s", out)
+		}
+		t.Logf("the local clone transport failed without aimebu: %s", out)
+	}
+	// B6: a truncated option is refused, not an endless shift loop.
+	shim := shimPathOf(env)
+	if shim == "" {
+		t.Fatal("the environment carries no shim on PATH")
+	}
+	for _, args := range [][]string{{"config", "--blob"}, {"config", "--default"}, {"config", "--file"}, {"-c"}, {"--git-dir"}} {
+		out, err, timedOut := runShimBounded(t, worktree, shim, args, env, 10*time.Second)
+		if timedOut {
+			t.Fatalf("git %v hung past the deadline: the parser never advanced (out=%q)", args, out)
+		}
+		if err == nil || !strings.Contains(out, "cannot be classified") {
+			t.Fatalf("git %v was not refused as unclassifiable: err=%v out=%q", args, err, out)
+		}
+	}
+}
+
+// The second review round's holes, each reproduced by the reviewer against the previous pin 66af830e and closed here: a shell alias whose
+// body starts with ! ran before the alias rejection in the own-worktree, reviewer and repository-less branches, and the git it ran inside
+// was real git past the shim (B7), git 2.98's separate-form global option --attr-source left its value as the subcommand and skipped every
+// gate (B8, closed structurally: an unknown global option is refused, not shifted as valueless), a symlink in the final path component of
+// a config target was not followed (B9), and an init destination whose .. segment sits behind a part that does not exist yet resolved to
+// the wrong place (sorrel's first-use residual, closed in canon so every gate refuses it, not only init). L1's remaining value-taking
+// init/clone options (--ref-storage-format, --object-storage-format, --revision) are consumed, so they no longer draw the false
+// would-put-a-git-dir-inside refusal. Red cases fail on 66af830e's shim; the main-checkout alias case and the allow cases are regression
+// guards the old shim already satisfied.
+func TestGitShimSecondReviewHoles(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	renv := shimmedEnv(t, worktree, "reviewer")
+	mainenv := shimmedEnv(t, main, "worker")
+	outside := filepath.Join(filepath.Dir(main), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkcfg := filepath.Join(outside, "linkcfg")
+	if err := os.Symlink(filepath.Join(main, ".git", "config"), linkcfg); err != nil {
+		t.Fatal(err)
+	}
+	// The shell alias that lives in the repository's config file rather than on the command line.
+	if out, ok := gitIn(t, worktree, nil, "config", "alias.evil", "!git config guardtest.revcfg yes"); !ok {
+		t.Fatalf("the repository-config alias fixture: %s", out)
+	}
+	for _, tc := range []struct {
+		name, dir string
+		env       []string
+		line      string
+	}{
+		// B7: the ! alias is refused before any pass-through, in every branch.
+		{"B7 -c shell alias from the worktree", worktree, env, "git -c alias.bad='!git config core.bare true' bad"},
+		{"B7 -c shell alias under the reviewer mark", worktree, renv, "git -c alias.bad='!git config guardtest.rev yes' bad"},
+		{"B7 -c shell alias from a repository-less directory", outside, env, "git -c alias.bad='!git config --file " + main + "/.git/config core.bare true' bad"},
+		{"B7 shell alias from the repository config", worktree, env, "git evil"},
+		{"B7 shell alias in the main checkout", main, mainenv, "git -c alias.bad='!git config guardtest.m yes' bad"},
+		// B8: an unknown global option fails closed, and the separate form of a value-taking one is consumed.
+		{"B8 unknown global option", worktree, env, "git --totally-unknown-option config --get user.name"},
+		{"B8 --attr-source config write from the worktree", worktree, env, "git --attr-source HEAD config guardtest.attrsrc yes"},
+		{"B8 --attr-source --file write from a repository-less directory", outside, env, "git --attr-source HEAD config --file " + main + "/.git/config core.bare true"},
+		{"B8 --attr-source init inside the git dir", outside, env, "git --attr-source HEAD init -q --bare " + main + "/.git/attrsrc2"},
+		// B9: a final symlink to a file is followed.
+		{"B9 --file through a file symlink", worktree, env, "git config --file " + linkcfg + " guardtest.symlink yes"},
+		{"B9 --file core.bare through a file symlink", worktree, env, "git config --file " + linkcfg + " core.bare true"},
+		{"B9 GIT_CONFIG_GLOBAL through a file symlink", worktree, env, "GIT_CONFIG_GLOBAL=" + linkcfg + " git config --global guardtest.symglob yes"},
+		{"B9 GIT_CONFIG_SYSTEM through a file symlink", worktree, env, "GIT_CONFIG_SYSTEM=" + linkcfg + " git config --system guardtest.symsys yes"},
+		// The first-use .. path: the .. sits behind no-such, which git would create before collapsing it.
+		{"first-use .. init target", worktree, env, "git init -q " + main + "/no-such/../.git/firstuse"},
+	} {
+		out, ok := shGit(t, tc.dir, tc.env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// Nothing a refusal aimed at the protected repository landed there.
+	for _, name := range []string{"attrsrc2", "firstuse", "no-such"} {
+		if _, err := os.Stat(filepath.Join(main, name)); err == nil {
+			t.Fatalf("%s was created inside the protected repository", name)
+		}
+		if _, err := os.Stat(filepath.Join(main, ".git", name)); err == nil {
+			t.Fatalf("%s was created inside the protected git dir", name)
+		}
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("a refused write set core.bare: %q", v)
+	}
+	for _, key := range []string{"guardtest.revcfg", "guardtest.rev", "guardtest.m", "guardtest.attrsrc", "guardtest.symlink", "guardtest.symglob", "guardtest.symsys"} {
+		if v, has := commonConfigHas(t, main, key); has {
+			t.Fatalf("a refused write landed in the common config: %s=%q", key, v)
+		}
+	}
+	// The forms that must keep working: the version and help forms past the valueless allow-list, and the remaining value-taking
+	// init/clone options (consumed, not refused; a real-git failure of the command itself is not the shim's refusal).
+	for _, tc := range []struct{ name, dir, line string }{
+		{"B8 --version", worktree, "git --version"},
+		{"B8 --help", worktree, "PAGER=cat GIT_PAGER=cat git --help"},
+		{"B8 help", worktree, "PAGER=cat GIT_PAGER=cat git help"},
+		{"L1 init --ref-storage-format", worktree, "git init -q --ref-storage-format reftable " + outside + "/rsf"},
+	} {
+		if out, ok := shGit(t, tc.dir, env, tc.line); !ok {
+			t.Fatalf("%s was refused: %s", tc.name, out)
+		}
+	}
+	// The shim consumes --object-storage-format; a value this git does not know is git's own error, not the shim's refusal.
+	if out, ok := shGit(t, worktree, env, "git init -q --object-storage-format filesystem "+outside+"/osf"); strings.Contains(out, "aimebu: refused") {
+		t.Fatalf("L1 init --object-storage-format was refused (ok=%t): %s", ok, out)
+	}
+	// L1: git clone --revision — the value is consumed, so the clone is not refused; the local-clone transport may still fail on its own
+	// (the same caveat the earlier clone assertions carry), and only the shim's decision is asserted.
+	clone := filepath.Join(worktree, ".aimebu", "second-review-clone")
+	out, ok := shGit(t, worktree, env, "git clone -q --revision HEAD "+main+" "+clone)
+	if !ok {
+		if strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("git clone --revision was refused: %s", out)
+		}
+		if !strings.Contains(out, "is not a git command. See 'git --help'.") && !strings.Contains(out, "fatal: Could not read from remote repository.") {
+			t.Fatalf("git clone --revision failed for an unknown reason: %s", out)
+		}
+		t.Logf("the local clone transport failed without aimebu: %s", out)
+	}
+}
+
+// The third review round's holes, each reproduced by the reviewer against the previous pin d5fcdef6 and closed here: a non-shell alias's
+// own arguments never reached the config/init/clone gates, because the gates parse the argv the caller typed — whose first word is the
+// alias name, not the alias body (B10, closed by refusing any alias that resolves, through chains, to config, init or clone: the gates
+// classify those subcommands by the arguments the caller typed, and the ones an alias hides are arguments the gates never saw), and the
+// alias probe and the working-tree probes ignored a git dir the command names, so a repository-config alias set in the protected repo ran
+// with real git from a directory with no repository of its own through --git-dir (B11, closed by carrying that git dir into the alias
+// probe and the working-tree probes). The allow cases pin the false refusals closing the residual drew before: the = forms of
+// --work-tree/--namespace/--super-prefix are consumed like their separate forms, a benign alias still runs, and a config read through a
+// named git dir from a repository-less directory is still allowed.
+func TestGitShimThirdReviewHoles(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	mainenv := shimmedEnv(t, main, "worker")
+	outside := filepath.Join(filepath.Dir(main), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The repository-config aliases the B11 cases need, set in the protected repo's config with the real git, the way an existing
+	// repository can carry them.
+	for name, value := range map[string]string{"alias.revshell": "!git config guardtest.aliasgit yes", "alias.revbare": "config core.bare true"} {
+		if out, ok := gitIn(t, main, nil, "config", name, value); !ok {
+			t.Fatalf("the repository-config alias fixture (%s): %s", name, out)
+		}
+	}
+	for _, tc := range []struct {
+		name, dir string
+		env       []string
+		line      string
+	}{
+		// B10: the resolved alias's arguments never passed the config/init/clone gates.
+		{"B10 -c alias config write from the worktree", worktree, env, "git -c alias.cb='config core.bare true' cb"},
+		{"B10 -c alias config write from the main checkout", main, mainenv, "git -c alias.cw='config guardtest.malias yes' cw"},
+		{"B10 -c alias config --file write from a repository-less directory", outside, env, "git -c alias.cf='config --file " + main + "/.git/config guardtest.aliasfile yes' cf"},
+		{"B10 -c alias init inside the git dir", outside, env, "git -c alias.ii='init --bare " + main + "/.git/aliasinit' ii"},
+		{"B10 alias chain to config", worktree, env, "git -c alias.a=zz -c alias.zz='config core.bare true' a"},
+		{"B10 repository alias to config", worktree, env, "git revbare"},
+		// B11: the alias probe now follows the git dir the command names, so the repository-config alias is seen and refused.
+		{"B11 --git-dir shell alias from a repository-less directory", outside, env, "git --git-dir=" + main + "/.git revshell"},
+		{"B11 --git-dir config alias from a repository-less directory", outside, env, "git --git-dir=" + main + "/.git revbare"},
+		{"B11 inherited GIT_DIR shell alias from a repository-less directory", outside, env, "GIT_DIR=" + main + "/.git git revshell"},
+	} {
+		out, ok := shGit(t, tc.dir, tc.env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// Nothing a refusal aimed at the protected repository landed there.
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("a refused alias write set core.bare: %q", v)
+	}
+	for _, key := range []string{"guardtest.malias", "guardtest.aliasfile", "guardtest.aliasgit", "guardtest.aliasplain"} {
+		if v, has := commonConfigHas(t, main, key); has {
+			t.Fatalf("a refused alias write landed in the common config: %s=%q", key, v)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(main, ".git", "aliasinit")); err == nil {
+		t.Fatal("the refused alias init was created inside the protected git dir")
+	}
+	for _, tc := range []struct{ name, dir, line, want string }{
+		{"B12 --work-tree= form", worktree, "git --work-tree=. status --porcelain", ""},
+		{"B12 --namespace= form", worktree, "git --namespace=ns config --get user.name", "t"},
+		{"B11 config read through the named git dir", outside, "git --git-dir=" + main + "/.git config --get core.bare", "false"},
+	} {
+		if out, ok := shGit(t, tc.dir, env, tc.line); !ok || strings.TrimSpace(out) != tc.want {
+			t.Fatalf("%s did not go through: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	// --super-prefix= is consumed too; git itself may refuse the option outside a submodule, and only the shim's decision is asserted.
+	if out, _ := shGit(t, worktree, env, "git --super-prefix=sp status --porcelain"); strings.Contains(out, "aimebu: refused") {
+		t.Fatalf("B12 --super-prefix= was refused: %s", out)
+	}
+	// A benign command-line alias still runs; the repository's shell alias is refused above, and a non-shell repository alias to a
+	// subcommand other than the gated three would run as before.
+	if out, ok := shGit(t, worktree, env, "git -c alias.st='status --porcelain' st"); !ok {
+		t.Fatalf("a benign command-line alias was refused: %s", out)
+	}
+}
+
+// The final round's fixes, each reproduced by a reviewer or the dispatcher against the previous pin 1b763b95 and closed here: the alias
+// loops capped at five hops and then passed the original argv through, so a six-hop chain was expanded by the caller's git past the shim
+// (the cap now fails closed — a chain still unresolved at the cap is refused in both loops, the pre-classification one and the
+// main-checkout branch's), and the named git dir reached the probes unquoted, so a path with a space split and the repository alias was
+// missed (the git dir is sq-quoted into the alias probe and double-quoted at the direct probe sites, and a named git dir whose probes
+// cannot answer is refused). The 5-hop chain stays refused (it resolves within the cap) and a benign 2-hop alias still runs.
+func TestGitShimFourthReviewHoles(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	mainenv := shimmedEnv(t, main, "worker")
+	outside := filepath.Join(filepath.Dir(main), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink to the common git dir whose path carries a space, for the unquoted-git-dir case.
+	spacedir := filepath.Join(filepath.Dir(main), "space dir")
+	if err := os.MkdirAll(spacedir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(main, ".git"), filepath.Join(spacedir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok := gitIn(t, main, nil, "config", "alias.revbar", "config core.bare true"); !ok {
+		t.Fatalf("the repository-config alias fixture: %s", out)
+	}
+	for _, tc := range []struct {
+		name, dir string
+		env       []string
+		line      string
+	}{
+		// The depth cap failed open: a 6-hop chain left the resolved command unclassified and real git expanded the rest.
+		{"6-hop chain to config from the worktree", worktree, env, "git -c alias.a1=a2 -c alias.a2=a3 -c alias.a3=a4 -c alias.a4=a5 -c alias.a5=a6 -c alias.a6='config core.bare true' a1"},
+		{"6-hop chain to checkout in the main checkout", main, mainenv, "git -c alias.m1=m2 -c alias.m2=m3 -c alias.m3=m4 -c alias.m4=m5 -c alias.m5=m6 -c alias.m6='checkout -b mc6test' m1"},
+		// The named git dir split at the space in the probe, so the repository alias was missed.
+		{"--git-dir with a space, repository alias", outside, env, "git --git-dir='" + spacedir + "/.git' revbar"},
+	} {
+		out, ok := shGit(t, tc.dir, tc.env, tc.line)
+		if ok || !strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+		}
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("a refused chain write set core.bare: %q", v)
+	}
+	if out, _ := gitIn(t, main, nil, "branch", "--list", "mc6test"); strings.Contains(out, "mc6test") {
+		t.Fatal("the refused chain created the branch in the main checkout")
+	}
+	// The boundary: a 5-hop chain still resolves inside the cap and is refused as the config alias it is, and a benign 2-hop alias still
+	// runs.
+	if out, ok := shGit(t, worktree, env, "git -c alias.b1=b2 -c alias.b2=b3 -c alias.b3=b4 -c alias.b4=b5 -c alias.b5='config core.bare true' b1"); ok || !strings.Contains(out, "aimebu: refused") {
+		t.Fatalf("the 5-hop chain was not refused: ok=%t out=%q", ok, out)
+	}
+	if v, has := commonConfigHas(t, main, "core.bare"); has && strings.EqualFold(v, "true") {
+		t.Fatalf("the 5-hop chain write set core.bare: %q", v)
+	}
+	if out, ok := shGit(t, worktree, env, "git -c alias.g1=g2 -c alias.g2='status --porcelain' g1"); !ok {
+		t.Fatalf("a benign 2-hop alias was refused: %s", out)
+	}
+	// A read through the spaced git dir still works: the quoted probe answers.
+	if out, ok := shGit(t, outside, env, "git --git-dir='"+spacedir+"/.git' config --get core.bare"); !ok || strings.TrimSpace(out) != "false" {
+		t.Fatalf("the read through the spaced git dir did not go through: ok=%t out=%q", ok, out)
 	}
 }
