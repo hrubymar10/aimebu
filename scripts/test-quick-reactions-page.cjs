@@ -100,8 +100,18 @@ async function main() {
     assert.deepEqual((await call('/api/me/quick-reactions', 'GET')).body.emoji, ['🚀', '🆗', '👍']);
     await gotoPage(page, server.origin); await page.waitForSelector('#app-view:not([hidden])'); // a fresh address: Settings has one of its own, a reload would reopen it
     await page.waitForSelector(`[data-room-id="${home.id}"] .room-item-name`);
-    await page.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), home.id);
-    await page.waitForSelector(MSG); await page.mouse.move(2, 2); await page.hover(MSG);
+    // A fresh address restores the room last open (home). Clicking that already active room opens it again: the click waits for its project refresh
+    // before it clears the rows, so a wait for MSG can match the restored message that the click then replaces under the hover. Mark the restored
+    // rows, click the room and wait for the click's own open to draw a fresh row (the room title and emoji button alone can already match the restored open).
+    await page.evaluate(id => {
+      for (const row of document.querySelectorAll('.chat-msg:not(.chat-msg-system)')) row.dataset.beforeRoomClick = '1';
+      document.querySelector(`[data-room-id="${id}"] .room-item-name`).click();
+    }, home.id);
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll('.chat-msg:not(.chat-msg-system)')];
+      return document.querySelector('#room-title')?.textContent === 'Quick' && document.querySelector('#emoji-button') && rows.length > 0 && rows.every(row => !row.dataset.beforeRoomClick);
+    });
+    await page.mouse.move(2, 2); await page.hover(MSG);
     await page.waitForSelector('.message-actions .message-quick', { timeout: 8000 }).catch(async error => { console.log(await page.evaluate(() => `${location.hash} dialog=${document.querySelector('#settings-dialog').open} ` + [...document.querySelectorAll('.chat-msg')].map(m => m.className + ' :: ' + (m.querySelector('.message-actions')?.outerHTML || 'no bar').slice(0, 400)).join('\n'))); throw error; });
     assert.deepEqual(await page.$$eval('.message-quick', nodes => nodes.map(node => node.dataset.emoji)), ['🚀', '🆗', '👍'], 'after a reload the toolbar shows the stored choice');
 
