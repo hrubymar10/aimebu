@@ -5806,6 +5806,14 @@ async function main() {
       } finally { await client.detach().catch(() => {}); }
     };
     const restColor = selector => first.$eval(selector, el => getComputedStyle(el).color);
+    const quietTargets = ['[data-quiet-probe] .chat-msg-header .chat-msg-id', '[data-quiet-probe] .chat-msg-header .chat-msg-debug-toggle', '[data-quiet-notice] .chat-msg-system-row .chat-msg-debug-toggle'];
+    // The theme's colours transition over 150ms: wait for the probes' own transitions to finish before reading their resting colours, because a
+    // fixed sleep can end before the loaded machine has even started the transition and read the previous theme's colour as the rest one.
+    const settleQuietTheme = () => first.evaluate(async targets => {
+      const elements = targets.map(target => document.querySelector(target)).filter(Boolean);
+      for (const element of elements) getComputedStyle(element).color; // flush the style change, which starts the transitions
+      await Promise.all(elements.flatMap(element => element.getAnimations()).map(animation => animation.finished.catch(() => {})));
+    }, quietTargets);
     // The newest message sits at the bottom of the list, which stays put under the pointer.
     await first.evaluate(() => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')]; document.querySelectorAll('[data-quiet-probe]').forEach(node => delete node.dataset.quietProbe); rows.at(-1).dataset.quietProbe = '1'; });
     // A system notice carries the same bug icon in its own row; it must be as quiet as the header's.
@@ -5813,8 +5821,8 @@ async function main() {
     assert.equal(await first.$('[data-quiet-notice] .chat-msg-system-row .chat-msg-debug-toggle') !== null, true, 'a system notice has a bug icon to check');
     for (const theme of ['', 'high-contrast-dark', 'high-contrast-light']) {
       await first.evaluate(theme => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, theme);
-      await new Promise(resolve => setTimeout(resolve, 400)); // past the colour transition
-      for (const selector of ['[data-quiet-probe] .chat-msg-header .chat-msg-id', '[data-quiet-probe] .chat-msg-header .chat-msg-debug-toggle', '[data-quiet-notice] .chat-msg-system-row .chat-msg-debug-toggle']) {
+      await settleQuietTheme();
+      for (const selector of quietTargets) {
         await first.mouse.move(2, 2);
         // At rest the #id and the bug have no border at all and no fill, in every theme.
         const resting = await first.$eval(selector, el => { const cs = getComputedStyle(el); return { width: cs.borderTopWidth, background: cs.backgroundColor, shadow: cs.boxShadow }; });
