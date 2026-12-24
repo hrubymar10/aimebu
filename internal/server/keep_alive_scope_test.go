@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log"
 	"net/http"
@@ -339,6 +340,56 @@ func TestKeepAliveScopeStays403ThroughAQuarantineByRenewal(t *testing.T) {
 	if got := status("lifted"); got != 200 {
 		t.Fatalf("the quarantine's lift opens the toolbox: %d", got)
 	}
+}
+
+// A scope lift does not wait behind a transaction holding the store's single writer: the membership check reads from the read-only pool, so the ack
+// arrives while the writer is busy. Red on the parent, where the check runs AgentRuntimeByID on the writer connection.
+func TestKeepAliveScopeLiftIsAnsweredWhileTheStoreWriterIsBusy(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agent, _, _, _ := f.execution(t)
+	conn, _ := dialInstance(t, f, "scope-busy-writer", "v1", nil, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- f.db.Tx(context.Background(), func(tx *store.Tx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("the writer transaction did not start")
+	}
+	released := false
+	unblock := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	t.Cleanup(func() {
+		unblock()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("writer transaction: %v", err)
+			}
+		case <-time.After(machineWaitGuard):
+			t.Error("the writer transaction did not end after release")
+		}
+	})
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeFrame, ReqID: "lift-busy", AgentID: agent.ID, ScopeOn: false})
+	ack := waitFrameWithin(t, conn, func(frame protocol.Frame) bool {
+		return frame.Type == protocol.KeepAliveScopeAckFrame && frame.ReqID == "lift-busy"
+	}, machineWaitGuard, "keep-alive scope lift ack while the store writer is busy")
+	if ack.Result == protocol.ScopeRefused {
+		t.Fatalf("the lift of an agent on this connection was refused: %+v", ack)
+	}
+	unblock()
 }
 
 // The supervisor recognises the refusal by this exact body (see keepAliveScopeRefusalBody there); it is written here as the supervisor expects it.

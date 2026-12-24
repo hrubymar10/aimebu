@@ -1400,8 +1400,8 @@ func (s *Server) runMachineFrame(ctx context.Context, c *machineConn, frame prot
 		return
 	case protocol.KeepAliveScopeFrame:
 		s.handleKeepAliveScope(c, frame, func(agentID string) bool {
-			agent, err := s.Store.AgentRuntimeByID(ctx, agentID)
-			return err == nil && agent.MachineID == c.id
+			on, err := s.Store.AgentOnMachine(ctx, agentID, c.id)
+			return err == nil && on
 		})
 		return
 	case protocol.KeepAliveFrame:

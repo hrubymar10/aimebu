@@ -1457,7 +1457,9 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   shows it once it is above 0).
 - **A lift that was not answered is owed.** The scope lift a ping sends after its process is confirmed gone is retried like a real turn's lift is
   (three tries, a wait between them): the server applies `warm_claim` and `keep_alive_scope` on their own ordered control lane, not behind queued
-  agent or machine frames, though a full admission budget, the single database writer or the outbound writer can still delay an ack. A lift
+  agent or machine frames. The membership check a scope frame makes (whether the agent runs on the sending connection) reads from the store's
+  read-only pool, so a scope lift does not wait behind the single database writer, though a full admission budget, the outbound writer or
+  saving a scope-on's warm count can still delay an ack. A lift
   that still gets no ack (the connection dropped) is remembered per agent (with the ping it is for) and sent again, waiting for the ack, on
   reconnect and before a real turn's process is started, so a real turn's toolbox is never refused for a ping. A ping whose scope-on gets no ack
   owes a lift too (the server may have applied it), so the next real turn is not refused for the scope's lease. A real turn whose owed lift still

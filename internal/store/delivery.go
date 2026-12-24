@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
@@ -37,6 +38,25 @@ func (s *Store) AgentRuntimeByID(ctx context.Context, id string) (AgentRuntime, 
 	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.project_id,p.name,a.machine_id,a.generation,a.desired,a.desired_rev,a.observed,a.recovery_block,a.revoked_at,a.tool,a.variant,COALESCE(a.launcher_id,''),r.role_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, id).Scan(&agent.ID, &agent.ProjectID, &agent.ProjectSlug, &agent.MachineID, &agent.Generation, &agent.Desired, &agent.DesiredRev, &agent.Observed, &agent.RecoveryBlock, &revoked, &agent.Tool, &agent.Variant, &agent.LauncherID, &agent.RoleKey)
 	agent.Revoked = revoked.Valid
 	return agent, err
+}
+
+// AgentOnMachine reports whether the agent exists and runs on machineID. It
+// reads from the read-only pool, so a membership check does not wait behind a
+// transaction holding the single writer connection; a missing agent is not on
+// the machine.
+func (s *Store) AgentOnMachine(ctx context.Context, id, machineID string) (bool, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return false, err
+	}
+	var got string
+	err := s.readDB.QueryRowContext(ctx, `SELECT machine_id FROM agent WHERE id=?`, id).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return got == machineID, nil
 }
 
 func (s *Store) AgentsForMachine(ctx context.Context, machineID string) ([]AgentRuntime, error) {
