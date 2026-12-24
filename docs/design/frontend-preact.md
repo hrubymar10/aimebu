@@ -192,6 +192,37 @@ Proposed new entries, pending approval (the test pins them in a marked `PENDING`
 
 The PENDING block is empty since 2026-12-02: every proposed entry was either moved into the allowlist with the debt tag or excluded as not DOM. The block stays in the test for a future entry.
 
+### The boot-root rule (enforced by `scripts/test-boot-root-rule.cjs`)
+
+A page script's long async boot evaluate — an async `<page>.evaluate` whose body awaits a dynamic
+`import()` — must run through `rootedEvaluate` (`scripts/page-goto.cjs`), not through a bare
+`page.evaluate`. The renderer holds an evaluate's protocol result promise only weakly once the
+async function has fulfilled; nothing in the page then keeps the promise reachable, so a GC in the
+window between fulfillment and the delivery of the CDP response collects it and fails the pending
+evaluate with "Promise was collected" (commits 02bca4961 and c0bd40cb6). `rootedEvaluate` runs the
+boot through a non-async string evaluate that stores the promise on `window` with a no-op catch,
+then a second evaluate reads it back — the rooted promise stays reachable until it is delivered.
+
+The scanner counts, per `scripts/*.cjs`, every async `evaluate`/`evaluateHandle` call whose body
+opens and closes an `import(` inside the call's own arguments (a brace-matching scan that honours
+strings, template literals and regexes, so an `import()` in a nested call or a regex in the body
+cannot confuse it). The scope is exactly that shape: a call whose body holds no `import()`, a
+non-async call or a `waitForFunction` is not counted. The outer scan has known blind spots — an
+aliased `evaluate`, a comment between `(` and `async`, a `waitForFunction(async …)` and a
+string-body evaluate that builds a boot are not matched, and a comment or string there that
+mentions "evaluate(async … import(" can be counted in error. An allowlist entry pins a file at its sanctioned count: a file the map does
+not name fails with a message naming `rootedEvaluate`, and an entry whose count no longer matches
+the scan fails too. The map is empty today — every page script, `test-ui.cjs` included, roots its
+boots through `rootedEvaluate` — and a new exception needs an explicit, reasoned entry in the
+guard's `ALLOWED` map. The three panels that already root their mount by hand (the chat,
+agents and knowledge mounts store `window.__mount` and await it from several later evaluates) are
+not counted — their outer evaluate is non-async — and stay as they are: their named slot is read
+from more places than one helper call would cover.
+
+`rootedEvaluate(page, fn, ...args)` serializes `args` with `JSON.stringify`, so an argument a test
+passes to the page function must survive a JSON round-trip (strings, numbers, plain objects and
+arrays; a DOM handle does not — query it inside the body by selector instead).
+
 ### Styles
 
 The stylesheets are the ten files of `web/css/`, one cascade layer each, declared in order by `layers.css`:

@@ -3,7 +3,7 @@
 // touch double tap that resets the same way (a single tap, two taps too far apart, and a tap followed by a drag do not), the
 // handles' absence on a phone and beside a collapsed column, and a window that shrinks under a wide column. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -36,7 +36,7 @@ async function main() {
     await page.setViewport({ width, height });
     if (fresh) await page.evaluateOnNewDocument(() => { if (!sessionStorage.getItem('kept')) { try { localStorage.clear(); } catch {} sessionStorage.setItem('kept', '1'); } });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async hold => {
+    await rootedEvaluate(page, async hold => {
       document.querySelector('#app-view').hidden = false;
       for (const view of ['#boot-view', '#login-view', '#onboarding-view', '#welcome-view']) { const node = document.querySelector(view); if (node) node.hidden = true; }
       const { ColumnResize } = await import('/js/column-resize.js');
@@ -257,7 +257,7 @@ async function main() {
   {
     const page = await mount();
     await drag(page, 'agents', -60); // 320
-    await page.evaluate(async () => { const { UsagesPopover } = await import('/js/usages-popover.js'); window.__usagesColumn = new UsagesPopover({ list: async () => ({ providers: [] }) }, () => {}); await window.__usagesColumn.open(); }); // the component portals the overview into the chat while it is open
+    await rootedEvaluate(page, async () => { const { UsagesPopover } = await import('/js/usages-popover.js'); window.__usagesColumn = new UsagesPopover({ list: async () => ({ providers: [] }) }, () => {}); await window.__usagesColumn.open(); }); // the component portals the overview into the chat while it is open
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: false }, 'the members handle stays while Usages is open');
     const overview = await page.evaluate(() => ({ popover: Math.round(parseFloat(getComputedStyle(document.querySelector('#usages-popover')).width)), variable: document.querySelector('#app-view').style.getPropertyValue('--agents-w'), box: getComputedStyle(document.querySelector('#usages-popover')).boxSizing, display: getComputedStyle(document.querySelector('#usages-popover')).display }));
@@ -308,7 +308,7 @@ async function main() {
     assert.equal((await grip()).fade, '0.25s', 'and fades out over a quarter of a second');
     await wait(1000);
     assert.deepEqual([(await grip()).shown, (await grip()).opacity], [false, '0'], 'the grip is gone a moment after the pointer stops');
-    assert.equal(await page.evaluate(async () => (await import('/js/column-resize.js')).GRIP_HOLD_MS), 3000, 'it stays for three seconds by default');
+    assert.equal(await rootedEvaluate(page, async () => (await import('/js/column-resize.js')).GRIP_HOLD_MS), 3000, 'it stays for three seconds by default');
     // Hovered, a gap is filled with the accent and its grip stays (the pointer is no longer moving, so it is the hover that holds it).
     const from = await centre(await handle(page, 'rooms'));
     await page.mouse.move(from.x, from.y); await wait(500);
@@ -363,7 +363,7 @@ async function main() {
     assert.ok((await thread(page)).panel >= 700, 'End goes to the maximum the window leaves');
     await drag(page, 'thread', 200);
     const kept = (await thread(page)).panel;
-    await page.reload(); await page.evaluate(async () => { document.querySelector('#app-view').hidden = false; for (const view of ['#boot-view', '#login-view', '#onboarding-view', '#welcome-view']) { const node = document.querySelector(view); if (node) node.hidden = true; } const { ColumnResize } = await import('/js/column-resize.js'); window.__columns = new ColumnResize(); });
+    await page.reload(); await rootedEvaluate(page, async () => { document.querySelector('#app-view').hidden = false; for (const view of ['#boot-view', '#login-view', '#onboarding-view', '#welcome-view']) { const node = document.querySelector(view); if (node) node.hidden = true; } const { ColumnResize } = await import('/js/column-resize.js'); window.__columns = new ColumnResize(); });
     await open(page);
     assert.equal((await thread(page)).panel, kept, 'the width is kept across a reload');
     await doubleClick(page, 'thread');

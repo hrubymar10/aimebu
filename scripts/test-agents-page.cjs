@@ -2,7 +2,7 @@
 // answered by rule. web/ is served as is with its import map and markup, without app.js; no Go server. It runs unchanged against the page
 // that replaced the hand-written panel. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -1184,7 +1184,7 @@ async function main() {
       window.__a = window.__panel.source.readOutput('r1', 'a1', 200, { stream: 'conversation' });
     });
     const forA = await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation');
-    await page.evaluate(async () => { (await import('/js/api.js')).setSession({ csrf_token: 'token-b', id: 'usr_b', owner: true, admin: true }); });
+    await rootedEvaluate(page, async () => { (await import('/js/api.js')).setSession({ csrf_token: 'token-b', id: 'usr_b', owner: true, admin: true }); });
     await page.evaluate(() => { window.__b = window.__panel.source.readOutput('r1', 'a1', 200, { stream: 'conversation' }).then(view => view.text); });
     await page.waitForFunction(() => window.__requests.filter(request => request.path === '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation').length === 2);
     const forB = await page.evaluate(() => window.__requests.findLastIndex(request => request.path === '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation'));

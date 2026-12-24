@@ -429,7 +429,13 @@ the switch.
   Raw DOM writes are forbidden outside the counted allowlist
   `scripts/test-dom-rule.cjs` (in `WEB_TESTS`) enforces; the rule, the
   allowlist and its pending entries are in
-  docs/design/frontend-preact.md, "The raw-DOM rule".
+  docs/design/frontend-preact.md, "The raw-DOM rule". A page script's long
+  async boot evaluate (its body awaits a dynamic `import()`) goes through
+  `rootedEvaluate` (`scripts/page-goto.cjs`) instead of a bare `page.evaluate`,
+  so the renderer cannot collect the boot promise between fulfillment and the
+  delivery of the CDP response ("Promise was collected"); the counted
+  allowlist `scripts/test-boot-root-rule.cjs` (also in `WEB_TESTS`) enforces
+  it — see "The boot-root rule" in the same doc.
   Markup is written with `html` tagged templates:
   ``html`<button class="btn" onClick=${save}>Save</button>` ``. A container
   belongs to Preact or to hand-written code, never both. A Preact page keeps

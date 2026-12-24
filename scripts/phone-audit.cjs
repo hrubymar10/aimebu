@@ -3,6 +3,7 @@
 // widths, plus the chat frame, thread panel, health popover and static dialogs also in landscape and at
 // tablet sizes. Usage: node scripts/phone-audit.cjs [--json]   (exit status 1 on any finding)
 const { withPages } = require('./ui-fixture.cjs');
+const { rootedEvaluate } = require('./page-goto.cjs');
 
 const MIN = 40;
 // Landscape phones and tablets run the same checks as portrait phones; all are touch devices.
@@ -171,7 +172,7 @@ function surfaceAudit(MIN) {
 }
 
 async function menuAudit(page, vw) {
-  return page.evaluate(async width => {
+  return rootedEvaluate(page, async width => {
     const findings = [];
     const toggle = document.querySelector('#more-toggle'), menu = document.querySelector('#more-menu');
     // The bar measures itself again after a change (a pill shown or hidden, a button resized), on its own schedule: what is checked waits for the state it expects, up to a
@@ -272,7 +273,7 @@ async function menuAudit(page, vw) {
   await withPages([...PHONES, ...EXTRA], async (name, page) => {
     await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important}' });
     // The menu lays the bar out in a frame of its own (and again when a control's size changes): the audit starts once what it tucked has not changed for a few frames, not after a fixed wait.
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { TopbarMenu } = await import('/js/pages/topbar/page.js'); new TopbarMenu();
       const nav = document.querySelector('.topbar nav'), snapshot = () => [...nav.querySelectorAll('.topbar-tucked')].map(button => button.id).join() + '|' + getComputedStyle(document.querySelector('#more-toggle')).display + '|' + nav.scrollWidth;
       const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));

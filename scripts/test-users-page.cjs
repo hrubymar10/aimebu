@@ -1,7 +1,7 @@
 // Settings -> Users in Chromium, with every request held until the test answers it (or answered by a rule), so the order of answers is
 // chosen. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -54,7 +54,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
-    await page.evaluate(async ({ admin, open, selected, projects, me }) => {
+    await rootedEvaluate(page, async ({ admin, open, selected, projects, me }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: me.id, login: me.login, owner: admin, admin });
       const { UsersSettings } = await import('/js/pages/users/page.js');
       window.__page = new UsersSettings(document.querySelector('#settings-dialog'), () => ({ projects, selectedProjectID: selected }));

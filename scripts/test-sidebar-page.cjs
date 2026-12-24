@@ -2,7 +2,7 @@
 // answers it or answered by rule. web/ is served as is with its import map and markup, without app.js; no Go server. It runs unchanged against
 // the page that replaced the hand-written list. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -85,7 +85,7 @@ async function main() {
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
-    await page.evaluate(async ({ module }) => {
+    await rootedEvaluate(page, async ({ module }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: true, admin: true });
       await (await import('/js/preferences.js')).loadPreferences('usr_me', { send: async () => ({ preferences: {} }) });
       const { Sidebar } = await import(module);
@@ -1526,7 +1526,7 @@ async function main() {
     await first(page);
     const out = await waitRequest(page, 'PUT', '/api/me/preferences');
     await second(page);
-    await page.evaluate(async () => { (await import('/js/api.js')).setSession({ csrf_token: 'other', id: 'usr_other', owner: false, admin: false }); });
+    await rootedEvaluate(page, async () => { (await import('/js/api.js')).setSession({ csrf_token: 'other', id: 'usr_other', owner: false, admin: false }); });
     await answer(page, out, 200, { preferences: {} });
     await settle(page);
     assert.equal(await count(page, 'PUT', '/api/me/preferences'), 1, `${what}: a queued save is dropped when another person is signed in`);

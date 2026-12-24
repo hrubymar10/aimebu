@@ -2,7 +2,7 @@
 // current owner and the live healthy dispatchers with their tracks; a move sends {dispatcher} with an idempotency key, a refusal shows
 // the server's text (including the 429 worker quota sentence), and a flow without a dispatcher shows no select. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -49,7 +49,7 @@ async function main() {
       'GET /api/rooms/t1': { ...room('t1'), assigner_agent_id: 'agt_a', assigner_slug: 'ada', has_dispatcher: true, dispatchers: [{ id: 'agt_a', slug: 'ada', track: 'routing' }, { id: 'agt_b', slug: 'bert', track: 'routing-2' }] },
       'GET /api/rooms/t2': { ...room('t2'), has_dispatcher: false, dispatchers: [] },
     });
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: true, admin: true });
       const { RoomPanel } = await import('/js/pages/room-panel/page.js');
       const chat = {

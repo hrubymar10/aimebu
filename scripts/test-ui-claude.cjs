@@ -1,5 +1,5 @@
 // The Spawn dialog's "Continue a Claude Code session" picker, over a fixture Claude home: the sessions of the project's folder with their flags, finding one by id, picking one and what the dialog then says.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -142,7 +142,7 @@ async function main() {
       // Bulk import (the home room's settings → Project): the dialog is driven here with a scripted source, so no agent is really started. Roles are preset
       // (each session starts as a worker, and a row can be changed), what is ticked is started in order as copies in rooms of their own, and a
       // spawn limit stops the rest and says so.
-      const imported = await first.evaluate(async projectID => {
+      const imported = await rootedEvaluate(first, async projectID => {
         const { ClaudeSessionImport } = await import('/js/pages/claude-import/page.js');
         const calls = [];
         const sessions = [
@@ -198,7 +198,7 @@ async function main() {
       assert.equal(imported.final, '2 of 3 sessions started; the project\'s agent or spawn-rate limit was reached, import the rest later.');
       assert.deepEqual(imported.afterRun, { ticked: 1, locked: [true, true, false] }, 'started sessions are locked, the unstarted one stays ticked for another try');
       // A Docker Claude harness that shares the host's Claude home is offered next to the native one; one that does not say so is not.
-      assert.deepEqual(await first.evaluate(async projectID => {
+      assert.deepEqual(await rootedEvaluate(first, async projectID => {
         const { ClaudeSessionImport } = await import('/js/pages/claude-import/page.js');
         const entry = (launcher, label, containerized, shares) => ({ tool: 'claude', variant: containerized ? 'docker' : 'native', launcher_id: launcher, containerized, shares_claude_home: shares, available: true, label, models: [{ id: 'haiku', default: true }] });
         const source = { roles: async () => [{ role_key: 'worker', label: 'Worker' }], claudeSessions: async () => ({ sessions: [] }), spawn: async () => ({}),
@@ -212,7 +212,7 @@ async function main() {
       }, actualProjectID), ['Claude Code', 'Claude Code (shared home)'], 'the import offers a Docker Claude harness only when it shares the host Claude home');
       // While an import runs its dialog cannot be closed (a reopened one could mix projects): Close is disabled and Escape is refused, both
       // until the import is done.
-      const guarded = await first.evaluate(async projectID => {
+      const guarded = await rootedEvaluate(first, async projectID => {
         const { ClaudeSessionImport } = await import('/js/pages/claude-import/page.js');
         let release; const gate = new Promise(resolve => { release = resolve; });
         const rooms = [];

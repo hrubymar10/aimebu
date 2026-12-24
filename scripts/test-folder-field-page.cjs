@@ -1,7 +1,7 @@
 // The Workspace folder field (web/js/folder-field.js) in Chromium against the real New project dialog markup and styles of web/ (no app.js, no Go server): it is
 // empty until the person asks for their home folder with the house button at its left edge. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -41,7 +41,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await page.setViewport({ width: 900, height: 700 });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async home => {
+    await rootedEvaluate(page, async home => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: true, admin: true, host_home: home });
       // The dialog's form is Preact now (web/js/pages/project/new-project.js): mount it the way the app does,
       // then attach the folder field the way its island does. onCreate goes through window.__onCreate when a

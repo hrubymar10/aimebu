@@ -1,7 +1,7 @@
 // First-run owner setup against an owner-less scratch server: the welcome, the setup token (typed, or from a /setup#token= link; right,
 // wrong and throttled), the Create owner form and its checks, the theme step, and what the server holds afterwards. Each flow that creates the
 // owner gets a server of its own, since there is only one first run. `AUTH_BINARY` shares a built binary.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { scratch, MODULES } = require('./scratch-server.cjs');
@@ -178,7 +178,7 @@ async function main() {
     const pending = async count => { for (let i = 0; i < 200 && held.length < count; i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.equal(held.length, count, `expected ${count} held requests, saw ${held.length}: ${seen.join(', ')}`); };
     const make = async (hash = '', options = {}) => {
       held.length = 0; seen.length = 0;
-      await page.evaluate(async (hash, options) => {
+      await rootedEvaluate(page, async (hash, options) => {
         const { Setup } = await import('/js/pages/setup/page.js');
         document.querySelectorAll('.late-view').forEach(node => node.remove());
         const views = {};
@@ -292,7 +292,7 @@ async function main() {
     answer(held[5], 200, {});
 
     // the welcome: its timer and its request after destroy
-    const timers = await page.evaluate(async () => {
+    const timers = await rootedEvaluate(page, async () => {
       const { openWelcome } = await import('/js/pages/setup/welcome.js');
       const out = {};
       const slow = openWelcome(null, { reduced: false, finishMs: 150 }); slow.destroy();

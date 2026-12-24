@@ -2,7 +2,7 @@
 // (#room/<id>/settings/<category>[/<sub>], and #project/<id>/settings/... for the project's categories of a home room), Back and Forward walk the levels, a link
 // opens the dialog where it points, search finds a setting in a category nobody opened, a phone stacks the levels with a back arrow, and closing and reopening at
 // once never loses the dialog. A task room has no project categories; a home room has no Leave & remove. Part of `make test-ui`.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -68,7 +68,7 @@ async function main() {
     // The blocks are read from the rendered dialog: the project page's children and the room section's, minus the container that holds the
     // project page, the dialog's error line and the anonymous hosts the pages mount into.
     await page.waitForFunction(() => document.querySelector('#project-commit-guard-section') && document.querySelector('#project-command-env-section') && document.querySelector('#project-reclaimable-build-dirs-section'));
-    const ownerless = await page.evaluate(async () => {
+    const ownerless = await rootedEvaluate(page, async () => {
       const { ROOM_REGISTRY } = await import('/js/pages/shell/room-registry.js');
       const body = document.querySelector('#project-settings-body'), room = document.querySelector('#room-info-content');
       const owners = node => ROOM_REGISTRY.categories.filter(category => category.blocks.some(selector => node.matches(selector)));
@@ -346,7 +346,7 @@ async function main() {
     // hand-built settings re-enabled them directly; the section keeps the tree it drew.
     const modulePage = await server.open({ width: 900, height: 700 });
     await gotoPage(modulePage, server.origin);
-    const state2 = await modulePage.evaluate(async () => {
+    const state2 = await rootedEvaluate(modulePage, async () => {
       const before = document.createElement('p'); document.body.append(before);
       const { RoomNotifySettings } = await import('/js/room-notify-settings.js');
       const room = { notify: 'default', muted_until: '' };

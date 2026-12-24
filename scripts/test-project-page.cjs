@@ -1,7 +1,7 @@
 // The project's settings form (the home room's settings) and the room's agent control and usage in Chromium, with requests held until the
 // test answers them or answered by rule. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -79,7 +79,7 @@ async function main() {
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
-    await page.evaluate(async ({ role, admin, archived, folderInUse, held, load, settings, rooms }) => {
+    await rootedEvaluate(page, async ({ role, admin, archived, folderInUse, held, load, settings, rooms }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: admin, admin });
       const { ProjectSettings } = await import('/js/pages/project/page.js');
       window.__calls = []; window.__waiting = {}; window.__hooks = [];
@@ -192,7 +192,7 @@ async function main() {
       // The preview echoes the project's stored settings, whose reviewer default is off for a new project.
       auto['POST /api/projects/p1/team-setup/preview'] = { can_create: true, settings: { worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'off', reviewer_agents_global_enabled: true }, created_rooms: [], conflicts: [] };
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-workers"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -218,7 +218,7 @@ async function main() {
       await page.close();
       // Untouched, the step sends the project's stored default (off for a new project).
       const page2 = await mount({ auto });
-      await page2.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page2, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page2.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page2.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-workers"] .team-flow-card', node => node.click());
       await page2.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -394,7 +394,7 @@ async function main() {
     // The store is emptied while another project loads and the wizard can render once more before its parent removes it: it must render nothing, not throw.
     {
       const page = await mount();
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { TeamWizard } = await import('/js/pages/project/team-setup-page.js');
         const { TeamFlowStore } = await import('/js/pages/project/team-flow-store.js');
         const { html, render } = await import('/js/ui.js');
@@ -499,7 +499,7 @@ async function main() {
     // A same-project refresh retains an in-progress wizard choice only while the wizard is open.
     {
       const page = await mount();
-      const selections = await page.evaluate(async () => {
+      const selections = await rootedEvaluate(page, async () => {
         const { TeamFlowStore } = await import('/js/pages/project/team-flow-store.js');
         let wizardOpen = true;
         const source = { templates: async () => ({ templates: [{ key: 'current' }, { key: 'draft' }] }), get: async () => ({ key: 'current' }), preview: async () => ({}) };
@@ -630,7 +630,7 @@ async function main() {
       const auto = base(); auto['GET /api/team-flows'] = rule(503, { error: 'temporarily unavailable' });
       auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
       const page = await mount({ auto });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js');
         window.__setupChanges = [];
         window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {}, onSetupChange: pending => window.__setupChanges.push(pending) });
@@ -647,7 +647,7 @@ async function main() {
     // A stale load must not re-disable the composer while a newer flow read is pending.
     {
       const page = await mount();
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js');
         window.__setupChanges = [];
         window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onSetupChange: pending => window.__setupChanges.push(pending) });
@@ -679,7 +679,7 @@ async function main() {
         { role_key: role, flow_key: flow, tool: 'codex', models: [{ model: 'gpt-6-sol', why: 'Codex choice' }, { model: 'missing', why: 'not offered' }] },
       ])) };
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeRole = ''; window.__homeFlow = new TeamFlowHome({ canEdit: () => window.__homeRole === 'owner', onApplied: () => {} }); window.__homeRole = 'owner'; window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeRole = ''; window.__homeFlow = new TeamFlowHome({ canEdit: () => window.__homeRole === 'owner', onApplied: () => {} }); window.__homeRole = 'owner'; window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       assert.deepEqual(await page.evaluate(() => {
         const host = document.querySelector('#team-flow-home'), card = host.querySelector('.team-setup-wizard');
@@ -780,7 +780,7 @@ async function main() {
       await page.close();
       const migrated = base(); migrated['GET /api/projects/p1/team-flow'] = { key: 'custom', rev: 4, review_pending: true, template: flows[4] };
       const kept = await mount({ auto: migrated });
-      await kept.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(kept, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
       await kept.waitForFunction(() => document.querySelector('#team-flow-home .team-flow-option.selected')?.textContent.includes('Custom'));
       await kept.waitForFunction(() => !document.querySelector('#team-flow-home .btn-primary')?.disabled);
       assert.equal(await kept.$eval('#team-flow-home .btn-primary', node => node.textContent.trim()), 'Keep current');
@@ -803,7 +803,7 @@ async function main() {
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'strong', label: 'Strong' }, { id: 'fast', label: 'Fast', default: true }] }] };
       auto['GET /api/spawn-catalog?machine_id=m2'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l2', label: 'Claude', available: true, models: [{ id: 'fast', label: 'Fast', default: true }] }] };
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; }); // the setup page is a lazily fetched chunk
@@ -852,7 +852,7 @@ async function main() {
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'advisor', inherited: false, global_agents: [], default_agents: [{ launcher_id: 'l1', model: 'strong' }], pick_mode: 'in_turn' }];
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'strong', label: 'Strong' }, { id: 'fast', label: 'Fast', default: true }] }] };
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-advisor-dispatcher"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -889,7 +889,7 @@ async function main() {
       auto['GET /api/projects/p1/legacy-agents?role=leader'] = { agents: [{ legacy_id: 'quin@alpha', slug: 'quin', tool: 'claude', model: 'm2', cwd: '/srv/alpha', role_key: 'leader', resumable: true, v1_active: true }] };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'leader', inherited: false, global_agents: [], default_agents: [{ launcher_id: 'l1', model: 'm1' }], pick_mode: 'in_turn' }];
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-workers"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; }); // the setup page is a lazily fetched chunk
@@ -935,7 +935,7 @@ async function main() {
       auto['GET /api/projects/p1/settings'] = { reviewer_agents: 'inherit', reviewer_agents_global_enabled: false, reviewer_agents_enabled: false };
       auto['POST /api/projects/p1/team-setup/preview'] = { can_create: true, settings: { worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: false }, created_rooms: [], conflicts: [] };
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; }); // the setup page is a lazily fetched chunk
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Leader');
@@ -962,7 +962,7 @@ async function main() {
       auto['GET /api/projects/p1/settings'] = rule(503, { error: 'temporarily unavailable' });
       auto['POST /api/projects/p1/team-setup/preview'] = rule(503, { error: 'temporarily unavailable' });
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => window.__requests.some(row => row.path === '/api/projects/p1/settings' && row.answered) && window.__requests.some(row => row.path === '/api/projects/p1/team-setup/preview' && row.answered));
       for (const title of ['Leader', 'Workers and reviewers', 'Reviewer agents', 'Project settings']) {
         await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; }); // the setup page is a lazily fetched chunk
@@ -984,7 +984,7 @@ async function main() {
     // Two roles outside the spawn path hang under the leader one below the other: no two boxes overlap and none is clipped.
     {
       const page = await mount();
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { TeamFlowCards } = await import('/js/pages/project/team-flow-page.js');
         const { html, render } = await import('/js/ui.js');
         const host = document.createElement('div'); host.id = 'two-attached'; host.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#000;width:900px'; document.body.append(host);
@@ -1007,7 +1007,7 @@ async function main() {
       auto['GET /api/messages/referenced/77?source_message_id=src1'] = { no: 77, available: true, room_id: 'routing', room: 'routing', from: 'lead', body: 'Private brief\nOnly this message.' };
       auto['GET /api/messages/referenced/78?source_message_id=src1'] = { no: 78, available: false };
       const page = await mount({ auto });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { ReferencedMessages } = await import('/js/pages/chat/rows.js');
         const { html, render } = await import('/js/ui.js');
         const host = document.createElement('div'); host.id = 'reference-test'; document.body.append(host);
@@ -1605,7 +1605,7 @@ async function main() {
         const inner = window.fetch;
         window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 250)) : inner(input, options);
       });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -1702,7 +1702,7 @@ async function main() {
         const inner = window.fetch;
         window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 300)) : inner(input, options);
       });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -1733,7 +1733,7 @@ async function main() {
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
       const page = await mount({ auto });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -1771,7 +1771,7 @@ async function main() {
         const inner = window.fetch;
         window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 300)) : inner(input, options);
       });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
@@ -1810,7 +1810,7 @@ async function main() {
         const inner = window.fetch;
         window.fetch = (input, options) => String(input).includes('/agent-name') ? new Promise(resolve => setTimeout(() => resolve(inner(input, options)), 300)) : inner(input, options);
       });
-      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await rootedEvaluate(page, async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
       await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-dispatcher"] .team-flow-card', node => node.click());
       await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });

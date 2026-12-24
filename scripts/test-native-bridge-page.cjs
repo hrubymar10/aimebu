@@ -2,6 +2,7 @@
 // webkit.messageHandlers instead of the Notification API and an audio element; without it nothing changes; a missing handler throws nothing.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
+const { rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -52,7 +53,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.evaluateOnNewDocument(install, { handlers, hidden });
     await page.goto(`${origin}/fixture.html${query}`);
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       await import('/js/native-bridge.js');
       const { InboxNotifications } = await import('/js/inbox-notifications.js');
       window.__store = new InboxNotifications(() => {}, () => {});
@@ -220,7 +221,7 @@ async function main() {
       await page.setViewport({ width, height });
       await page.evaluateOnNewDocument(install, { handlers: ['notify', 'sound'], hidden: false });
       await page.goto(`${origin}/app.html${query}`);
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         await import('/js/native-bridge.js');
         for (const node of document.querySelectorAll('body > :not(script):not(dialog)')) node.hidden = true;
         document.querySelector('#app-view').hidden = false;
@@ -313,7 +314,7 @@ async function main() {
   // Settings → Notifications in the app says that the app shows the notes, with no browser permission to ask; a browser is unchanged.
   for (const [query, native] of [['?native=ios', true], ['', false]]) {
     const page = await mount({ query });
-    const seen = await page.evaluate(async () => {
+    const seen = await rootedEvaluate(page, async () => {
       const { render, html } = await import('/js/ui.js');
       const { NotificationsPage } = await import('/js/pages/notifications/notifications-page.js');
       const host = document.createElement('div'); document.body.append(host);
@@ -330,7 +331,7 @@ async function main() {
   // while the permission has not been asked yet.
   for (const [query, shown] of [['?native=ios', false], ['?native=macos', false], ['', true]]) {
     const page = await mount({ query, hidden: false });
-    const seen = await page.evaluate(async () => {
+    const seen = await rootedEvaluate(page, async () => {
       const { NotificationBannerModel } = await import('/js/pages/banners/model.js');
       const model = new NotificationBannerModel({ notifications: window.__store, saveDismissed() {}, permission: () => 'default', isHidden: () => false });
       model.attention();

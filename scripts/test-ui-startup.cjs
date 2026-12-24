@@ -1,5 +1,5 @@
 // The smoke's start-up and v1-import-offer checks: a dropped event stream and a replaced server, a held or stalled start, a refused or late import status, a closed import. Each one drives a browser context of its own against the server, so it needs only a signed-in owner.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -17,7 +17,7 @@ async function main() {
     const replayContext = await browser.createBrowserContext();
     const replayPage = await replayContext.newPage(); await replayPage.setViewport({ width: 1280, height: 800 });
     await gotoPage(replayPage, origin);
-    const replayRetry = await replayPage.evaluate(async () => {
+    const replayRetry = await rootedEvaluate(replayPage, async () => {
       const { EventStream } = await import('/js/events.js');
       const original = window.WebSocket;
       const sockets = [];

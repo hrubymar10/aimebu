@@ -4,7 +4,7 @@
 // fitting: the chat is a bounded column, so a banner there shrinks the messages, not the page. web/ is served as is with its import map and
 // markup, without app.js; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -72,7 +72,7 @@ async function main() {
         assert.ok(Math.abs(before.appHeight - before.inner) <= 1, `${what}, no bar: the shell is the viewport's height`);
         fits(before, `${what}, no bar`);
         // The bar shows: the shell shrinks to what is left, so bar + shell fill the viewport exactly and nothing spills below the fold.
-        await page.evaluate(async () => {
+        await rootedEvaluate(page, async () => {
           const { UpdateBar } = await import('/js/pages/banners/page.js');
           window.__reloadBar = new UpdateBar({ reload: () => {} });
           window.__reloadBar.show();
@@ -92,7 +92,7 @@ async function main() {
       // The two banners that live inside the chat do not push the page about: showing both, the shell still fits.
       {
         const page = await mount(width, height, phone);
-        await page.evaluate(async () => {
+        await rootedEvaluate(page, async () => {
           const { NotificationBanner, UpdateBanner } = await import('/js/pages/banners/page.js');
           window.__notify = new NotificationBanner({ notifications: { available: true, requestPermission: () => {} }, saveDismissed: () => {}, permission: () => 'default' });
           window.__update = new UpdateBanner({ getStatus: async () => ({ checked: true, state: 'available', version: 'v9' }), ack: async () => {}, anchor: window.__notify.bar });

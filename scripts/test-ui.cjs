@@ -1,4 +1,4 @@
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -32,7 +32,7 @@ async function main() {
       assert.equal(await first.$('#welcome-view'), null, 'the welcome is gone once Continue is pressed');
       assert.equal(await first.evaluate(async () => (await (await fetch('/api/me')).json()).first_run), false, 'the server remembers it was seen');
       // Skipping, and reduced motion, go straight to the finished screen.
-      const skips = await first.evaluate(async () => {
+      const skips = await rootedEvaluate(first, async () => {
         const { showWelcome } = await import('/js/pages/setup/welcome.js' + new URL(document.querySelector('script[type=module]').src).search);
         const out = {};
         for (const how of ['click', 'Enter', 'Space', 'reduced']) {
@@ -51,7 +51,7 @@ async function main() {
       const ringOf = () => first.evaluate(() => { const button = document.querySelector('#welcome-continue'), style = getComputedStyle(button); return { focused: document.activeElement === button, auto: 'autoFocus' in button.dataset, border: style.borderTopWidth, ring: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0, shadow: style.boxShadow, fill: style.backgroundColor }; });
       for (const theme of ['', 'high-contrast-dark']) {
         const saved = await first.evaluate(value => { const before = document.documentElement.dataset.theme || ''; if (value) document.documentElement.dataset.theme = value; return before; }, theme);
-        await first.evaluate(async () => { const { showWelcome } = await import('/js/pages/setup/welcome.js' + new URL(document.querySelector('script[type=module]').src).search); window.__welcomeDone = showWelcome(null, { reduced: true }); });
+        await rootedEvaluate(first, async () => { const { showWelcome } = await import('/js/pages/setup/welcome.js' + new URL(document.querySelector('script[type=module]').src).search); window.__welcomeDone = showWelcome(null, { reduced: true }); });
         await first.waitForSelector('#welcome-continue:not([inert])');
         const idle = await ringOf();
         assert.deepEqual([idle.focused, idle.auto, idle.border, idle.ring, idle.shadow], [true, true, '0px', false, 'none'], `${theme || 'default'} theme: Continue is focused with no border and no ring: ${JSON.stringify(idle)}`);
@@ -65,7 +65,7 @@ async function main() {
         await first.evaluate(value => { if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme; }, saved);
       }
       // The artwork follows the theme: the dark icon on a dark theme, the light icon on a light one.
-      await first.evaluate(async () => { const { showWelcome } = await import('/js/pages/setup/welcome.js' + new URL(document.querySelector('script[type=module]').src).search); window.__welcomeDone = showWelcome(null, { reduced: true }); });
+      await rootedEvaluate(first, async () => { const { showWelcome } = await import('/js/pages/setup/welcome.js' + new URL(document.querySelector('script[type=module]').src).search); window.__welcomeDone = showWelcome(null, { reduced: true }); });
       await first.waitForSelector('#welcome-view');
       const themed = [], savedTheme = await first.evaluate(() => document.documentElement.dataset.theme || '');
       for (const theme of ['light', 'blue-light', 'dark', 'high-contrast-dark']) { await first.evaluate(value => { document.documentElement.dataset.theme = value; }, theme); themed.push([theme, (await iconState()).shown[0]]); }
@@ -119,7 +119,7 @@ async function main() {
       assert.equal(icons.manifest.name, 'aimebu'); assert.equal(icons.manifest.display, 'standalone');
       assert.ok(icons.manifest.icons.length >= 2 && icons.manifest.icons.every(icon => icon.status === 200 && (icon.declared === 'any' || icon.size === icon.declared)), JSON.stringify(icons.manifest));
     }
-    const macroUI = await first.evaluate(async () => {
+    const macroUI = await rootedEvaluate(first, async () => {
       const { expandMacros, MacroAutocomplete, MAX_MACRO_EXPANSION } = await import('/js/macros.js');
       const macros = { greet: 'Hello <NAME>', name: 'world', loop: '<loop>' };
       const { csrf_token } = await (await fetch('/api/me')).json();
@@ -356,7 +356,7 @@ async function main() {
     await domClick(first, '#settings-close');
     // The import wizard is a stepper: one page per category, a progress bar, Back and Next, the draft kept across a reload, and a
     // summary that is the dry run in words. This walks the whole flow on a canned backup.
-    const importWizardFlow = await first.evaluate(async () => {
+    const importWizardFlow = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -587,7 +587,7 @@ async function main() {
     }, 'import wizard flow');
     // On a phone the Rooms page is one column: the tree sits under the list and nothing runs off the dialog.
     await first.setViewport({ width: 390, height: 800 });
-    const phoneWizard = await first.evaluate(async () => {
+    const phoneWizard = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -605,7 +605,7 @@ async function main() {
     });
     // Projects: a project whose folder v1 never recorded says so under its folder field, and how to go on (a folder can be changed in the
     // project's settings until its first agent starts); one with a suggested folder has no such note.
-    const folderHints = await first.evaluate(async () => {
+    const folderHints = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -623,7 +623,7 @@ async function main() {
     assert.deepEqual(folderHints, [{ alias: 'known', value: '/work/known', hint: '' }, { alias: 'unknown', value: '', hint: 'v1 did not record a folder for this project. Enter the folder its agents will work in; you can change it in the project\'s settings until its first agent starts. Or remove the project: its rooms are then not imported.' }], 'a project without a recorded folder explains what to do');
     // People: the owner (by name) maps to the owner's account; anyone else is offered a new account by default, never merged into the
     // owner. Skipping someone says what that means.
-    const peopleDefault = await first.evaluate(async () => {
+    const peopleDefault = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -664,7 +664,7 @@ async function main() {
     });
     assert.deepEqual(peopleDefault, { owner: 'sam', tomas: '__new_account__', login: 'tomas', role: 'viewer', mapped: 'tomas', warnedBefore: false, selectedOnFocus: true, typed: 'tomas2', enter: 1, skipped: { select: '-', warned: [true], says: 'No account: their messages keep their name as a label, and nobody can sign in as them. Their 2 memory profiles, 5 reactions, 1 read position, 3 pinned or hidden rooms would not be imported, and an import cannot be repeated. Choose an account, or "Create a new account…", to keep them.' }, reopened: { tomas: '-', tomasAccount: false, rae: 'rae', raeAccount: true, owner: 'sam' }, startedOver: { tomas: 'tomas', rae: 'rae' } }, 'a person who is not the owner is offered a new account, not merged into the owner');
     // Nobody maps to the owner (several people, none with the owner's name): the page says so; logins are compared case-insensitively.
-    const noOwner = await first.evaluate(async () => {
+    const noOwner = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -683,7 +683,7 @@ async function main() {
     });
     assert.deepEqual(noOwner, { hint: true, explainsNewAccount: true, logins: ['ann', 'ann2'], taken: true }, 'when several people have no owner name match, the page explains the choice and case-insensitive login collision');
     // Every problem of a page is listed at once, each with a link, a message at its field and the field marked; the first is focused.
-    const allAtOnce = await first.evaluate(async () => {
+    const allAtOnce = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -718,7 +718,7 @@ async function main() {
       links: 3, invalid: ['folder:a', 'name:b', 'folder:b'], inline: 3, described: true, focused: true, fine: true, linkFocuses: true }, 'the import wizard lists every problem of the page at once');
     // The server already suggests an owner counterpart when it has one and new accounts for the other people; the wizard shows exactly
     // that suggestion and does not default anyone a second time.
-    const peopleSuggested = await first.evaluate(async () => {
+    const peopleSuggested = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -740,7 +740,7 @@ async function main() {
     assert.deepEqual(peopleSuggested, { solo: 'sam', guest: '__new_account__', guestLogin: 'guest-2', accounts: ['guest'], warned: 0, warnedAfterManualUnmap: false }, 'the wizard shows the server\'s suggestion and does not claim a name mismatch after a manual unmap');
     // The wizard fits the window at any size: the title and progress stay on top, Next/Back and Skip stay at the bottom, and only the content
     // between them scrolls (no scrollbar on the dialog itself).
-    const wizardFit = () => first.evaluate(async () => {
+    const wizardFit = () => rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const original = window.fetch;
       const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -767,7 +767,7 @@ async function main() {
     await first.setViewport({ width: 1100, height: 720 });
     assert.deepEqual(phoneWizard, { columns: 1, dialogFits: true, contentFits: true, pageFits: true, selectsFit: true, treeBelow: true }, 'import wizard Rooms page at 390px');
     // A failed status poll during the import leaves the modal with Retry and Reload, not stuck.
-    const pollRecovery = await first.evaluate(async () => {
+    const pollRecovery = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const wizard = new ImportV1Wizard();
       const original = window.fetch; let attempts = 0;
@@ -791,7 +791,7 @@ async function main() {
     assert.deepEqual(pollRecovery, { failed: { status: 'Import status unavailable', error: 'import job not found. The import may still be running or may have finished.', buttons: ['Retry', 'Reload'] }, recovered: 'v1 import complete', attempts: 2 }, `poll recovery: ${JSON.stringify(pollRecovery)}`);
     // A modified backup makes the status route answer 409 backup_changed: the wizard still opens, says why, offers Skip, and
     // "Decide later" leaves the choice open.
-    const changedBackup = await first.evaluate(async () => {
+    const changedBackup = await rootedEvaluate(first, async () => {
       const { ImportV1Wizard } = await import('/js/import-v1.js');
       const wizard = new ImportV1Wizard();
       const original = window.fetch;
@@ -814,7 +814,7 @@ async function main() {
       } finally { window.fetch = original; wizard.dialog.close(); wizard.dialog.remove(); }
     });
     assert.deepEqual(changedBackup, { first: { opened: true, open: true, text: 'the v1 backup was modified after it was made', buttons: ['Decide later'] }, later: { closed: true, posts: 0 }, skipped: { posts: 'POST', closed: true } }, 'a modified v1 backup is explained in the wizard with Skip and Decide later');
-    const answerControlsResult = await first.evaluate(async () => {
+    const answerControlsResult = await rootedEvaluate(first, async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const sent = [];
       const buttons = answerControls({ proposed_answers: ['Proceed', 'Hold'], free_text: true }, async value => { sent.push(value); return true; }, { mention: '@tess' });
@@ -870,7 +870,7 @@ async function main() {
       review: { subtitle: 'Review 2/2 answers', sendShown: true, items: 2 },
     });
     // Only a sent answer (submit resolving true) counts: undefined or false keeps the Open Questions dialog open on the draft, clears pending and shows the fallback error.
-    const refusedSubmit = await first.evaluate(async () => {
+    const refusedSubmit = await rootedEvaluate(first, async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const out = { questions: [], buttons: [] };
       for (const outcome of [undefined, false]) {
@@ -911,7 +911,7 @@ async function main() {
       ],
     }, 'a submit that resolves undefined or false keeps the Open Questions dialog open with the draft, clears pending and shows the fallback error');
     // Open Questions: moving between the options with the arrow keys is looking around, not answering (it does not move on); a click does.
-    const arrowing = await first.evaluate(async () => {
+    const arrowing = await rootedEvaluate(first, async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const host = answerControls({ id: 'oq-arrow', open_questions: [{ question: 'Scope?', options: ['Small', 'Large'] }, { question: 'When?', options: ['Now', 'Later'] }] }, async () => true);
       document.body.append(host); host.querySelector('.open-questions-open').click();
@@ -927,7 +927,7 @@ async function main() {
     assert.deepEqual(arrowing, { afterArrow: ['Question 1 of 2', '1/2 answered'], afterClick: 'Question 2 of 2' }, 'the arrow keys choose without moving on; a click moves on');
     // An open Open Questions dialog survives its row being drawn again (a reaction, a receipt, a new revision of the item): it stays open on the same question with the
     // answers given so far, still sends through the newest controls, and the count of the controls follows it.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { options } = await import('preact'); options.debounceRendering = run => run();
       const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js');
       for (let i = 0; i < 200 && document.querySelector('.open-questions-dialog'); i++) await new Promise(resolve => setTimeout(resolve, 10)); // the dialog of the check before is still closing
@@ -952,7 +952,7 @@ async function main() {
       return result;
     }), { same: true, open: true, subtitle: 'Question 2 of 2', kept: true, stored: true, count: '1/2', dialogs: 1, second: 1, sent: [['new', 'Q1) b) Large\nQ2) a) Now']], closed: true }, 'an open Open Questions dialog survives its row being drawn again, with its answers, and sends through the newest controls');
     // When the last controls of an item unmount while its dialog is open (answered, removed, the row left), the dialog closes with them instead of sending later through an old revision.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js');
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       for (let i = 0; i < 200 && document.querySelector('.open-questions-dialog'); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -971,7 +971,7 @@ async function main() {
       return { opened, closed, again, kept, sent, left: document.querySelectorAll('.open-questions-dialog').length };
     }), { opened: true, closed: true, again: 1, kept: 1, sent: [], left: 0 }, 'an Open Questions dialog closes when its last controls unmount');
     // The inbox has no composer, so its chips come with an "Answer…" button that opens a small field for an answer of one's own, which is sent as it stands.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const sent = [], host = answerControls({ proposed_answers: ['Proceed'], free_text: true }, async value => { sent.push(value); return true; }, { freeAnswer: true });
       document.body.append(host);
@@ -985,7 +985,7 @@ async function main() {
     }), { closed: ['Own answer…', true, 'false'], opened: [false, 'true', true], sent: ['Proceed, but carefully'], room: false }, 'the inbox can give a free-text answer; the room view has no such box');
     // The owner's exact sequence (docs/design/answers.md, rule 2): he replied to an ask with words of his own, then picked an option. The reply (the `replyFirst` run below) leaves the
     // options on and unmarked, and the pick answers with the option's exact text.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { options } = await import('preact'); options.debounceRendering = run => run();
       const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js');
       const sent = [], composed = [], host = document.createElement('div'); document.body.append(host);
@@ -1000,7 +1000,7 @@ async function main() {
       return { before, sent, composed };
     }), { before: [['Proceed', false, false], ['Hold', false, false], ['Revise', false, false], ['Own answer…', false, false]], sent: ['@tess Hold'], composed: ['@tess Hold', '@tess '] }, 'after a reply the options are still on and unmarked; a click answers with the exact text; Shift-click and Own answer… enter answer mode');
     // A plain free-text request accepts a reply; structured controls accept only a draft started through those controls.
-    await first.evaluate(async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
+    await rootedEvaluate(first, async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
     assert.deepEqual(await first.evaluate(async () => {
       const base = { room: { id: 'r' }, recall: null, say() {}, announcer: { sendStarted() {}, sendFinished() {} }, resizeDraft() {}, renderPending() {}, trimLive() {}, add() {}, contextMode: false };
@@ -1074,7 +1074,7 @@ async function main() {
     }, 'only a draft that answer mode started resolves the request; every ordinary reply, whatever it says, is a clarification and leaves it open');
     // A proposed answer is the v1 button: a click sends "@author answer"; Shift-click puts it in the composer with the reply link (when the
     // page can do that) and sends nothing; a refused send keeps the buttons and says why.
-    const proposedAnswers = await first.evaluate(async () => {
+    const proposedAnswers = await rootedEvaluate(first, async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const sent = [], composed = [];
       const wrap = answerControls({ proposed_answers: ['Proceed', 'Hold'] }, async value => { sent.push(value); return true; }, { mention: '@tess', compose: text => composed.push(text) });
@@ -1108,7 +1108,7 @@ async function main() {
     // Open Questions on a phone: full screen, heading inside the border, 40px targets, the action bar
     // stays on screen with long content, and tapping the Other box chooses Other.
     await first.setViewport({ width: 390, height: 780 });
-    const phoneQuestions = await first.evaluate(async () => {
+    const phoneQuestions = await rootedEvaluate(first, async () => {
       const answerControls = await (async () => { const { options } = await import('preact'); options.debounceRendering = run => run(); /* these checks read the page straight after a click: draw at once, not on the next turn */ const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js'); return (item, submit, options = {}) => { const host = document.createElement('div'); render(html`<${AnswerControls} item=${item} submit=${submit} ...${options} />`, host); return host.firstElementChild; }; })();
       const options = Array.from({ length: 8 }, (_, index) => `Option ${index + 1}: a deliberately long label that wraps across more than one line on a narrow phone screen`);
       const host = answerControls({ id: 'oq-phone', open_questions: [
@@ -1151,7 +1151,7 @@ async function main() {
     assert.ok(phoneQuestions.targets.every(target => target.h >= 39.5) && phoneQuestions.rows.every(height => height >= 39.5), `Open Questions targets under 40px: ${JSON.stringify([phoneQuestions.targets, phoneQuestions.rows])}`);
     assert.deepEqual([phoneQuestions.before.disabled, phoneQuestions.before.checked, phoneQuestions.afterFocus.checked, phoneQuestions.afterFocus.answered, phoneQuestions.afterTyping], [false, false, true, '0/2 answered', '1/2 answered'], 'tapping Other did not choose it');
     assert.deepEqual([phoneQuestions.closeQuiet, phoneQuestions.backQuiet, phoneQuestions.nextQuiet], [true, true, false], 'Close and Back must be secondary, Next primary');
-    await first.evaluate(async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
+    await rootedEvaluate(first, async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
     const stableAnswerControls = await first.evaluate(async () => {
       const main = document.createElement('div'), thread = document.createElement('div'); document.body.append(main, thread);
@@ -1277,7 +1277,7 @@ async function main() {
     });
     assert.ok(Math.abs(thumbs.wide[0] / thumbs.wide[1] - 5) < 0.2 && thumbs.wide[0] <= 220.5, `a panorama thumbnail keeps its 5:1 shape: ${JSON.stringify(thumbs)}`);
     assert.ok(Math.abs(thumbs.tall[0] / thumbs.tall[1] - 0.25) < 0.02 && thumbs.tall[1] <= 180.5, `a portrait thumbnail keeps its 1:4 shape: ${JSON.stringify(thumbs)}`);
-    const nativeHistoryLayout = await first.evaluate(async () => {
+    const nativeHistoryLayout = await rootedEvaluate(first, async () => {
       const { Chat } = await import('/js/chat.js');
       const list = document.createElement('div'); document.body.append(list); const chat = window.__fixtureChat(list);
       chat.refreshReactions = () => {};
@@ -1293,7 +1293,7 @@ async function main() {
       chat.list.remove(); return result;
     });
     assert.deepEqual(nativeHistoryLayout, { label: 'bot@repo', planInBubble: true, escaped: true, injected: false, departed: 'Agent 123456' });
-    const identityHeader = await first.evaluate(async () => {
+    const identityHeader = await rootedEvaluate(first, async () => {
       const { Chat } = await import('/js/chat.js');
       const list = document.createElement('div'); document.body.append(list); const chat = window.__fixtureChat(list);
       chat.agents = new Map([['live', { id: 'live', name: 'Live', tool: 'claude', model: 'new-model', observed: 'in_turn' }], ['gone', { id: 'gone', name: 'Gone', tool: 'claude', model: 'opus', observed: 'stopped' }], ['wait', { id: 'wait', name: 'Wait', tool: 'pi', model: 'gemma', observed: 'idle', recovery_block: true }]]);
@@ -1377,7 +1377,7 @@ async function main() {
     assert.deepEqual(identityHeader.liveAfter, ['dot-offline', 'lost']);
     assert.equal(identityHeader.numberText, '#905');
     // A message's actions: one compact toolbar (react, find another reaction, reply, thread, ⋮ More actions).
-    const messageActions = await first.evaluate(async () => {
+    const messageActions = await rootedEvaluate(first, async () => {
       const { Chat } = await import('/js/chat.js');
       const out = {};
       for (const variant of ['c']) {
@@ -1441,7 +1441,7 @@ async function main() {
     assert.equal(await first.evaluate(() => Boolean(document.querySelector('script[src="/vendor/mermaid.min.js"]'))), false, 'Mermaid stays unloaded without diagrams');
     // Mermaid with its real library: a label that is HTML, in the diagram or through its own %%{init}%% block that tries to turn HTML labels on or the
     // security level down, is drawn as text. No form, image or script of the diagram's making is in the page, and nothing ran.
-    const mermaidSafety = await first.evaluate(async () => {
+    const mermaidSafety = await rootedEvaluate(first, async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');
       const payload = '<form action="https://evil.example"><input name=x></form><img src=x onerror="window.__mermaidXss=1">';
       const sources = [
@@ -1462,7 +1462,7 @@ async function main() {
       return out;
     });
     assert.deepEqual(mermaidSafety, [1, 2, 3, 4].map(() => ({ svg: true, active: 0, links: 0, asText: true, ran: false })), 'a Mermaid label must be text: HTML in it, or an init block turning HTML labels on, must not reach the page');
-    const planSafety = await first.evaluate(async () => {
+    const planSafety = await rootedEvaluate(first, async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');
       const attack = '<img src=x onerror="window.__planXss=1"><script>window.__planXss=1</script>';
       const samples = [
@@ -1487,7 +1487,7 @@ async function main() {
     });
     assert.deepEqual(planSafety, { blocks: 16, raw: 4, scripts: 0, text: true, appendixClosed: true, executed: false });
     // [group a] Nested lists, task items and rules in a message, with their styles.
-    const listParity = await first.evaluate(async () => {
+    const listParity = await rootedEvaluate(first, async () => {
       const { renderMarkdown } = await import('/js/markdown.js');
       const message = document.createElement('div'); message.className = 'chat-msg-body md-rendered';
       message.append(renderMarkdown('- a\n  - b\n- [x] done\n- [ ] todo\n\n---\n\n1. one\n   - sub'));
@@ -1500,7 +1500,7 @@ async function main() {
     assert.deepEqual(listParity, { nested: 1, ordered: 1, tasks: 2, checked: 1, rules: 1, rule: '1px', nestedMargin: '2px' }, 'nested lists, task items and a rule render, with their styles');
     // [end group a]
     // [group b] A fence that never closes is its opening line as typed, then the rest as Markdown.
-    const fenceParity = await first.evaluate(async () => {
+    const fenceParity = await rootedEvaluate(first, async () => {
       const { renderMarkdown } = await import('/js/markdown.js');
       const message = document.createElement('div'); message.append(renderMarkdown('```js\nnever closed\n\n- after'));
       document.body.append(message);
@@ -1510,7 +1510,7 @@ async function main() {
     assert.deepEqual(fenceParity, { literal: true, blocks: 0, list: 1 }, 'an unterminated fence is literal and the rest is Markdown');
     // [end group b]
     // [group c] Plan blocks: quote line breaks, the compact code block styling, diffs, string data, and a diagram retried once.
-    const planParity = await first.evaluate(async () => {
+    const planParity = await rootedEvaluate(first, async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');
       const plan = renderVisualPlan({ visual_plan: [
         { type: 'markdown', data: { markdown: '> one\n> two\n\n```\ncode here\n```' } }, { type: 'markdown', data: 'string **data**' },
@@ -1539,7 +1539,7 @@ async function main() {
     assert.deepEqual([planParity.plan.added, planParity.plan.removed, planParity.plan.diffMarked, planParity.plan.diffText], [1, 1, true, '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n keep\n-old\n+new'], 'a plan diff block uses the diff renderer and keeps its text');
     assert.deepEqual([planParity.recovers, planParity.fails], [{ runs: 2, svg: true, failed: false }, { runs: 2, svg: false, failed: true }], 'a diagram is retried once: it recovers on the second run, and gives up after it');
     // A plan that is filled again in place: a markdown host that cannot draw shows its raw text, a prototype keeps a screen on show, and a numeric 0 prints nothing.
-    const planEdits = await first.evaluate(async () => {
+    const planEdits = await rootedEvaluate(first, async () => {
       const { fillVisualPlan } = await import('/js/visual-plan.js');
       const root = document.createElement('div'); document.body.append(root);
       const real = Element.prototype.replaceChildren;
@@ -1564,7 +1564,7 @@ async function main() {
     assert.deepEqual(planEdits.proto, { third: [false, false, true], shown: [true], pressed: ['true'] }, 'an edited prototype with fewer screens keeps one on show');
     assert.deepEqual(planEdits.zero, { header: 'annotated-code', note: 'a' }, 'a numeric 0 line or title prints nothing');
     // A wide line in a plan diff wraps inside its block, and every line's tint spans the block's full width, short lines included.
-    const wideDiff = await first.evaluate(async () => {
+    const wideDiff = await rootedEvaluate(first, async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');
       const plan = renderVisualPlan({ visual_plan: [{ type: 'diff', data: { diff: `--- a/f\n+++ b/f\n@@ -1 +1 @@\n-short\n+${'long '.repeat(120)}` } }] });
       const bubble = document.createElement('div'); bubble.className = 'chat-msg-bubble'; bubble.style.width = '360px'; bubble.append(plan); document.body.append(bubble);
@@ -1577,7 +1577,7 @@ async function main() {
     assert.ok(wideDiff.lines.every(width => Math.abs(width - Math.max(...wideDiff.lines)) <= 1), `every diff line spans the same, full width: ${JSON.stringify(wideDiff)}`);
     // [end group c]
     // [group d] Autolinks in angle brackets, link titles, and spaces in an address.
-    const linkParity = await first.evaluate(async () => {
+    const linkParity = await rootedEvaluate(first, async () => {
       const { renderMarkdown } = await import('/js/markdown.js');
       const message = document.createElement('div'); message.append(renderMarkdown('<https://example.test/p> and [t](https://example.test/ "Title") and [s](https://example.test/a b) and <javascript:alert(1)>'));
       document.body.append(message);
@@ -1587,7 +1587,7 @@ async function main() {
     });
     assert.deepEqual(linkParity, { auto: 'https://example.test/p', title: 'https://example.test/', space: 's', links: 3, unsafe: true }, 'angle autolinks, titles and spaced addresses link; an unsafe angle address stays text');
     // [end group d]
-    const diagramSafety = await first.evaluate(async () => {
+    const diagramSafety = await rootedEvaluate(first, async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');
       const source = 'flowchart LR\n A["<img src=x onerror=window.__planXss=1>"] --> B["safe"]';
       const plan = renderVisualPlan({ visual_plan: [{ type: 'diagram', data: { mermaid: source } }] });
@@ -1684,7 +1684,7 @@ async function main() {
     const usageStatus = await first.evaluate(async () => (await fetch('/api/usages')).status);
     assert.equal(usageStatus, 503, 'usage reader should be disabled in UI smoke');
     assert.equal(await first.evaluate(() => typeof crypto.randomUUID), 'undefined');
-    assert.match(await first.evaluate(async () => (await import('/js/uuid.js')).uuid()), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.match(await rootedEvaluate(first, async () => (await import('/js/uuid.js')).uuid()), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     await first.click('#project-open');
     assert.equal(await first.$eval('#project-dialog', el => el.open && document.activeElement === el.querySelector('[name=name]')), true, 'new project dialog did not focus the name');
     await domClick(first, '#project-form button[type=submit]');
@@ -1867,7 +1867,7 @@ async function main() {
     await first.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task');
     await first.waitForFunction(() => document.querySelector('#messages')?.dataset.empty === 'true');
     assert.equal(await first.$eval('#messages', el => getComputedStyle(el, '::before').content), '"No messages in this room yet."', 'an empty room says so');
-    assert.deepEqual(await first.evaluate(async () => { const { Chat } = await import('/js/chat.js'), list = document.querySelector('#messages'), notice = document.createElement('article'); notice.className = 'chat-msg chat-msg-system'; list.append(notice); Chat.prototype.pageDrawn.call({ list }); const withNotice = list.dataset.empty; notice.remove(); Chat.prototype.pageDrawn.call({ list }); return [withNotice, list.dataset.empty]; }), ['false', 'true'], 'a system message hides the empty-room hint');
+    assert.deepEqual(await rootedEvaluate(first, async () => { const { Chat } = await import('/js/chat.js'), list = document.querySelector('#messages'), notice = document.createElement('article'); notice.className = 'chat-msg chat-msg-system'; list.append(notice); Chat.prototype.pageDrawn.call({ list }); const withNotice = list.dataset.empty; notice.remove(); Chat.prototype.pageDrawn.call({ list }); return [withNotice, list.dataset.empty]; }), ['false', 'true'], 'a system message hides the empty-room hint');
     assert.deepEqual(await first.$eval('#composer .composer-aa', el => ({ icon: el.querySelectorAll('svg').length, text: el.textContent.trim() })), { icon: 1, text: '' }, 'the formatting switch is an icon, not the letters Aa');
     assert.deepEqual(await first.evaluate(() => { const info = document.querySelector('#room-info'), members = document.querySelector('#room-members'); return [info.parentElement.className, info.previousElementSibling === members]; }), ['room-heading', true], 'the room settings button sits next to the member-count pill');
     await domClick(first, '#room-info');
@@ -2129,7 +2129,7 @@ async function main() {
     // The shared in-app dialog (the page's own flows have it answered for them above): focus, Escape, Enter, validation, one at a time.
     {
       const page = second;
-      await page.evaluate(async () => { const v = new URL([...document.scripts].find(script => script.src.includes('/js/app.js')).src).search; window.__dialogs = await import('/js/dialogs.js' + v); });
+      await rootedEvaluate(page, async () => { const v = new URL([...document.scripts].find(script => script.src.includes('/js/app.js')).src).search; window.__dialogs = await import('/js/dialogs.js' + v); });
       const state = () => page.evaluate(() => { const dialog = document.querySelector('#app-dialog'); return dialog?.open ? { title: dialog.querySelector('h2').textContent, ok: dialog.querySelector('.app-dialog-ok').textContent, cancelShown: !dialog.querySelector('.app-dialog-cancel').hidden, focus: document.activeElement.className || document.activeElement.name, error: dialog.querySelector('.error').textContent } : null; });
       const result = key => page.evaluate(key => window[key], key);
       await page.focus('#settings-toggle');
@@ -2162,7 +2162,7 @@ async function main() {
     }
     // A known :shortcode: in message text becomes its emoji; code, links, unknown names and clock-like text stay as they are.
     {
-      const html = await second.evaluate(async () => {
+      const html = await rootedEvaluate(second, async () => {
         const v = new URL([...document.scripts].find(script => script.src.includes('/js/app.js')).src).search;
         const { expandShortcodes } = await import('/js/emoji-data.js' + v);
         const box = document.createElement('div'); box.innerHTML = 'thanks :pray: and :nope_not_real: at 10:30:15 <code>:pray:</code> <a href="#">:pray:</a>';
@@ -2177,10 +2177,10 @@ async function main() {
     {
       // (An experiment may be running to be chosen between: then each has one visible pill and its option set; with none, the pill is hidden and no option is set.)
       // The app's own module instance (the one A12-4's answer style registers in) carries the page's version query; a bare import would be a second, empty copy.
-      const running = await first.evaluate(async () => { const v = new URL([...document.scripts].find(script => script.src.includes('/js/app.js')).src).search; return (await import('/js/ui-variant.js' + v)).ACTIVE.slice(); });
+      const running = await rootedEvaluate(first, async () => { const v = new URL([...document.scripts].find(script => script.src.includes('/js/app.js')).src).search; return (await import('/js/ui-variant.js' + v)).ACTIVE.slice(); });
       assert.deepEqual(await first.$$eval('.topbar .ui-variant-toggle', nodes => nodes.map(el => el.hidden)), running.length ? running.map(() => false) : [true], 'the pill is hidden with no experiment running, and there is one per running experiment');
       assert.deepEqual(await first.evaluate(() => [...document.documentElement.getAttributeNames()].filter(name => name.startsWith('data-ui-') && name !== 'data-ui-experiment').sort()), running.map(key => `data-ui-${key}`).sort(), 'and only the running experiments have an option set');
-      const widths = await first.evaluate(async () => {
+      const widths = await rootedEvaluate(first, async () => {
         const { renderMarkdown } = await import('/js/markdown.js');
         const host = document.createElement('div'); host.className = 'chat-msg-body md-rendered'; host.style.width = '1200px';
         host.append(renderMarkdown('A paragraph of text.\n\n- a list item\n\n> a quote\n\n```\ncode\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |'));
@@ -2193,7 +2193,7 @@ async function main() {
       assert.ok(widths.code === '100%' && widths.table === '100%', `code and tables use the bubble's width: ${JSON.stringify(widths)}`);
     }
     // The A/B/C pill is the experiment framework: hidden with no experiment, otherwise it names the test and cycles the options.
-    const pill = await first.evaluate(async () => {
+    const pill = await rootedEvaluate(first, async () => {
       const { defineExperiment, initUIVariant, activeVariant } = await import('/js/ui-variant.js');
       localStorage.removeItem('aimebu2.ui.variant.smoke'); localStorage.removeItem('aimebu2.ui.variant.other');
       defineExperiment('smoke', 'smoke question', ['first', 'second', 'third']);
@@ -2264,7 +2264,7 @@ async function main() {
     await first.locator('#composer textarea').fill('Reply body'); await first.locator('#composer button[type=submit]').click();
     await first.waitForFunction(() => document.querySelectorAll('.chat-msg').length === 2);
     assert.equal(await first.$eval('article.chat-msg:nth-of-type(2) .quote', el => /^↪ #\d+ (owner): \S/.test(el.textContent)), true, 'a reply quotes a snippet of its parent');
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { messageSnippet } = await import('/js/chat.js' + new URL(document.querySelector('script[type=module]').src).search);
       return [messageSnippet({ body: '  a\n\n  b   c ' }), messageSnippet({ body: '', attachments: [{}] }), messageSnippet({ body: 'x'.repeat(200) }).length, messageSnippet({ body: 'word '.repeat(40) }).endsWith('…'), messageSnippet({ body: '' }), messageSnippet(undefined), messageSnippet({ body: '**Done** with `code`, [a link](http://x), _soft_ and snake_case_name\n> quoted' }), messageSnippet({ body: '#42 and #general\n## Heading' })];
     }), ['a b c', '[attachment]', 96, true, '', '', 'Done with code, a link, soft and snake_case_name quoted', '#42 and #general Heading'], 'the snippet is one line, cut with an ellipsis, and has no Markdown syntax');
@@ -2318,7 +2318,7 @@ async function main() {
     async function post(body) { await second.evaluate(async ({ roomID, body, csrf }) => { const r = await fetch(`/api/rooms/${roomID}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ body }) }); if (!r.ok) throw new Error(await r.text()); }, { roomID, body, csrf }); }
     assert.equal(await first.$eval('#messages', el => el.hasAttribute('aria-live')), false, 'the message list must not be a live region');
     assert.equal(await first.$eval('#live-announcer', el => el.textContent), '', 'opening a room announces nothing');
-    const announcerRules = await first.evaluate(async () => {
+    const announcerRules = await rootedEvaluate(first, async () => {
       const { LiveAnnouncer } = await import('/js/live-region.js');
       const log = [], announcer = new LiveAnnouncer(document.createElement('div'));
       announcer.queue = item => log.push(item.id);
@@ -2391,7 +2391,7 @@ async function main() {
     // A reader's scroll that lands in a frame after its scroll-event step, followed by a resize callback in the same frame, must not be undone:
     // the pinned list is not dragged back to the bottom (that swallowed the older-page request above). A detached list of its own, so no
     // message of the room moves.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { ScrollAnchor } = await import('/js/scroll-anchor.js');
       const list = document.createElement('div'); list.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:300px;overflow:auto;overflow-anchor:none;visibility:hidden';
       for (let i = 0; i < 30; i++) { const item = document.createElement('article'); item.className = 'chat-msg'; item.style.height = '60px'; list.append(item); }
@@ -2476,7 +2476,7 @@ async function main() {
     assert.deepEqual(await md.$$eval('.md-table-wrap th', cells => cells.map(el => getComputedStyle(el).textAlign)), ['left', 'right']);
     assert.equal(await md.$eval('pre code', el => getComputedStyle(el).display), 'block');
     const tricky = '| L | C | R |\n| :--- | :---: | ---: |\n| **safe** | `a|b` | <img src=x onerror=alert(1)> |\n| short |\n| extra | middle | one | more |';
-    const tableCheck = await first.evaluate(async source => {
+    const tableCheck = await rootedEvaluate(first, async source => {
       const { renderMarkdown } = await import('/js/markdown.js');
       const host = document.createElement('div'); host.className = 'chat-msg-body md-rendered'; host.append(renderMarkdown(source)); document.body.append(host);
       const result = { rows: host.querySelectorAll('tbody tr').length, cells: [...host.querySelectorAll('tbody tr')].map(row => row.cells.length), align: [...host.querySelectorAll('thead th')].map(el => getComputedStyle(el).textAlign), html: host.innerHTML, last: host.querySelector('tbody tr:last-child td:last-child').textContent };
@@ -2488,7 +2488,7 @@ async function main() {
     assert.equal(tableCheck.html.includes('<img'), false, 'table cell HTML must stay escaped');
     assert.equal(tableCheck.last, 'one | more');
     // Underline is <u>…</u>: it renders as underline (with other marks inside), and nothing else in angle brackets becomes markup.
-    const underlineCheck = await first.evaluate(async () => {
+    const underlineCheck = await rootedEvaluate(first, async () => {
       const { renderMarkdown } = await import('/js/markdown.js');
       const html = source => { const host = document.createElement('div'); host.append(renderMarkdown(source)); return host.innerHTML; };
       return { plain: html('a <u>under</u> b'), nested: html('<u>**bold** in</u>'), open: html('<u>never closed'), empty: html('<u></u>'), other: html('<b>x</b> <script>1</script> <u><img src=x onerror=1></u>') };
@@ -2498,14 +2498,14 @@ async function main() {
     assert.equal(underlineCheck.open, '<p>&lt;u&gt;never closed</p>');
     assert.equal(underlineCheck.empty, '<p>&lt;u&gt;&lt;/u&gt;</p>');
     assert.equal(/<(b|script|img)[ >]/.test(underlineCheck.other), false, 'angle brackets other than <u> must stay text');
-    const shortRules = await first.evaluate(async () => {
+    const shortRules = await rootedEvaluate(first, async () => {
       const { renderMarkdown } = await import('/js/markdown.js');
       const host = document.createElement('div'); host.append(renderMarkdown('| Center | Right | Both | Plain |\n| :-: | -: | :- | - |\n| c | r | b | p |'));
       return { table: !!host.querySelector('table'), align: [...host.querySelectorAll('th')].map(cell => cell.className) };
     });
     assert.equal(shortRules.table, true, 'one-dash GFM table delimiters render a table');
     assert.deepEqual(shortRules.align, ['md-th md-align-center', 'md-th md-align-right', 'md-th md-align-left', 'md-th md-align-left']);
-    const rules = await first.evaluate(async () => {
+    const rules = await rootedEvaluate(first, async () => {
       const { renderMarkdown, renderRaw, copyText } = await import('/js/markdown.js');
       const { renderEntityRefs } = await import('/js/entity-refs.js');
       const render = source => { const host = document.createElement('div'); host.append(renderMarkdown(source)); renderEntityRefs(host, {}); return host; };
@@ -2768,9 +2768,9 @@ async function main() {
       const before = first.viewport();
       for (const width of [1440, 390]) {
         await first.setViewport({ width, height: 900 });
-        await first.evaluate(async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
+        await rootedEvaluate(first, async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
-        const fit = await first.evaluate(async () => {
+        const fit = await rootedEvaluate(first, async () => {
           const { Chat } = await import('/js/chat.js');
           const held = document.querySelector('#messages'); held.id = 'messages-held';
           const list = document.createElement('div'); list.id = 'messages'; list.className = held.className; held.after(list);
@@ -2808,7 +2808,7 @@ async function main() {
     // Hovering a thumbnail never moves the image out of its frame: the frame (the button, whose border shows on hover) hugs the image, the
     // image stays inside it before and while the pointer is over it, and a long file name never widens the figure past the image.
     {
-      await first.evaluate(async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
+      await rootedEvaluate(first, async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
       const added = await first.evaluate(async () => {
         const held = document.querySelector('#messages'); held.id = 'messages-held';
@@ -2904,7 +2904,7 @@ async function main() {
       assert.deepEqual(await first.evaluate(() => ({ shown: !document.querySelector('#spawn-start-in').hidden, value: document.querySelector('#spawn-start-room').selectedOptions[0]?.textContent })), { shown: true, value: 'UI smoke › Nested task' }, 'a start from v1 history says which room it starts in (project › room), the room that holds the agent v1 history (the nested task room the fixture message was seeded into)');
       // Which entry the dialog picks: a continued claude session takes the native claude entry even when a Docker one sorts first (and leaves
       // other tools and containers unselectable), and a fresh start only preselects the v1 tool without locking the others.
-      assert.deepEqual(await first.evaluate(async () => {
+      assert.deepEqual(await rootedEvaluate(first, async () => {
         const { resumeToolChoice } = await import('/js/spawn-model.js');
         const pick = (resume, catalog) => {
           const choice = resumeToolChoice(catalog, resume), first = catalog.findIndex(tool => tool.available);
@@ -2946,7 +2946,7 @@ async function main() {
       await first.evaluate(() => { if (!document.querySelector('#inbox-view').hidden) document.querySelector('#inbox-toggle').click(); });
       await first.waitForFunction(() => document.querySelector('#inbox-view').hidden);
     }
-    assert.equal(await first.evaluate(async () => {
+    assert.equal(await rootedEvaluate(first, async () => {
       const { InboxNotifications } = await import('/js/inbox-notifications.js');
       const original = window.Notification;
       let note, opened;
@@ -3191,7 +3191,7 @@ async function main() {
       // usages_updated is a transient frame: ignored before `ready`, then handed to onUsagesUpdated.
       const probeContext = await browser.createBrowserContext(), probe = await probeContext.newPage();
       await gotoPage(probe, origin);
-      const pushFrames = await probe.evaluate(async () => {
+      const pushFrames = await rootedEvaluate(probe, async () => {
         const { EventStream } = await import('/js/events.js');
         const original = window.WebSocket; const sockets = [];
         class FakeSocket { constructor() { sockets.push(this); } close() { this.onclose?.(); } emit(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); } }
@@ -3358,7 +3358,7 @@ async function main() {
           await setupPage.click('#onboarding-setup-harness');
           await setupPage.waitForSelector('#onboarding-view [data-step="harnesses"]:not([hidden])');
           // Once a harness with a model exists (stubbed through the same module) Continue is enabled and the last step offers Spawn.
-          const withHarness = await setupPage.evaluate(async () => {
+          const withHarness = await rootedEvaluate(setupPage, async () => {
             const { Onboarding } = await import('/js/pages/onboarding/page.js');
             document.querySelectorAll('#onboarding-settings-harnesses').forEach(node => node.remove());
             // Leaving the step while it is still loading must not start the readiness poll afterwards.
@@ -3380,7 +3380,7 @@ async function main() {
           assert.deepEqual(withHarness, { lateWatch: null, enabled: true, ready: true, spawn: false, setup: true, note: true }, 'with a harness the onboarding continues to Spawn, and tells the app one is ready (a skip from earlier is then forgotten)');
           // Skip after a harness became ready (it saves on its own while the step is open) is not a skip: nothing is recorded and Spawn is offered.
           // Ticking a detected harness enables Continue, which adds it before going on.
-          assert.deepEqual(await setupPage.evaluate(async () => {
+          assert.deepEqual(await rootedEvaluate(setupPage, async () => {
             const { Onboarding } = await import('/js/pages/onboarding/page.js');
             document.querySelectorAll('#onboarding-settings-harnesses').forEach(node => node.remove());
             let ready = false, skipped = 0;
@@ -3410,7 +3410,7 @@ async function main() {
           'Skip after a harness is ready is no skip; a ticked harness enables Continue, which adds it and shows the result before going on');
           // Continue is one run at a time, and its status survives the poll: while harnesses are being added neither a poll nor a second
           // click may re-enable it or add them again; a harness added without a model keeps its message and its disabled Continue.
-          assert.deepEqual(await setupPage.evaluate(async () => {
+          assert.deepEqual(await rootedEvaluate(setupPage, async () => {
             const { Onboarding } = await import('/js/pages/onboarding/page.js');
             document.querySelectorAll('#onboarding-settings-harnesses').forEach(node => node.remove());
             let ready = false, adds = 0, finish;
@@ -3446,7 +3446,7 @@ async function main() {
             after: { disabled: true, status: 'The harness was added but has no model yet. Add a model by hand, or retry Auto-detect in its models, then Continue.', stayed: true, same: true } },
           'Continue adds once, and a harness added without a model keeps its message and a disabled Continue');
           // The Harnesses list tells the app the same, but only for a harness that can start an agent: enabled, with a model.
-          assert.deepEqual(await setupPage.evaluate(async () => {
+          assert.deepEqual(await rootedEvaluate(setupPage, async () => {
             const { anyReady } = await import('/js/pages/harnesses/use-harnesses.js');
             const answers = rows => anyReady(rows) ? 1 : 0;
             return [answers([{ enabled: true, models: [{ slug: 'm' }] }]), answers([{ enabled: false, models: [{ slug: 'm' }] }]), answers([{ enabled: true, models: [] }]), answers([])];
@@ -3793,7 +3793,7 @@ async function main() {
       await domClick(settingsPage, '#notification-sound-preview');
       const uploaded = await settingsPage.$eval('#notification-sound', el => el.value);
       assert.equal((await settingsPage.evaluate(async id => { const response = await fetch(`/api/sounds/${id.slice(5)}`); return [response.status, response.headers.get('content-type')]; }, uploaded)).join(), '200,audio/wav');
-      assert.equal(await settingsPage.evaluate(async () => {
+      assert.equal(await rootedEvaluate(settingsPage, async () => {
         const { InboxNotifications } = await import('/js/inbox-notifications.js');
         const alerts = new InboxNotifications(() => {});
         alerts.soundID = 'user:snd_gone';
@@ -3992,7 +3992,7 @@ async function main() {
       // A second automatic-switching block (the page's own component, over the same intercepted API) plays the open tab; the server's state
       // moves between the page calls. `mountQuota` puts such a block inside the Usages section; anything outside the modal Settings dialog is
       // inert and cannot take focus.
-      const mountQuota = source => settingsPage.evaluate(async source => {
+      const mountQuota = source => rootedEvaluate(settingsPage, async source => {
         const version = new URL(document.querySelector('script[type=module][src]').src).search;
         const { QuotaStore } = await import(`/js/pages/usages/quota-store.js${version}`);
         const { QuotaBlock } = await import(`/js/pages/usages/quota-block.js${version}`);
@@ -4076,7 +4076,7 @@ async function main() {
       await settingsPage.evaluate(() => document.querySelector('#health-toggle').click());
       // Rebuilding the agent list does not ask for the limit guard again: it is read once per sign-in and then on the timer, and a
       // person who is not the owner is not asked again at all.
-      const fresh = () => settingsPage.evaluate(async () => {
+      const fresh = () => rootedEvaluate(settingsPage, async () => {
         const version = new URL(document.querySelector('script[type=module][src]').src).search;
         const { Health } = await import(`/js/pages/health/page.js${version}`);
         const health = new Health({ setHealth() {}, rooms: new Map() }, { cards: new Map() }, () => {}, () => {});
@@ -4274,7 +4274,7 @@ async function main() {
     await harnessChecks();
     await domClick(settingsPage, '#settings-close');
     // Onboarding embeds the same page with its own ids: Settings' copy stays alone in the page, and opening it leaves the step's alone.
-    assert.deepEqual(await settingsPage.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(settingsPage, async () => {
       const { Onboarding } = await import('/js/pages/onboarding/page.js');
       document.querySelectorAll('#onboarding-settings-harnesses').forEach(node => node.remove());
       const step = window.__onboarding = new Onboarding({ create: async () => {}, spawn: () => {}, harnessReady: async () => true, pollMs: 50 });
@@ -4381,7 +4381,7 @@ async function main() {
       await agentPage.$eval('article.chat-msg:last-of-type .chat-msg-body .mention[role=button]', el => el.click());
       await agentPage.waitForFunction(() => document.querySelector('#agents-panel').classList.contains('profile-open'), { timeout: 10000 });
       await agentPage.$eval('#agent-profile-close', el => el.click());
-      const marked = await agentPage.evaluate(async () => {
+      const marked = await rootedEvaluate(agentPage, async () => {
         const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
         const host = document.createElement('div'); host.innerHTML = '<p>@owner and @ada and @bert and @here</p>'; document.body.append(host);
         highlightMentions(host, new MentionIndex([{ slug: 'ada', role_key: 'worker' }], 'proj-1', ['owner', 'bert'], [], 'Owner'));
@@ -4392,7 +4392,7 @@ async function main() {
       assert.deepEqual(marked[0], [['@owner', true, null], ['@ada', false, 'button'], ['@bert', false, null], ['@here', false, null]], 'only a mention of the viewer is marked as theirs; only an agent opens a profile');
       assert.deepEqual([marked[1][0], marked[1][1][1]], [['rgb(227, 160, 8)', '500'], '500'], 'a mention reads as in v1: weight 500, the viewer\'s own in amber');
       // A slug one agent shares with a person's login addresses both (the server's rule), so the plain form is a live mention that opens the agent; the qualified form names the agent alone.
-      const qualified = await agentPage.evaluate(async () => {
+      const qualified = await rootedEvaluate(agentPage, async () => {
         const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
         const host = document.createElement('div'); host.innerHTML = '<p>@ada and @ada@proj-1 and @ada@other</p>'; document.body.append(host);
         highlightMentions(host, new MentionIndex([{ slug: 'ada', role_key: 'worker' }], 'proj-1', ['ada'], [], ''));
@@ -4506,7 +4506,7 @@ async function main() {
     }
     // @mentions of an agent that wrote in the room but is no longer a member (departed, or imported) are highlighted too.
     {
-      const marked = await agentPage.evaluate(async () => {
+      const marked = await rootedEvaluate(agentPage, async () => {
         const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
         const host = document.createElement('div'); host.innerHTML = '<p>hi @nina and @nina@other-proj and @ghost and @ada</p>'; document.body.append(host);
         highlightMentions(host, new MentionIndex([{ slug: 'ada', role_key: 'worker' }], 'proj-1', [], ['nina@other-proj', 'nina']));
@@ -4516,7 +4516,7 @@ async function main() {
     }
     // Small parity fixes: timestamps, the owner icon in Light, a thread code block, the attachment caption.
     {
-      const report = await agentPage.evaluate(async () => {
+      const report = await rootedEvaluate(agentPage, async () => {
         const { renderMarkdown } = await import('/js/markdown.js');
         const out = {};
         // Raw ISO timestamps with nanoseconds never reach the page: the formatter gives relative text, the tooltip the full date.
@@ -4539,7 +4539,7 @@ async function main() {
     }
     // The mention list also offers authors of the room's history that are no longer in it, last, marked as not in the room.
     {
-      const offered = await agentPage.evaluate(async () => {
+      const offered = await rootedEvaluate(agentPage, async () => {
         const { MentionIndex } = await import('/js/mentions.js');
         const index = new MentionIndex([{ slug: 'ada', role_key: 'worker', tool: 'codex', model: 'm' }], 'proj-1', ['bert'], ['nina@other-proj', 'nina', 'ada']);
         return { all: index.candidates('').slice(-3).map(item => `${item.insertText}|${item.preview}`), filtered: index.candidates('ni').map(item => item.insertText) };
@@ -4547,7 +4547,7 @@ async function main() {
       assert.deepEqual(offered.all.slice(-2), ['@bert|human', '@nina|not in room'], 'a historical author is offered last, once, as not in the room (a current member is not repeated)');
       assert.deepEqual(offered.filtered, ['@nina'], 'the offer follows the prefix');
       // An agent is listed with its project, dim, after its name; a person is not; the inserted text is the name alone.
-      const projectRow = await agentPage.evaluate(async () => {
+      const projectRow = await rootedEvaluate(agentPage, async () => {
         // The server versions every module URL, so import the same instances the app runs (an unversioned URL is a second copy).
         const version = new URL(document.querySelector('script[type=module][src]').src).search;
         const { MentionIndex } = await import(`/js/mentions.js${version}`), { setProjectNames } = await import(`/js/sender-identity.js${version}`);
@@ -4568,12 +4568,12 @@ async function main() {
     }
     // The room list previews the last message as plain text: a fenced diff reads "[diff]", never raw Markdown.
     {
-      const { previewText } = await agentPage.evaluate(async () => ({ previewText: (await import('/js/preview.js')).previewText('```diff\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n```') }));
+      const { previewText } = await rootedEvaluate(agentPage, async () => ({ previewText: (await import('/js/preview.js')).previewText('```diff\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n```') }));
       assert.equal(previewText, '[diff]', 'a diff previews as [diff]');
     }
     // Code in messages: highlight.js tokens, diff lines, raw text on Copy, inert markup, and a lazy load.
     {
-      const report = await agentPage.evaluate(async () => {
+      const report = await rootedEvaluate(agentPage, async () => {
         const { renderMarkdown } = await import('/js/markdown.js');
         const out = {}, copies = [];
         const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -4611,9 +4611,9 @@ async function main() {
       const lazy = await agentContext.newPage(); await lazy.setViewport({ width: 1100, height: 720 });
       const fetched = []; lazy.on('request', request => { if (request.url().includes('/vendor/highlight/')) fetched.push(new URL(request.url()).pathname.replace('/vendor/highlight/', '')); });
       await gotoPage(lazy, `${origin}/?mock_agents=1&mock_inbox=1&mock_held=1`); await appReady(lazy);
-      await lazy.evaluate(async () => { const { renderMarkdown } = await import('/js/markdown.js'); const host = document.createElement('div'); host.append(renderMarkdown('```\nplain\n```\n\n```diff\n-a\n+b\n```\n\n```nonsense\nx\n```')); document.body.append(host); await new Promise(resolve => setTimeout(resolve, 400)); });
+      await rootedEvaluate(lazy, async () => { const { renderMarkdown } = await import('/js/markdown.js'); const host = document.createElement('div'); host.append(renderMarkdown('```\nplain\n```\n\n```diff\n-a\n+b\n```\n\n```nonsense\nx\n```')); document.body.append(host); await new Promise(resolve => setTimeout(resolve, 400)); });
       assert.deepEqual(fetched, [], 'plain, diff and unknown blocks load no highlight.js');
-      await lazy.evaluate(async () => { const { renderMarkdown } = await import('/js/markdown.js'); const host = document.createElement('div'); host.append(renderMarkdown('```py\nprint(1)\n```')); document.body.append(host); for (let i = 0; i < 100 && !host.querySelector('.hljs-built_in, .hljs-title'); i++) await new Promise(resolve => setTimeout(resolve, 50)); });
+      await rootedEvaluate(lazy, async () => { const { renderMarkdown } = await import('/js/markdown.js'); const host = document.createElement('div'); host.append(renderMarkdown('```py\nprint(1)\n```')); document.body.append(host); for (let i = 0; i < 100 && !host.querySelector('.hljs-built_in, .hljs-title'); i++) await new Promise(resolve => setTimeout(resolve, 50)); });
       assert.deepEqual([...fetched].sort(), ['core.js', 'languages/python.js'], 'a python block loads the core and the python grammar only');
       await lazy.close(); await agentPage.bringToFront();
     }
@@ -4732,7 +4732,7 @@ async function main() {
     await agentPage.waitForFunction(() => document.querySelector('#thread-composer textarea').value === '', { timeout: 10000 }).catch(async error => { throw new Error(`Enter did not send the thread reply once the popup was closed (composer still holds ${JSON.stringify(await agentPage.$eval('#thread-composer textarea', el => el.value))}): ${error.message}`); });
     await agentPage.evaluate(() => { window.fetch = window.__realFetch; });
     await domClick(agentPage, '#close-thread');
-    const mentionRules = await agentPage.evaluate(async () => {
+    const mentionRules = await rootedEvaluate(agentPage, async () => {
       const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const { renderMarkdown } = await import('/js/markdown.js');
       const cards = [{ slug: 'sam', role_key: 'worker', model: 'm', tool: 'codex' }, { slug: 'sam', role_key: 'reviewer', model: 'm', tool: 'pi' }, { slug: 'zed', role_key: 'sam', tool: 'x' }, { slug: 'kim', role_key: 'leader' }];
@@ -4746,7 +4746,7 @@ async function main() {
     assert.equal(mentionRules.groups, 2); assert.equal(mentionRules.code, 0);
     assert.deepEqual(mentionRules.candidates, ['@sam@proj-1', '@sam@proj-1'], 'colliding slugs insert the full form');
     assert.deepEqual(mentionRules.roles, ['@leader', '@reviewer'], 'a role key that is also a slug is not offered as a role');
-    const humans = await agentPage.evaluate(async () => {
+    const humans = await rootedEvaluate(agentPage, async () => {
       const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const index = new MentionIndex([{ slug: 'ada', role_key: 'reviewer', model: 'm', tool: 'pi' }, { slug: 'kim', role_key: 'leader', role_deleted: true }], 'proj-1', ['reviewer', 'kim', 'casey']);
       const host = document.createElement('div'); host.textContent = '@reviewer @kim @casey @ada @leader';
@@ -4793,7 +4793,7 @@ async function main() {
       await agentPage.waitForFunction(async () => (await (await fetch('/api/cleanup/settings')).json()).attachment_days === 45);
       await agentPage.$eval('#cleanup-attachment-days', input => { input.value = '90'; input.dispatchEvent(new Event('change', { bubbles: true })); });
       await agentPage.waitForFunction(async () => (await (await fetch('/api/cleanup/settings')).json()).attachment_days === 90);
-      assert.deepEqual(await agentPage.evaluate(async () => {
+      assert.deepEqual(await rootedEvaluate(agentPage, async () => {
         const { Chat } = await import('/js/chat.js'); const holder = document.createElement('div');
         Chat.prototype.renderAttachments.call({}, holder, [{ id: 'att_x', name: 'shot.png', mime: 'image/png', url: '/api/attachments/att_x', removed_at: '2030-01-01T00:00:00Z', removed_after_days: 90 }]);
         return [holder.querySelector('.attachment-removed')?.textContent, !!holder.querySelector('img')];
@@ -4886,7 +4886,7 @@ async function main() {
     await agentPage.waitForSelector('[data-agent-id="agt_mock_worker"]');
     assert.deepEqual(await agentPage.$$eval('.agent-card .agent-expand', buttons => [...new Set(buttons.map(button => `${button.querySelector('.icon-mask')?.className.replace('icon-mask ', '')}|${button.title}`))]), ['icon-mask-chevron-right|Open agent profile'], 'a closed profile is opened by the chevron');
     await agentPage.evaluate(() => document.activeElement?.blur()); // closing returns focus to the row; the member-row steps below start from rest
-    const staleRead = await agentPage.evaluate(async () => {
+    const staleRead = await rootedEvaluate(agentPage, async () => {
       const { HttpAgentSource } = await import('/js/agent-source.js');
       const source = new HttpAgentSource();
       source.agents.set('agt_stale', { id: 'agt_stale', room_id: 'room_stale', desired: 'active', observed: 'idle', desired_rev: 2, generation: 1 });
@@ -4936,7 +4936,7 @@ async function main() {
       assert.ok(whiteIcons[`${name}Dark`] > 0.8, `${name} stays white on a dark theme: ${JSON.stringify(whiteIcons)}`);
     }
     // A turn that began with another agent's reply says so on the card; any other turn does not.
-    const wokenTag = await agentPage.evaluate(async () => {
+    const wokenTag = await rootedEvaluate(agentPage, async () => {
       const { html, render } = await import('/js/ui.js');
       const { AgentCard } = await import('/js/pages/agents/agents-list.js');
       const api = { store: { now: { value: Date.now() }, toggleProfile() {}, control() {} }, onPrivate() {}, onRecovery() {}, openSwitch() {} };
@@ -5438,7 +5438,7 @@ async function main() {
     } else assert.equal(await first.$eval('#spawn-form button[type=submit]', el => el.disabled), true);
     await first.waitForFunction(() => document.querySelector('#spawn-tool-reason').textContent.includes('Settings → Harnesses & models'), { timeout: 10000 }); // with no harness the dialog points to Settings → Harnesses & models
     // The hint is a link for the owner, and plain words for anyone else (who could only be refused): checked on the real class.
-    const hints = await first.evaluate(async () => {
+    const hints = await rootedEvaluate(first, async () => {
       const { hintParts } = await import('/js/spawn-model.js');
       const text = (owner, message) => { const parts = hintParts(message, owner); return [parts.link ? `${parts.before}${parts.link}${parts.after}` : parts.text, !!parts.link]; };
       return { ownerLink: text(true, 'No harness yet. Add a harness in Settings → Harnesses & models.'), other: text(false, 'No harness yet. Add a harness in Settings → Harnesses & models.'),
@@ -5603,7 +5603,7 @@ async function main() {
     await first.waitForFunction(() => document.querySelector('#spawn-form [name=model]')?.value === 'test' && !document.querySelector('#spawn-form button[type=submit]').disabled);
     // A task-room worktree is offered where the project folder is a Git repository (this one is).
     // A non-Git folder hides the option without a warning; an unknown machine leaves it available.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { worktreeOption } = await import('/js/spawn-model.js');
       const form = document.querySelector('#spawn-form'), option = form.querySelector('.spawn-worktree-option');
       const state = () => ({ hidden: option.hidden, disabled: form.elements.worktree.disabled, note: option.querySelector('.spawn-worktree-note').hidden, display: getComputedStyle(option).display });
@@ -5743,7 +5743,7 @@ async function main() {
       assert.equal(listed.status, '');
       assert.deepEqual(listed.lists, ['People in this room', 'Agents in this room', 'One-holder roles']);
       // Hostile names stay text, and a slow answer for a room that was reset is dropped.
-      const inert = await first.evaluate(async () => {
+      const inert = await rootedEvaluate(first, async () => {
         const { RoomMembers } = await import('/js/pages/members/page.js');
         const root = document.createElement('section'); root.innerHTML = '<div class="room-members-status-host"></div><div class="room-members-body"></div>'; document.body.append(root);
         const view = new RoomMembers(root);
@@ -5859,7 +5859,7 @@ async function main() {
     // t2-debug-addressing-trace: the inspector explains each @token. The server paths are covered by Go
     // tests; this pins how the dialog renders ignored, ambiguous, unmatched, and drifted mentions, and that
     // hostile names stay inert.
-    const traceUI = await first.evaluate(async () => {
+    const traceUI = await rootedEvaluate(first, async () => {
       const { MessageDebug } = await import('/js/message-debug.js');
       const original = window.fetch;
       const payload = {
@@ -5921,12 +5921,12 @@ async function main() {
     const stamp = await first.$eval('.chat-msg time[data-relative]', el => ({ text: el.textContent, tip: el.dataset.timeTip || '', iso: el.dateTime }));
     assert.match(stamp.text, /^(just now|\d+[smhd] ago|\d{1,2}[./]\d{1,2}[./]\d{2,4})$/, `message time is not relative: ${stamp.text}`);
     assert.ok(stamp.tip.length > 8 && stamp.iso, 'message time lacks a full-date tooltip (data-time-tip, shown by time-tip.js)');
-    assert.equal(await first.evaluate(async () => {
+    assert.equal(await rootedEvaluate(first, async () => {
       const { relativeTime } = await import('/js/time.js');
       const ago = ms => relativeTime(new Date(Date.now() - ms).toISOString());
       return [ago(2000), ago(30000), ago(5 * 60000), ago(3 * 3600000), ago(2 * 86400000)].join('|');
     }), 'just now|30s ago|5m ago|3h ago|2d ago');
-    assert.equal(await first.evaluate(async () => {
+    assert.equal(await rootedEvaluate(first, async () => {
       const { InboxNotifications } = await import('/js/inbox-notifications.js');
       return new InboxNotifications(() => {}).available === (window.isSecureContext && 'Notification' in window);
     }), true, 'notification availability is not gated on isSecureContext');
@@ -5991,7 +5991,7 @@ async function main() {
     await first.click('#edge-agents-expand');
     assert.deepEqual(await first.evaluate(() => [localStorage.getItem('aimebu_left_collapsed'), localStorage.getItem('aimebu_right_collapsed')]), ['true', 'false']);
     // t2-scroll-anchor: late-growing content (image + Mermaid) must keep a pinned list pinned and must not move an unpinned one.
-    const anchorResult = await first.evaluate(async () => {
+    const anchorResult = await rootedEvaluate(first, async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');
       const list = document.querySelector('#messages');
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -6052,7 +6052,7 @@ async function main() {
     assert.ok(anchorResult.belowMoved < 2, `unpinned list moved when content below grew: ${JSON.stringify(anchorResult)}`);
     // The scroll event for a write arrives a frame later. If content grows in between, that event must not
     // re-derive the state from the new layout (a pinned list would be read as "scrolled up" and stop following).
-    const lateScrollEvent = await first.evaluate(async () => {
+    const lateScrollEvent = await rootedEvaluate(first, async () => {
       const { ScrollAnchor } = await import('/js/scroll-anchor.js');
       const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px;overflow-y:auto;visibility:hidden;overflow-anchor:none'; // like .messages: the browser's own scroll anchoring must not move scrollTop too
       const items = [0, 1, 2].map(() => { const item = document.createElement('article'); item.className = 'chat-msg'; item.style.height = '100px'; box.append(item); return item; });
@@ -6072,7 +6072,7 @@ async function main() {
     // A pinned list whose content shrinks and grows back before the scroll event is delivered (Mermaid swapping rows for shorter placeholders,
     // code highlighting) is clamped by the browser, and the late event reports the clamp against the regrown layout. With no reader input that is
     // the layout's doing: the list keeps following the bottom. A reader who scrolls up (a wheel, then the move) is still the reader's.
-    const clampedList = await first.evaluate(async () => {
+    const clampedList = await rootedEvaluate(first, async () => {
       const { ScrollAnchor } = await import('/js/scroll-anchor.js');
       const frames = n => new Promise(resolve => { const step = () => n-- > 0 ? requestAnimationFrame(step) : resolve(); step(); });
       const make = () => {
@@ -6133,7 +6133,7 @@ async function main() {
     assert.deepEqual({ layoutPinned: clampedList.layoutPinned, layoutGap: clampedList.layoutGap, readerPinned: clampedList.readerPinned, readerTop: clampedList.readerTop, keyPinned: clampedList.keyPinned, keyTop: clampedList.keyTop, findPinned: clampedList.findPinned, findTop: clampedList.findTop, f3Pinned: clampedList.f3Pinned, f3Top: clampedList.f3Top, focusPinned: clampedList.focusPinned, focusTop: clampedList.focusTop, heldPinned: clampedList.heldPinned, heldTop: clampedList.heldTop, quietPinned: clampedList.quietPinned, quietTop: clampedList.quietTop, latePinned: clampedList.latePinned, lateTop: clampedList.lateTop }, { layoutPinned: true, layoutGap: 0, readerPinned: false, readerTop: 100, keyPinned: false, keyTop: 100, findPinned: false, findTop: 100, f3Pinned: false, f3Top: 100, focusPinned: false, focusTop: 100, heldPinned: false, heldTop: 100, quietPinned: false, quietTop: 100, latePinned: false, lateTop: 100 }, 'a layout clamp was read as the reader leaving the bottom, or a reader scroll (wheel, a key, find, focus, a held scrollbar) was undone');
     // An explicit update() (the chat calls it after every render) that lands after late content grew but before
     // the resize callback must neither swallow the growth above a scrolled-up reader nor unpin a pinned list.
-    const updateBeforeResize = await first.evaluate(async () => {
+    const updateBeforeResize = await rootedEvaluate(first, async () => {
       const { ScrollAnchor } = await import('/js/scroll-anchor.js');
       const make = () => {
         const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px;overflow-y:auto;visibility:hidden;overflow-anchor:none'; // like .messages: the browser's own scroll anchoring must not move scrollTop too
@@ -6182,7 +6182,7 @@ async function main() {
     // A message inserted above the reader whose image finishes loading before the first frame after its insertion
     // (a busy machine delays that frame by hundreds of ms), with the reader's late scroll event landing in that gap,
     // must still have its growth compensated: its starting height is recorded at insertion, not at the first resize callback.
-    const growthBeforeFirstFrame = await first.evaluate(async () => {
+    const growthBeforeFirstFrame = await rootedEvaluate(first, async () => {
       const { ScrollAnchor } = await import('/js/scroll-anchor.js');
       const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px;overflow-y:auto;overflow-anchor:none;visibility:hidden';
       const make = () => { const item = document.createElement('article'); item.className = 'chat-msg'; item.style.height = '100px'; return item; };
@@ -6206,7 +6206,7 @@ async function main() {
     assert.deepEqual(growthBeforeFirstFrame, { grew: 500, shift: 0, movedByInsert: 400 }, 'growth of a message before its first resize callback was not compensated');
     // Several messages above an unpinned viewport grow, one after a late update(), then growth below and inside the view:
     // only growth above the reader may move the list.
-    const lateUpdate = await first.evaluate(async () => {
+    const lateUpdate = await rootedEvaluate(first, async () => {
       const { ScrollAnchor } = await import('/js/scroll-anchor.js');
       const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px;overflow-y:auto;overflow-anchor:none;visibility:hidden';
       const items = Array.from({ length: 8 }, () => { const item = document.createElement('article'); item.className = 'chat-msg'; item.style.height = '100px'; box.append(item); return item; });
@@ -6844,12 +6844,12 @@ async function main() {
       const pick = specs => first.evaluate(list => { const data = new DataTransfer(); for (const [name, size] of list) data.items.add(new File([new Uint8Array(size)], name, { type: 'application/octet-stream' })); const input = document.querySelector('#attachment-input'); input.files = data.files; input.dispatchEvent(new Event('change')); }, specs);
       const notice = () => first.evaluate(() => { const node = document.querySelector('#composer-notice'); return { hidden: node.hidden, text: node.querySelector('.composer-notice-text').textContent }; });
       const BIG = 11 * 1024 * 1024 + 1; // the app's modules carry ?v=<build>, so the shared settings object is reached through that URL
-      await first.evaluate(async () => { (await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search)).noticeSettings.timeout = 600; });
+      await rootedEvaluate(first, async () => { (await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search)).noticeSettings.timeout = 600; });
       await pick([['huge.bin', BIG]]);
       await first.waitForFunction(() => !document.querySelector('#composer-notice').hidden);
       assert.deepEqual(await notice(), { hidden: false, text: 'huge.bin is too big (11.1 MB). Use files up to 10 MB.' }, 'the notice names the file and its size');
       assert.deepEqual(await first.$eval('#composer-notice .composer-notice-close', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-close'), el.textContent]), ['Dismiss message', 'Dismiss message', true, '']);
-      assert.deepEqual(await first.evaluate(async limit => { const { megabytes } = await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search); return [megabytes(limit + 1), megabytes(limit), megabytes(1)]; }, 10 * 1024 * 1024), ['10.1 MB', '10.0 MB', '0.1 MB'], 'a file just over the limit never reads as the limit');
+      assert.deepEqual(await rootedEvaluate(first, async limit => { const { megabytes } = await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search); return [megabytes(limit + 1), megabytes(limit), megabytes(1)]; }, 10 * 1024 * 1024), ['10.1 MB', '10.0 MB', '0.1 MB'], 'a file just over the limit never reads as the limit');
       // Dismiss.
       await first.evaluate(() => document.querySelector('#composer-notice .composer-notice-close').click());
       assert.equal((await notice()).hidden, true, 'the dismiss button clears the notice');
@@ -6858,7 +6858,7 @@ async function main() {
       await first.waitForFunction(() => !document.querySelector('#composer-notice').hidden);
       await first.waitForFunction(() => document.querySelector('#composer-notice').hidden, { timeout: 5000 });
       // Several files rejected in one go are all named.
-      await first.evaluate(async () => { (await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search)).noticeSettings.timeout = 60000; });
+      await rootedEvaluate(first, async () => { (await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search)).noticeSettings.timeout = 60000; });
       await pick([['one.bin', BIG], ['two.bin', BIG]]);
       await first.waitForFunction(() => document.querySelector('#composer-notice .composer-notice-text').textContent.includes('two.bin'));
       assert.match((await notice()).text, /one\.bin is too big.*two\.bin is too big/);
@@ -6933,7 +6933,7 @@ async function main() {
       await first.evaluate(() => { window.fetch = window.__realFetch; });
       await domClick(first, '#close-thread');
       assert.equal(await first.$eval('#thread-notice', node => node.hidden), true, 'closing the thread clears its notice');
-      await first.evaluate(async () => { (await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search)).noticeSettings.timeout = 8000; });
+      await rootedEvaluate(first, async () => { (await import('/js/notice.js' + new URL(document.querySelector('script[type=module]').src).search)).noticeSettings.timeout = 8000; });
     }
     await openSettings(first); await domClick(first, '#settings-machines-tab');
     await first.waitForSelector('#machines-list .machine-card');
@@ -7347,7 +7347,7 @@ async function main() {
     }
     // Room lists that finish out of order: a read of a project's rooms that started before a newer one was applied must not remove a room the
     // newer one already shows (a room created in between), whichever answers last.
-    assert.deepEqual(await first.evaluate(async () => {
+    assert.deepEqual(await rootedEvaluate(first, async () => {
       const { Sidebar } = await import('/js/pages/sidebar/page.js');
       const sidebar = new Sidebar(document.createElement('div'), () => {});
       sidebar.projects.set('p-order', { id: 'p-order', name: 'Order' });
@@ -8514,7 +8514,7 @@ async function main() {
     const reviewContext = await browser.createBrowserContext();
     const reviewPage = await reviewContext.newPage();
     await login(reviewPage);
-    const memoryView = await reviewPage.evaluate(async () => {
+    const memoryView = await rootedEvaluate(reviewPage, async () => {
       const { KnowledgePanel } = await import('/js/pages/knowledge/page.js');
       const panel = new KnowledgePanel(() => ({ projects: [], selectedProjectID: '' }), () => null);
       const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -8586,7 +8586,7 @@ async function main() {
     await domClick(first, '#login-form button');
     await appReady(first);
     await first.waitForFunction(id => !!document.querySelector(`[data-room-id="${id}"]`), {}, awayRoomID);
-    const awayRoom = await first.evaluate(async id => {
+    const awayRoom = await rootedEvaluate(first, async id => {
       const { currentUser } = await import('/js/api.js');
       const badge = document.querySelector(`[data-room-id="${id}"] .room-item-unread`);
       return { unread: badge && !badge.hidden ? badge.textContent : '',
@@ -8597,7 +8597,7 @@ async function main() {
     const probePage = await probeContext.newPage();
     await gotoPage(probePage, origin);
     await probePage.waitForSelector('#login-view:not([hidden])');
-    const resyncUnread = await probePage.evaluate(async () => {
+    const resyncUnread = await rootedEvaluate(probePage, async () => {
       const { setSession } = await import('/js/api.js'); setSession({ id: 'snapshot-probe-user' });
       const { Sidebar } = await import('/js/pages/sidebar/page.js');
       const project = { id: 'snapshot-unread-probe', name: 'Snapshot unread probe' };
@@ -8629,7 +8629,7 @@ async function main() {
     await gotoPage(receiptsPage, origin);
     // The app's own session check clears the session when it fails, so wait for it before faking a user.
     await receiptsPage.waitForSelector('#login-view:not([hidden])');
-    const receiptStrips = await receiptsPage.evaluate(async () => {
+    const receiptStrips = await rootedEvaluate(receiptsPage, async () => {
       // The server versions module URLs (?v=…); the probe must share the app's api.js instance for currentUser.
       const version = new URL(document.querySelector('script[type=module]').src).search;
       const { setSession } = await import(`/js/api.js${version}`); setSession({ id: 'usr_me' });
@@ -8697,7 +8697,7 @@ async function main() {
     const archiveContext = await browser.createBrowserContext();
     const archivePage = await archiveContext.newPage();
     await gotoPage(archivePage, origin);
-    const archiveReset = await archivePage.evaluate(async () => {
+    const archiveReset = await rootedEvaluate(archivePage, async () => {
       const { Sidebar } = await import('/js/pages/sidebar/page.js');
       const project = { id: 'archive-reset-probe', name: 'Archive reset probe' };
       const room = { id: 'archive-reset-room', project_id: project.id, kind: 'task', title: 'Archived', lifecycle: 'closed', message_count: 1 };

@@ -6,7 +6,7 @@
 // that opens a closed column closes the other one exactly like the header toggles); web/ is served as is with synthetic
 // touch events; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -45,7 +45,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     if (!touch) await page.setViewport({ width, height: 800 }); // the touch viewport is already set above; resetting it here would fall back to the 800px default and un-phone the page
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       document.querySelector('#app-view').hidden = false;
       const app = document.querySelector('#app-view'), panel = document.querySelector('#agents-panel');
       const mod = await import('/js/swipe-panels.js');
@@ -209,7 +209,7 @@ async function main() {
   // The real wiring (web/js/swipe-wiring.js) drives the desktop column toggles on the wide layout and the phone drawers otherwise.
   {
     const wired = await mount(1000, { touch: true });
-    await wired.evaluate(async () => {
+    await rootedEvaluate(wired, async () => {
       const appView = document.querySelector('#app-view'), chat = document.querySelector('.chat'), panel = document.querySelector('#agents-panel');
       const { swipePanelOpts } = await import('/js/swipe-wiring.js');
       const inbox = { hide: () => { window.__inboxHidden = (window.__inboxHidden || 0) + 1; } };
@@ -227,7 +227,7 @@ async function main() {
     assert.deepEqual(await wiredState(wired), [true, true], 'the real wiring opens the agents column while rooms stays open');
     await wired.close();
     const phoneWired = await mount(390, { touch: true });
-    await phoneWired.evaluate(async () => {
+    await rootedEvaluate(phoneWired, async () => {
       const appView = document.querySelector('#app-view'), panel = document.querySelector('#agents-panel');
       const { swipePanelOpts } = await import('/js/swipe-wiring.js');
       const agents = { panel, setMobileOpen: open => panel.classList.toggle('mobile-open', open), setDesktopOpen: open => document.querySelector('.chat').classList.toggle('agents-collapsed', !open) };
@@ -286,7 +286,7 @@ async function main() {
   // nothing collapses, because the wide layout keeps the columns open together (the tablet widths are covered in their own block below).
   {
     const wired = await mount(1000, { touch: true });
-    await wired.evaluate(async () => {
+    await rootedEvaluate(wired, async () => {
       const appView = document.querySelector('#app-view'), chat = document.querySelector('.chat'), panel = document.querySelector('#agents-panel');
       const { swipePanelOpts } = await import('/js/swipe-wiring.js');
       const inbox = { hide: () => { window.__inboxHidden = (window.__inboxHidden || 0) + 1; } };
@@ -320,7 +320,7 @@ async function main() {
   assert.match(fs.readFileSync(path.join(root, 'js', 'pages', 'agents', 'page.js'), 'utf8'), /return this\.setDesktopOpen\(document\.querySelector\('\.chat'\)\.classList\.contains\('agents-collapsed'\)\);/, 'agents page toggle still passes setDesktopOpen the raw agents-collapsed state');
   {
     const tablet = await mount(800, { touch: true });
-    await tablet.evaluate(async () => {
+    await rootedEvaluate(tablet, async () => {
       const appView = document.querySelector('#app-view'), chat = document.querySelector('.chat'), panel = document.querySelector('#agents-panel');
       const { swipePanelOpts } = await import('/js/swipe-wiring.js');
       const inbox = { hide: () => { window.__inboxHidden = (window.__inboxHidden || 0) + 1; } };
@@ -380,7 +380,7 @@ async function main() {
   // open (TABLET does not match, nothing dispatches or collapses), so the tablet assertions are not vacuously true.
   {
     const wide = await mount(1000, { touch: true });
-    await wide.evaluate(async () => {
+    await rootedEvaluate(wide, async () => {
       const appView = document.querySelector('#app-view'), chat = document.querySelector('.chat'), panel = document.querySelector('#agents-panel');
       const { swipePanelOpts } = await import('/js/swipe-wiring.js');
       const inbox = { hide: () => { window.__inboxHidden = (window.__inboxHidden || 0) + 1; } };

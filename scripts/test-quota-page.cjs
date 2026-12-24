@@ -2,7 +2,7 @@
 // calls are recorded and, where a test asks, held until the test lets them go, so the order of answers is chosen. web/ is served as is with
 // its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -36,7 +36,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async (held, fail) => {
+    await rootedEvaluate(page, async (held, fail) => {
       const config = (names, extra = {}) => ({ enabled: false, new_profile_limit: 95, profiles: names.map(name => ({ name, session_max: 95, weekly_max: 95 })), protected: [], after_reset: null, warmup_seconds: 60, min_dwell_minutes: 5, ...extra });
       const tool = (names, extra = {}, top = {}) => ({ config: config(names, extra), saved: false, state: { evaluated_at: '2026-01-01T10:00:00Z' }, last_decision: null, decisions: [], ...top });
       window.__quotaData = { profiles: { claude: ['local', 'spare', 'parked'], codex: ['main', 'backup'] }, tools: {
@@ -242,7 +242,7 @@ async function main() {
       await sync(page, 'quota', { owner: true, enabled: true });
       await click(page, `${claude} .quota-save`);
       await page.waitForFunction(() => window.__waiting.save?.length === 1);
-      await page.evaluate(async () => { const { render } = await import(`/js/ui.js${new URL(document.querySelector('script[type=module]')?.src || location.href).search}`); window.__stores.quota.destroy(); render(null, document.querySelector('#settings-usages')); window.__release('save'); });
+      await rootedEvaluate(page, async () => { const { render } = await import(`/js/ui.js${new URL(document.querySelector('script[type=module]')?.src || location.href).search}`); window.__stores.quota.destroy(); render(null, document.querySelector('#settings-usages')); window.__release('save'); });
       await settle(page);
       assert.equal(await page.evaluate(() => document.querySelector('#settings-usages').childElementCount), 0);
       await page.close();

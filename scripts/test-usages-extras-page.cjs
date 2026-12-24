@@ -1,7 +1,7 @@
 // Settings -> Usages: the opt-in usage alerts in settings, fixed-width digits, the privacy toggle and the compact density. The source is the app's own mock of the
 // usages API. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -33,7 +33,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       localStorage.clear();
       const { MockUsagesSource } = await import('/js/usages-source.js');
       const { UsagesSettings } = await import('/js/pages/usages/page.js');

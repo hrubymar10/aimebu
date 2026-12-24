@@ -1,7 +1,7 @@
 // The Preact Harnesses page in Chromium, with every request held until the test answers it, so the order of answers is chosen.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -56,7 +56,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, { 'GET /api/machines': machines, 'GET /api/roles': [], 'GET /api/recommended-models': { groups: [], built_in: true }, 'GET /api/machines/mch_a/launchers': { launchers: launchers.mch_a, activity: [] }, 'GET /api/machines/mch_b/launchers': { launchers: launchers.mch_b, activity: [] }, ...auto });
-    await page.evaluate(async (wanted, owner) => {
+    await rootedEvaluate(page, async (wanted, owner) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: true });
       const dialog = document.querySelector('#settings-dialog');
       const { HarnessSettings } = await import('/js/pages/harnesses/page.js');
@@ -117,7 +117,7 @@ async function main() {
     // (every 2 s would make it three), however slow the machine running the test is.
     {
       const page = await mount({ 'GET /api/machines': { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] } });
-      assert.deepEqual(await page.evaluate(async () => { const { recheckDelay } = await import('/js/pages/harnesses/use-harnesses.js'); return [0, 1, 2, 3, 4, 5, 9].map(recheckDelay); }), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+      assert.deepEqual(await rootedEvaluate(page, async () => { const { recheckDelay } = await import('/js/pages/harnesses/use-harnesses.js'); return [0, 1, 2, 3, 4, 5, 9].map(recheckDelay); }), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
       await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 7000)));
       const reads = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
       assert.ok(reads >= 1 && reads <= 3, `an offline machine is read at most 3 times in 7 s, not every 2 s (${reads})`);
@@ -708,7 +708,7 @@ async function main() {
         'POST /api/machines/mch_a/launchers': { config: created.config },
         'POST /api/machines/mch_a/launchers/a3/models/sync': { models: [{ slug: 'found', label: 'Found', note: '', default: true, source: 'detected' }], models_rev: 'r2', added: 1, removed: 0, skipped: 0 },
       });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: true, admin: true });
         const host = document.createElement('div'); host.id = 'host'; document.body.append(host);
         const { HarnessSettings } = await import('/js/pages/harnesses/page.js');

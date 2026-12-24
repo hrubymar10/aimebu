@@ -2,7 +2,7 @@
 // answers it or answered by a small in-page server. web/ is served as is with its import map and markup, without app.js; no Go server. It runs
 // unchanged against the page that replaced the hand-written chat. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -714,7 +714,7 @@ async function main() {
       { shown: '1', hasReact: true, hasCopy: false, hasMore: true, hasReply: false, noThread: true }, 'a reply in the thread has the message toolbar (react, ⋮ with the copies behind it; no reply or thread button, a send answers the last message)');
     // A plain send from the panel answers the conversation's last message (no chip, no thread_root sent).
     // What a send answers: the conversation's last message that is not the viewer's own.
-    const lastEntry = await page.evaluate(async () => { const { currentUser } = await import('/js/api.js'); return window.__chat.store.threadEntries.findLast(message => !(message.author_kind === 'user' && message.author_id === currentUser)).id; });
+    const lastEntry = await rootedEvaluate(page, async () => { const { currentUser } = await import('/js/api.js'); return window.__chat.store.threadEntries.findLast(message => !(message.author_kind === 'user' && message.author_id === currentUser)).id; });
     await page.evaluate(() => { window.__chat.threadDraft.value = 'to the last one'; return window.__chat.sendThread(); }); await settle(page);
     assert.deepEqual([await page.evaluate(() => window.__posted.at(-1)), await page.evaluate(() => !document.querySelector('#thread-reply-chip'))], [{ body: 'to the last one', reply_to: lastEntry }, true], 'a send from the panel answers the last message of the conversation');
     await page.evaluate(() => { window.__chat.threadDraft.value = 'and again'; return window.__chat.sendThread(); }); await settle(page);
@@ -1047,7 +1047,7 @@ async function main() {
       window.__locationBefore = location.href;
     });
     // app.js constructs the members panel at boot; the test mounts it the same way so the delegated listener and the log dialog exist.
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { AgentsPanel } = await import('/js/pages/agents/page.js');
       const { HttpAgentSource } = await import('/js/agent-source.js');
       window.__agents = new AgentsPanel(new HttpAgentSource(), () => {}, () => {}, () => {}, () => {});
@@ -2895,14 +2895,14 @@ async function main() {
     });
     const before = await state();
     assert.equal(before.chip, '3 replies');
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { retention } = await import('/js/retention.js'), chat = window.__chat;
       chat.rows = chat.rows.map(message => ({ ...message, expirable: true, created_at: message.seq <= 60 ? '2020-01-01T00:00:00Z' : new Date().toISOString() }));
       retention.seconds = 3600; chat.store.syncExpiry();
     });
     const marked = await state();
     assert.deepEqual([marked.expired, marked.marks, marked.boundary, marked.labels], [27, 27, ['61'], 1], 'the old rows carry the hourglass and the first newer one the boundary');
-    await page.evaluate(async () => { const { retention } = await import('/js/retention.js'); retention.seconds = 0; window.__chat.store.syncExpiry(); });
+    await rootedEvaluate(page, async () => { const { retention } = await import('/js/retention.js'); retention.seconds = 0; window.__chat.store.syncExpiry(); });
     assert.deepEqual(await page.evaluate(() => [document.querySelectorAll('#messages .chat-msg-expired').length, document.querySelectorAll('#messages .expiry-boundary').length, document.querySelectorAll('#messages .chat-msg-expired-icon, #messages .expiry-label').length]), [0, 0, 0], 'and they leave when expiry is turned off');
     await page.evaluate(() => { window.__data.rooms.rm_a.messages.push({ id: 'rm_a_t9', seq: 998, no: 998, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'one more', created_at: '2026-01-10T12:00:00Z', reply_to: '', thread_root: 'rm_a_m120' }); return window.__chat.refreshMessages(); });
     await settle(page);
@@ -2976,7 +2976,7 @@ async function main() {
         ['outcome unknown', { outcome: null }, () => !document.querySelector('#thread-messages [data-message-id=rm_a_t3] .handoff-outcome')],
       ];
       for (const [name, change, check] of fields) {
-        const drawn = await page.evaluate(async (change, source) => {
+        const drawn = await rootedEvaluate(page, async (change, source) => {
           const rows = await import('/js/pages/chat/rows.js'), chat = window.__chat, before = rows.rowRenders.thread;
           chat.threadEntries = chat.threadEntries.map(message => message.id === 'rm_a_t3' ? { ...message, ...change } : message); chat.threadUpdate();
           return rows.rowRenders.thread - before;
@@ -3400,7 +3400,7 @@ async function main() {
     // each message leaf is its builder's root plus its fill
     {
       const page = await mount();
-      const same = await page.evaluate(async () => {
+      const same = await rootedEvaluate(page, async () => {
         const plan = await import('/js/visual-plan.js'); // the sender presence is rendered by its row now (no builder + fill pair to compare)
         const make = ({ tag, class: className, ...attributes }, fill) => { const root = document.createElement(tag); root.className = className; for (const [name, value] of Object.entries(attributes)) root.setAttribute(name, value); fill(root); return root.outerHTML; };
         const message = { id: 'm1', no: 7, visual_plan: [{ type: 'markdown', title: 'Plan', data: { markdown: 'Plan **text**' } }], appendix_pages: [{ title: 'Page', body: 'Body' }], proposed_answers: ['Proceed', 'Hold'], open_questions: [{ question: 'Scope?', options: ['Small', 'Large'] }] };
@@ -3414,7 +3414,7 @@ async function main() {
     // Chart plans draw all three kinds and leave malformed data visible.
     {
       const page = await mount();
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { renderVisualPlan } = await import('/js/visual-plan.js');
         const blocks = [
           { type: 'chart', data: { kind: 'bar', labels: ['Jan', 'Feb'], series: [{ name: 'A', values: [2, -3] }] } },
@@ -3464,7 +3464,7 @@ async function main() {
     // Chart geometry stays at chat text size in wide and phone message columns.
     {
       const page = await mount();
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { renderVisualPlan } = await import('/js/visual-plan.js');
         const labels = ['claude sonnet latest release', 'another long model name'];
         document.body.append(renderVisualPlan({ visual_plan: ['bar', 'line', 'stacked_bar'].map(kind =>
@@ -3858,7 +3858,7 @@ async function main() {
   // The mention list names same-named agents by their project's name and lists an agent once, however many records carry its id.
   {
     const page = await mount({ rooms: { rm_a: 1 } });
-    const result = await page.evaluate(async () => {
+    const result = await rootedEvaluate(page, async () => {
       const { MentionIndex } = await import('/js/mentions.js'), { setProjectNames } = await import('/js/sender-identity.js');
       setProjectNames(id => ({ prj_a: 'demo', prj_b: 'My Project', prj_c: 'other', prj_d: 'other' })[id] || '');
       const card = (id, slug) => ({ id, slug, project_id: 'prj_a', role_key: 'worker', tool: 'codex', model: 'm' });
@@ -3875,7 +3875,7 @@ async function main() {
   // with one slug stay ambiguous.
   {
     const page = await mount({ rooms: { rm_a: 1 } });
-    const result = await page.evaluate(async () => {
+    const result = await rootedEvaluate(page, async () => {
       const { MentionIndex } = await import('/js/mentions.js');
       const card = (id, slug) => ({ id, slug, project_id: 'prj_a', role_key: 'worker', tool: 'codex', model: 'm' });
       const index = new MentionIndex([card('agt_1', 'wren'), card('agt_2', 'ada'), { ...card('agt_3', 'ada'), project_id: 'prj_b' }], 'prj_a', ['wren', 'ada'], []);
@@ -3887,7 +3887,7 @@ async function main() {
   // A person's unambiguous login is a live mention: it is highlighted like an agent's slug.
   {
     const page = await mount({ rooms: { rm_a: 1 } });
-    const result = await page.evaluate(async () => {
+    const result = await rootedEvaluate(page, async () => {
       const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const index = new MentionIndex([], 'prj_a', ['harper'], []);
       const row = document.createElement('div');
@@ -3902,7 +3902,7 @@ async function main() {
   // @name of both stays unhighlighted, and a stored agent-ID mention is shown as the text it carries.
   {
     const page = await mount({ rooms: { rm_a: 1 } });
-    const result = await page.evaluate(async () => {
+    const result = await rootedEvaluate(page, async () => {
       const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const card = (id, slug) => ({ id, slug, project_id: 'prj_a', role_key: 'worker', tool: 'codex', model: 'm' });
       const index = new MentionIndex([card('agt_1', 'robin'), card('agt_2', 'robin'), card('agt_3', 'zed-2')], 'prj_a', [], []);
@@ -4096,7 +4096,7 @@ async function main() {
   // id with no entry as plain `#unknown-room`, and two visible rooms that share a title get `-2` on the later one.
   {
     const page = await mount({ rooms: { rm_a: 1 } });
-    const result = await page.evaluate(async () => {
+    const result = await rootedEvaluate(page, async () => {
       const { roomOrdinals, RoomRefIndex } = await import('/js/room-refs.js'), { renderRoomRefs } = await import('/js/room-refs-highlight.js');
       const entities = [
         { id: 'room_r1', name: 'General', kind: 'room' },
@@ -4225,7 +4225,7 @@ async function main() {
     const rootRows = () => page.evaluate(() => ({ main: !!document.querySelector('#messages [data-message-id=rm_a_m120]'), thread: !!document.querySelector('#thread-messages [data-message-id=rm_a_m120]') }));
     assert.deepEqual(await rootRows(), { main: true, thread: true }, 'the thread root is in both lists');
     // The selection (touch tap) names one row.
-    const open = which => page.evaluate(async which => {
+    const open = which => rootedEvaluate(page, async which => {
       const { openActionsID } = await import('/js/message-actions.js'); openActionsID.value = which ? `${which}:rm_a_m120` : '';
       await new Promise(resolve => setTimeout(resolve, 80));
       return { main: document.querySelector('#messages [data-message-id=rm_a_m120]').classList.contains('actions-open'), thread: document.querySelector('#thread-messages [data-message-id=rm_a_m120]').classList.contains('actions-open') };
@@ -4240,7 +4240,7 @@ async function main() {
     await page.$eval('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
     assert.deepEqual(await expanded(), { main: 'true', thread: 'false' }, 'opening it from the room list marks only that button');
     // A scroll correction runs once: selecting a row afterwards must not replay it.
-    const replays = await page.evaluate(async () => {
+    const replays = await rootedEvaluate(page, async () => {
       const { openActionsID } = await import('/js/message-actions.js'); let calls = 0;
       window.__chat.listView.update({ restore: () => { calls++; } }); await new Promise(resolve => setTimeout(resolve, 80));
       const first = calls; openActionsID.value = 'main:rm_a_m1'; await new Promise(resolve => setTimeout(resolve, 80)); openActionsID.value = ''; await new Promise(resolve => setTimeout(resolve, 80));
@@ -4339,7 +4339,7 @@ async function main() {
     const page = await mount({ rooms: { rm_a: 3 } });
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     const options = page => page.evaluate(() => [...window.__macroPicker.popup.querySelectorAll('[role=option]')].map(button => button.textContent));
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { MacroAutocomplete } = await import('/js/macros.js');
       window.__macros = { greet: 'Hello' };
       const draft = document.createElement('textarea'); document.body.append(draft);
@@ -4366,7 +4366,7 @@ async function main() {
   // Macro expansion: a literal U+0002 byte is not the escape sentinel.
   {
     const page = await mount({ rooms: { rm_a: 3 } });
-    const expansion = await page.evaluate(async () => {
+    const expansion = await rootedEvaluate(page, async () => {
       const { expandMacros, MAX_MACRO_EXPANSION } = await import('/js/macros.js');
       return {
         literal: expandMacros('a\x02b', {}),
@@ -4525,7 +4525,7 @@ async function main() {
     await page.evaluate(room => { window.__opening = window.__chat.open(room); }, room);
     await waitRequest(page, 'GET', '^/api/rooms/rm_a/messages\\?limit=100$');
     await hold(page, 'GET', '^/api/projects/prj_a/rooms$');
-    await page.evaluate(async room => {
+    await rootedEvaluate(page, async room => {
       const { SidebarStore } = await import('/js/pages/sidebar/store.js');
       const sidebar = window.__sidebar = new SidebarStore(() => {});
       sidebar.rooms.set('rm_a', { ...room });
@@ -4720,7 +4720,7 @@ async function main() {
     await page.waitForSelector('#open-questions-dialog[open]');
     assert.deepEqual(await page.$eval('#open-questions-dialog .answer-description', box => ({ text: box.textContent, refs: [...box.querySelectorAll('a.msg-ref')].map(a => [a.getAttribute('href'), a.getAttribute('data-no'), a.textContent]), roomRefs: box.querySelectorAll('.room-ref').length })),
       { text: `Read #42 before answering; raw ${rawRoom} stays`, refs: [['#42', '42', '#42']], roomRefs: 0 }, '#N in an ask description is a message link and an unresolved #room_ stays verbatim');
-    await page.evaluate(async rawRoom => {
+    await rootedEvaluate(page, async rawRoom => {
       const { html, render } = await import('/js/ui.js');
       const { Markdown } = await import('/js/markdown-leaf.js');
       const host = document.createElement('div'); host.id = 'default-fill-leaf'; document.body.append(host);

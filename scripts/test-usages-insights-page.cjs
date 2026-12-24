@@ -3,7 +3,7 @@
 // has a table alternative, the range switch refetches with the new range and the browser zone, and the whole tab
 // has loading, empty and error states. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -98,7 +98,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async (answer, reject, hold, tz, ownZone, zone) => {
+    await rootedEvaluate(page, async (answer, reject, hold, tz, ownZone, zone) => {
       const { render, html } = await import('/js/ui.js');
       const { InsightsPanel } = await import('/js/pages/usages/insights-page.js');
       if (zone !== null) (await import('/js/time.js')).applyTimeSettings({ zone, hour12: '24' });
@@ -631,7 +631,7 @@ async function main() {
       await page.evaluate(answer => {
         window.fetch = () => Promise.resolve(new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } }));
       }, data);
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { render, html } = await import('/js/ui.js');
         const { UsagePage } = await import('/js/pages/usage/usage-page.js');
         render(html`<${UsagePage} page=${{ userID: '' }} />`, document.querySelector('#host'));

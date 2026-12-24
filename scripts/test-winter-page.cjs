@@ -1,6 +1,6 @@
 // Winter mode's account choice and motion behavior in Chromium.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -26,7 +26,7 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   const start = async () => {
     await gotoPage(page, `http://127.0.0.1:${server.address().port}/fixture.html`);
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       window.__puts = [];
       window.fetch = async (input, options = {}) => {
         if (String(input) === '/api/me/preferences' && options.method === 'PUT') window.__puts.push(JSON.parse(options.body));

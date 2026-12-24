@@ -2,7 +2,7 @@
 // choosing writes (the page, the browser's storage, the server) and the order of answers, which the test chooses by holding requests.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -36,7 +36,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html${query}`);
-    await page.evaluate(async (stored, auto, rights) => {
+    await rootedEvaluate(page, async (stored, auto, rights) => {
       localStorage.clear();
       for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
       window.__puts = []; window.__previews = 0;
@@ -122,7 +122,7 @@ async function main() {
         const code = document.querySelector('.inbox-question-body .md-codeblock pre');
         return [code.scrollWidth, code.clientWidth, getComputedStyle(code.querySelector('code')).whiteSpace, !!code.closest('.md-codeblock').querySelector('.md-copy-btn')];
       });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copied = text; } } });
         const host = document.createElement('div'); host.className = 'inbox-question-body'; host.style.width = '180px';
         host.append((await import('/js/markdown.js')).renderMarkdown('```\n' + 'x'.repeat(160) + '\n```'));

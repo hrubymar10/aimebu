@@ -2,7 +2,7 @@
 // (what happened, which agent, which room, how long ago) with the detail behind a click or Enter, a start/stop/pause is one row naming who did it, and the bell's
 // badge counts only what is shown. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -46,7 +46,7 @@ async function main() {
     await page.setViewport({ width: 1100, height: 800 });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
-    await page.evaluate(async history => {
+    await rootedEvaluate(page, async history => {
       window.__urls = [];
       window.fetch = async input => { window.__urls.push(String(input)); return new Response(JSON.stringify({ events: history, kinds: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }); };
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: true, admin: true });
@@ -55,7 +55,7 @@ async function main() {
       await window.__events.load();
     }, history);
     const rows = () => page.evaluate(() => [...document.querySelectorAll('#system-events-popover .system-event-row')].map(row => ({ kind: row.dataset.kind, text: row.querySelector('.system-event-text').textContent, subject: row.querySelector('.system-event-subject')?.textContent || '', where: row.querySelector('.system-event-where')?.textContent || '', expandable: row.classList.contains('system-event-expandable'), detailsShown: !!row.querySelector('.system-event-details') && !row.querySelector('.system-event-details').hidden })));
-    const compactionLabels = await page.evaluate(async () => { const { describeEvent } = await import('/js/system-events.js'); return ['agent_compaction_loop', 'agent_compaction_loop_reset'].map(kind => describeEvent({ kind, payload_json: '{}' }).text); });
+    const compactionLabels = await rootedEvaluate(page, async () => { const { describeEvent } = await import('/js/system-events.js'); return ['agent_compaction_loop', 'agent_compaction_loop_reset'].map(kind => describeEvent({ kind, payload_json: '{}' }).text); });
     assert.deepEqual(compactionLabels, ['Agent paused: compaction loop', 'Compaction-loop guard reset'], 'new compaction-loop events use their labels, not the raw fallback');
     await page.click('#system-events-toggle'); await page.waitForSelector('#system-events-popover:not([hidden]) .system-event-row');
     // The page asks the server for the notable events (and nothing else decides), newest first: the two controls (one from a recovery decision) and the failures.

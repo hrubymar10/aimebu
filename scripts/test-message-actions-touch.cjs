@@ -6,7 +6,7 @@
 // it) must not hold it open: the toolbar closed with the selection, so it must fade out.
 // Fixture page, real styles, media features emulated; part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -51,7 +51,7 @@ async function main() {
     await gotoPage(page, `${origin}/fixture.html`);
     // The fixture's toolbar button is static, so it has no component to read the picker's open anchor; mirror it the way chat.js bridges
     // the two static composer buttons in the real page.
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { effect } = await import('/js/ui.js');
       const { emojiPickerAnchor } = await import('/js/emoji-picker-lazy.js');
       const anchor = document.querySelector('.message-actions button');
@@ -96,7 +96,7 @@ async function main() {
     // the .message-find opener and closed with Escape (a KEYBOARD event, so the close's focus() back to
     // the opener matches :focus-visible), then a tap on empty space clears the selection. The tap must
     // drop the focus the closed toolbar is holding, or the show rule (:has(:focus-visible)) keeps it at 1.
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { openActionsID } = await import('/js/message-actions.js');
       const row = document.querySelector('.chat-msg');
       // The fixture row mirrors the real row: the class follows the selection signal (rows.js reads it).
@@ -137,15 +137,15 @@ async function main() {
     // (the test server serves it 300 ms late, so the window is deterministic) must not materialize as a
     // picker that opens afterwards (it held a closed toolbar open via the anchor's aria-expanded). The
     // open is registered synchronously and cancelled by an Escape or a pointerdown during the load.
-    const anchorButton = await page.evaluateHandle(() => document.querySelector('.message-actions button'));
-    const race = await page.evaluate(async anchor => {
+    const race = await rootedEvaluate(page, async anchorSelector => {
+      const anchor = document.querySelector(anchorSelector);
       const { openEmojiPicker } = await import('/js/emoji-picker-lazy.js');
       const opened = openEmojiPicker({ anchor, onPick: () => {} });
       // Inside the load window: the person presses Escape (the same keydown the failing gate run sent).
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await opened; // the chunk resolves; the stale open must be dropped
       return { pickerInDom: !!document.querySelector('.emoji-picker'), ariaExpanded: anchor.getAttribute('aria-expanded') };
-    }, anchorButton);
+    }, '.message-actions button');
     assert.equal(race.pickerInDom, false, 'an Escape during the chunk load cancels the open: no picker mounts');
     assert.notEqual(race.ariaExpanded, 'true', `the anchor is not left aria-expanded by a cancelled open: ${JSON.stringify(race)}`);
 
@@ -153,14 +153,15 @@ async function main() {
     // the first open's cancel listener, the second click opens again): the newer open supersedes the
     // older one and exactly ONE picker mounts — the shared-loading bug mounted the first open anyway and
     // then swallowed the second (closeEmojiPicker's wasAnchor), leaving no picker at all.
-    const double = await page.evaluate(async anchor => {
+    const double = await rootedEvaluate(page, async anchorSelector => {
+      const anchor = document.querySelector(anchorSelector);
       const { openEmojiPicker } = await import('/js/emoji-picker-lazy.js');
       const first = openEmojiPicker({ anchor, onPick: () => {} });
       document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); // the second tap's pointerdown
       const second = openEmojiPicker({ anchor, onPick: () => {} });
       await Promise.all([first, second]);
       return { pickers: document.querySelectorAll('.emoji-picker').length, ariaExpanded: anchor.getAttribute('aria-expanded') };
-    }, anchorButton);
+    }, '.message-actions button');
     assert.equal(double.pickers, 1, `two opens inside the load window mount exactly one picker: ${JSON.stringify(double)}`);
     assert.equal(double.ariaExpanded, 'true', `the surviving open leaves the anchor expanded once: ${JSON.stringify(double)}`);
 
@@ -168,7 +169,7 @@ async function main() {
     // Escape whose target sits in an open dialog (its native cancel is that keydown's default action),
     // because the picker can be mounted inside one (the quick-reaction picker opens from Settings' chat
     // preferences). Outside a dialog the listener still takes the Escape and closes the picker.
-    const dialogCase = await page.evaluate(async () => {
+    const dialogCase = await rootedEvaluate(page, async () => {
       const { openEmojiPicker, closeEmojiPicker } = await import('/js/emoji-picker-lazy.js');
       const dialog = document.createElement('dialog');
       const input = document.createElement('input');
@@ -188,7 +189,7 @@ async function main() {
     });
     assert.equal(dialogCase.pickerInDialog, true, `the picker mounts into the open dialog: ${JSON.stringify(dialogCase)}`);
     assert.equal(dialogCase.kept, true, `an open dialog keeps its Escape: the picker does not take it from the dialog: ${JSON.stringify(dialogCase)}`);
-    const outside = await page.evaluate(async () => {
+    const outside = await rootedEvaluate(page, async () => {
       const { openEmojiPicker } = await import('/js/emoji-picker-lazy.js');
       const anchor = document.querySelector('.message-actions button');
       await openEmojiPicker({ anchor, onPick: () => {} });

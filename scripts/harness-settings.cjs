@@ -2,7 +2,7 @@
 // role defaults, the role order and pick mode, the sync with Settings → Roles, the stale-save refusal and the phone width; and, with
 // SHOTS_DIR set, a screenshot on a desktop and a phone viewport. `make test-ui` runs the smoke; this file runs on its own too:
 //   SHOTS_DIR=/some/dir node scripts/harness-settings.cjs
-const { gotoPage, PAGE_DEFAULT_TIMEOUT_MS } = require('./page-goto.cjs');
+const { gotoPage, PAGE_DEFAULT_TIMEOUT_MS, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -52,7 +52,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
     await gotoPage(page, origin);
     // Seed through the API as the owner: three harnesses with models, and role defaults on two roles.
-    const seed = await page.evaluate(async () => {
+    const seed = await rootedEvaluate(page, async () => {
       const json = { 'Content-Type': 'application/json' };
       const login = await (await fetch('/api/login', { method: 'POST', headers: json, body: JSON.stringify({ login: 'owner', password: 'test-password-123' }) })).json();
       const headers = { ...json, 'X-CSRF-Token': login.csrf_token };
@@ -280,7 +280,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
     // The first-run onboarding embeds the page; its Harnesses step has the role defaults too.
     {
       await page.keyboard.press('Escape');
-      const onboarding = await page.evaluate(async () => {
+      const onboarding = await rootedEvaluate(page, async () => {
         const { Onboarding } = await import('/js/pages/onboarding/page.js');
         document.querySelectorAll('#onboarding-settings-harnesses').forEach(node => node.remove());
         const step = new Onboarding({ create: async () => {}, spawn: () => {}, harnessReady: async () => true, pollMs: 100000 });

@@ -2,7 +2,7 @@
 // test answers it or answered by rule. web/ is served as is with its import map; no Go server. It runs unchanged against the page that
 // replaced the hand-written panel. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -65,7 +65,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
-    await page.evaluate(async ({ owner, refresh, cards, module, disk, pollMs, binary }) => {
+    await rootedEvaluate(page, async ({ owner, refresh, cards, module, disk, pollMs, binary }) => {
       if (pollMs) window.__healthLimitPollMs = pollMs;
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner, admin: owner });
       window.__binary = (await import('/js/ui.js')).signal(binary);

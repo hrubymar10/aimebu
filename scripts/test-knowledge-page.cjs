@@ -2,7 +2,7 @@
 // or answered by rule. web/ is served as is with its import map; no Go server. It runs unchanged against the page that replaced the
 // hand-written viewer. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -534,7 +534,7 @@ async function main() {
       await page.$eval('.memory-review-content .btn-primary', button => button.click());
       await page.waitForFunction(() => !document.querySelector('.memory-review-content'));
       assert.deepEqual((await calls(page, 'POST'))[1], [`${route}?scope_key=usr_1`, { action: 'approve', rev: 3, reason: '' }]);
-      const diff = await page.evaluate(async () => {
+      const diff = await rootedEvaluate(page, async () => {
         const { reviewDiff, splitReviewDiff } = await import('/js/pages/knowledge/review-model.js');
         return [reviewDiff('', 'new').map(line => line.kind), reviewDiff('old', '').map(line => line.kind), splitReviewDiff(reviewDiff('old', 'new')).map(row => [row.before?.kind, row.after?.kind])];
       });

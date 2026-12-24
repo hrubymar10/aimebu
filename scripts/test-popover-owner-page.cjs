@@ -3,7 +3,7 @@
 // the cross-owner handoffs at desktop and phone widths, opened by pointer and by
 // keyboard. web/ is served as is; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -53,7 +53,7 @@ async function main() {
 
   // Mounts the light harness used by the cross-owner handoffs: system events,
   // a project menu, a message usage button and an emoji opener.
-  const mountCross = async page => page.evaluate(async () => {
+  const mountCross = async page => rootedEvaluate(page, async () => {
     const { html, render } = await import('/js/ui.js');
     const { SystemEvents } = await import('/js/system-events.js');
     window.__events = new SystemEvents({ agentName: () => 'Agent', roomTitle: () => 'Room' });
@@ -74,7 +74,7 @@ async function main() {
     const emoji = document.createElement('button'); emoji.type = 'button'; emoji.id = 'test-emoji-anchor'; emoji.className = 'test-anchor'; emoji.textContent = 'emoji'; emoji.style.cssText = 'left:360px; top:140px;'; emoji.addEventListener('click', () => { openEmojiPicker({ anchor: emoji, onPick() {} }); }); document.body.append(emoji);
   });
 
-  const scan = page => page.evaluate(async () => {
+  const scan = page => rootedEvaluate(page, async () => {
     const selectors = ['.project-menu-list', '.emoji-picker', '.system-events-popover', '.usage-popover', '.popover-panel', '[role="menu"]'];
     const roots = [...new Set(selectors.flatMap(selector => [...document.querySelectorAll(selector)]))];
     const visible = roots.filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none' && !el.hidden);
@@ -96,13 +96,13 @@ async function main() {
   const waitOwnerGone = async page => {
     for (let attempt = 0; attempt < 40; attempt++) {
       const state = await scan(page);
-      if (!state.visible.length && !await page.evaluate(async () => !!(await import('/js/popover-owner.js')).currentPopover())) return;
+      if (!state.visible.length && !await rootedEvaluate(page, async () => !!(await import('/js/popover-owner.js')).currentPopover())) return;
       await sleep(25);
     }
     assert.fail(`overlays did not close: ${JSON.stringify(await scan(page))}`);
   };
   const closeAll = async page => {
-    await page.evaluate(async () => { const { closePopover, currentPopover } = await import('/js/popover-owner.js'); const owner = currentPopover(); if (owner) closePopover(owner, false); });
+    await rootedEvaluate(page, async () => { const { closePopover, currentPopover } = await import('/js/popover-owner.js'); const owner = currentPopover(); if (owner) closePopover(owner, false); });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await sleep(40);
     await waitOwnerGone(page);
@@ -127,7 +127,7 @@ async function main() {
     {
       const page = await newPage(390);
       await mountCross(page);
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { html, render } = await import('/js/ui.js');
         const chat = document.querySelector('.chat'); if (chat) chat.style.display = 'flex';
 
@@ -167,7 +167,7 @@ async function main() {
         { name: 'topbar', open: () => page.click('#test-more-toggle'), selector: '#test-more-menu' },
         { name: 'health', open: () => page.evaluate(() => window.__health.setOpen(true)), selector: '#health-popover' },
         { name: 'usages', open: () => page.evaluate(() => window.__usages.open()), selector: '#usages-popover' },
-        { name: 'context', open: () => page.evaluate(async () => { const { openContextMenu } = await import('/js/components/context-menu.js'); openContextMenu({ point: { x: 200, y: 200 }, label: 'Test menu', items: [{ id: 'one', label: 'One' }] }); }), selector: '.context-menu' },
+        { name: 'context', open: () => rootedEvaluate(page, async () => { const { openContextMenu } = await import('/js/components/context-menu.js'); openContextMenu({ point: { x: 200, y: 200 }, label: 'Test menu', items: [{ id: 'one', label: 'One' }] }); }), selector: '.context-menu' },
       ];
       for (const item of cases) {
         await closeAll(page);

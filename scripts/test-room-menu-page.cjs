@@ -2,7 +2,7 @@
 // real header buttons. web/ is served as is with its import map and markup, without app.js; no Go server. It runs unchanged against the page that
 // replaced the hand-written menu. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -37,7 +37,7 @@ async function main() {
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; document.querySelector('.chat').style.display = 'flex'; });
     // The room's own two controls (message number, raw toggle) are the chat frame's: paint them where the chat would.
-    await page.evaluate(async () => { const { RoomControls } = await import('/js/pages/chat/frame.js'); const { html, render } = await import('/js/ui.js'); render(html`<${RoomControls} raw=${false} disabled=${false} />`, document.querySelector('#room-controls-host')); });
+    await rootedEvaluate(page, async () => { const { RoomControls } = await import('/js/pages/chat/frame.js'); const { html, render } = await import('/js/ui.js'); render(html`<${RoomControls} raw=${false} disabled=${false} />`, document.querySelector('#room-controls-host')); });
     // The header buttons the menu mirrors: three shown (one disabled), one hidden, and the room settings button beside the title.
     await page.evaluate(() => {
       window.__clicks = [];
@@ -46,7 +46,7 @@ async function main() {
       const info = document.querySelector('#room-info'); info.hidden = false; info.disabled = false; info.addEventListener('click', () => window.__clicks.push('room-info'));
       window.__ids = buttons.map(button => button.id);
     });
-    await page.evaluate(async module => { const { RoomMenu } = await import(module); window.__menu = new RoomMenu(); }, MODULE);
+    await rootedEvaluate(page, async module => { const { RoomMenu } = await import(module); window.__menu = new RoomMenu(); }, MODULE);
     return page;
   };
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));

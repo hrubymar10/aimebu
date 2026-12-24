@@ -4,7 +4,7 @@
 // Revoking server-side (rather than dropping the page's cookie) is deterministic: an answer already on its way renews the sliding cookie
 // (internal/auth/http.go:52) after a delete and signs the tab back in.
 // `AUTH_BINARY` shares a built binary.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER, MODULES } = require('./scratch-server.cjs');
 
@@ -56,7 +56,7 @@ async function main() {
     await page.setRequestInterception(true);
     const held = [];
     page.on('request', request => { if (/\/api\/me$/.test(new URL(request.url()).pathname) && request.method() === 'GET' && held.hold) held.push(request); else request.continue().catch(() => {}); });
-    const api = () => page.evaluate(async () => {
+    const api = () => rootedEvaluate(page, async () => {
       const { request } = await import('/js/api.js' + new URL(document.querySelector('script[type=module]').src).search);
       window.__lostCalls = 0; window.__api = request; return true;
     });

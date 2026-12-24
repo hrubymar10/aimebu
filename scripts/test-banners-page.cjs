@@ -2,7 +2,7 @@
 // call draws at once. Their rules are in scripts/test-update-banner.cjs and scripts/test-notification-banner.cjs (vm); the update bar's reload
 // rules in scripts/test-events-page.cjs. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -37,7 +37,7 @@ async function main() {
 
     // The notification banner sits right after the room header and the update banner right after it (app.js anchors it on `.bar`, which exists as
     // soon as the banner is constructed); both hidden, labelled regions with icon buttons (a tooltip and a name each, no text).
-    const placed = await page.evaluate(async () => {
+    const placed = await rootedEvaluate(page, async () => {
       const { NotificationBanner, UpdateBanner } = await import('/js/pages/banners/page.js');
       window.__asks = [];
       window.__notify = new NotificationBanner({ notifications: { available: true, requestPermission: () => new Promise(resolve => window.__asks.push(resolve)) }, saveDismissed: () => { window.__saved = (window.__saved || 0) + 1; }, permission: () => 'default' });
@@ -139,7 +139,7 @@ async function main() {
 
     // The update bar is made on its first call and put first in the body: stale() keeps it up while a draft would be lost, with a reload icon
     // button; a later show() keeps what it says.
-    const stale = await page.evaluate(async () => {
+    const stale = await rootedEvaluate(page, async () => {
       const { UpdateBar } = await import('/js/pages/banners/page.js');
       let reloads = 0; const bar = new UpdateBar({ reload: () => { reloads++; }, hasDraft: () => true });
       const before = [bar.bar, document.querySelector('#update-bar')];
@@ -156,7 +156,7 @@ async function main() {
     // open state is kept for when a room is selected again), and with a room open the banner gives the column its room back.
     // Back to the block's own width (701-1279: the docked-thread --col rule applies here, not at 1280).
     await page.setViewport({ width: 800, height: 600 });
-    const app = await page.evaluate(async () => {
+    const app = await rootedEvaluate(page, async () => {
       const main = document.createElement('main'); main.className = 'app'; main.id = 'app-view';
       main.innerHTML = `<header class="topbar"></header><aside class="sidebar"></aside><section class="chat"><header>Room</header><div class="chat-empty"></div></section>`;
       document.body.append(main);

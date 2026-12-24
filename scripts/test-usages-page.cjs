@@ -2,7 +2,7 @@
 // every method that reads or writes recorded and, where a test asks, held until the test lets it go, so the order of answers is chosen.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -35,7 +35,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async (held, owner, load, holdQuota) => {
+    await rootedEvaluate(page, async (held, owner, load, holdQuota) => {
       const { MockUsagesSource } = await import('/js/usages-source.js');
       const { UsagesSettings } = await import('/js/pages/usages/page.js');
       const source = new MockUsagesSource();
@@ -95,12 +95,12 @@ async function main() {
       assert.deepEqual(await page.$$eval(`${cardOf('codex')} .usage-affected-groups li`, els => els.map(el => el.textContent)),
         ['Mock project milo@Mock project', 'Other project ada@Other project (running)', 'Not visible to you 1 agent in 1 project'], 'expanded, the agents show as slug@project grouped by project, the hidden ones counted only');
       assert.doesNotMatch(await page.$eval(`${cardOf('codex')} .usage-affected`, el => el.textContent), /agt_/, 'no raw agent id anywhere in the card');
-      await page.evaluate(async () => { const { currentProjectID } = await import('/js/pages/usages/context.js'); currentProjectID.value = 'prj_other'; });
+      await rootedEvaluate(page, async () => { const { currentProjectID } = await import('/js/pages/usages/context.js'); currentProjectID.value = 'prj_other'; });
       await page.waitForFunction(() => document.querySelector('#usages-list .usages-b-tile[data-provider="codex"] .usage-affected-groups li strong')?.textContent === 'Other project', { polling: 20 });
-      await page.evaluate(async () => { const { currentProjectID } = await import('/js/pages/usages/context.js'); currentProjectID.value = ''; });
+      await rootedEvaluate(page, async () => { const { currentProjectID } = await import('/js/pages/usages/context.js'); currentProjectID.value = ''; });
       assert.ok(/expected pace/.test(await page.$eval('#usages-list .usages-legend', el => el.textContent)) && /In reserve/.test(await page.$eval('#usages-list .usages-legend', el => el.textContent)), 'the marks on a card are explained');
       assert.equal(await page.$eval(`${cardOf('claude-code')} .usages-b-profile .usages-b-login`, el => el.textContent), 'Login: file', 'the profile row says where its login lives');
-      assert.equal(await page.evaluate(async () => { const { profileStatusLine } = await import('/js/pages/usages/model.js'); return profileStatusLine({ status: 'auth_missing', error: 'keychain: access denied. macOS refused reading the Claude Code-credentials item; allow it once (Always Allow on the prompt, or in Keychain Access), then restart the server.' }); }), 'keychain: access denied', 'a refused Keychain read is its own state');
+      assert.equal(await rootedEvaluate(page, async () => { const { profileStatusLine } = await import('/js/pages/usages/model.js'); return profileStatusLine({ status: 'auth_missing', error: 'keychain: access denied. macOS refused reading the Claude Code-credentials item; allow it once (Always Allow on the prompt, or in Keychain Access), then restart the server.' }); }), 'keychain: access denied', 'a refused Keychain read is its own state');
       await page.close();
     }
     // An admin who is not the owner reads the limits: the cards, with no controls and no switcher, the quota and limit-guard blocks gone, and a line that says
@@ -566,7 +566,7 @@ async function main() {
     // A read of the default daily limits that is still out when the page forgets its data (a sign-out) draws nothing when it answers, and nor does a save.
     {
       const page = await mount();
-      const result = await page.evaluate(async () => {
+      const result = await rootedEvaluate(page, async () => {
         const { LimitDefaultStore } = await import('/js/pages/usages/limit-default.js');
         let release; const held = new Promise(resolve => { release = resolve; });
         const store = new LimitDefaultStore({ send: async (path, options) => { await held; return { daily_cost_cap: 5, daily_turn_cap: null, can_edit: true, ...(options?.body || {}) }; } });

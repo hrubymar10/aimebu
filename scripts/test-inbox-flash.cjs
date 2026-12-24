@@ -5,7 +5,7 @@
 // (web/js/flash-ms.js, 3 s since the jump-highlight pin), not a fixed 1.5 s. Fixture page, real
 // store, real timers; a page test, one of the commands scripts/ui-tests.list gives `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -40,7 +40,7 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const { InboxStore } = await import('/js/pages/inbox/store.js');
       window.__store = new InboxStore({ source: { list: async () => [], subscribe: () => () => {} }, projects: { get: () => null, values: () => [] }, rooms: { get: () => null, values: () => [] }, notifications: {}, onItems: () => {} });
     });

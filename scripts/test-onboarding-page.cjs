@@ -1,7 +1,7 @@
 // First-project onboarding against a scratch server: the owner's first sign-in lands on "Create your first project", then the harness step
 // (no harness yet), skipping it, the last step, and the harness step offered alone when a project exists and no harness does. `AUTH_BINARY`
 // shares a built binary.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -211,7 +211,7 @@ async function main() {
       await signInAndEnter(page, origin);
       await page.evaluate(() => { document.querySelector('#onboarding-view')?.remove(); });
       const settle = () => new Promise(resolve => setTimeout(resolve, 120));
-      const make = options => page.evaluate(async options => {
+      const make = options => rootedEvaluate(page, async options => {
         const { Onboarding } = await import('/js/pages/onboarding/page.js');
         document.querySelectorAll('.late-root').forEach(node => node.remove());
         const root = document.createElement('main'); root.className = 'late-root login onboarding'; root.hidden = true; document.body.append(root);

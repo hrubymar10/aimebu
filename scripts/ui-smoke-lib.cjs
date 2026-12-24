@@ -2,7 +2,7 @@
 // project, a server and its supervisor, a Chromium with two signed-out browser contexts (`first`, `second`) and the helpers that drive them. A script
 // calls start() and gets everything it needs in one object, and close() when it is done. Each process has its own ports and its own temporary directory,
 // so any number of parts can run side by side.
-const { gotoPage, PAGE_DEFAULT_TIMEOUT_MS } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate, PAGE_DEFAULT_TIMEOUT_MS } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -97,7 +97,7 @@ const waitRoomRow = (page, label, roomID) => waitDump(page, label, id => !!docum
   rows: [...document.querySelectorAll('[data-room-id]')].map(row => `${row.dataset.roomId}:${(row.querySelector('.room-item-name')?.textContent || '').slice(0, 20)}`),
   projects: document.querySelector('#projects')?.innerText.replace(/\s+/g, ' ').slice(0, 300), wanted: id,
 }), roomID);
-const installFixtureChat = page => page.evaluate(async () => {
+const installFixtureChat = page => rootedEvaluate(page, async () => {
   const [{ Chat }, { ChatStore }, { mountPreactPage }, { MessageList, ThreadList }, { html }] = await Promise.all([import('/js/chat.js'), import('/js/pages/chat/store.js'), import('/js/pages/mount-page.js'), import('/js/pages/chat/rows.js'), import('/js/ui.js')]);
   // A chat built without its constructor, with the keyed lists mounted on the containers it is given.
   window.__fixtureChat = (list, threadList) => {

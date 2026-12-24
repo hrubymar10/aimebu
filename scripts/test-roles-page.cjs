@@ -1,7 +1,7 @@
 // Settings → Roles in Chromium, with every request held until the test answers it, so the order of answers is chosen. web/ is served as is
 // with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -56,7 +56,7 @@ async function main() {
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
-    await page.evaluate(async open => {
+    await rootedEvaluate(page, async open => {
       const { RoleSettings } = await import('/js/pages/roles/page.js');
       window.__events = [];
       document.addEventListener('role-defaults-change', event => window.__events.push(event.detail?.source ? 'own' : 'foreign'));
@@ -171,7 +171,7 @@ async function main() {
     }
     {
       const page = await mount();
-      await page.evaluate(async () => { (await import('/js/api.js')).rights.owner = true; });
+      await rootedEvaluate(page, async () => { (await import('/js/api.js')).rights.owner = true; });
       await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
       assert.equal(await page.$eval('#role-extension', el => !el.readOnly), true, 'the owner edits the extension');
       await type(page, '#role-extension', 'Instance rules, renewed.');

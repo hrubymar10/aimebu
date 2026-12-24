@@ -35,4 +35,27 @@ async function gotoPage(page, url, options = {}, deps = {}) {
   }
 }
 
-module.exports = { PAGE_DEFAULT_TIMEOUT_MS, gotoPage, navigationTimeout, isNavigationTimeout };
+// rootedEvaluate(page, fn, ...args) boots a long async page function with its promise rooted in
+// the page, the shape scripts/test-chat-page.cjs's mount() has carried since 02bca4961 and
+// c0bd40cb6: the first protocol call is a non-async expression that stores the boot arrow's
+// promise on window (with a no-op catch, so a failed boot is reported by the awaiting evaluate
+// rather than as an unhandled rejection) and returns before the boot finishes; a second evaluate
+// then awaits the stored promise. Every protocol evaluate awaits its promise through a handle V8
+// arms weak (puppeteer-core sends Runtime.callFunctionOn and Runtime.evaluate with awaitPromise:
+// true, lib/puppeteer/cdp/ExecutionContext.js #evaluate), so a single unrooted async evaluate can
+// fail with "Promise was collected" under load once the boot has finished but before the CDP
+// response is delivered; the window store keeps the promise reachable through that window. The
+// expression is built as a string on purpose: a string body goes through Runtime.evaluate, which
+// is not subject to the page's CSP (an in-page eval is — a page script's own eval throws EvalError
+// under script-src 'self'), so no eval lives in the page's own code. fn and the args must be
+// JSON-serializable (fn is inlined by toString()); a site that needs a handle argument keeps the
+// inline rooted shape instead and then needs an explicit, reasoned allowlist entry in
+// scripts/test-boot-root-rule.cjs.
+// Calls are sequential by construction: the helper awaits the boot before it returns, so the one
+// window slot is never shared by two live boots.
+async function rootedEvaluate(page, fn, ...args) {
+  await page.evaluate(`(() => { window.__rootedBoot = (${fn.toString()})(...${JSON.stringify(args)}); window.__rootedBoot.catch(() => {}); })()`);
+  return page.evaluate(() => window.__rootedBoot);
+}
+
+module.exports = { PAGE_DEFAULT_TIMEOUT_MS, gotoPage, navigationTimeout, isNavigationTimeout, rootedEvaluate };

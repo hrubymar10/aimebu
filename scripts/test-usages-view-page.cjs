@@ -2,7 +2,7 @@
 // every method that reads or writes recorded and, where a test asks, held until the test lets it go, so the order of answers is chosen.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -35,7 +35,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async (held, owner, load, holdQuota) => {
+    await rootedEvaluate(page, async (held, owner, load, holdQuota) => {
       const { MockUsagesSource } = await import('/js/usages-source.js');
       const { UsagesSettings } = await import('/js/pages/usages/page.js');
       const source = new MockUsagesSource();

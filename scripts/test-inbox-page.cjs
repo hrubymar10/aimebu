@@ -2,7 +2,7 @@
 // calls are held until the test lets them go. web/ is served as is with its import map; no Go server. It runs unchanged against the page
 // that replaced the hand-written view. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -325,7 +325,7 @@ async function main() {
     {
       const page = await mount({ held: ['answer'] });
       // A second controls instance for the same item over the same store: the chat's option click in the real app.
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { AnswerControls } = await import('/js/components/answer-controls.js');
         const { html, render } = await import('/js/ui.js');
         const host = document.createElement('div'); host.id = 'stray-controls'; document.body.append(host);
@@ -352,7 +352,7 @@ async function main() {
     {
       const oq = { ...base, id: 'oq1', kind: 'question', question: 'Two questions', open_questions: [{ question: 'Database?', options: ['postgres', 'sqlite'] }, { question: 'Cache?', options: ['redis', 'memcached'] }] };
       const page = await mount({ list: [oq], held: ['answer'] });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { AnswerControls } = await import('/js/components/answer-controls.js');
         const { html, render } = await import('/js/ui.js');
         const host = document.createElement('div'); host.id = 'stray-oq'; document.body.append(host);
@@ -661,7 +661,7 @@ async function main() {
       await otherTab.evaluate(() => window.__inbox.refresh());
       assert.deepEqual(await otherTab.evaluate(() => window.__arrived.flat()), [a.id], 'another tab is not silenced by the first tab’s seen list');
       await otherTab.close();
-      await tab.evaluate(async item => {
+      await rootedEvaluate(tab, async item => {
         const { setSession } = await import('/js/api.js');
         setSession({ csrf_token: 'token2', id: 'usr_2', owner: true, admin: true });
         window.__inbox.reset();
@@ -707,7 +707,7 @@ async function main() {
     {
       const a = { id: `usage_alert_${'9'.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · work · session: 19.0% remaining', rev: 0, state: 'open' };
       const page = await mount({ list: [a], query: '?native=macos', refresh: false });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         await import('/js/native-bridge.js');
         window.__tap = [];
         document.addEventListener('aimebu:native-open-inbox', () => {
@@ -917,7 +917,7 @@ async function main() {
     // server does, so the store test runs over it with staleOnce set.
     {
       const page = await mount({ list: [], refresh: false });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { MockInboxSource } = await import('/js/inbox-source.js');
         const source = window.__bulkSource = new MockInboxSource();
         source.items = [
@@ -1081,7 +1081,7 @@ async function main() {
     {
       const page = await mount({ list: [{ ...base, id: 'q3', kind: 'question', question: 'Worker output needed\n\nSee [Worker output](/api/rooms/r1/agents/a2/output) for the details.', options: ['A'] }] });
       await page.evaluate(() => window.__first);
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { watchAgentOutputLinks } = await import('/js/agent-output-link.js');
         window.__outLinks = [];
         window.__stopLinks = watchAgentOutputLinks(link => window.__outLinks.push(link));

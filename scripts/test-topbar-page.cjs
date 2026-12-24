@@ -1,7 +1,7 @@
 // The top bar's overflow menu against a scratch server: on a narrow screen the Events, Health, Memory and Sign out buttons are offered in a
 // "more" menu whose items forward to the real buttons. Opening, focus, the arrow keys, Escape, a click outside, forwarding, the health mark,
 // hidden and badge mirroring, and signing out through it. `AUTH_BINARY` shares a built binary.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER, MODULES } = require('./scratch-server.cjs');
 
@@ -143,7 +143,7 @@ async function main() {
     await setBadge('#health-toggle', '0', true); await settle();
     // the sum across several items, with hidden badges and hidden items kept out of it
     {
-      const summed = await page.evaluate(async () => {
+      const summed = await rootedEvaluate(page, async () => {
         const { TopbarMenu } = await import('/js/pages/topbar/page.js');
         const host = document.createElement('div'); document.body.append(host);
         const button = (id, label) => { const node = document.createElement('button'); node.id = id; node.textContent = label; host.append(node); return node; };
@@ -171,7 +171,7 @@ async function main() {
 
     // teardown: a menu destroyed while open stops answering the page, and stops following the buttons it mirrored
     {
-      const torn = await page.evaluate(async () => {
+      const torn = await rootedEvaluate(page, async () => {
         const { TopbarMenu } = await import('/js/pages/topbar/page.js');
         const host = document.createElement('div'); document.body.append(host);
         const button = (id, label) => { const node = document.createElement('button'); node.id = id; node.textContent = label; host.append(node); return node; };
@@ -202,7 +202,7 @@ async function main() {
         return out;
       });
       // a second menu on the same toggle and menu replaces the first: one click opens it once
-      const again = await page.evaluate(async () => {
+      const again = await rootedEvaluate(page, async () => {
         const { TopbarMenu } = await import('/js/pages/topbar/page.js');
         const host = document.createElement('div'); document.body.append(host);
         const toggle = document.createElement('button'), menu = document.createElement('div'), target = document.createElement('button');

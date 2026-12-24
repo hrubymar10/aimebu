@@ -2,7 +2,7 @@
 // notification store is replaced by a fake that records what the page asks of it. web/ is served as is with its import map; no Go server.
 // Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -54,7 +54,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
-    await page.evaluate(async ({ admin, permission, asks, sound, open }) => {
+    await rootedEvaluate(page, async ({ admin, permission, asks, sound, open }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: admin, admin });
       let current = permission;
       window.Notification = { get permission() { return current; }, requestPermission: async () => { if (asks === 'throws') throw new Error('The browser refused to ask'); current = asks; return asks; } };

@@ -1,7 +1,7 @@
 // Settings → Prompts in Chromium, through its page slot, with every request held until the test answers it, so the order of answers is
 // chosen. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -56,7 +56,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, { [read('')]: view(''), ...auto });
-    await page.evaluate(async projects => {
+    await rootedEvaluate(page, async projects => {
       const { PromptSettings } = await import('/js/pages/prompts/page.js');
       window.__page = new PromptSettings(document.querySelector('#settings-dialog'), () => ({ projects, selectedProjectID: '' }));
       window.__page.section.hidden = false; window.__page.section.classList.add('active'); window.__page.open();

@@ -1,6 +1,6 @@
 // The message inspector's Preact body, navigation, copy and stale-load guard.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -24,7 +24,7 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   try {
     await gotoPage(page, `http://127.0.0.1:${server.address().port}/fixture.html`);
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       const messages = [{ id: 'm1', no: 1, body: 'first' }, { id: 'm2', no: 2, body: 'second' }];
       window.__pending = {};
       window.fetch = input => new Promise(resolve => { window.__pending[String(input).split('/').at(-2)] = resolve; });

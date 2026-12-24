@@ -2,7 +2,7 @@
 // served as is with its import map and markup, without app.js; no Go server. It runs unchanged against the pages that replaced the hand-written
 // dialogs. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -67,7 +67,7 @@ async function main() {
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
-    await page.evaluate(async ({ module, admin, current, withCard }) => {
+    await rootedEvaluate(page, async ({ module, admin, current, withCard }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: admin, admin });
       const { AgentsPanel } = await import(module);
       const { HttpAgentSource } = await import('/js/agent-source.js');
@@ -613,7 +613,7 @@ async function main() {
     await select(page, 'tool', '1');
     const menu = () => page.evaluate(() => ({ expanded: document.querySelector('#spawn-sessions-menu').getAttribute('aria-expanded'), itemShown: !!document.querySelector('#spawn-sessions')?.offsetParent, focus: document.activeElement?.id, dialog: document.querySelector('#spawn-dialog').open, inTitleRow: document.querySelector('#spawn-form .spawn-title-row').contains(document.querySelector('#spawn-sessions-menu')), button: [document.querySelector('#spawn-sessions-menu').getAttribute('aria-label'), document.querySelector('#spawn-sessions-menu').classList.contains('btn-icon'), document.querySelector('#spawn-sessions-menu').getAttribute('aria-haspopup')] }));
     assert.deepEqual(await menu().then(state => ({ ...state, focus: undefined })), { expanded: 'false', itemShown: false, focus: undefined, dialog: true, inTitleRow: true, button: ['More', true, 'menu'] }, 'at rest the title row has the ⋯ button and no entry');
-    await page.evaluate(async () => { const { trackInputModality } = await import('/js/input-modality.js'); trackInputModality(); });
+    await rootedEvaluate(page, async () => { const { trackInputModality } = await import('/js/input-modality.js'); trackInputModality(); });
     await page.focus('#spawn-sessions-menu'); await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.activeElement?.id === 'spawn-sessions');
     assert.deepEqual(await menu().then(state => ({ expanded: state.expanded, itemShown: state.itemShown, focus: state.focus, dialog: state.dialog })), { expanded: 'true', itemShown: true, focus: 'spawn-sessions', dialog: true }, 'the menu opens on its item');

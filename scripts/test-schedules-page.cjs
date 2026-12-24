@@ -1,7 +1,7 @@
 // The room settings' Schedules section in Chromium with every request held until the test answers it. web/ is served as is with its import map and markup, without
 // app.js; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -49,7 +49,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, {});
-    await page.evaluate(async () => {
+    await rootedEvaluate(page, async () => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: true, admin: true });
       const { SchedulesPanel } = await import('/js/pages/room-panel/schedules.js');
       document.querySelector('#room-info-dialog').show();
@@ -80,7 +80,7 @@ async function main() {
   // zonedOnce: a wall-clock time in a named zone, and the two errors.
   {
     const page = await mount();
-    const out = await page.evaluate(async () => {
+    const out = await rootedEvaluate(page, async () => {
       const { zonedOnce } = await import('/js/pages/room-panel/schedules.js');
       const fail = (value, zone) => { try { zonedOnce(value, zone); return 'ok'; } catch (error) { return error.message; } };
       return { prague: zonedOnce('2026-01-15T12:00', 'Europe/Prague'), utc: zonedOnce('2026-06-01T08:30', 'UTC'), gap: zonedOnce('2026-03-29T02:30', 'Europe/Prague'), none: fail('', 'UTC'), bad: fail('2026-01-15T12:00', 'Nowhere/Zone') };
@@ -216,7 +216,7 @@ async function main() {
     await answer(page, await waitRequest(page, 'POST', '/api/rooms/r1/schedules'), 400, { error: 'invalid_schedule', message: 'cron minute: 60 is out of range 0-59' }); await settle(page);
     assert.equal((await view(page)).error, 'cron minute: 60 is out of range 0-59');
     // Weekly converts too; an interval measures fixed durations rather than wall-clock times, so it offers no cron expression, even when its minutes would divide an hour or a day.
-    const presetOf = async (kind, values) => page.evaluate(async (kind, values) => (await import('/js/pages/room-panel/schedules.js')).cronPreset(kind, values), kind, values);
+    const presetOf = async (kind, values) => rootedEvaluate(page, async (kind, values) => (await import('/js/pages/room-panel/schedules.js')).cronPreset(kind, values), kind, values);
     assert.equal(await presetOf('weekly', { local_time: '17:30', weekday: '3' }), '30 17 * * 3');
     for (const minutes of ['30', '60', '120', '1440']) assert.equal(await presetOf('interval', { minutes }), '', `an interval of ${minutes} minutes has no cron preset`);
     assert.equal(await presetOf('interval', { minutes: '7' }), '');

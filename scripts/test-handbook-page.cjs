@@ -1,7 +1,7 @@
 // Read-only project handbook: home-header entry, Markdown, paginated history
 // and snapshots. The fixture serves web/ directly so it needs no Go server.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -36,7 +36,7 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   try {
     await gotoPage(page, `http://127.0.0.1:${server.address().port}/fixture.html`);
-    await page.evaluate(async responses => {
+    await rootedEvaluate(page, async responses => {
       const { setSession } = await import('/js/api.js');
       setSession({ csrf_token: 'token', id: 'usr_1' });
       window.__requests = [];

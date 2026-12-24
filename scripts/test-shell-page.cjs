@@ -1,7 +1,7 @@
 // The settings dialog's header, navigation and category head in Chromium: the sections and categories, what the account may see, the selection, the Users
 // category's wait, the pages' visibility and the General page's blocks. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -35,7 +35,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async sections => {
+    await rootedEvaluate(page, async sections => {
       const { signal } = await import('/js/ui.js');
       const { SettingsShell } = await import('/js/pages/shell/page.js');
       const dialog = document.querySelector('#settings-dialog');

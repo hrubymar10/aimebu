@@ -1,7 +1,9 @@
 // scripts/page-goto.cjs: one retry on a navigation timeout only, logged; any other error is thrown unretried; the timeout follows the load.
+// rootedEvaluate: a page evaluate whose body boots through dynamic import() stores the boot promise on window (rooted) and awaits it in a
+// second evaluate, so the renderer cannot collect the fulfilled-but-undelivered promise ("Promise was collected").
 'use strict';
 const assert = require('node:assert/strict');
-const { gotoPage, navigationTimeout, isNavigationTimeout } = require('./page-goto.cjs');
+const { gotoPage, navigationTimeout, isNavigationTimeout, rootedEvaluate } = require('./page-goto.cjs');
 
 const timeoutError = () => Object.assign(new Error('Navigation timeout of 30000 ms exceeded'), { name: 'TimeoutError' });
 const fake = outcomes => { const calls = []; return { calls, goto: async (url, options) => { calls.push({ url, options }); const next = outcomes.shift(); if (next instanceof Error) throw next; return next; } }; };
@@ -61,5 +63,35 @@ const fake = outcomes => { const calls = []; return { calls, goto: async (url, o
     const source = fs.readFileSync(path.join(__dirname, file), 'utf8');
     assert.doesNotMatch(source, /setDefault(Navigation)?Timeout\(\s*[\d_]/, `${file} hard-codes a page default; use PAGE_DEFAULT_TIMEOUT_MS`);
   }
+
+  // rootedEvaluate against a fake page: a string evaluate is run as an expression over a fake window, a function evaluate calls through.
+  const fakePage = () => {
+    const window = {}; const calls = [];
+    return {
+      window, calls,
+      evaluate: async (fn, ...args) => {
+        if (typeof fn === 'string') { calls.push('string'); return new Function('window', `return (${fn})`)(window); }
+        calls.push('function'); return new Function('window', `return (${fn.toString()})(...${JSON.stringify(args)})`)(window);
+      },
+    };
+  };
+
+  // the boot's value comes back; the first evaluate is the string one and it returns while the boot still runs
+  let rp = fakePage();
+  const started = rootedEvaluate(rp, async mark => { await new Promise(resolve => setTimeout(resolve, 10)); window.__bootDone = true; return 'booted ' + mark; }, 'now');
+  assert.deepEqual(rp.calls, ['string'], 'the first evaluate is the rooting string expression');
+  assert.equal(rp.window.__rootedBoot instanceof Promise, true, 'the boot promise is rooted on window');
+  assert.notEqual(rp.window.__bootDone, true, 'the rooting evaluate returns before the boot finishes');
+  assert.equal(await started, 'booted now');
+  assert.equal(rp.window.__bootDone, true);
+  assert.deepEqual(rp.calls, ['string', 'function'], 'the second evaluate reads the rooted promise');
+
+  // arguments travel through the string round-trip (JSON-serializable only)
+  rp = fakePage();
+  assert.deepEqual(await rootedEvaluate(rp, async (a, b) => ({ sum: a + b.sum, who: b.who }), 2, { sum: 40, who: 'me' }), { sum: 42, who: 'me' });
+
+  // a rejected boot is surfaced to the awaiter, not swallowed by the no-op catch on the rooted promise
+  await assert.rejects(rootedEvaluate(fakePage(), async () => { throw new Error('boot failed'); }), /boot failed/);
+
   console.log('page-goto tests passed');
 })().catch(err => { console.error(err); process.exit(1); });

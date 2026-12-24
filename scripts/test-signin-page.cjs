@@ -1,6 +1,6 @@
 // Sign-in and the invitation card against a scratch server: the sign-in form, the card a link opens (a new account, a password reset, a link
 // that is no good), the way between the two, the dialog a signed-in person gets for a link, and sign-out. `AUTH_BINARY` shares a built binary.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -56,7 +56,7 @@ async function main() {
       await page.$eval('#settings-telemetry-tab', button => button.click());
       await page.waitForSelector('#telemetry-dsn');
       await page.$eval('#telemetry-dsn', input => { input.value = 'https://half-typed@example.invalid/9'; input.dispatchEvent(new Event('input', { bubbles: true })); });
-      await page.evaluate(async () => {
+      await rootedEvaluate(page, async () => {
         const { confirmDialog } = await import(`/js/dialogs.js${new URL(document.querySelector('script[type=module]').src).search}`);
         window.__asked = { first: undefined, queued: undefined }; // answered when the session ends, not left pending
         confirmDialog('Remove something?').then(answer => { window.__asked.first = answer; });
@@ -73,7 +73,7 @@ async function main() {
       await page.$eval('#login-form', form => form.requestSubmit());
       await enterApp(page);
       // The next session's dialogs work (the queue was not left waiting on the one that was closed), and its Settings holds nothing half-typed.
-      const next = page.evaluate(async () => {
+      const next = rootedEvaluate(page, async () => {
         const { confirmDialog } = await import(`/js/dialogs.js${new URL(document.querySelector('script[type=module]').src).search}`);
         return confirmDialog('A question of the next session');
       });
@@ -288,7 +288,7 @@ async function main() {
       const answer = (entry, status, body) => entry.request.respond({ status, contentType: 'application/json', body: JSON.stringify(body) });
       const pending = async count => { await stale.waitForFunction(() => true); for (let i = 0; i < 200 && held.length < count; i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.equal(held.length, count, `expected ${count} held requests, saw ${held.length}`); };
       const settle = () => new Promise(resolve => setTimeout(resolve, 150));
-      const make = async (hash = '') => stale.evaluate(async hash => {
+      const make = async (hash = '') => rootedEvaluate(stale, async hash => {
         const { Signin } = await import('/js/pages/signin/page.js');
         const view = document.createElement('main'); view.id = 'late-view'; document.body.append(view);
         window.__calls = { signedIn: 0, afterReset: 0, resync: 0 };
