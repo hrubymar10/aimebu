@@ -63,11 +63,12 @@ async function main() {
     // GET /api/pool-gaps to every signed-in load. The page's own polls repeat while it settles (the favicon, the room's
     // messages, the machines and the project rooms each appeared twice in one window), so the count that does not race
     // the load is the number of distinct URLs, not of requests.
-    // The shared popover-owner chunk (the 48th script below) adds one distinct URL to the page's 100; the page measures 101 URLs, and
-    // the ceiling of 102 leaves one of slack for a background poll that lands while the idle prefetch chain settles.
+    // The shared popover-owner chunk (the 48th script below) and the entity-reference registry chunk (the 49th, ece45175e) add one
+    // distinct URL each; the page measures 102 URLs, and the ceiling of 103 leaves one of slack for a background poll that lands while the idle
+    // prefetch chain settles.
     const unique = [...new Set(requests)];
-    assert.ok(unique.length <= 102, `a page load is ${unique.length} distinct request URLs (it was about 290 with the modules): ${unique.join(' ')}`);
-    // 27 shared chunks and the entry are hinted (and the settings-nav-page asserts the hint count); the lazy chunks fetched on a settled home
+    assert.ok(unique.length <= 103, `a page load is ${unique.length} distinct request URLs (it was about 290 with the modules): ${unique.join(' ')}`);
+    // The 33 shared chunks are hinted before the entry; the lazy chunks fetched on a settled home
     // room are the four the idle prefetch asks for (Settings, Memory, the handbook, the team setup) plus the six a mount draws at once
     // (the usages panel, the health disk, the agent log, the project page's commit guard, command env and live agents) and their shared
     // chunks. The count that does not race the idle work is the number of distinct scripts, like the URL count above: the answer
@@ -76,9 +77,12 @@ async function main() {
     // scripts are counted distinct, the way `unique` counts the request URLs above. The instance-usage page joins the settings chunk (the
     // Settings dialog imports it), which is the 46th. The project settings' reclaimable-build-dirs field lazy-loads its own
     // reclaimable-build-dirs chunk with the project page's chunks, which is the 47th. The one popover owner (web/js/popover-owner.js) is
-    // imported by both the entry's overlays and lazy chunks, so esbuild moves it into a shared chunk of its own, which is the 48th.
+    // imported by both the entry's overlays and lazy chunks, so esbuild moves it into a shared chunk of its own, which is the 48th. The
+    // entity-reference registry (web/js/entity-refs.js, ece45175e) is imported by the entry's chat code and lazy modules (markdown-leaf.js,
+    // answer-controls.js, visual-plan.js, composer-editor.js), so esbuild moves it into a shared chunk of its own, which is the 49th; it moves
+    // bytes between chunks without adding any (same as the popover owner at 48).
     const uniqueScripts = [...new Set(scripts)];
-    assert.ok(uniqueScripts.length <= 48, `scripts fetched: ${scripts}`);
+    assert.ok(uniqueScripts.length <= 49, `scripts fetched: ${scripts}`);
     assert.ok(!scripts.some(pathname => /import-v1/.test(pathname)), `the import wizard was fetched with nothing to import: ${scripts}`);
     const bundle = responses.get('/bundle/app.js');
     assert.equal(bundle.headers()['content-encoding'], 'gzip', 'the bundle is gzipped');
