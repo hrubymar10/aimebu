@@ -123,6 +123,15 @@ func TestMeasureDefaultsToRoomyTestVolumeInTests(t *testing.T) {
 // production default rather than the seam that hides a reintroduced environment check.
 var productionMeasure = Measure
 
+// sameVolume reports whether two readings describe the same volume with the
+// same total size. FreeBytes is deliberately left out: two live reads can
+// straddle a write on the volume, and the write moves the free byte count
+// between the reads (the observed failure moved it by 4096 bytes on macOS),
+// so the readings cannot be compared byte for byte.
+func sameVolume(a, b Usage) bool {
+	return a.Volume == b.Volume && a.Device == b.Device && a.Label == b.Label && a.TotalBytes == b.TotalBytes
+}
+
 func TestMeasureIsNotControlledByTheEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AIMEBU_TESTENV", "")
@@ -135,14 +144,14 @@ func TestMeasureIsNotControlledByTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("production Measure with AIMEBU_TESTENV set: %v", err)
 	}
-	if set != unset {
+	if !sameVolume(set, unset) {
 		t.Fatalf("production Measure changed with AIMEBU_TESTENV: unset=%+v set=%+v", unset, set)
 	}
 	stat, err := Statfs(dir)
 	if err != nil {
 		t.Fatalf("Statfs(%s): %v", dir, err)
 	}
-	if unset != stat {
+	if !sameVolume(unset, stat) {
 		t.Fatalf("production Measure = %+v, want the Statfs reading %+v", unset, stat)
 	}
 }
