@@ -24,20 +24,36 @@ func TestAdvisorFlowTemplateAndSetup(t *testing.T) {
 	if flowRoomKind("task", "advice", "advice", "task") != "advice" {
 		t.Fatal("advice room classification")
 	}
-	// Flows with a dispatcher core role have a research rule; the others treat
-	// a research room as a task room.
+	// Every non-custom flow has an explicit research rule admitting the leader
+	// and researcher (and the advisor where the flow admits the advisor to
+	// general), while workers and reviewers stay out of research rooms.
 	if flowRoomKind("task", "", "x", "research") != "research" || flowRoomKind("task", "general", "x", "research") != "general" {
 		t.Fatal("research room classification")
 	}
 	for _, template := range templates {
 		rule, ok := flowJoinRule(template, "research")
-		taskRule, taskOK := flowJoinRule(template, "task")
-		if flowHasCoreRole(template.Key, "dispatcher") {
-			if !ok || !flowAllows(rule.AllowedRoles, "leader") || flowAllows(taskRule.AllowedRoles, "leader") {
-				t.Fatalf("%s research rule: %+v", template.Key, rule)
+		if template.Key == "custom" {
+			if ok {
+				t.Fatalf("custom flow has a research rule: %+v", rule)
 			}
-		} else if ok != taskOK || !equalStrings(rule.AllowedRoles, taskRule.AllowedRoles) {
-			t.Fatalf("%s: research room does not follow its task rule: %+v vs %+v", template.Key, rule, taskRule)
+			continue
+		}
+		if !ok || !flowAllows(rule.AllowedRoles, "leader") || !flowAllows(rule.AllowedRoles, "researcher") ||
+			flowAllows(rule.AllowedRoles, "worker") || flowAllows(rule.AllowedRoles, "reviewer") {
+			t.Fatalf("%s research rule: %+v", template.Key, rule)
+		}
+		if flowAllows(rule.AllowedRoles, "dispatcher") != flowHasCoreRole(template.Key, "dispatcher") {
+			t.Fatalf("%s research rule dispatcher membership: %+v", template.Key, rule)
+		}
+		if flowAllows(rule.AllowedRoles, "advisor") != flowAdvisorInGeneral(template) {
+			t.Fatalf("%s research rule advisor membership: %+v", template.Key, rule)
+		}
+		taskRule, taskOK := flowJoinRule(template, "task")
+		if !taskOK || !flowAllows(taskRule.AllowedRoles, "researcher") {
+			t.Fatalf("%s task rule: %+v", template.Key, taskRule)
+		}
+		if flowHasCoreRole(template.Key, "dispatcher") && flowAllows(taskRule.AllowedRoles, "leader") {
+			t.Fatalf("%s task rule admits the leader: %+v", template.Key, taskRule)
 		}
 	}
 	f := newMembersFixture(t)

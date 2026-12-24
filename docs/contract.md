@@ -243,8 +243,11 @@ Projects, rooms, people
   planning questions (role_key only, from the role's pool) and reads their
   reports, while the dispatcher spawns the workers a specification calls for; a
   researcher may join
-  `general` (where the leader reads its report) and task rooms, never home or
-  `routing`. A project has at most eight dispatcher tracks. Each track is a
+  `general` (where the leader reads its report) and task rooms, never home,
+  `routing` or `advice`. Research rooms admit the leader and researchers, plus
+  the dispatcher in a flow with a dispatcher and the advisor in `leader-advisor`;
+  in `leader-workers` and `leader-advisor` the leader spawns workers, reviewers
+  and researchers. A project has at most eight dispatcher tracks. Each track is a
   restricted routing room whose key and title are `routing` (the first or only
   track) or `routing-<name>` (lowercase letters, digits, `-` and `_`, no leading
   or trailing `-` in the name, at most 32 characters after the prefix), unique
@@ -412,13 +415,18 @@ Projects, rooms, people
   settings.
   Those initial agents use the mapped project folder; the worktree-mode choice
   applies to later task-room spawns.
+  The `leader-workers` flow has `home`, `general`, task rooms and research
+  rooms; its leader spawns workers, reviewers and researchers, and its join
+  rules admit the leader, workers, reviewers and researchers to `general` and
+  task rooms and the leader and researchers to research rooms.
   The `leader-advisor` flow adds restricted `advice` (leader and advisor),
-  `general` (leader, advisor, workers, reviewers), and task rooms (leader,
-  workers, reviewers). The leader and advisor are singleton core roles excluded
+  `general` (leader, advisor, workers, reviewers, researchers), research rooms
+  (leader, advisor, researchers), and task rooms (leader, workers, reviewers,
+  researchers). The leader and advisor are singleton core roles excluded
   from the live-agent cap. Setup starts both in one transaction. The leader
   joins home, advice, and general automatically; the advisor joins advice
   and general automatically and may explicitly join home. Only the leader
-  may spawn workers and reviewers. The advisor wakes on addressed messages,
+  may spawn workers, reviewers and researchers. The advisor wakes on addressed messages,
   including a human addressing it in home or general, and when a human sends
   it a direct message. Other unaddressed traffic does not wake it. Its role
   text requires read-only repo access,

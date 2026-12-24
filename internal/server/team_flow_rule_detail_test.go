@@ -17,15 +17,15 @@ func TestTeamFlowRuleRefusalNamesAllowedRoles(t *testing.T) {
 		t.Fatalf("apply leader-workers flow: %d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	seedFakePool(t, f, "researcher")
+	seedFakePool(t, f, "dispatcher")
 	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
 	general := generalRoom(t, f)
-	args := map[string]any{"room_id": general.ID, "role_key": "researcher", "tool": "fake", "variant": "test",
-		"model": "test", "reason": "a researcher in the workers flow", "request_key": "tfr-1"}
+	args := map[string]any{"room_id": general.ID, "role_key": "dispatcher", "tool": "fake", "variant": "test",
+		"model": "test", "reason": "a dispatcher in the workers flow", "request_key": "tfr-1"}
 	text, failed := mcpToolCall(t, f, key, "spawn_agent", args)
 	if !failed || !strings.Contains(text, "team_flow_rule") ||
-		!strings.Contains(text, "worker") || !strings.Contains(text, "reviewer") ||
-		!strings.Contains(text, "researcher is not available in this project's flow; the project owner chooses the flow") {
+		!strings.Contains(text, "worker") || !strings.Contains(text, "reviewer") || !strings.Contains(text, "researcher") ||
+		!strings.Contains(text, "dispatcher is not available in this project's flow; the project owner chooses the flow") {
 		t.Fatalf("refusal does not name the allowed roles: failed=%v %s", failed, text)
 	}
 }

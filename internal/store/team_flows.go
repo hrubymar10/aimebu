@@ -238,15 +238,15 @@ func flowRoomKindSingular(kind string) string {
 func TeamFlowTemplates() []TeamFlowTemplate {
 	base := TeamFlowTemplate{Key: "leader-workers", Label: "Leader and workers", Description: "The leader plans with you and manages workers and reviewers.", Recommendation: "Recommended for small to medium projects."}
 	base.Rooms = []FlowRoom{{Key: "home", Title: "Home", Kind: "home"}, {Key: "general", Title: "general", Kind: "task"}}
-	base.Diagram.Rooms = []FlowDiagramRoom{{"home", "Home", []string{"leader"}}, {"general", "General and tasks", []string{"leader", "worker", "reviewer"}}}
+	base.Diagram.Rooms = []FlowDiagramRoom{{"home", "Home", []string{"leader"}}, {"general", "General and tasks", []string{"leader", "worker", "reviewer", "researcher"}}}
 	base.Diagram.Edges = []FlowEdge{{"home", "general"}}
-	base.JoinRules = []FlowJoinRule{{"home", []string{"leader"}}, {"general", []string{"leader", "worker", "reviewer"}}, {"task", []string{"leader", "worker", "reviewer"}}}
-	base.SpawnRules = []FlowSpawnRule{{"leader", []string{"worker", "reviewer"}}}
+	base.JoinRules = []FlowJoinRule{{"home", []string{"leader"}}, {"general", []string{"leader", "worker", "reviewer", "researcher"}}, {"research", []string{"leader", "researcher"}}, {"task", []string{"leader", "worker", "reviewer", "researcher"}}}
+	base.SpawnRules = []FlowSpawnRule{{"leader", []string{"worker", "reviewer", "researcher"}}}
 	base.AutoJoinRoles = []string{"leader"}
 	base.CoreRoles = []string{"leader"}
 	base.GrantRoles = []string{"leader"}
 	base.RoleTextOverrides = map[string]string{
-		"leader": councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nGeneral is the shared room for project announcements and coordination. Keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + compactLeadGuidance,
+		"leader": leaderWorkersFlowRoleBody,
 	}
 	routed := TeamFlowTemplate{Key: "leader-dispatcher", Label: "Leader and dispatcher", Description: "The leader writes specs; the dispatcher runs workers and reviews.", Recommendation: "Recommended for large projects; the dispatcher handles routing so the leader's context stays lean."}
 	routed.Rooms = []FlowRoom{{Key: "home", Title: "Home", Kind: "home"}, {Key: "routing", Title: "routing", Kind: "task", Restricted: true}, {Key: "general", Title: "general", Kind: "task"}}
@@ -275,15 +275,15 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	custom.RoleTextOverrides = map[string]string{}
 	advised := TeamFlowTemplate{Key: "leader-advisor", Label: "Leader and advisor", Description: "A fast leader runs the work and consults a stronger advisor for plans and decisions.", Recommendation: "Recommended when a fast, cheaper leader should get a stronger model's judgment on key decisions."}
 	advised.Rooms = []FlowRoom{{Key: "home", Title: "Home", Kind: "home"}, {Key: "advice", Title: "advice", Kind: "task", Restricted: true}, {Key: "general", Title: "general", Kind: "task"}}
-	advised.Diagram.Rooms = []FlowDiagramRoom{{"home", "Home", []string{"leader", "advisor"}}, {"advice", "Advice", []string{"leader", "advisor"}}, {"general", "General and tasks", []string{"leader", "advisor", "worker", "reviewer"}}}
+	advised.Diagram.Rooms = []FlowDiagramRoom{{"home", "Home", []string{"leader", "advisor"}}, {"advice", "Advice", []string{"leader", "advisor"}}, {"general", "General and tasks", []string{"leader", "advisor", "worker", "reviewer", "researcher"}}}
 	advised.Diagram.Edges = []FlowEdge{{"home", "advice"}, {"advice", "general"}}
-	advised.JoinRules = []FlowJoinRule{{"home", []string{"leader", "advisor"}}, {"advice", []string{"leader", "advisor"}}, {"general", []string{"leader", "advisor", "worker", "reviewer"}}, {"task", []string{"leader", "worker", "reviewer"}}}
-	advised.SpawnRules = []FlowSpawnRule{{"leader", []string{"worker", "reviewer"}}}
+	advised.JoinRules = []FlowJoinRule{{"home", []string{"leader", "advisor"}}, {"advice", []string{"leader", "advisor"}}, {"general", []string{"leader", "advisor", "worker", "reviewer", "researcher"}}, {"research", []string{"leader", "advisor", "researcher"}}, {"task", []string{"leader", "worker", "reviewer", "researcher"}}}
+	advised.SpawnRules = []FlowSpawnRule{{"leader", []string{"worker", "reviewer", "researcher"}}}
 	advised.AutoJoinRoles = []string{"leader", "advisor"}
 	advised.CoreRoles = []string{"leader", "advisor"}
 	advised.GrantRoles = []string{"leader"}
 	advised.RoleTextOverrides = map[string]string{
-		"leader":  councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nConsult the advisor in advice before writing a plan for a non-trivial task, making a consequential decision about behavior, data, spend, or irreversible operations, after two failed attempts at the same problem, and before handing a large change to the human. Each consult must state the goal, current state, options considered, a concrete question, and relevant message IDs. Decide cosmetic and routine matters yourself. Report the advisor's input to the human only when it changed the plan. Ask for a review of the final handoff only when needed. General is the shared project room; keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + compactLeadGuidance,
+		"leader":  leaderAdvisorFlowRoleBody,
 		"advisor": advisorRoleBodyFor(advised) + "\n\n" + roleSafety + "\n\n" + roleCommunication,
 	}
 	combined := TeamFlowTemplate{Key: "leader-advisor-dispatcher", Label: "Leader, advisor and dispatcher", Description: "The leader writes specs and consults an advisor; the dispatcher runs workers and reviews.", Recommendation: "Recommended for large projects that also want a stronger model's judgment on plans and decisions."}

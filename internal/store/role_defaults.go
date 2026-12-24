@@ -266,10 +266,14 @@ const spawnApprovalRuleDispatcher = `Spawn agents with role_key only, so they co
 const spawnApprovalRuleLead = `Never ask for a model, tool or variant outside the role's pool unless a person approved it for that task; cite their message (its number, as #N) as approved_by.`
 
 // researcherRules are the who-spawns-researcher sentences (the A10-2
-// addition): in the leader-dispatcher flow the leader spawns its own
+// addition): in the leader-dispatcher flows the leader spawns its own
 // researchers for research and planning questions, and the dispatcher spawns
-// the workers a specification calls for.
-const researcherRuleLead = `Implementation work goes through the dispatcher. Research and planning questions you may give directly to a researcher: spawn it yourself with role_key only (from the role's pool), read its report and decide.`
+// the workers a specification calls for. researcherRuleLead carries the
+// implementation-through-the-dispatcher sentence for the leader-dispatcher
+// flows only; the leader-workers and leader-advisor flows have no dispatcher
+// and use researcherRuleLeadNoDispatcher.
+const researcherRuleLeadNoDispatcher = `Research and planning questions you may give directly to a researcher: spawn it yourself with role_key only (from the role's pool), read its report and decide.`
+const researcherRuleLead = `Implementation work goes through the dispatcher. ` + researcherRuleLeadNoDispatcher
 
 const researcherRuleDispatcher = `Spawn workers for specifications; the leader spawns its own researchers.`
 
@@ -353,6 +357,17 @@ const priorCompactDispatcherGuidance = "Use compact_agent on a worker with a lon
 
 var markerLeadRoleBody = priorCompactLeadRoleBody + "\n\n" + compactLeadGuidance
 var markerDispatcherRoleBody = priorCompactDispatcherRoleBody + "\n\n" + compactDispatcherGuidance
+
+// priorLeaderWorkersFlowRoleBody and priorLeaderAdvisorFlowRoleBody are the
+// leader overrides of the leader-workers and leader-advisor flows before
+// migration 230 added the dispatcher-free researcher rule to them. The
+// delivered override is read from the template, so migration 230 only matches
+// a stored copy that carries one of these exact unedited old texts.
+var priorLeaderWorkersFlowRoleBody = councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nGeneral is the shared room for project announcements and coordination. Keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + compactLeadGuidance
+var priorLeaderAdvisorFlowRoleBody = councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nConsult the advisor in advice before writing a plan for a non-trivial task, making a consequential decision about behavior, data, spend, or irreversible operations, after two failed attempts at the same problem, and before handing a large change to the human. Each consult must state the goal, current state, options considered, a concrete question, and relevant message IDs. Decide cosmetic and routine matters yourself. Report the advisor's input to the human only when it changed the plan. Ask for a review of the final handoff only when needed. General is the shared project room; keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + compactLeadGuidance
+
+var leaderWorkersFlowRoleBody = councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nGeneral is the shared room for project announcements and coordination. Keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + researcherRuleLeadNoDispatcher + "\n\n" + compactLeadGuidance
+var leaderAdvisorFlowRoleBody = councilFinalLeadRoleBody + "\n\n" + markerApprovalRuleLead + "\n\nConsult the advisor in advice before writing a plan for a non-trivial task, making a consequential decision about behavior, data, spend, or irreversible operations, after two failed attempts at the same problem, and before handing a large change to the human. Each consult must state the goal, current state, options considered, a concrete question, and relevant message IDs. Decide cosmetic and routine matters yourself. Report the advisor's input to the human only when it changed the plan. Ask for a review of the final handoff only when needed. General is the shared project room; keep task work in task rooms.\n\n" + resumeWorkerRule + "\n\n" + researcherRuleLeadNoDispatcher + "\n\n" + compactLeadGuidance
 
 // priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody and priorSelfCompactWorkerRoleBody are the unedited
 // bodies migration 191 and 184 left, which migration 194 rewrites onto the bodies with the self-compaction guidance.
@@ -482,6 +497,27 @@ func roleHandoffOutcomeMigration() string {
 		fmt.Fprintf(&sql, "INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
 			"UPDATE role SET body=%s WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
 			quote(item.id), quote(item.prior), quote(item.current), quote(item.id), quote(item.prior))
+	}
+	return sql.String()
+}
+
+// roleFlowResearcherMigration moves a stored built-in leader body that still
+// carries exactly the unedited leader-workers or leader-advisor flow override
+// onto the override with researcherRuleLeadNoDispatcher. An owner's edit, however small,
+// and a project-scoped copy stay untouched, and a replay finds no matching
+// body. The replaced body is archived only when builtin_role_body_archive has
+// no row for the role yet (INSERT OR IGNORE), as in the earlier role-text
+// migrations. Numbered 230 after the switch continuity columns (229).
+func roleFlowResearcherMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	var sql strings.Builder
+	for _, item := range []struct{ prior, current string }{
+		{priorLeaderWorkersFlowRoleBody, leaderWorkersFlowRoleBody},
+		{priorLeaderAdvisorFlowRoleBody, leaderAdvisorFlowRoleBody},
+	} {
+		fmt.Fprintf(&sql, "INSERT OR IGNORE INTO builtin_role_body_archive(role_id,body,archived_at) SELECT id,body,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') FROM role WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+			"UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+			quote(item.prior), quote(item.current), quote(item.prior))
 	}
 	return sql.String()
 }
