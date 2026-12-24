@@ -637,6 +637,9 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   const qh1 = lockRun('sh', ['-c', `echo qmax=$GOMAXPROCS qflags=[$GOFLAGS]; ${until(path.join(work, 'rel-qh1'))}`], { env: qenv });
   const qh2 = lockRun('sh', ['-c', until(path.join(work, 'rel-qh2'))], { env: qenv });
   await waitSlots(qenv.AIMEBU_TEST_QUEUE, 2, 'outside the window both slots run');
+  // Both slots being held does not mean qh1's child has spoken yet: wait for its echo before asserting on it, the way every other
+  // assertion here waits for the output it reads.
+  await waitFor(() => qh1.out.includes('qmax='), 'the uncapped quiet-hours holder printed its env');
   assert.match(qh1.out, /qmax= qflags=\[\]/, 'outside the window the child is not capped');
   assert.doesNotMatch(qh1.err, /quiet hours/, 'outside the window there is no quiet notice');
   fs.writeFileSync(path.join(work, 'rel-qh1'), '');
