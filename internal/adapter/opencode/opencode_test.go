@@ -117,6 +117,79 @@ func TestTurnEndsWhenDescendantHoldsStderr(t *testing.T) {
 	}
 }
 
+// Once OpenCode exits, a descendant that inherited stdout must not keep the turn from finishing either: the turn used to scan stdout to
+// EOF before it reaped the harness, so a background child that kept the pipe open held the turn — and the agent — open forever. The
+// scan now runs beside the wait and is drained under a grace once the process is reaped.
+func TestTurnEndsWhenDescendantHoldsStdout(t *testing.T) {
+	run := func(t *testing.T, output string) ([]adapter.Event, adapter.ExitInfo, error) {
+		t.Helper()
+		root := t.TempDir()
+		pidFile := filepath.Join(root, "descendant.pid")
+		path, _ := script(t, root, output+"\nsleep 30 2>/dev/null &\nprintf '%s' \"$!\" > "+pidFile+"\nexit 0\n")
+		turn, err := (&Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(), spec(t, root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return
+			}
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		done := make(chan struct{})
+		var events []adapter.Event
+		var exit adapter.ExitInfo
+		var waitErr error
+		go func() {
+			defer close(done)
+			for event := range turn.Events() {
+				events = append(events, event)
+			}
+			exit, waitErr = turn.Wait()
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = turn.Cancel()
+			t.Fatal("the turn did not finish when a descendant held stdout open")
+		}
+		return events, exit, waitErr
+	}
+	count := func(events []adapter.Event) (gotExit, gotAnswer bool) {
+		for _, event := range events {
+			switch event.Kind {
+			case adapter.EventFinalAnswer:
+				gotAnswer = true
+			case adapter.EventProcessExit:
+				gotExit = true
+			}
+		}
+		return gotExit, gotAnswer
+	}
+	t.Run("a terminal answer survives the drain", func(t *testing.T) {
+		events, exit, waitErr := run(t, "cat "+fixture(t, "ok.jsonl"))
+		if waitErr != nil || !exit.TerminalEvent || exit.ExitCode != 0 {
+			t.Fatalf("exit=%+v err=%v", exit, waitErr)
+		}
+		if gotExit, gotAnswer := count(events); !gotExit || !gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
+	t.Run("a turn without a terminal answer still closes", func(t *testing.T) {
+		step := `{"type":"step_start","sessionID":"` + testSession + `","part":{"type":"step-start"}}`
+		events, exit, waitErr := run(t, "printf '%s\\n' '"+step+"'")
+		if waitErr != nil || exit.TerminalEvent {
+			t.Fatalf("exit=%+v err=%v", exit, waitErr)
+		}
+		if gotExit, gotAnswer := count(events); !gotExit || gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
+}
+
 func TestTurnPromptSeparatesInboxAskFromAttention(t *testing.T) {
 	prompt, err := turnInput(adapter.TurnSpec{TurnID: "prompt", Agent: adapter.AgentSpec{ID: "agt_prompt"}, NotesJSON: json.RawMessage(`[]`)})
 	if err != nil {

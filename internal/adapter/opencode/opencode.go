@@ -17,7 +17,6 @@
 package opencode
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -252,23 +251,16 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
 	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, a.variant() == "docker", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, err := cmd.StdoutPipe()
+	// stdout and stderr are pipes we own (adapter.OwnStreams): cmd.Wait must reap the harness without waiting on, or closing, the read
+	// ends the scan and the drain still use — a descendant that inherited a write end would otherwise hold the turn open past the harness's
+	// own exit.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	// stderr is a pipe we own: cmd.Wait must reap the harness without closing the read end the drain goroutine still uses for its tail.
-	stderr, stderrWriter, err := os.Pipe()
-	if err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
-	cmd.Stderr = stderrWriter
-	if err := cmd.Start(); err != nil {
-		_ = stdout.Close()
-		_ = stderr.Close()
-		_ = stderrWriter.Close()
-		return nil, err
-	}
-	_ = stderrWriter.Close()
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted,
 		recreated: recreated,
 		docker:    docker, activity: activity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
@@ -640,9 +632,12 @@ type turn struct {
 	cancel         bool
 	cancelSignaled bool
 	reap           adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
-	exit           adapter.ExitInfo
-	err            error
-	next           int
+	// scanGate is the turn's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): emit consults
+	// it, and run seals it right before the exit record, so nothing queues behind that record.
+	scanGate atomic.Pointer[adapter.StdoutScan]
+	exit     adapter.ExitInfo
+	err      error
+	next     int
 	// stderrCapture receives the harness's stderr as it is written (the per-agent output log); see adapter.TurnSpec.StderrSink.
 	stderrCapture io.Writer
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
@@ -891,9 +886,130 @@ func (u *usageTotals) add(e ocEvent) {
 	}
 }
 
-const stderrDrainGrace = 250 * time.Millisecond
+// scanState is what one pass over the harness's stdout JSONL produced: the answer candidate, an accepted submit_answer input, the
+// summed usage, the session and step state, and the scan error if any. The scan goroutine fills it; run turns it into the turn's
+// outcome once the process has been reaped and the stream is finished or abandoned.
+type scanState struct {
+	candidate, submitted []byte
+	usage                usageTotals
+	lastError            string
+	sessionSeen, stopped bool
+	accepted             bool
+	scanError            error
+}
 
-func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
+// stdoutScanner carries the scan's own state beside it: the compaction peak the synthetic rule compares each step against (reset
+// after an emission), the suppression flag the stream's own compaction marker sets, the session the stream named first, and
+// whether the accepting step's usage has been taken already.
+type stdoutScanner struct {
+	state              scanState
+	peak               int64
+	suppressSynthetic  bool
+	firstSession       string
+	acceptingStepUsage bool
+}
+
+// scanLine handles one line of the harness's stdout for the scan goroutine: the events of the stream, the conversation log, and
+// the per-line state the turn's outcome is computed from once the scan ends.
+func (t *turn) scanLine(s *stdoutScanner, line []byte) {
+	state := &s.state
+	t.lastOutput.Store(time.Now().UnixNano())
+	var event ocEvent
+	if json.Unmarshal(line, &event) != nil {
+		if len(bytes.TrimSpace(line)) > 0 {
+			t.conv.Event("(not an event)")
+		}
+		return
+	}
+	if state.accepted {
+		if event.Type == "step_finish" && !s.acceptingStepUsage {
+			state.usage.add(event)
+			s.acceptingStepUsage = true
+		}
+		return
+	}
+	if event.Type == "tool_use" {
+		// OpenCode reports a tool part once, already finished; the log keeps it even when the turn ends on this call.
+		transcribeTool(t.conv, line)
+	}
+	if event.SessionID != "" {
+		switch {
+		case t.started && event.SessionID != t.expectedSession, state.sessionSeen && event.SessionID != s.firstSession:
+			state.scanError = errors.New("OpenCode session ID changed")
+			return
+		case !state.sessionSeen:
+			state.sessionSeen, s.firstSession = true, event.SessionID
+			if !t.started {
+				// A recreated turn vouches for its own fresh session: the marker
+				// lets the server record the new handle and directory in place of
+				// the lost ones instead of refusing the differing handle.
+				t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: event.SessionID, NativeSessionRecreated: t.recreated})
+			}
+		}
+	}
+	if nativeCompaction(event) {
+		pre := s.peak
+		if pre <= 0 {
+			pre = state.usage.contextNow
+		}
+		post, _ := event.contextTokens()
+		t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{PreTokens: pre, PostTokens: post}})
+		s.peak = post
+		s.suppressSynthetic = true
+	}
+	switch event.Type {
+	case "step_start":
+		// Only the final step's text is the answer; earlier steps narrate.
+		state.candidate, state.stopped = nil, false
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
+	case "text":
+		// A step's reply can arrive as several text parts; they are the
+		// consecutive pieces of one message, so they join without a separator.
+		if event.Part.Text != "" {
+			state.candidate = append(state.candidate, event.Part.Text...)
+		}
+		t.conv.Assistant(event.Part.Text)
+	case "tool_use":
+		if answerToolName(event.Part.Tool) {
+			if event.Part.State.Status == "completed" && len(event.Part.State.Input) > 0 && validAnswer(event.Part.State.Input) {
+				state.submitted = append([]byte(nil), event.Part.State.Input...)
+			}
+			// An OpenCode worker that is told "End the turn now." may keep calling the tool (empty answers every few seconds until
+			// the turn limit), so acceptance ends the turn here instead of waiting for OpenCode to stop.
+			if event.Part.State.Status == "completed" && state.submitted != nil && state.sessionSeen &&
+				toolResultText(event.Part.State.Output) == agenttools.AnswerAccepted {
+				state.accepted = true
+				t.stop()
+			}
+		}
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.Part.CallID}, {ID: event.Part.CallID, Done: true}}})
+	case "step_finish":
+		state.usage.add(event)
+		state.stopped = event.Part.Reason == "stop"
+		now, usable := event.contextTokens()
+		if !usable {
+			now = state.usage.contextNow
+		}
+		if s.suppressSynthetic {
+			s.suppressSynthetic = false
+			if now > s.peak {
+				s.peak = now
+			}
+		} else if now > 0 && s.peak > 0 && now*10 <= s.peak*7 {
+			t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{PreTokens: s.peak, PostTokens: now}})
+			s.peak = now
+		} else if now > s.peak {
+			s.peak = now
+		}
+	case "error":
+		state.lastError = formatError(event)
+		t.conv.Error(state.lastError)
+	default:
+		t.conv.Event(event.Type)
+	}
+}
+
+func (t *turn) run(stdout, stderr io.ReadCloser) {
 	defer close(t.events)
 	defer close(t.done)
 	defer t.activity.Stop()
@@ -903,167 +1019,64 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 		output = io.MultiWriter(&tail, capture)
 	}
 	stderrDone := make(chan struct{})
+	stderrProgress := make(chan struct{}, 1)
 	filtered := t.activity.Filter(output) // the launcher's exec ID line is the activity's, not the harness's output
-	go func() { _, _ = io.Copy(filtered, stderr); _ = filtered.Close(); close(stderrDone) }()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	var candidate []byte
-	var submitted []byte
-	var usage usageTotals
-	// peak is the highest context size since the last emitted compaction. The synthetic rule compares each step against it and
-	// resets it after a drop.
-	var peak int64
-	var suppressSynthetic bool
-	lastError := ""
-	sessionSeen, stopped := false, false
-	firstSession := ""
-	// accepted is set when aimebu_submit_answer returned its acceptance: the answer is final, OpenCode is stopped, and what it prints
-	// while it dies is ignored except the accepting step's step_finish, whose usage and cost still belong to this turn.
-	accepted, acceptingStepUsage := false, false
-	var scanError error
-	for scanner.Scan() {
-		t.lastOutput.Store(time.Now().UnixNano())
-		var event ocEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			if len(bytes.TrimSpace(scanner.Bytes())) > 0 {
-				t.conv.Event("(not an event)")
-			}
-			continue
-		}
-		if accepted {
-			if event.Type == "step_finish" && !acceptingStepUsage {
-				usage.add(event)
-				acceptingStepUsage = true
-			}
-			continue
-		}
-		if event.Type == "tool_use" {
-			// OpenCode reports a tool part once, already finished; the log keeps it even when the turn ends on this call.
-			transcribeTool(t.conv, scanner.Bytes())
-		}
-		if event.SessionID != "" {
-			switch {
-			case t.started && event.SessionID != t.expectedSession, sessionSeen && event.SessionID != firstSession:
-				scanError = errors.New("OpenCode session ID changed")
-				continue
-			case !sessionSeen:
-				sessionSeen, firstSession = true, event.SessionID
-				if !t.started {
-					// A recreated turn vouches for its own fresh session: the marker
-					// lets the server record the new handle and directory in place of
-					// the lost ones instead of refusing the differing handle.
-					t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: event.SessionID, NativeSessionRecreated: t.recreated})
-				}
-			}
-		}
-		if nativeCompaction(event) {
-			pre := peak
-			if pre <= 0 {
-				pre = usage.contextNow
-			}
-			post, _ := event.contextTokens()
-			t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{PreTokens: pre, PostTokens: post}})
-			peak = post
-			suppressSynthetic = true
-		}
-		switch event.Type {
-		case "step_start":
-			// Only the final step's text is the answer; earlier steps narrate.
-			candidate, stopped = nil, false
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type})
-		case "text":
-			// A step's reply can arrive as several text parts; they are the
-			// consecutive pieces of one message, so they join without a separator.
-			if event.Part.Text != "" {
-				candidate = append(candidate, event.Part.Text...)
-			}
-			t.conv.Assistant(event.Part.Text)
-		case "tool_use":
-			if answerToolName(event.Part.Tool) {
-				if event.Part.State.Status == "completed" && len(event.Part.State.Input) > 0 && validAnswer(event.Part.State.Input) {
-					submitted = append([]byte(nil), event.Part.State.Input...)
-				}
-				// An OpenCode worker that is told "End the turn now." may keep calling the tool (empty answers every few seconds until
-				// the turn limit), so acceptance ends the turn here instead of waiting for OpenCode to stop.
-				if event.Part.State.Status == "completed" && submitted != nil && sessionSeen &&
-					toolResultText(event.Part.State.Output) == agenttools.AnswerAccepted {
-					accepted = true
-					t.stop()
-				}
-			}
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.Part.CallID}, {ID: event.Part.CallID, Done: true}}})
-		case "step_finish":
-			usage.add(event)
-			stopped = event.Part.Reason == "stop"
-			now, usable := event.contextTokens()
-			if !usable {
-				now = usage.contextNow
-			}
-			if suppressSynthetic {
-				suppressSynthetic = false
-				if now > peak {
-					peak = now
-				}
-			} else if now > 0 && peak > 0 && now*10 <= peak*7 {
-				t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{PreTokens: peak, PostTokens: now}})
-				peak = now
-			} else if now > peak {
-				peak = now
-			}
-		case "error":
-			lastError = formatError(event)
-			t.conv.Error(lastError)
-		default:
-			t.conv.Event(event.Type)
-		}
+	go func() {
+		defer close(stderrDone)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
+	}()
+
+	// The JSONL scan runs beside the wait, not before it (adapter.ScanStdout): OpenCode may exit while a descendant that inherited
+	// stdout still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it.
+	// run reaps the process first, then gives the scan a drain grace to finish the lines it can still read; on timeout the helper
+	// closes the read end under the scanner. A forced close is the end of the stream, not a scan error, so an answer parsed before
+	// it stays terminal.
+	var scanner stdoutScanner
+	scan := adapter.ScanStdout(stdout, t.cmd.Process.Pid, t.reap.Reaped, func(line []byte) {
+		t.scanLine(&scanner, line)
+	})
+	t.scanGate.Store(scan)
+	waitErr := t.cmd.Wait()
+	t.reap.MarkReaped()
+	if err := scan.Finish(stdout, adapter.StdoutGrace); err != nil {
+		scanner.state.scanError = err
 	}
-	if scanner.Err() != nil {
-		scanError = scanner.Err()
-		if t.cmd.Process != nil {
-			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
-		}
+	if scanner.state.submitted != nil {
+		scanner.state.candidate = scanner.state.submitted
 	}
-	if submitted != nil {
-		candidate = submitted
-	}
-	terminal := sessionSeen && stopped && candidate != nil && lastError == "" && scanError == nil
-	if accepted {
-		candidate = submitted
-		terminal = scanError == nil
+	terminal := scanner.state.sessionSeen && scanner.state.stopped && scanner.state.candidate != nil && scanner.state.lastError == "" && scanner.state.scanError == nil
+	if scanner.state.accepted {
+		scanner.state.candidate = scanner.state.submitted
+		terminal = scanner.state.scanError == nil
 	}
 	// What the steps cost is known whether or not the turn finished; one that did not is recorded as partial, so a failed or killed turn's
 	// spend still counts against the limits.
-	if usage.seen {
-		in, out := usage.in, usage.out
-		total := usage.contextNow
+	if scanner.state.usage.seen {
+		in, out := scanner.state.usage.in, scanner.state.usage.out
+		total := scanner.state.usage.contextNow
 		spent := &adapter.Usage{TokensIn: &in, TokensOut: &out, ContextUsed: &total, Partial: !terminal}
-		if usage.haveCost {
-			cost := usage.cost
+		if scanner.state.usage.haveCost {
+			cost := scanner.state.usage.cost
 			spent.CostEstimate = &cost
 		}
-		if usage.haveRead {
-			spent.TokensCacheRead = &usage.cacheRead
+		if scanner.state.usage.haveRead {
+			spent.TokensCacheRead = &scanner.state.usage.cacheRead
 		}
-		if usage.haveWrite {
-			spent.TokensCacheWrite = &usage.cacheWrite
+		if scanner.state.usage.haveWrite {
+			spent.TokensCacheWrite = &scanner.state.usage.cacheWrite
 		}
 		t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: spent})
 	}
 	if terminal {
-		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
+		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: scanner.state.candidate})
 	}
-	waitErr := t.cmd.Wait()
-	t.reap.MarkReaped()
-	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. Let the drain
-	// finish what the harness wrote, then release the read end instead of waiting on the descendant.
-	select {
-	case <-stderrDone:
-	case <-time.After(stderrDrainGrace):
-		_ = stderr.Close()
-		<-stderrDone
-	}
+	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. The drain is
+	// bounded once the process has been reaped (adapter.DrainStderr): what the harness wrote is still drained, what a descendant
+	// writes after it is not waited for.
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	exit := adapter.ExitInfo{TerminalEvent: terminal}
-	if waitErr != nil && !accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
+	if waitErr != nil && !scanner.state.accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
 		if status, ok := waitErr.(*exec.ExitError); ok {
 			exit.ExitCode = status.ExitCode()
 		} else {
@@ -1075,7 +1088,7 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 	// the server forgets the handle and the notes come back for one fresh
 	// retry (a repeat is a fresh turn and fails normally). Only a plain exit 1
 	// counts: a signal means the turn was killed, not that the resume failed.
-	if t.started && !accepted && !sessionSeen {
+	if t.started && !scanner.state.accepted && !scanner.state.sessionSeen {
 		if status, ok := waitErr.(*exec.ExitError); ok && status.ExitCode() == 1 {
 			exit.SessionRecreated = true
 		}
@@ -1083,15 +1096,23 @@ func (t *turn) run(stdout io.Reader, stderr io.ReadCloser) {
 	exit.SessionRecreated = exit.SessionRecreated || t.recreated
 	if !terminal {
 		exit.StderrTail = tail.String()
-		if lastError != "" {
-			exit.ErrorEvent = adapter.SanitizeStderr("OpenCode error: " + lastError)
+		if scanner.state.lastError != "" {
+			exit.ErrorEvent = adapter.SanitizeStderr("OpenCode error: " + scanner.state.lastError)
 		}
 	}
 	t.mu.Lock()
 	exit.CancelIntent = t.cancel
-	t.exit, t.err = exit, scanError
+	t.exit, t.err = exit, scanner.state.scanError
 	t.mu.Unlock()
-	t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal): a handler the cap cut loose can
+	// keep running, but its emissions are dropped from here on, so nothing queues behind the exit record whatever it
+	// does. Queueing the exit record still needs a consumer that drains the events channel — the helper bounds the
+	// scan and the drains it owns, not this send.
+	scan.Seal()
+	t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// An abandoned scan's last handler may still be parked in emit: the exit record queued behind it stays last, and the
+	// deferred close of the events channel must not run until that send has returned (adapter.StdoutScan.Done).
+	<-scan.Done()
 }
 
 // formatError renders an error event as "Name (HTTP 429): message" so the
@@ -1111,7 +1132,25 @@ func formatError(e ocEvent) string {
 	return name + ": " + e.Error.Data.Message
 }
 
+// emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): run seals the scan right
+// before it emits the exit record, and an emission the seal drops can never queue behind that record, whatever a
+// handler the cap cut loose goes on to do. An emission the gate runs holds the scan's lock while it queues, so it
+// lands wholly before the exit record or not at all.
 func (t *turn) emit(event adapter.Event) {
+	if gate := t.scanGate.Load(); gate != nil {
+		gate.Emit(func() { t.enqueue(event) })
+		return
+	}
+	t.enqueue(event)
+}
+
+// emitExit queues the exit record itself: the seal exists to guard it, so it bypasses the gate.
+func (t *turn) emitExit(event adapter.Event) {
+	t.enqueue(event)
+}
+
+// enqueue assigns the event its source id and queues it.
+func (t *turn) enqueue(event adapter.Event) {
 	t.mu.Lock()
 	if event.SourceEventID == "" {
 		event.SourceEventID = fmt.Sprintf("%s:%04d", t.id, t.next)
