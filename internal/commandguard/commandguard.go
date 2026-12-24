@@ -174,9 +174,9 @@ func CodexRules(patterns []string) string {
 		}
 		quoted := make([]string, 0, len(tokens))
 		for _, token := range tokens {
-			quoted = append(quoted, strconv.Quote(token))
+			quoted = append(quoted, starlarkQuote(token))
 		}
-		b.WriteString("prefix_rule(pattern=[" + strings.Join(quoted, ", ") + `], decision="forbidden", justification=` + strconv.Quote(Refusal) + ")\n")
+		b.WriteString("prefix_rule(pattern=[" + strings.Join(quoted, ", ") + `], decision="forbidden", justification=` + starlarkQuote(Refusal) + ")\n")
 		wrote = true
 	}
 	if !wrote {
@@ -186,6 +186,13 @@ func CodexRules(patterns []string) string {
 		b.WriteString("# one or more patterns were skipped: Codex carries literal prefixes only\n")
 	}
 	return b.String()
+}
+
+// starlarkQuote quotes a value as a Starlark text string literal. A text literal can denote only valid UTF-8, and the Starlark
+// specification rejects a hexadecimal escape above decimal 127: Go's strconv.Quote emits \xNN for an invalid byte, which is outside that
+// grammar.
+func starlarkQuote(value string) string {
+	return strconv.Quote(strings.ToValidUTF8(value, "\uFFFD"))
 }
 
 // ClaudeToolRule is one entry of Claude Code's --disallowedTools for a pattern.
