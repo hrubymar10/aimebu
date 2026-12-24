@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -279,6 +281,17 @@ func TestCodexWarmHelper(t *testing.T) {
 					sendTokenUsage(map[string]any{"inputTokens": 230000, "outputTokens": 120, "cachedInputTokens": 0}, map[string]any{"inputTokens": 30000, "outputTokens": 20, "cachedInputTokens": 0}, int64(258400))
 				}
 				completeTurn()
+			case "descendant-hold":
+				// An item the turn would read as its answer, then a crash: no turn/completed follows, so the turn can only
+				// end once the session's own read has reaped the process. The sleep inherits the pipe the process wrote to,
+				// so what holds stdout open past the exit is not the process itself.
+				_ = writer.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]string{"id": "answer", "type": "agentMessage", "text": `{"messages":[]}`, "phase": "final_answer"}}})
+				descendant := exec.Command("sh", "-c", "sleep 30")
+				descendant.Stdout = os.Stdout
+				if err := descendant.Start(); err == nil && os.Getenv("AIMEBU_DESCENDANT_PID_FILE") != "" {
+					_ = os.WriteFile(os.Getenv("AIMEBU_DESCENDANT_PID_FILE"), []byte(strconv.Itoa(descendant.Process.Pid)), 0600)
+				}
+				return
 			default:
 				sendSuccess()
 			}
@@ -775,5 +788,54 @@ func TestWarmLaunchFailureCloseDoesNotWaitTheOtelFlushGrace(t *testing.T) {
 	}
 	if elapsed >= otelFlushGrace {
 		t.Fatalf("a failed handshake held the launch for %v: the close must not extend the grace to the otel flush grace when no turn ran", elapsed)
+	}
+}
+
+// A warm app-server that dies inside a turn while a descendant inherited stdout must still end its turn: the session's
+// scan runs beside the process wait, so once the process has been reaped the scan is bounded by the grace and the turn
+// ends with the process's own exit — not held open by the descendant's pipe.
+func TestWarmTurnEndsWhenADescendantHoldsStdout(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
+	t.Setenv("AIMEBU_DESCENDANT_PID_FILE", pidFile)
+	a, spec := warmSpec(t, warmHelperScript(t, "descendant-hold"))
+	session, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close(2 * time.Second)
+	turn, err := session.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid != 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	started := time.Now()
+	done := make(chan struct{})
+	go func() {
+		for range turn.Events() {
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the turn did not end")
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("the turn took %v to end once the app-server died, want a grace-bounded end", elapsed)
+	}
+	exit, err := turn.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("exit = %+v, want the app-server's own exit without a terminal event", exit)
 	}
 }

@@ -1,13 +1,13 @@
 package codex
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,7 +34,10 @@ type codexWarmSession struct {
 	capture, stdoutCapture        io.Writer
 	exited                        chan struct{}
 	reap                          adapter.Reaper
-	tail                          adapter.StderrTail
+	// waitDone is cmd.Wait's own end, run beside the scan (see read): read takes the reap from here instead of waiting
+	// behind the scan.
+	waitDone chan error
+	tail     adapter.StderrTail
 
 	writeMu                    sync.Mutex
 	captureMu                  sync.Mutex
@@ -48,6 +51,9 @@ type codexWarmSession struct {
 	lastTotal                  codexTokenUsage
 	defaultEffort              string        // model/list's cold default, set before the session is returned
 	compactDone                chan struct{} // closed by the thread/compacted notification
+	// scanGate is the session's stdout scan, stored by read as soon as the scan exists (adapter.StdoutScan): each turn
+	// takes it as its emit gate, and read seals the scan before the exit record of the turn that dies with the process.
+	scanGate atomic.Pointer[adapter.StdoutScan]
 }
 
 var containerTermGrace = adapter.ContainerLauncherTermGrace
@@ -90,7 +96,7 @@ func newWarmSession(cmd *exec.Cmd, stdin io.WriteCloser, fp, runtimeDir, cwd, au
 	initial, _ := readCodexWarmAuth(authPath)
 	return &codexWarmSession{cmd: cmd, stdin: stdin, fp: fp, runtimeDir: runtimeDir, authPath: authPath, initialAuth: initial,
 		cwd: cwd, containerized: containerized, otel: otel, capture: capture, stdoutCapture: stdoutCapture,
-		exited: make(chan struct{}), pending: make(map[int64]chan rpcReply)}
+		exited: make(chan struct{}), pending: make(map[int64]chan rpcReply), waitDone: make(chan error, 1)}
 }
 
 // Container implements adapter.ContainerSession: the container the launcher said it started the process in.
@@ -183,19 +189,27 @@ func (w *codexWarmSession) call(ctx context.Context, method string, params any, 
 	}
 }
 
-func (w *codexWarmSession) read(stdout, stderr io.Reader) {
+func (w *codexWarmSession) read(stdout, stderr io.ReadCloser) {
 	output := io.Writer(&w.tail)
 	if w.capture != nil {
 		output = io.MultiWriter(&w.tail, warmCaptureWriter{w})
 	}
 	stderrDone := make(chan struct{})
-	// The launcher's exec ID line is the identity's, not the harness's output; the filter is closed before the session counts as exited.
+	stderrProgress := make(chan struct{}, 1)
+	// The launcher's exec ID line is the identity's, not the harness's output. The filter is closed once the stderr copy
+	// ends — on its own, or bounded by the drain below — before the session counts as exited, so an identity that says
+	// "never started" has seen everything the launcher wrote.
 	filtered := w.container.Filter(output)
-	go func() { _, _ = io.Copy(filtered, stderr); _ = filtered.Close(); close(stderrDone) }()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	for scanner.Scan() {
-		line := append([]byte(nil), scanner.Bytes()...)
+	go func() {
+		defer close(stderrDone)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
+	}()
+	// The scan runs beside the wait (warm_launch.go starts it), so reaping the app-server never waits for the stream's
+	// end: a descendant that inherited the pipe can withhold EOF indefinitely, and the process's own exit is what ends a
+	// turn, not the descendant's.
+	scan := adapter.ScanStdout(stdout, w.Pid(), w.reap.Reaped, func(line []byte) {
+		kept := append([]byte(nil), line...)
 		w.mu.Lock()
 		current := w.cur
 		w.mu.Unlock()
@@ -203,16 +217,22 @@ func (w *codexWarmSession) read(stdout, stderr io.Reader) {
 			current.lastOutput.Store(time.Now().UnixNano())
 		}
 		if w.stdoutCapture != nil {
-			_, _ = w.stdoutCapture.Write(append(append([]byte(nil), line...), '\n'))
+			_, _ = w.stdoutCapture.Write(append(append([]byte(nil), kept...), '\n'))
 		}
-		w.handleLine(line)
-	}
-	if scanner.Err() != nil {
-		w.killGroup()
-	}
-	<-stderrDone
-	err := w.cmd.Wait()
+		w.handleLine(kept)
+	})
+	w.scanGate.Store(scan)
+	err := <-w.waitDone
 	w.reap.MarkReaped()
+	// A scan error that no forced close caused has already killed the group (ScanStdout), and Finish's own close ends a
+	// scan that a descendant's held pipe would otherwise hold past the session's death.
+	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	if scanError != nil {
+		w.mu.Lock()
+		w.hardKilled = true
+		w.mu.Unlock()
+	}
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	w.mu.Lock()
 	if err != nil {
 		if status, ok := err.(*exec.ExitError); ok {
@@ -236,7 +256,14 @@ func (w *codexWarmSession) read(stdout, stderr io.Reader) {
 			w.lastTotal = current.total
 		}
 		w.mu.Unlock()
-		current.finish(adapter.ExitInfo{ExitCode: w.exitCode, StderrTail: w.tail.String(), ErrorEvent: current.errorText, CancelIntent: current.cancel.Load()}, scanner.Err())
+		// An abandoned scan's last handler may still be parked in this turn's emit; the exit record queued behind it stays
+		// last, and finish's close of the events channel must not run until that send has returned (adapter.StdoutScan.Done).
+		<-scan.Done()
+		// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal); by the scan's own end no
+		// handler call is outstanding, so this closes the turn's emissions for good.
+		current.scanGate.Store(scan)
+		scan.Seal()
+		current.finish(adapter.ExitInfo{ExitCode: w.exitCode, StderrTail: w.tail.String(), ErrorEvent: current.errorText, CancelIntent: current.cancel.Load()}, scanError)
 	}
 }
 

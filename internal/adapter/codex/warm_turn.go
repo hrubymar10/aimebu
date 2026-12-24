@@ -60,6 +60,9 @@ type codexWarmTurn struct {
 	conv                *adapter.Conversation // the turn's conversation log, nil when it has none
 	// autoCompact is the context size Codex auto-compacts at, from the person's config.toml (compaction.go); nil when it names none.
 	autoCompact *int64
+	// scanGate is the turn's stdout scan, taken from the session (adapter.StdoutScan): emit consults it, and the
+	// session's read seals it right before the exit record, so nothing queues behind that record.
+	scanGate atomic.Pointer[adapter.StdoutScan]
 }
 
 // ProcessIdentity is the warm session's process, which this turn runs in. The process leads its own group (Setpgid, in the warm launch), so
@@ -92,6 +95,7 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	}
 	t := &codexWarmTurn{id: spec.TurnID, model: spec.Agent.Model, warm: w, firstResumed: w.threadID == "" && spec.NativeSessionStarted,
 		events: make(chan adapter.Event, 128), done: make(chan struct{}), conv: adapter.ConversationFor(spec), autoCompact: w.autoCompactLimit()}
+	t.scanGate.Store(w.scanGate.Load())
 	w.cur = t
 	threadID := w.threadID
 	w.mu.Unlock()
@@ -190,7 +194,26 @@ func (t *codexWarmTurn) Cancel() error {
 }
 func (t *codexWarmTurn) Kill() error                        { return t.warm.Kill() }
 func (t *codexWarmTurn) Terminate(grace time.Duration) bool { return t.warm.Close(grace) == nil }
+
+// emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): the session's read seals the
+// scan right before it emits the exit record, and an emission the seal drops can never queue behind that record,
+// whatever a handler the cap cut loose goes on to do. An emission the gate runs holds the scan's lock while it queues,
+// so it lands wholly before the exit record or not at all.
 func (t *codexWarmTurn) emit(event adapter.Event) {
+	if gate := t.scanGate.Load(); gate != nil {
+		gate.Emit(func() { t.enqueue(event) })
+		return
+	}
+	t.enqueue(event)
+}
+
+// emitExit queues the exit record itself: the seal exists to guard it, so it bypasses the gate.
+func (t *codexWarmTurn) emitExit(event adapter.Event) {
+	t.enqueue(event)
+}
+
+// enqueue assigns the event its source id and queues it.
+func (t *codexWarmTurn) enqueue(event adapter.Event) {
 	t.mu.Lock()
 	if event.SourceEventID == "" {
 		event.SourceEventID = fmt.Sprintf("%s:%04d", t.id, t.next)
@@ -204,7 +227,7 @@ func (t *codexWarmTurn) finish(exit adapter.ExitInfo, err error) {
 		t.mu.Lock()
 		t.exit, t.err = exit, err
 		t.mu.Unlock()
-		t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+		t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
 		close(t.events)
 		close(t.done)
 	})

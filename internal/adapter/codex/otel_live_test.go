@@ -451,19 +451,18 @@ func startWarmFromLaunch(a *Adapter, l warmLaunch, spec adapter.TurnSpec, rpc io
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// The same launch body startWarmProcess uses: the session owns its output pipes (adapter.OwnStreams) and the wait
+	// runs beside the scan, so the read reaches the reap the same way production does.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
 		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), rpc)
+	go func() { w.waitDone <- cmd.Wait() }()
 	go w.read(stdout, stderr)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

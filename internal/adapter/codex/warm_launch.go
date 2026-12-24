@@ -274,15 +274,14 @@ func (a *Adapter) startWarmProcess(ctx context.Context, spec adapter.TurnSpec, l
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// The session owns its output pipes the way a turn does (adapter.OwnStreams): the wait then reaps the process without
+	// closing a read end the scan still reads, and runs beside the scan, so a descendant that inherited a pipe cannot
+	// turn the session's end into a hang.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	if endWrite != nil {
@@ -294,6 +293,7 @@ func (a *Adapter) startWarmProcess(ctx context.Context, spec adapter.TurnSpec, l
 	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
 		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
 	w.container = container
+	go func() { w.waitDone <- cmd.Wait() }()
 	go w.read(stdout, stderr)
 	return w, nil
 }
