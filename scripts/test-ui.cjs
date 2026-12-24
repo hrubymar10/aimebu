@@ -2374,7 +2374,7 @@ async function main() {
     // callback that lands between the key's scroll and the scroll event re-pins the list to the bottom and the older page is never
     // asked for. So the list is first waited until its height and position are unchanged for several frames, both before and after
     // the click, and the key is pressed on a quiet list. On a failure the page names its state and the scroll anchor's decision log.
-    const quiet = () => first.evaluate(() => new Promise(resolve => {
+    const quiet = () => rootedEvaluate(first, () => new Promise(resolve => {
       const list = document.querySelector('#messages'); let last = '', stable = 0;
       const tick = () => { const now = [list.scrollTop, list.scrollHeight, document.querySelectorAll('.chat-msg').length].join(); stable = now === last ? stable + 1 : 0; last = now; if (stable >= 5) resolve(true); else requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
@@ -3536,7 +3536,7 @@ async function main() {
         await login(watchPage, liveOrigin); await login(actPage, liveOrigin);
         // The Users tab appears once its access check answers; the tabs below it must not move while
         // Settings is first opened, or a click aimed at one lands on its neighbour.
-        const tabMoves = await watchPage.evaluate(() => new Promise(resolve => {
+        const tabMoves = await rootedEvaluate(watchPage, () => new Promise(resolve => {
           const ys = new Set(); const started = performance.now();
           document.querySelector('#settings-toggle').click();
           const sample = () => {
@@ -3581,7 +3581,7 @@ async function main() {
         const claudeHint = nextUsageHint();
         await toggleProvider('claude-code');
         await claudeHint;
-        await watchPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // let the socket handler and the next paint run
+        await rootedEvaluate(watchPage, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // let the socket handler and the next paint run
         assert.equal(await watchPage.evaluate(selector => document.activeElement === document.querySelector(selector), focusedField), true, 'the usages field must keep focus through the push');
         assert.notEqual(await watchPage.$eval(claudeStatus, el => el.textContent), 'Not configured', 'a focused field must not be re-rendered by a push');
         await watchPage.$eval(focusedField, el => el.blur());
@@ -3706,7 +3706,7 @@ async function main() {
     assert.equal(await settingsPage.$eval('#usages-popover', el => el.hidden), true, 'Escape closes the popover');
     await domClick(settingsPage, '#usages-toggle'); await settingsPage.waitForSelector('#usages-popover:not([hidden])');
     // Usages are a docked column (v1): they take the members column's place, and a click elsewhere does not dismiss them.
-        await settingsPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await rootedEvaluate(settingsPage, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await settingsPage.evaluate(() => document.activeElement?.id), 'usages-popover', 'opening the usages takes keyboard focus');
     // The other top-bar popovers do the same, and Escape hands focus back to the button that opened them.
     for (const [toggle, popover] of [['#health-toggle', '#health-popover'], ['#system-events-toggle', '#system-events-popover']]) {
@@ -5713,11 +5713,12 @@ async function main() {
           const inside = !!box && (!panel || (box.left >= panel.left - 1 && box.right <= panel.right + 1));
           return { phone: matchMedia('(max-width: 700px)').matches, width: innerWidth, box: box ? [box.x, box.y, box.width, box.right].map(Math.round) : null, panel: panel ? [panel.x, panel.width, panel.right].map(Math.round) : null, fits: !!box && box.width > 0 && box.width <= innerWidth + 1 && inside };
         };
-        let previous = null, stable = 0;
-        const step = () => { const now = read(), same = previous && now.phone && now.width === 390 && JSON.stringify(now.box) === JSON.stringify(previous.box); stable = same ? stable + 1 : 0; previous = now; if (stable >= 2) resolve(now); else requestAnimationFrame(step); };
+        let previous = null, stable = 0, done = false;
+        const timeout = setTimeout(() => { done = true; resolve({ unsettled: true }); }, 10000);
+        const step = () => { if (done) return; const now = read(), same = previous && now.phone && now.width === 390 && JSON.stringify(now.box) === JSON.stringify(previous.box); stable = same ? stable + 1 : 0; previous = now; if (stable >= 2) { done = true; clearTimeout(timeout); resolve(now); } else requestAnimationFrame(step); };
         requestAnimationFrame(step);
       });
-      const settled = await Promise.race([first.evaluate(phoneFit, section), new Promise(resolve => setTimeout(() => resolve({ unsettled: true }), 10000))]);
+      const settled = await rootedEvaluate(first, phoneFit, section);
       assert.ok(settled.fits, `the Output section overflows a phone: ${JSON.stringify(settled.unsettled ? await first.evaluate(selector => { const box = document.querySelector(selector)?.getBoundingClientRect(); return { phone: matchMedia('(max-width: 700px)').matches, width: innerWidth, box: box && [box.x, box.y, box.width, box.right].map(Math.round), note: 'the layout never settled' }; }, section) : settled)}`);
       await first.setViewport({ width: 1100, height: 720 });
     }
@@ -8273,7 +8274,7 @@ async function main() {
         list.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); list.scrollTop = 0; // near the top: the list asks for the older page, and the request is held
       });
       await olderPage.waitForFunction(() => Boolean(window.__releaseOlder));
-      const probe = await olderPage.evaluate(() => {
+      const probe = await rootedEvaluate(olderPage, () => {
         const list = document.querySelector('#messages');
         list.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); list.scrollTop = 1500; // the reader moves on while the page is in flight
         return new Promise(resolve => setTimeout(() => {
@@ -8324,7 +8325,7 @@ async function main() {
         document.querySelector('#thread-messages').scrollTop = 0;
       });
       await olderPage.waitForFunction(() => Boolean(window.__releaseOlder));
-      const threadProbe = await olderPage.evaluate(() => {
+      const threadProbe = await rootedEvaluate(olderPage, () => {
         const list = document.querySelector('#thread-messages');
         list.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); list.scrollTop = 1500;
         return new Promise(resolve => setTimeout(() => {
@@ -9697,7 +9698,7 @@ with con:
       await login(expiryPage, `${origin}/#${encodeURIComponent(roomID)}`);
       // The rows' layout is read only once it has stopped moving: fonts loaded and every row's top the same over three animation frames
       // (a gate that runs this beside other lanes can catch a late relayout mid-read, which the assertions below would blame on the label).
-      const expiryLayoutSettled = () => expiryPage.evaluate(() => new Promise((resolve, reject) => {
+      const expiryLayoutSettled = () => rootedEvaluate(expiryPage, () => new Promise((resolve, reject) => {
         const tops = () => [...document.querySelectorAll('#messages > article')].map(item => item.offsetTop).join(',');
         const deadline = performance.now() + 10000;
         let last = null, same = 0;
@@ -9791,7 +9792,7 @@ with con:
       await first.evaluate(() => window.__releaseStaleRoles());
       // Wait for the held answer to have reached the page (not for a guessed time), then for the page to have run whatever it does with it.
       await first.waitForFunction(() => window.__staleDelivered === true);
-      await first.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)))));
+      await rootedEvaluate(first, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)))));
       assert.deepEqual(await first.evaluate(() => ({ roles: document.querySelectorAll('#spawn-form [name=role] option').length > 1, role: document.querySelector('#spawn-form [name=role]').value, resume: !document.querySelector('#spawn-resume').hidden })), { roles: true, role: 'reviewer', resume: true }, 'the roles of an earlier opening arrived late and changed the start dialog');
       // The agent is started in a task room picked in "Start in" (general by default), so the home room's lead-only rule does not come up:
       // every role stays listed, the reviewer v1 gave it is kept and no explanation is shown.

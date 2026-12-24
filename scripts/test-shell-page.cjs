@@ -50,7 +50,7 @@ async function main() {
   const nav = page => page.evaluate(() => [...document.querySelectorAll('#settings-dialog nav .settings-nav-title[id], #settings-dialog nav .settings-nav-item')].map(node => `${node.id.replace(/^settings-/, '').replace(/-tab$/, '')}${node.classList.contains('active') ? '*' : ''}`));
   const shown = page => page.evaluate(() => [...document.querySelectorAll('#settings-dialog .settings-body > section')].filter(node => !node.hidden).map(node => node.id.replace('settings-', '')));
   const blocksShown = page => page.evaluate(() => [...document.querySelectorAll('#settings-general > .settings-subsection')].filter(node => getComputedStyle(node).display !== 'none').map(node => node.id));
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 30)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 30)));
   const asOwner = async page => { await page.evaluate(() => { window.__shell.store.setUser('usr'); window.__shell.store.setRights({ owner: true, admin: false }); window.__users.value = 'shown'; }); await settle(page); };
   const rights = async (page, value) => { await page.evaluate(value => window.__shell.store.setRights(value), value); await settle(page); };
   const everything = ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'network', 'usages', 'usage', 'telemetry', 'config', 'storage', 'backup', 'agents-title', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'];

@@ -65,7 +65,7 @@ async function main() {
   };
   const ready = page => page.waitForSelector('#settings-users .user-accounts .user-row[data-user-id]');
   const calls = (page, method) => page.evaluate(method => window.__requests.filter(request => request.method === method).map(request => [request.path, request.body]), method);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   const pending = async (page, method, requestPath) => {
     await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && request.method === method && request.path === requestPath), {}, method, requestPath);
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path === requestPath), method, requestPath);

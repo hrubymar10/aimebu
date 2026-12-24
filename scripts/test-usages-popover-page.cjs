@@ -54,7 +54,7 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('.usages-popover-body .usages-provider-tile'));
       // With the profile a usage alert names, show() scrolls to its row and focuses it.
       await page.evaluate(() => { document.querySelector('#app-view').hidden = false; }); // the fixture hides the app, and a hidden row cannot take focus
-      await page.evaluate(() => window.__popover.show({ provider: 'codex', profile: 'main' }));
+      await rootedEvaluate(page, () => window.__popover.show({ provider: 'codex', profile: 'main' }));
       assert.deepEqual(await page.evaluate(() => [document.activeElement?.dataset.profile, document.activeElement?.closest('[data-provider]')?.dataset.provider]), ['main', 'codex'], 'show() focuses the alerted profile');
       assert.deepEqual(await page.evaluate(() => {
         const view = document.querySelector('.usages-popover-alt .usages-b');

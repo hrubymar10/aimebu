@@ -49,7 +49,7 @@ async function main() {
     await rootedEvaluate(page, async module => { const { RoomMenu } = await import(module); window.__menu = new RoomMenu(); }, MODULE);
     return page;
   };
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   const state = page => page.evaluate(() => { const toggle = document.querySelector('#room-menu-toggle'), menu = document.querySelector('#room-menu');
     return { toggleHidden: toggle.hidden, expanded: toggle.getAttribute('aria-expanded'), menuHidden: menu.hidden, focus: document.activeElement.textContent || document.activeElement.id,
       items: [...menu.querySelectorAll('.room-menu-item')].map(item => [item.textContent, item.disabled]) }; });

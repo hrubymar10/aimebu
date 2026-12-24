@@ -35,7 +35,7 @@ async function main() {
     assert.equal((await call('/api/me/preferences', 'PUT', { preferences: { harness_setup_skipped: '1' } })).status, 200);
     await page.reload(); await page.waitForSelector('#app-view:not([hidden])');
 
-    const settle = (target = page) => target.evaluate(() => new Promise(resolve => setTimeout(resolve, 350)));
+    const settle = (target = page) => rootedEvaluate(target, () => new Promise(resolve => setTimeout(resolve, 350)));
     const openRoom = async (id, target = page) => {
       await target.waitForSelector(`[data-room-id="${id}"] .room-item-name`);
       await target.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), id);

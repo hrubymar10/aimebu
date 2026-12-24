@@ -73,7 +73,7 @@ async function main() {
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path.startsWith(requestPath)), method, requestPath);
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   const hold = page => page.evaluate(() => { delete window.__auto['GET /api/sounds']; });
   const statuses = page => page.$$eval('#settings-notifications > p[role=status]', nodes => nodes.map(node => node.textContent));
   try {

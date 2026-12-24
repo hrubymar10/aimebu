@@ -150,7 +150,7 @@ async function main() {
     if (setup) await page.evaluate(setup);
     return page;
   };
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 100)));
   // Hovers an element once it is really there: in the document, with a box, scrolled into view. The row a test hovers is drawn after a request the test answered, and on a loaded
   // machine the hover came first ("Node is either not clickable or not an Element"). A row that is drawn again between finding it and moving to it (the node is gone) is looked for again,
   // but only a bounded number of times: the script arms no outer timeout, so an unbounded retry would spin forever.
@@ -168,7 +168,7 @@ async function main() {
       try { await page.hover(selector); return; } catch (error) {
         if (!/not clickable|not an Element|detached|No node|Node is/i.test(String(error && error.message))) throw error;
         lastError = error;
-        if (attempt < HOVER_ATTEMPTS) await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        if (attempt < HOVER_ATTEMPTS) await rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }
     }
     throw new Error(`hover(${selector}): still not clickable after ${HOVER_ATTEMPTS} attempts: ${lastError && lastError.message}`);
@@ -435,7 +435,7 @@ async function main() {
     await openRoom(page, 'rm_a'); await opened(page);
     const held = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?before=');
     await answer(page, held, 500, { message: 'boom' }); await settle(page);
-    await page.evaluate(() => new Promise(resolve => { let n = 0; const tick = () => { if (++n > 6) resolve(); else requestAnimationFrame(tick); }; requestAnimationFrame(tick); }));
+    await rootedEvaluate(page, () => new Promise(resolve => { let n = 0; const tick = () => { if (++n > 6) resolve(); else requestAnimationFrame(tick); }; requestAnimationFrame(tick); }));
     assert.deepEqual([await count(page, 'GET', 'messages\\?before='), await page.evaluate(() => [document.querySelector('#chat-error').textContent, window.__chat.olderStatus.hidden, window.__chat.store.hasMoreOlder, window.__chat.store.oldestSeq, window.__chat.store.loadingOlder, window.__chat.store.olderLoadFailed, document.querySelectorAll('#messages > article.chat-msg').length])], [1, ['boom', true, true, 26, false, true, 5]], 'a failed short-list load is not rescheduled while it fails');
     await release(page, 'rooms/rm_a/messages\\?before=');
     await page.evaluate(() => { window.__retry = window.__chat.loadOlder(); }); await page.evaluate(() => window.__retry); await settle(page);
@@ -1647,9 +1647,9 @@ async function main() {
     // redraw. The page-side half only asserts the behaviour the reader sees: the class is on 1.7 s in, gone after the whole 3 s hold.
     const cssRule = /(^|[;\s])\.message-flash\s*\{([^}]*)\}/.exec(fs.readFileSync(path.join(root, 'css', 'components-app.css'), 'utf8'))?.[2] || '';
     assert.equal(/\banimation:\s*message-flash\s+3s\b/.test(cssRule), true, `the stylesheet's highlight animation runs 3 s (${cssRule.trim().slice(0, 60)})`);
-    const flashMS = await page.evaluate(() => import('/js/flash-ms.js').then(module => module.FLASH_MS).catch(() => 0));
+    const flashMS = await rootedEvaluate(page, () => import('/js/flash-ms.js').then(module => module.FLASH_MS).catch(() => 0));
     assert.equal(flashMS, 3000, 'FLASH_MS says 3000');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1700)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 1700)));
     assert.ok(await page.evaluate(() => !!document.querySelector('#messages .message-flash')), 'the highlight is still on 1.7 s in: it holds, it does not fade at once');
     await page.waitForFunction(() => !document.querySelector('#messages .message-flash'), { timeout: 8000 });
     await page.close();
@@ -2917,7 +2917,7 @@ async function main() {
 
   // The thread panel's rows draw only when their record or their keys change, and leave with their thread.
   if (ROWS) {
-    const renders = page => page.evaluate(() => import('/js/pages/chat/rows.js').then(rows => rows.rowRenders.thread));
+    const renders = page => rootedEvaluate(page, () => import('/js/pages/chat/rows.js').then(rows => rows.rowRenders.thread));
     const entries = page => page.evaluate(() => [...document.querySelectorAll('#thread-messages > article.thread-entry')].map(node => node.dataset.messageId));
     const opened_ = async () => {
       const page = await mount();
@@ -4185,7 +4185,7 @@ async function main() {
   {
     const page = await mount({ rooms: { rm_a: 3 } });
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
-    const parse = forms => page.evaluate(forms => {
+    const parse = forms => rootedEvaluate(page, forms => {
       const parseMessageJump = import('/js/message-jump.js');
       return parseMessageJump.then(({ parseMessageJump: parse }) => forms.map(form => parse(form)));
     }, forms);

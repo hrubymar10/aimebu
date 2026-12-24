@@ -92,10 +92,10 @@ async function main() {
     await page.evaluate(() => window.__sidebar.releaseFolds());
     // The refresh draw re-folds the fixture's project row (the refreshed list is a fresh tree), so the unfold happens right before the
     // measuring, after the redraw has landed, where nothing re-folds after it.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 80))))); // the redraw lands
+    await rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 80))))); // the redraw lands
     await page.evaluate(() => { const s = window.__sidebar.store; s.collapsedRooms.delete('rm_home'); s.version.value++; });
     await page.waitForFunction(() => { const row = document.querySelector('[data-room-id=rm_build]'); return row && row.getBoundingClientRect().width > 0; }, { timeout: 10000 });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const long = await page.$eval('[data-room-id=rm_build]', row => {
       const name = row.querySelector('.room-item-name'), pill = row.querySelector('.room-status'), top = row.querySelector('.room-item-top'), sidebar = row.closest('.sidebar');
       const nameBox = name.getBoundingClientRect(), pillBox = pill.getBoundingClientRect(), topBox = top.getBoundingClientRect();

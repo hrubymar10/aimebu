@@ -70,7 +70,7 @@ async function main() {
   };
   const view = page => page.evaluate(() => ({ theme: document.querySelector('#theme-select').value, attribute: document.documentElement.dataset.theme ?? null, preview: document.querySelector('#sidebar-preview').checked,
     stored: [localStorage.getItem('aimebu2.ui.theme.u1'), localStorage.getItem('aimebu2.ui.sidebar_preview.u1')], puts: window.__puts, previews: window.__previews }));
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   try {
     // The block is built at once, as settings rows named and described, with every theme on offer.
     {
@@ -187,12 +187,12 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('#agent-warm-idle').disabled);
       assert.equal(await page.$eval('#agent-warm-idle', el => el.value), '5', 'five minutes by default');
       await page.$eval('#agent-warm-idle', el => { el.focus(); el.value = '9999'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50))); // the draft is state: the blur must see the render that follows the typing
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50))); // the draft is state: the blur must see the render that follows the typing
       await page.$eval('#agent-warm-idle', el => el.blur());
       await page.waitForFunction(() => /whole number of minutes/.test(document.querySelector('#agent-warm-idle-error').textContent));
       assert.equal(await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT').length), 0, 'a value out of range is not sent');
       await page.$eval('#agent-warm-idle', el => { el.focus(); el.value = '10'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50)));
       await page.$eval('#agent-warm-idle', el => el.blur());
       await page.waitForFunction(() => window.__requests.some(request => request.method === 'PUT' && request.path === '/api/agent-isolation' && !request.answered));
       const put = await page.evaluate(() => window.__requests.findIndex(request => request.method === 'PUT' && request.path === '/api/agent-isolation'));
@@ -268,13 +268,13 @@ async function main() {
       await page.evaluate(index => window.__answer(index, 200, { docker_only: false, can_edit: true, warm_idle_minutes: 0, can_edit_warm: true, keep_alive: { enabled: false, claude_minutes: 50, codex_minutes: 10, stop_after_hours: 24 } }), put);
       await page.waitForFunction(() => !document.querySelector('#agent-keepalive-enabled').checked && !document.querySelector('#agent-keepalive-enabled').disabled);
       await page.$eval('#agent-keepalive-claude-minutes', el => { el.focus(); el.value = '99999'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50)));
       await page.$eval('#agent-keepalive-claude-minutes', el => el.blur());
       await page.waitForFunction(() => /whole number from 0 to 55/.test(document.querySelector('#agent-keepalive-error').textContent));
       const sent = await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT').length);
       assert.equal(sent, 1, 'a value out of range is not sent');
       await page.$eval('#agent-keepalive-claude-minutes', el => { el.focus(); el.value = '30'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50)));
       await page.$eval('#agent-keepalive-claude-minutes', el => el.blur());
       await page.waitForFunction(() => window.__requests.filter(request => request.method === 'PUT').length === 2);
       put = await last();

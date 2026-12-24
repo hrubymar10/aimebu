@@ -60,7 +60,7 @@ async function main() {
     return page;
   };
   const names = page => page.evaluate(() => window.__calls.map(call => call[0]));
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   try {
     {
       const page = await mount({ catalog: { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l_m1', available: true,

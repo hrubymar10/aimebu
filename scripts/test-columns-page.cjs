@@ -54,7 +54,7 @@ async function main() {
     assert.ok(under?.includes('col-resizer'), `the ${name} handle is what is under the pointer at ${JSON.stringify(from)}, not ${under}; boxes ${JSON.stringify(rects)}`);
     await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(from.x + dx / 2, from.y, { steps: 3 }); await page.mouse.move(from.x + dx, from.y, { steps: 3 }); await page.mouse.up();
   };
-  const doubleClick = async (page, name) => { const from = await centre(await handle(page, name)); await page.mouse.click(from.x, from.y, { count: 2 }); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50))); };
+  const doubleClick = async (page, name) => { const from = await centre(await handle(page, name)); await page.mouse.click(from.x, from.y, { count: 2 }); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50))); };
   const hiddenHandles = page => page.evaluate(() => ({ rooms: document.querySelector('.col-resizer-rooms').hidden, agents: document.querySelector('.col-resizer-agents').hidden }));
   const aria = (page, name) => page.$eval(`.col-resizer-${name}`, node => ({ role: node.getAttribute('role'), orientation: node.getAttribute('aria-orientation'), min: Number(node.getAttribute('aria-valuemin')), max: Number(node.getAttribute('aria-valuemax')), now: Number(node.getAttribute('aria-valuenow')), focusable: node.tabIndex === 0, label: node.getAttribute('aria-label') }));
   const stored = page => page.evaluate(() => localStorage.getItem('aimebu2.ui.column-widths'));
@@ -102,10 +102,10 @@ async function main() {
     const wide = await mount({ width: 1280 });
     await drag(wide, 'rooms', 400); // 480
     await wide.setViewport({ width: 1000, height: 800 });
-    await wide.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(wide, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await widths(wide), { rooms: 377, agents: 239, chat: 360 }, 'a shrinking window pulls both columns in, the wide one more, so the chat keeps its width');
     await wide.setViewport({ width: 1280, height: 800 });
-    await wide.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(wide, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await widths(wide), { rooms: 480, agents: 260, chat: 516 }, 'and the widths the person chose come back when there is room again');
     await wide.close();
   }
@@ -149,7 +149,7 @@ async function main() {
   // On a touch display the browser delivers no dblclick for a double tap (the double-tap gesture is consumed, so the compatibility mouse events
   // never arrive), so none is let through here either: the reset has to come from the pointer path, as it does there.
   {
-    const wait = (page, ms) => page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
+    const wait = (page, ms) => rootedEvaluate(page, ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
     const noDoubleTapClick = page => page.evaluate(() => window.addEventListener('dblclick', event => { if (event.target.closest?.('.col-resizer')) event.stopPropagation(); }, true));
     const countResets = page => page.evaluate(() => { const owner = window.__columns, reset = owner.resetWidth.bind(owner); owner.__resets = 0; owner.resetWidth = name => { owner.__resets += 1; reset(name); }; });
     const tap = async (page, name) => {
@@ -177,7 +177,7 @@ async function main() {
     await page.close();
   }
   {
-    const wait = (page, ms) => page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
+    const wait = (page, ms) => rootedEvaluate(page, ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
     const noDoubleTapClick = page => page.evaluate(() => window.addEventListener('dblclick', event => { if (event.target.closest?.('.col-resizer')) event.stopPropagation(); }, true));
     const tap = async (page, name) => {
       const from = await centre(await handle(page, name));
@@ -209,7 +209,7 @@ async function main() {
   for (const width of [1280, 1440]) {
     const page = await mount({ width });
     await page.evaluate(() => { document.querySelector('#thread-panel').hidden = false; });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     const edges = () => page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const thread = box('#thread-panel'), handle = box('.col-resizer-thread'), agents = box('#agents-panel'), agentHandle = box('.col-resizer-agents');
@@ -219,7 +219,7 @@ async function main() {
     assert.ok(Math.abs(edge.thread - edge.handle) <= 1, `the thread handle follows its left edge with the members column open at ${width}px: ${JSON.stringify(edge)}`);
     assert.ok(Math.abs(edge.agents - edge.agentHandle) <= 1, `the members handle follows its column edge at ${width}px: ${JSON.stringify(edge)}`);
     await page.evaluate(() => { document.querySelector('.chat').classList.add('agents-collapsed'); });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     edge = await edges();
     assert.ok(Math.abs(edge.thread - edge.handle) <= 1, `the thread handle follows its left edge with the members column collapsed at ${width}px: ${JSON.stringify(edge)}`);
     await page.close();
@@ -228,25 +228,25 @@ async function main() {
     const page = await mount();
     await drag(page, 'agents', -140); // 400
     await page.evaluate(() => { document.querySelector('#thread-panel').hidden = false; });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     const open = await page.evaluate(() => { const px = node => Math.round(parseFloat(getComputedStyle(document.querySelector(node)).marginRight)); const thread = getComputedStyle(document.querySelector('#thread-panel')); return { margin: px('#messages'), right: Math.round(parseFloat(thread.right)), messages: Math.round(document.querySelector('#messages').getBoundingClientRect().width) }; });
     const sizes = await widths(page);
     assert.deepEqual([open.margin, open.right, open.messages], [sizes.agents + 6 + 420, sizes.agents + 6, 360], `the thread sits beside the members column and the chat keeps its minimum: ${JSON.stringify({ open, sizes })}`);
     assert.ok(sizes.rooms >= 180 && sizes.agents >= 200 && sizes.rooms + sizes.agents <= 1280 - 360 - 420 - 24, 'both columns were pulled in to make room for the thread');
     await page.evaluate(() => { document.querySelector('#thread-panel').hidden = true; });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual([(await widths(page)).rooms, (await widths(page)).agents], [240, 400], 'closing the thread gives the chosen widths back');
     // narrower than 1280px the thread takes the column's place: no members handle
     await page.setViewport({ width: 1000, height: 800 });
     await page.evaluate(() => { document.querySelector('#thread-panel').hidden = false; });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: true }, 'the members handle is gone while a thread has taken its column');
     await page.evaluate(() => { document.querySelector('#thread-panel').hidden = true; });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: false }, 'and is back with the column');
     // no room selected: the members column is not shown, and neither is its handle
     await page.evaluate(() => { document.querySelector('#app-view').classList.add('no-room'); });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: true }, 'no members handle without a room');
     await page.evaluate(() => { document.querySelector('#app-view').classList.remove('no-room'); });
     await page.close();
@@ -258,7 +258,7 @@ async function main() {
     const page = await mount();
     await drag(page, 'agents', -60); // 320
     await rootedEvaluate(page, async () => { const { UsagesPopover } = await import('/js/usages-popover.js'); window.__usagesColumn = new UsagesPopover({ list: async () => ({ providers: [] }) }, () => {}); await window.__usagesColumn.open(); }); // the component portals the overview into the chat while it is open
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: false }, 'the members handle stays while Usages is open');
     const overview = await page.evaluate(() => ({ popover: Math.round(parseFloat(getComputedStyle(document.querySelector('#usages-popover')).width)), variable: document.querySelector('#app-view').style.getPropertyValue('--agents-w'), box: getComputedStyle(document.querySelector('#usages-popover')).boxSizing, display: getComputedStyle(document.querySelector('#usages-popover')).display }));
     assert.deepEqual([overview.popover, overview.variable], [320, '320px'], `the overview has the width of the members column: ${JSON.stringify(overview)}`);
@@ -267,7 +267,7 @@ async function main() {
     assert.equal((await aria(page, 'agents')).now, 380, 'the drag over the overview moved the separator like it does over the members panel');
     assert.equal(await page.evaluate(() => Math.round(document.querySelector('#usages-popover').getBoundingClientRect().width)), 380, 'the overview follows the dragged width');
     await page.evaluate(() => window.__usagesColumn.close());
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: false }, 'and the handle is back with the members panel');
     await page.close();
   }
@@ -300,7 +300,7 @@ async function main() {
     assert.equal(geometry.members.right, geometry.agents.left, 'the members handle fills the gap before the members panel');
     assert.notEqual(geometry.page, geometry.sidebarFill, 'the panels sit on the page background');
     const grip = () => page.evaluate(() => ({ shown: document.documentElement.classList.contains('col-grips'), opacity: getComputedStyle(document.querySelector('.col-resizer-rooms'), '::after').opacity, fade: getComputedStyle(document.querySelector('.col-resizer-rooms'), '::after').transitionDuration }));
-    const wait = ms => page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
+    const wait = ms => rootedEvaluate(page, ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
     assert.deepEqual([(await grip()).shown, (await grip()).opacity], [false, '0'], 'no grip until the pointer moves');
     await page.mouse.move(600, 400); await page.mouse.move(640, 420); await wait(60);
     assert.equal((await grip()).shown, true, 'the grip shows while the pointer moves over the window');
@@ -327,10 +327,10 @@ async function main() {
     await phone.close();
     const page = await mount();
     await page.evaluate(() => { document.querySelector('#app-view').classList.add('rooms-collapsed'); });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
     assert.deepEqual(await hiddenHandles(page), { rooms: true, agents: false }, 'a collapsed rooms column has no handle');
     await page.evaluate(() => { document.querySelector('#app-view').classList.remove('rooms-collapsed'); document.querySelector('.chat').classList.add('agents-collapsed'); });
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
     assert.deepEqual(await hiddenHandles(page), { rooms: false, agents: true }, 'nor does a collapsed members column');
     await page.close();
   }
@@ -338,7 +338,7 @@ async function main() {
   // The thread column: its own handle on the panel's left edge, a drag and the keys move --thread-w (the chat's margins and the panel follow), the width is
   // kept across a reload, a double click resets it, and the handle is there only while a thread is open.
   {
-    const open = async (page, shut = false) => { await page.evaluate(shut => { document.querySelector('#thread-panel').hidden = shut; }, shut); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80))); };
+    const open = async (page, shut = false) => { await page.evaluate(shut => { document.querySelector('#thread-panel').hidden = shut; }, shut); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80))); };
     const thread = page => page.evaluate(() => ({ panel: Math.round(document.querySelector('#thread-panel').getBoundingClientRect().width), variable: document.querySelector('#app-view').style.getPropertyValue('--thread-w'), margin: Math.round(parseFloat(getComputedStyle(document.querySelector('#messages')).marginRight)), headerMargin: Math.round(parseFloat(getComputedStyle(document.querySelector('.chat > header')).marginRight)), agents: Math.round(document.querySelector('#agents-panel').getBoundingClientRect().width) }));
     const page = await mount({ width: 1600 });
     assert.equal(await page.$eval('.col-resizer-thread', node => node.hidden), true, 'no thread handle while no thread is open');

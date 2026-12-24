@@ -69,7 +69,7 @@ async function main() {
   };
   const sync = async (page, what, options) => { await rootedEvaluate(page, async (what, options) => { await window.__stores[what].sync(options); await window.__render(); }, what, options); };
   const calls = (page, name) => page.evaluate(name => window.__calls.filter(call => call[0] === name).length, name);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 100)));
   const click = (page, selector) => page.$eval(selector, el => el.click());
   const type = (page, selector, value) => page.$eval(selector, (el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   const claude = '.quota-tool[data-tool="claude"]', codex = '.quota-tool[data-tool="codex"]';

@@ -66,7 +66,7 @@ async function main() {
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
   const hold = page => page.evaluate(() => { delete window.__auto['GET /api/macros']; });
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50)));
   const type = (page, selector, value) => page.$eval(selector, (el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   const click = (page, selector) => page.$eval(selector, el => el.click());
   const count = (page, method) => page.evaluate(method => window.__requests.filter(request => request.method === method).length, method);
@@ -289,7 +289,7 @@ async function main() {
       await page.waitForFunction(() => window.__copied.length === 4);
       await page.evaluate(() => window.__page.destroy());
       await page.evaluate(() => window.__copied[3].resolve());
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 2200)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 2200)));
       assert.equal(await page.evaluate(() => document.querySelector('#settings-macros').childElementCount), 0, 'a copy answered after the page is gone draws nothing');
       await page.close();
     }
@@ -306,7 +306,7 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#macros-copy').textContent === 'Copied');
       await page.waitForFunction(() => document.querySelector('#macros-copy').textContent === 'Copy all', { timeout: 5000 });
       await page.evaluate(() => window.__copied[0].resolve());
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 2200)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 2200)));
       assert.equal(await page.$eval('#macros-copy', el => el.textContent), 'Copy all', 'an older copy cannot leave "Copied" stuck');
       await page.close();
     }

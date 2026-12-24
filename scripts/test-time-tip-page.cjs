@@ -3,7 +3,7 @@
 // deadlines that only detect a hang: the test asserts that the state occurred, never how long it took. web/ is served as is; no Go server.
 // Part of `make test-ui`.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -56,17 +56,17 @@ async function main() {
 
     // a touch that moves before the hold is over is a scroll, not a long press: no bubble (looked for after the whole hold has passed)
     await touch('touchstart'); await touch('touchmove');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 1500)));
     assert.equal(await bubble(), null, 'a touch that moved shows no bubble');
 
     // a touch that ends before the hold shows no bubble either
     await touch('touchstart'); await touch('touchend');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 1500)));
     assert.equal(await bubble(), null, 'a tap that ended early shows no bubble');
 
     // an element without a tip shows none
     await touch('touchstart', 'plain');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 1500)));
     assert.equal(await bubble(), null, 'an element with no tip shows no bubble');
 
     // and a long press works again after all that

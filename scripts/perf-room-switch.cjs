@@ -5,7 +5,7 @@
 //   LATENCY_MS=50 CPU_RATE=4 change the emulation.
 // Chrome DevTools Protocol: 4x CPU slowdown and 50 ms of latency on every request by default, so the difference between the sizes is not lost in the noise.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,7 +50,7 @@ async function main() {
       await client.send('Network.emulateNetworkConditions', { offline: false, latency: LATENCY, downloadThroughput: -1, uploadThroughput: -1 });
       await client.send('Emulation.setCPUThrottlingRate', { rate: CPU });
       // From the click until `marker` is the text of the newest row on screen and a frame has been painted after it.
-      const open = (title, marker) => page.evaluate((title, marker) => new Promise(resolve => {
+      const open = (title, marker) => rootedEvaluate(page, (title, marker) => new Promise(resolve => {
         const row = [...document.querySelectorAll('.room-item')].find(item => item.textContent.startsWith(`#${title}`));
         const start = performance.now();
         row.click();

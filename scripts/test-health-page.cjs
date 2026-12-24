@@ -83,7 +83,7 @@ async function main() {
   };
   const items = page => page.$$eval('#health-popover .health-item', nodes => nodes.map(node => [node.dataset.healthAgent, node.dataset.code, node.querySelector('.health-item-title').textContent, node.querySelector('.health-item-hint').textContent]));
   const badge = page => page.evaluate(() => { const toggle = document.querySelector('#health-toggle'), count = document.querySelector('#health-count'); return [count.textContent, count.hidden, toggle.title, toggle.getAttribute('aria-label'), toggle.classList.contains('has-issues'), toggle.getAttribute('aria-expanded'), toggle.getAttribute('aria-haspopup')]; });
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const waitRequest = async (page, method, requestPath) => {
     await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && request.method === method && request.path === requestPath), {}, method, requestPath);
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path === requestPath), method, requestPath);

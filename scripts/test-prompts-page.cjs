@@ -69,7 +69,7 @@ async function main() {
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path === requestPath), method, requestPath);
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50)));
   const type = (page, key, value) => page.$eval(`#prompt-${key}`, (el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   const chooseScope = (page, scope) => page.$eval('#prompt-scope', (el, scope) => { el.value = scope; el.dispatchEvent(new Event('change', { bubbles: true })); }, scope);
   const click = (page, selector) => page.$eval(selector, el => el.click());

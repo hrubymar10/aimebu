@@ -62,7 +62,7 @@ async function main() {
       const active = document.activeElement;
       return { opacity: getComputedStyle(bar).opacity, actionsOpen: row.classList.contains('actions-open'), focusInRow: row.matches(':focus-within'), focusVisible: row.contains(active) && active.matches(':focus-visible'), hover: row.matches(':hover'), media: matchMedia('(hover: none) and (pointer: coarse)').matches, active: `${active.tagName}.${String(active.className).slice(0, 30)}`, built: !!bar.dataset.built };
     });
-    const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250))); // past the .12s transition
+    const settle = () => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 250))); // past the .12s transition
 
     // A keyboard focus on the toolbar's button (the way the emoji picker hands the focus back to its
     // opener, message-actions.js) holds the toolbar open through :focus-within today. A real pointer

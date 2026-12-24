@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const { start } = require('./ui-smoke-lib.cjs');
 
 async function main() {
@@ -95,7 +95,7 @@ async function main() {
         else holder.resolve(new Response(JSON.stringify({ error: 'fault', message: 'faked roster' }), { status, headers: { 'Content-Type': 'application/json' } }));
       };
     }, ids);
-    const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+    const settle = () => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 100)));
     const messageShown = () => page.evaluate(() => [...document.querySelectorAll('.chat-msg-body')].some(node => node.textContent === 'Readable while roster waits'));
     const roomState = () => page.evaluate(({ target, other }) => ({
       hash: decodeURIComponent(location.hash.slice(1)), title: document.querySelector('#room-title')?.textContent,

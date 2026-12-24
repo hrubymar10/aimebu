@@ -104,7 +104,7 @@ async function main() {
   };
   const ready = page => page.waitForFunction(() => !document.querySelector('#project-auto-resume').disabled && document.querySelector('.usage-limit-summary').textContent.includes('turns /') && document.querySelectorAll('.project-role-default').length === 2 && document.querySelector('.usage-summary-body dl') && document.querySelector('#project-commit-guard-section') && document.querySelector('#project-command-env-section') && document.querySelector('#project-reclaimable-build-dirs-section'));
   const calls = (page, method) => page.evaluate(method => window.__requests.filter(request => request.method === method).map(request => [request.path, request.body]), method);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   const waitRequest = async (page, method, requestPath) => {
     await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && request.method === method && request.path === requestPath), {}, method, requestPath);
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path === requestPath), method, requestPath);

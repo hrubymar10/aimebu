@@ -31,7 +31,7 @@ async function main() {
       mark: document.querySelector('#more-toggle').classList.contains('has-issues'),
       overflow: document.querySelector('.topbar nav').scrollWidth > document.querySelector('.topbar nav').clientWidth + 1 || document.documentElement.scrollWidth > innerWidth,
     }));
-    const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
+    const settle = () => rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
     // At a phone width the four secondary controls live in the menu before any measuring (the beta.4 review's Q11): the bar keeps the
     // rooms drawer, the Inbox, the bell and Settings, and More shows.
     await page.setViewport({ width: 600, height: 900 }); await settle();

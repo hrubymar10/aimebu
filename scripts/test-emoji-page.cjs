@@ -1,7 +1,7 @@
 // The emoji picker in the real app, on a scratch server: it is one shared, virtual grid. Opening it draws a screenful of cells (not the 1,900 of the
 // database), every emoji is still reachable by scrolling, the tabs and the search, the keyboard walks across rows that are not drawn yet, it opens
 // beside its button inside the viewport, and opening and closing it again and again leaves no cells behind. Part of `make test-ui`.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -175,7 +175,7 @@ async function main() {
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'emoji-button', 'Escape closes it and the focus goes back to the button');
     // The composer moves the attach and emoji buttons between its toolbar and its bottom row when the window crosses the compact breakpoint; moving a
     // node drops its focus, which made the line above fail now and then (a layout change landing just after the picker closed). Focus must survive it.
-    const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
+    const frames = () => rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
     for (const [width, height] of [[600, 900], [1280, 900], [600, 900], [1280, 900]]) {
       await page.focus('#emoji-button');
       await page.setViewport({ width, height });

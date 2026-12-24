@@ -194,50 +194,76 @@ The PENDING block is empty since 2026-12-02: every proposed entry was either mov
 
 ### The boot-root rule (enforced by `scripts/test-boot-root-rule.cjs`)
 
-A page script's long async boot evaluate — an async `<page>.evaluate` whose body can stay pending
-beyond a tick: it awaits a timer (`setTimeout`, a zero-delay one included), `requestAnimationFrame`,
-a dynamic `import()`, or a helper defined inside the body that does (a local `wait(ms)`, an
-`until()` polling loop, `tick()`, `press()`) — must run through `rootedEvaluate`
-(`scripts/page-goto.cjs`), not through a bare `page.evaluate`. The renderer holds an evaluate's
-protocol result promise only weakly once the async function has fulfilled; nothing in the page then
-keeps the promise reachable, so a GC in the window between fulfillment and the delivery of the CDP
-response collects it and fails the pending evaluate with "Promise was collected" (commits
-02bca4961 and c0bd40cb6). `rootedEvaluate` runs the boot through a non-async string evaluate that
-stores the promise on `window` with a no-op catch, then a second evaluate reads it back — the
-rooted promise stays reachable until it is delivered.
+A page script's boot evaluate whose result can stay pending beyond a tick — whether spelled with
+`async` or not — must run through `rootedEvaluate` (`scripts/page-goto.cjs`), not through a bare
+`page.evaluate`. The renderer holds an evaluate's protocol result promise only weakly once the
+function has fulfilled; nothing in the page then keeps the promise reachable, so a GC in the
+window between fulfillment and the delivery of the CDP response collects it and fails the pending
+evaluate with "Promise was collected" (commits 02bca4961 and c0bd40cb6). `rootedEvaluate` runs the
+boot through a non-async string evaluate that stores the promise on `window` with a no-op catch,
+then a second evaluate reads it back — the rooted promise stays reachable until it is delivered.
 
-The scanner counts, per `scripts/*.cjs`, every async `evaluate`/`evaluateHandle` call whose body
-awaits one of those pending shapes inside the call's own arguments (a brace-matching scan that
-honours strings, template literals and regexes, so a timer or an `import()` in a nested call or a
-regex in the body cannot confuse it). A body that only iterates operations without awaiting a timer
-(a `for` loop of fetches or application calls) stays out, and so do an ordinary fetch, an image
-decode, a `waitForFunction` (a Puppeteer call, not an evaluate) and an animation's `.finished`
-promise. The outer scan has known blind spots — a helper defined outside the body (script-level, or
-in the page: `test-quota-page.cjs`'s `window.__stores.limit.sync` and its `window.__render`, an
-in-page timer helper, and `test-ui.cjs`'s `quota.sync`; the body awaits a name, not a timer literal,
-so the scan cannot see it — `test-quota-page.cjs`'s sync helper and its three default-limit
-guard-state resets and `test-ui.cjs`'s clean-focus read are therefore routed through
-`rootedEvaluate` by hand), a deferred function handed to a plain evaluate by name
-(`scripts/settle-colour.cjs`'s `settleScript`, likewise routed through `rootedEvaluate`), a
-non-async-keyword evaluate
-(`page.evaluate(() => new Promise(resolve => setTimeout(…)))` — the `settle`/`wait` helpers and
-inline sleep evaluates of the page tests, for example `test-columns-page.cjs`'s `wait` helpers and
-`test-quota-page.cjs`'s `settle`), an aliased `evaluate`, a comment
-between `(` and `async`, a `waitForFunction(async …)` and a string-body evaluate that builds a boot
-are not matched, and a comment or string there that mentions "evaluate(async … setTimeout(" can be
-counted in error. The guard carries a fixture self-test that pins each shape the rule covers, red
-on the import-only scanner the rule widened from. An allowlist entry pins a file at its sanctioned count: a file the map does
-not name fails with a message naming `rootedEvaluate`, and an entry whose count no longer matches
-the scan fails too. The map is empty today — every page script, `test-ui.cjs` included, roots its
-boots through `rootedEvaluate` — and a new exception needs an explicit, reasoned entry in the
-guard's `ALLOWED` map. The three panels that already root their mount by hand (the chat,
-agents and knowledge mounts store `window.__mount` and await it from several later evaluates) are
-not counted — their outer evaluate is non-async — and stay as they are: their named slot is read
-from more places than one helper call would cover.
+The pending shapes are an async body that awaits a timer (`setTimeout`, a zero-delay one included;
+`setInterval` too), `requestAnimationFrame`, a dynamic `import()`, or a helper defined inside the
+body that does (a local `wait(ms)`, an `until()` polling loop, `tick()`, `press()`); and a
+non-async body whose returned result can stay pending — a returned expression that builds a
+`new Promise` with a timer or `requestAnimationFrame`, an `import()` call or `.then` chain, an
+async IIFE/function, or a returned expression that references a top-level local binding whose
+initializer is one of those pending shapes (a local `wait`/`settle` helper, or a stored import
+promise). Returns inside nested callbacks are ignored, so a fetch-wrapper installer that only
+returns a timer promise from its wrapper stays out. The scanner counts, per `scripts/*.cjs`, every
+such `evaluate`/`evaluateHandle` call inside the call's own arguments, masking comments, strings
+and template literals before matching calls and using a brace-matching argument lexer that honours
+strings, template literals and regexes, so a timer or an `import()` in a nested call or a regex in
+the body cannot confuse it. A body that only iterates operations without awaiting a timer (a `for`
+loop of fetches or application calls) stays out, and so do an ordinary fetch (including a
+fetch-only promise chain), an image decode, a plain app-promise read (`Promise.all` of
+window-stored promises, `window.__ready.then`), a `waitForFunction` (a Puppeteer call, not an
+evaluate) and an animation's `.finished` promise.
+
+The outer scan has known blind spots — a helper defined outside the body (script-level, or in the
+page: `test-quota-page.cjs`'s `window.__stores.limit.sync` and its `window.__render`, an in-page
+timer helper, and `test-ui.cjs`'s `quota.sync`; the body awaits a name, not a timer literal, so the
+scan cannot see it — `test-quota-page.cjs`'s sync helper and its three default-limit guard-state
+resets and `test-ui.cjs`'s clean-focus read are therefore routed through `rootedEvaluate` by hand),
+a deferred function handed to a plain evaluate by name (`scripts/settle-colour.cjs`'s
+`settleScript`, `test-ui.cjs`'s `phoneFit`, `ui-fixture.cjs`'s `FIXTURE` and `test-inbox-page.cjs`'s
+`install`, all routed through `rootedEvaluate` by hand), an aliased `evaluate`, a
+`waitForFunction`, and a string-body evaluate that builds a boot (the two `call.toString()`
+wrappers in `test-sidebar-page.cjs`, likewise routed through `rootedEvaluate` by hand). A
+page-object method reached through a dynamic `window.__*` handle has no timer literal either; a
+small pinned list in the guard (`PINNED_PENDING_CALLS`) names the pending page methods verified per
+script (the agents panel's card-wait call, `window.__popover.show`, `window.__page.open`,
+`window.__sidebar.load`, and `window.scenario`'s long-press helpers), counts an unrooted evaluate
+that returns or awaits one, and asserts each pinned call appears inside a `rootedEvaluate` in its
+script. Other page-object methods remain a blind spot — the scan does not follow them — so a new
+pending page method needs a pinned entry by hand. A comment or string that looks like a call is
+masked and not counted. Stated scan boundaries, not conversions:
+the guard reads only top-level `scripts/*.cjs`, so Playwright specs under `scripts/e2e/` (for
+example `scripts/e2e/specs/03-room-switch-scroll.cjs` has a pending `evaluate`) and Puppeteer
+`$eval` callbacks (for example `scripts/test-knowledge-page.cjs` has pending `$eval` callbacks
+that receive the element and wait on rAF) are outside this rule; a `$eval` callback would need a
+selector-based rewrite to use `rootedEvaluate`. The guard carries a fixture self-test
+that pins each shape the rule covers: the non-async pending shapes and the returned or awaited
+pinned page-method calls are red on G5's inline-async scanner, the dynamic import shape red on the
+earlier import-only scanner, and the short and setup shapes (short sync bodies, a fetch loop, a
+fetch-wrapper installer, window gate assignments, a window-stored async mount boot, stored
+app-promise reads, `waitForFunction`, a dropped, unpinned or rooted page-method call) must not
+count. An allowlist entry pins a file at its sanctioned count: a file the map does not name
+fails with a message naming `rootedEvaluate`, and an entry whose count no longer matches the scan
+fails too. The map is empty today — every page script, `test-ui.cjs` included, roots its boots
+through `rootedEvaluate` — and a new exception needs an explicit, reasoned entry in the guard's `ALLOWED`
+map. The three panels that already root their mount by hand (the chat, agents and knowledge mounts
+store `window.__mount` and await it from several later evaluates) are not counted — their outer
+evaluate only assigns the window slot and returns nothing, so it stays out of the scan — and stay
+as they are: their named slot is read from more places than one helper call would cover.
 
 `rootedEvaluate(page, fn, ...args)` serializes `args` with `JSON.stringify`, so an argument a test
 passes to the page function must survive a JSON round-trip (strings, numbers, plain objects and
-arrays; a DOM handle does not — query it inside the body by selector instead).
+arrays; a DOM handle does not — query it inside the body by selector instead). It uses one
+`window.__rootedBoot` slot per page and awaits the stored boot before returning, so calls on one
+page must stay sequential; concurrent `Promise.all` calls of rooted evaluates on the same page would
+clobber the slot.
 
 ### Styles
 

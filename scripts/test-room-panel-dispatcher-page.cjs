@@ -67,7 +67,7 @@ async function main() {
     assert.deepEqual(await page.$eval('#room-dispatcher-select', select => [select.value, [...select.options].map(option => [option.value, option.textContent])]),
       ['agt_a', [['agt_a', 'ada · routing'], ['agt_b', 'bert · routing-2']]], 'the select shows the current owner and the live healthy dispatchers with their tracks');
     assert.equal(await page.$eval('#room-dispatcher-select', select => select.disabled), false, 'an owner may move the room');
-    const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+    const settle = () => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
     const waitRequest = async () => {
       await page.waitForFunction(() => window.__requests.some(request => !request.answered && request.method === 'POST' && request.path === '/api/rooms/t1/reassign'));
       return page.evaluate(() => window.__requests.findIndex(request => !request.answered && request.method === 'POST' && request.path === '/api/rooms/t1/reassign'));

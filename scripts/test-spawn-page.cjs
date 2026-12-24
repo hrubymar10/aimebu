@@ -88,7 +88,7 @@ async function main() {
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
   const count = (page, method, requestPath) => page.evaluate((method, requestPath) => window.__requests.filter(request => request.method === method && request.path === requestPath).length, method, requestPath);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const calls = page => page.evaluate(() => window.__calls.splice(0));
   const body = (page, index) => page.evaluate(index => window.__requests[index].body, index);
   const open = async (page, options) => { await page.evaluate(options => { window.__opening = window.__panel.openSpawn(options); }, options); };

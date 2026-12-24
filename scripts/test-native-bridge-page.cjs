@@ -62,7 +62,7 @@ async function main() {
     return page;
   };
   const room = { id: 'room_1', title: 'Build', notify: 'all', project_id: 'prj_1' };
-  const fire = page => page.evaluate(room => {
+  const fire = page => rootedEvaluate(page, room => {
     window.__store.message({ message_id: 'msg_1', author_id: 'agent', targets: ['me'] }, room, new Map(), 'me', false);
     window.__store.arrived([{ id: 'item_1', room_id: 'room_2', project_id: 'prj_1', question: 'Approve?' }], new Map(), new Map([['room_2', { title: 'Deploy' }]]));
     window.__store.notice({ id: 'note_1', room_id: 'room_3', question: 'Window reset' });
@@ -88,7 +88,7 @@ async function main() {
     assert.deepEqual(target, { roomID: 'room_2', messageID: 'msg_9' }, 'tap target waits until the web app is ready');
     // An Inbox-item notification carries the item itself, so the tap can open the Inbox on it: a pool_change item has no card in its
     // room to land on, and a usage alert has no room at all.
-    await page.evaluate(() => {
+    await rootedEvaluate(page, () => {
       window.__store.arrived([
         { id: 'inb_pool_1', kind: 'pool_change', room_id: 'room_9', project_id: 'prj_1', question: 'The pool changed' },
         { id: 'usage_alert_0123456789abcdef01234567', kind: 'usage_alert', room_id: '', project_id: 'prj_1', question: 'Near the limit' },

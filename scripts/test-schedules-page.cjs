@@ -62,7 +62,7 @@ async function main() {
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path === requestPath), method, requestPath);
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   const load = async (page, room, schedules = [], agents = [{ id: 'a1', slug: 'ada', role_key: 'worker' }]) => {
     await page.evaluate(room => { window.__loading = window.__panel.load(room); }, room);
     if (room.kind !== 'task' && room.kind !== 'home') { await page.evaluate(() => window.__loading); return; }

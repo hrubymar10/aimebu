@@ -65,7 +65,7 @@ async function main() {
     window.__opening = window.__sender.openSenderProfile(options);
   }, patch);
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const dialog = page => page.evaluate(() => { const d = document.querySelector('#sender-profile-dialog'); return d && { open: d.open, title: d.querySelector('h2').textContent, badge: d.querySelector('.sender-profile-badge').textContent, badgeClass: d.querySelector('.sender-profile-badge').className,
     facts: [...d.querySelectorAll('.profile-fact')].map(row => [row.querySelector('.profile-fact-label').textContent, row.querySelector('.profile-fact-value').textContent.replace(/ · .*$/, ' · …')]),
     note: d.querySelector(':scope > .sender-profile-note')?.textContent, extra: [...d.querySelectorAll('.sender-profile-more .profile-fact-label')].map(node => node.textContent), start: d.querySelector('.sender-profile-start') ? d.querySelector('.sender-profile-start').textContent : null,

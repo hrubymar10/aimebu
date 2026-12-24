@@ -108,7 +108,7 @@ async function main() {
     const row = document.querySelector(`[data-room-id=${id}] > .room-item`); row.querySelector('.project-menu-btn').click();
     await new Promise(resolve => setTimeout(resolve, 30)); row.querySelector(`.project-menu-${item}`).click();
   }, id, item);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
   const waitRequest = async (page, method, requestPath) => {
     await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && !request.aborted && request.method === method && request.path === requestPath), {}, method, requestPath);
@@ -1124,7 +1124,7 @@ async function main() {
     assert.equal(await page.evaluate(() => window.__sidebar.refreshAgentChats().then(() => 'ok', error => error.status)), 403);
     await settle(page);
     assert.equal(await page.evaluate(() => window.__sidebar.rooms.has('rm_join')), true, 'a refused read of the chats does not take a joined chat out');
-    await page.evaluate(() => window.__sidebar.load());
+    await rootedEvaluate(page, () => window.__sidebar.load());
     await settle(page);
     assert.equal(await page.evaluate(() => window.__sidebar.rooms.has('rm_join')), true, 'a load that is refused the chats does not take a joined chat out');
     assert.ok(await page.$('[data-room-id=rm_join] .room-item-name'), 'the joined chat is still drawn after the refused reads');
@@ -1332,7 +1332,7 @@ async function main() {
     assert.deepEqual(await top(), ['rm_chat', 'rm_ah', 'rm_bh', 'rm_dm'], 'a direct message can be dragged among projects');
     await page.evaluate(() => { window.__sidebar.store.keep({ id: 'rm_newchat', project_id: 'prj_a', title: 'zoe', kind: 'dm', lifecycle: 'open', last_activity_at: '2026-01-09T10:00:00Z' }); window.__sidebar.store.touch(); });
     assert.equal((await top())[0], 'rm_newchat', 'a new direct message leads manual order');
-    await page.evaluate(async () => { window.__sidebar.reset(); await window.__sidebar.load(); });
+    await rootedEvaluate(page, async () => { window.__sidebar.reset(); await window.__sidebar.load(); });
     assert.equal(await page.$eval('[data-dm-section]', node => node.getAttribute('aria-checked')), 'false', 'the choice survives a list reload');
     await choice('name');
     assert.deepEqual(await top(), ['rm_dm', 'rm_chat', 'rm_ah', 'rm_bh'], 'name sorting uses direct-message titles');
@@ -1385,7 +1385,7 @@ async function main() {
     const stored = await page.evaluate(key => localStorage.getItem(key), key);
     await page.close();
     const reloaded = await mount({ load: false, setup: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(stored)})` });
-    await reloaded.evaluate(() => window.__sidebar.load()); await settle(reloaded);
+    await rootedEvaluate(reloaded, () => window.__sidebar.load()); await settle(reloaded);
     assert.deepEqual(await reloaded.evaluate(() => window.__sidebar.store.manual.peek()), ['prj_a', 'prj_c', 'prj_b'], 'the saved split order reloads with the hidden slot');
     await reloaded.close();
   }
@@ -1766,8 +1766,8 @@ async function main() {
     for (const [name, call] of Object.entries(entries)) {
       const page = await mount();
       await page.evaluate(() => { window.__sidebar.shownSeq = () => 5; window.__sidebar.destroy(); window.__sent = window.__requests.length; });
-      await page.evaluate(`(async () => { try { await (${call.toString()})(window.__sidebar.store); } catch {} })()`);
-      await settle(page); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+      await rootedEvaluate(page, new Function(`return async () => { try { await (${call.toString()})(window.__sidebar.store); } catch {} };`)());
+      await settle(page); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 400)));
       assert.equal(await page.evaluate(() => window.__requests.length - window.__sent), 0, `${name}: a destroyed list sends no request`);
       await page.close();
     }
@@ -1775,8 +1775,8 @@ async function main() {
     for (const [name, call] of Object.entries(entries)) {
       const page = await mount({ auto: answerAll() });
       await page.evaluate(() => { window.__sidebar.shownSeq = () => 5; window.__sent = window.__requests.length; });
-      await page.evaluate(`(async () => { try { await Promise.race([(${call.toString()})(window.__sidebar.store), new Promise(resolve => setTimeout(resolve, 400))]); } catch {} })()`);
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+      await rootedEvaluate(page, new Function(`return async () => { try { await Promise.race([(${call.toString()})(window.__sidebar.store), new Promise(resolve => setTimeout(resolve, 400))]); } catch {} };`)());
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 400)));
       assert.ok(await page.evaluate(() => window.__requests.length - window.__sent) > 0, `${name}: a live list sends`);
       await page.close();
     }

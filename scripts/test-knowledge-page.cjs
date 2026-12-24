@@ -88,7 +88,7 @@ async function main() {
       empty: q('#knowledge-records .empty-state:not(#knowledge-status)')?.textContent ?? null, usage: [...d.querySelectorAll('.memory-usage-row')].map(row => [[...row.querySelector('.memory-usage-meta').children].map(c => c.textContent).filter(Boolean).join(' '), row.querySelector('[role=progressbar]').getAttribute('aria-valuenow'), row.querySelector('[role=progressbar] span').style.width]) };
   });
   const ready = () => document.querySelector('#knowledge-dialog .memory-viewer-pane')?.dataset.state === 'ready';
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const calls = (page, method) => page.evaluate(method => window.__requests.filter(request => request.method === method).map(request => [request.path, request.body]), method);
   const waitRequest = async (page, method, requestPath) => {
     await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && request.method === method && request.path.split('?')[0] === requestPath), {}, method, requestPath);

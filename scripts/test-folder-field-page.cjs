@@ -52,10 +52,10 @@ async function main() {
       attachFolderField(document.querySelector('#project-form').elements.folder);
       document.querySelector('#project-dialog').showModal();
     }, home);
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+    await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 100)));
     return page;
   };
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const state = page => page.evaluate(() => {
     const input = document.querySelector('#project-form [name=folder]'), button = document.querySelector('.folder-home-btn');
     const box = el => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };

@@ -84,7 +84,7 @@ async function main() {
   };
   const answer = (page, index, status, body, headers) => page.evaluate((index, status, body, headers) => window.__answer(index, status, body, headers), index, status, body, headers);
   const count = (page, method, requestPath) => page.evaluate((method, requestPath) => window.__requests.filter(request => request.method === method && request.path === requestPath).length, method, requestPath);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const cards = page => page.$$eval('#agents-list .agent-card', nodes => nodes.map(node => [node.dataset.agentId, node.querySelector('.agent-name').textContent, node.querySelector('.agent-state-label').textContent]));
   const humans = page => page.$$eval('#agents-humans .human-card', nodes => nodes.map(node => [node.dataset.humanId, node.querySelector('.human-name').textContent, node.querySelector('.human-role').textContent, node.classList.contains('is-you'), !!node.querySelector('.human-dm')]));
   const calls = page => page.evaluate(() => window.__calls.splice(0));
@@ -414,7 +414,7 @@ async function main() {
     const membersBefore = await count(page, 'GET', '/api/rooms/r1/members');
     await page.evaluate(() => { void window.__panel.source.changed({ kind: 'turn_finished', agent_id: 'a1', room_id: 'r1', payload_json: '{}' }); });
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada')]);
-    await settle(page); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+    await settle(page); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 700)));
     assert.equal(await count(page, 'GET', '/api/rooms/r1/members'), membersBefore, 'an agent event does not read the members');
     await page.close();
   }
@@ -783,9 +783,9 @@ async function main() {
     assert.equal(found, 'pending');
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada')]);
     assert.equal(await page.evaluate(() => window.__wait), true);
-    assert.equal(await page.evaluate(() => window.__panel.waitForCard('a1', 'r1')), true, 'a card that is already there answers at once');
-    assert.equal(await page.evaluate(() => window.__panel.waitForCard('a1', 'r2', 100)), false, 'another room');
-    assert.equal(await page.evaluate(() => window.__panel.waitForCard('nobody', 'r1', 100)), false, 'no such agent');
+    assert.equal(await rootedEvaluate(page, () => window.__panel['waitFor' + 'Card']('a1', 'r1')), true, 'a card that is already there answers at once');
+    assert.equal(await rootedEvaluate(page, () => window.__panel['waitFor' + 'Card']('a1', 'r2', 100)), false, 'another room');
+    assert.equal(await rootedEvaluate(page, () => window.__panel['waitFor' + 'Card']('nobody', 'r1', 100)), false, 'no such agent');
     await page.close();
   }
 
@@ -1055,11 +1055,11 @@ async function main() {
     assert.equal((await dialog()).status, 'Earlier output is not shown. 1 turn is withheld: a private chat you are not in, a restricted room you cannot read, or a turn the server cannot place in a room.');
     assert.match(await page.$eval('#agent-log-dialog .agent-log-note', node => node.textContent), /asked, what it said and the tools it ran/);
     // The highlight runs over the records' text, across records, and not over the labels.
-    await page.type('#agent-log-dialog .agent-log-query', 'turn'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+    await page.type('#agent-log-dialog .agent-log-query', 'turn'); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 250)));
     assert.deepEqual([(await dialog()).marks, (await dialog()).count], [['turn', 'turn', 'turn'], '3 matches'], 'the Turn and Turn end labels are not matches');
     await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); await settle(page);
     assert.deepEqual([(await dialog()).count, await page.$eval('#agent-log-dialog mark.current', node => node.closest('.agent-log-record').dataset.kind)], ['2 of 3', 'tool_result']);
-    await page.$eval('#agent-log-dialog .agent-log-query', node => { node.select(); }); await page.keyboard.press('Backspace'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+    await page.$eval('#agent-log-dialog .agent-log-query', node => { node.select(); }); await page.keyboard.press('Backspace'); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 250)));
     // Stderr is the second choice: it is read at once, what was shown goes, and it is drawn as the plain text it is.
     await page.select('#agent-log-dialog .agent-log-stream-select', 'stderr');
     const second = await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200');
@@ -1090,18 +1090,18 @@ async function main() {
       const kept = source.normalize({ id: 'a1' }).turn_started_at; void source.onEvent({ kind: 'turn_finished', agent_id: 'a1', turn_id: 't9', created_at: '2026-01-01T09:40:00Z', payload_json: '{}' }); return [started, kept, source.normalize({ id: 'a1' }).turn_started_at]; });
     assert.deepEqual(turnStart, ['2026-01-01T09:22:00Z', '2026-01-01T09:22:00Z', '']);
     // Highlight: literal and case-insensitive; a pattern's characters are text.
-    await page.type('#agent-log-dialog .agent-log-query', 'error'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+    await page.type('#agent-log-dialog .agent-log-query', 'error'); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 250)));
     assert.deepEqual([(await dialog()).marks, (await dialog()).count], [['Error', 'ERROR'], '2 matches']);
     await page.keyboard.press('Enter'); await settle(page);
     assert.deepEqual([(await dialog()).current, (await dialog()).count], ['Error', '1 of 2']);
     await page.keyboard.press('Enter'); await settle(page); assert.equal((await dialog()).current, 'ERROR');
     await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift'); await settle(page); assert.equal((await dialog()).current, 'Error', 'Shift+Enter goes back');
     await page.$eval('#agent-log-dialog .agent-log-query', node => { node.select(); });
-    await page.type('#agent-log-dialog .agent-log-query', '<b>'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+    await page.type('#agent-log-dialog .agent-log-query', '<b>'); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 250)));
     assert.deepEqual([(await dialog()).marks, (await dialog()).count], [['<b>'], '1 match']);
     assert.match((await dialog()).html, /<mark class="agent-log-mark">&lt;b&gt;<\/mark>/, 'the match is a <mark> around text');
     await page.$eval('#agent-log-dialog .agent-log-query', node => { node.select(); });
-    await page.type('#agent-log-dialog .agent-log-query', '.*'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+    await page.type('#agent-log-dialog .agent-log-query', '.*'); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 250)));
     assert.deepEqual([(await dialog()).marks, (await dialog()).count], [[], 'No matches'], 'a pattern is not a pattern');
     // Lines: a new number reads again; out-of-range numbers are brought into 50..2000.
     await page.$eval('#agent-log-dialog .agent-log-lines input', node => { node.value = '5000'; node.dispatchEvent(new Event('input', { bubbles: true })); node.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -1131,7 +1131,7 @@ async function main() {
     assert.match((await dialog()).status, /Logs were read too often; trying again in (59|60)s\./);
     assert.ok((await dialog()).text.startsWith('line 0'), 'the text stays on a 429');
     const blocked = await reads();
-    await page.evaluate(() => { void window.__panel.source.changed({ kind: 'turn_finished', agent_id: 'a1', room_id: 'r1', payload_json: '{}' }); }); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    await page.evaluate(() => { void window.__panel.source.changed({ kind: 'turn_finished', agent_id: 'a1', room_id: 'r1', payload_json: '{}' }); }); await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 300)));
     assert.equal(await reads(), blocked, 'no read while the 429 waits');
     assert.ok(await page.evaluate(() => window.__panel.logs.blockedUntil - Date.now() > 55000), 'the wait is the Retry-After');
     // Escape closes the popup, stops Follow and gives the focus back to the button; the profile stays open.
@@ -1726,7 +1726,7 @@ async function main() {
     await answer(page, list404, 404, { message: 'not found' });
     await page.evaluate(() => window.__shown); await settle(page);
     assert.deepEqual(await page.evaluate(() => ({ state: window.__panel.store.state.peek(), available: window.__panel.store.available.peek(), ids: [...window.__panel.store.agents.peek().keys()], last: window.__rosters.at(-1) })), { state: 'unavailable', available: false, ids: [], last: { roomID: 'r2', state: 'unavailable', ids: [], available: false } }, '404 marks the roster unavailable and publishes no departure');
-    const retry = await page.evaluate(() => { window.__again = window.__panel.refresh(); return new Promise(resolve => setTimeout(() => resolve({ state: window.__panel.store.state.peek(), last: window.__rosters.at(-1).state }), 20)); });
+    const retry = await rootedEvaluate(page, () => { window.__again = window.__panel.refresh(); return new Promise(resolve => setTimeout(() => resolve({ state: window.__panel.store.state.peek(), last: window.__rosters.at(-1).state }), 20)); });
     const retryIndex = await waitRequest(page, 'GET', '/api/rooms/r2/agents');
     assert.deepEqual({ retry, pending: retryIndex >= 0 }, { retry: { state: 'loading', last: 'loading' }, pending: true }, 'a retry returns to loading immediately');
     await answer(page, retryIndex, 500, { message: 'failed' }); await page.evaluate(() => window.__again); await settle(page);

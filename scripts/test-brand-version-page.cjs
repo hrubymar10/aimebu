@@ -2,7 +2,7 @@
 // remembered in localStorage across a reload; at the widths where the version always shows (a desktop window, a touch tablet from 744px up) the button
 // is disabled and the version is plain. The bar keeps its height and does not spill at any of the widths. `AUTH_BINARY` shares a built binary.
 'use strict';
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER, MODULES } = require('./scratch-server.cjs');
 
@@ -27,7 +27,7 @@ async function main() {
     await page.click('#onboarding-view .onboarding-skip');
     await page.waitForFunction(() => document.querySelector('#onboarding-view').hidden, { timeout: 30000 });
     await page.waitForFunction(() => !document.querySelector('#build-version').textContent.match(/^v2$/), { timeout: 15000 }).catch(() => {}); // the served placeholder or the build's answer: either is a version to show
-    const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
+    const settle = () => rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
     const brand = () => page.evaluate(() => {
       const button = document.querySelector('#brand-toggle'), logo = document.querySelector('.topbar-left .logo'), version = document.querySelector('#build-version'), bar = document.querySelector('.topbar'), nav = bar.querySelector('nav');
       const box = node => node.getBoundingClientRect(), middle = node => { const rect = box(node); return (rect.top + rect.bottom) / 2; };

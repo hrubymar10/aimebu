@@ -89,10 +89,10 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html${query}`);
-    await page.evaluate(install, { list, held, refresh, owner, usages, module: INBOX, diskWatchRoom });
+    await rootedEvaluate(page, install, { list, held, refresh, owner, usages, module: INBOX, diskWatchRoom });
     return page;
   };
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const cardCount = page => page.$$eval('.inbox-card', cards => cards.length);
   const calls = (page, name) => page.evaluate(name => window.__calls.filter(call => call[0] === name), name);
   const summary = page => page.$$eval('.inbox-card', cards => cards.map(card => ({ id: card.dataset.inboxId, kind: card.querySelector('small').textContent, kindClass: card.querySelector('small').className, question: card.querySelector('h3').textContent,
@@ -627,7 +627,7 @@ async function main() {
       const page = await mount({ list: [a], refresh: false });
       await page.evaluate(() => window.__inbox.refresh({ notify: false }));
       await gotoPage(page, `${origin}/fixture.html`);
-      await page.evaluate(install, { list: [], refresh: false, module: INBOX });
+      await rootedEvaluate(page, install, { list: [], refresh: false, module: INBOX });
       await page.evaluate(() => window.__inbox.refresh({ notify: false }));
       await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh(); }, a);
       assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [], 'a reload while hidden does not replay the usage alert when it reappears');

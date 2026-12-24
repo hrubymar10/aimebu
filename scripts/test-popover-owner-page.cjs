@@ -103,7 +103,7 @@ async function main() {
   };
   const closeAll = async page => {
     await rootedEvaluate(page, async () => { const { closePopover, currentPopover } = await import('/js/popover-owner.js'); const owner = currentPopover(); if (owner) closePopover(owner, false); });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await rootedEvaluate(page, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await sleep(40);
     await waitOwnerGone(page);
   };

@@ -64,7 +64,7 @@ async function main() {
     return page;
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const load = (page, id) => page.evaluate(id => { window.__loading = window.__members.load(id); }, id);
   const status = page => page.$eval('#room-member-list .room-members-status', node => node.textContent);
   const groups = page => page.$$eval('#room-member-list .room-members-body > *', nodes => nodes.map(node => (node.className === 'room-members-group'

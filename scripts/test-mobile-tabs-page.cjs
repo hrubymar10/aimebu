@@ -63,7 +63,7 @@ async function main() {
     }, MODULE, { chatOpen, noRoom });
     return page;
   };
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 60)));
   const marks = page => page.evaluate(() => [...document.querySelectorAll('#mobile-tabs .mobile-tab')].map(tab => [tab.dataset.tab, tab.textContent, tab.className, tab.getAttribute('aria-current')]));
   const active = async page => (await marks(page)).filter(tab => tab[3] === 'page' || / active\b/.test(tab[2])).map(tab => tab[0]);
   const press = async (page, name) => { await page.evaluate(() => { window.__clicks.length = 0; }); await page.$eval(`.mobile-tab[data-tab=${name}]`, node => node.click()); await settle(page); return page.evaluate(() => window.__clicks.slice()); };

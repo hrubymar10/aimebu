@@ -22,7 +22,7 @@ async function main() {
       await fetch('/api/me/preferences', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ preferences: { harness_setup_skipped: '1' } }) });
     });
     await page.reload(); await page.waitForSelector('#app-view:not([hidden])');
-    const settle = (target = page) => target.evaluate(() => new Promise(resolve => setTimeout(resolve, 350)));
+    const settle = (target = page) => rootedEvaluate(target, () => new Promise(resolve => setTimeout(resolve, 350)));
     await settle();
     const state = (target = page) => target.evaluate(() => ({ hash: location.hash, open: document.querySelector('#settings-dialog').open, category: document.querySelector('#settings-dialog').dataset.category, view: document.querySelector('#settings-dialog').dataset.view,
       title: document.querySelector('#settings-title')?.textContent ?? null, history: history.length }));

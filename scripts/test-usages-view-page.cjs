@@ -65,7 +65,7 @@ async function main() {
     return page;
   };
   const calls = (page, name) => page.evaluate(name => window.__calls.filter(call => call[0] === name).length, name);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const click = (page, selector) => page.$eval(selector, el => el.click());
   const dialog = page => page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
   const tile = key => `#usages-list .usages-b-tile[data-provider="${key}"]`;

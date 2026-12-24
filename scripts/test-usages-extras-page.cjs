@@ -53,7 +53,7 @@ async function main() {
     });
     return page;
   };
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const click = (page, selector) => page.$eval(selector, el => el.click());
   try {
     // The toggles appear off by default and post their own change, the digits are fixed-width, the view is compact.

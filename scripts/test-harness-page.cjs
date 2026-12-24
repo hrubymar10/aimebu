@@ -77,7 +77,7 @@ async function main() {
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
   const hold = (page, rule) => page.evaluate(rule => { delete window.__auto[rule]; }, rule);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 50)));
   const type = (page, selector, value) => page.$eval(selector, (el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   const chooseMachine = (page, id) => page.$eval('#harness-machine', (el, id) => { el.value = id; el.dispatchEvent(new Event('change', { bubbles: true })); }, id);
   const card = id => `#harnesses-list .machine-harness[data-variant="${id}"]`;
@@ -118,7 +118,7 @@ async function main() {
     {
       const page = await mount({ 'GET /api/machines': { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] } });
       assert.deepEqual(await rootedEvaluate(page, async () => { const { recheckDelay } = await import('/js/pages/harnesses/use-harnesses.js'); return [0, 1, 2, 3, 4, 5, 9].map(recheckDelay); }), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 7000)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 7000)));
       const reads = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
       assert.ok(reads >= 1 && reads <= 3, `an offline machine is read at most 3 times in 7 s, not every 2 s (${reads})`);
       await page.close();
@@ -134,7 +134,7 @@ async function main() {
       await page.evaluate(() => { window.__auto['GET /api/machines'] = { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] }; });
       const before = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
       await answer(page, index, 200, { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] });
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 5000)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 5000)));
       const after = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
       assert.ok(after - before <= 1, `one chain of waits is left after a switch during a pending read (${after - before} reads in 5 s)`);
       await page.close();
@@ -564,7 +564,7 @@ async function main() {
       await page.keyboard.press('ArrowDown');
       assert.deepEqual([await shown(), await page.evaluate(() => document.activeElement.id)], [[true, false], 'harness-tab-a1'], 'the arrow keys wrap round and focus the chosen tab');
       await page.$eval('#harness-tab-a2', el => el.click());
-      await page.evaluate(() => window.__page.open());
+      await rootedEvaluate(page, () => window.__page.open());
       await page.waitForFunction(() => window.__requests.filter(request => request.path === '/api/machines/mch_a/launchers').length >= 2);
       await settle(page);
       assert.deepEqual(await shown(), [false, true], 'a reload keeps the chosen harness');

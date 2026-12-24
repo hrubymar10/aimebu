@@ -1,6 +1,6 @@
 // Shared by css-snapshot.cjs and a11y-audit.cjs: serves web/ statically (no Go server, no login).
 // launches headless Chromium and builds fixture markup with the real renderers.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -227,7 +227,7 @@ async function withPages(viewports, run, options = {}) {
       // The app boots on its own after the load event: it asks for the session, gets a 401 from this server, and shows the sign-in view. The fixture hides that view and shows
       // the app's, so it must come after, or the boot (late on a busy machine) puts the sign-in back above the app and moves everything measured down by its height.
       await page.waitForFunction(() => document.querySelector('#boot-view').hidden && !document.querySelector('#login-view').hidden, { timeout: 60000 });
-      await page.evaluate(FIXTURE);
+      await rootedEvaluate(page, FIXTURE);
       await run(name, page);
       await page.close();
     }

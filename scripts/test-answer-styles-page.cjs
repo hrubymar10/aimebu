@@ -157,17 +157,17 @@ async function main() {
     });
     await page.waitForFunction(() => document.querySelectorAll('#answer-press-fixture .proposed-answer-btn').length === 2);
 
-    const longPress = await page.evaluate(() => window.scenario.longPress());
+    const longPress = await rootedEvaluate(page, () => window.scenario.longPress());
     assert.deepEqual([longPress.composed, longPress.sent], [['Ship now'], []], 'a long press opens the answer for editing and sends nothing');
     assert.equal(longPress.busy, true, 'a press holds the swipe gesture busy while it is down');
     assert.deepEqual(longPress.after.sent, [], 'the click the lift after the hold would still send is swallowed');
     assert.equal(longPress.userSelect, 'none', 'the button takes no text selection during the press');
-    await page.evaluate(() => window.scenario.menu());
+    await rootedEvaluate(page, () => window.scenario.menu());
     assert.equal(await page.evaluate(() => window.menuPrevented), true, 'a context menu is kept off while the touch is down');
     assert.deepEqual(await page.evaluate(() => window.record.composed), ['Ship now'], 'the long press behind the menu check still edited the answer');
-    assert.equal((await page.evaluate(() => window.scenario.tap())).busy, false, 'a tap that sends leaves the swipe gesture free again');
-    assert.equal((await page.evaluate(() => window.scenario.moved())).busy, false, 'a touch that turned into a scroll leaves the swipe gesture free again');
-    assert.deepEqual(await page.evaluate(() => window.scenario.againAfterHold()), { composed: ['Ship now'], sent: ['Ship now'], busy: false }, 'a tap after a hold whose click never came still sends');
+    assert.equal((await rootedEvaluate(page, () => window.scenario.tap())).busy, false, 'a tap that sends leaves the swipe gesture free again');
+    assert.equal((await rootedEvaluate(page, () => window.scenario.moved())).busy, false, 'a touch that turned into a scroll leaves the swipe gesture free again');
+    assert.deepEqual(await rootedEvaluate(page, () => window.scenario.againAfterHold()), { composed: ['Ship now'], sent: ['Ship now'], busy: false }, 'a tap after a hold whose click never came still sends');
     assert.deepEqual(errors, []);
     await page.close();
     console.log('answer long-press page: ok');
@@ -257,16 +257,16 @@ async function main() {
 
     // The formatted answers the dialog's send composes or sends, read here for the assertions below.
     const answers = 'Q1) a) A\nQ2) a) Now';
-    const longPress = await page.evaluate(() => window.scenario.longPress());
+    const longPress = await rootedEvaluate(page, () => window.scenario.longPress());
     assert.deepEqual(longPress.down, { composed: [], sent: [], busy: true, userSelect: 'none' }, 'a hold on Send answers keeps the swipe gesture busy while it is down and the button takes no text selection during the press');
     assert.deepEqual(longPress.held, { composed: [answers], sent: [], busy: false }, 'a long press on Send answers puts the answers in the composer, sends nothing and gives the swipe back');
     assert.deepEqual(longPress.after, { composed: [answers], sent: [] }, 'the click the lift after the hold would still turn into the form send is swallowed');
     assert.equal(longPress.open, false, 'the hold closes the dialog the way Shift-click does');
     assert.match(longPress.title, /touch-and-hold/, 'the button names the touch-and-hold in its title');
     assert.equal(longPress.busy, false, 'the press leaves the swipe gesture free once it is over');
-    const tap = await page.evaluate(() => window.scenario.tap());
+    const tap = await rootedEvaluate(page, () => window.scenario.tap());
     assert.deepEqual(tap, { composed: [], sent: [answers], busy: false, open: false }, 'a tap on Send answers still sends');
-    const moved = await page.evaluate(() => window.scenario.moved());
+    const moved = await rootedEvaluate(page, () => window.scenario.moved());
     assert.deepEqual(moved, { composed: [], sent: [], busy: false, open: true }, 'a touch that turned into a scroll neither edits nor sends');
     assert.deepEqual(errors, []);
     await page.close();

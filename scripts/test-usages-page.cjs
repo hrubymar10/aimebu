@@ -65,7 +65,7 @@ async function main() {
     return page;
   };
   const calls = (page, name) => page.evaluate(name => window.__calls.filter(call => call[0] === name).length, name);
-  const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+  const settle = page => rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 80)));
   const click = (page, selector) => page.$eval(selector, el => el.click());
   const dialog = page => page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
   // Opens a tile's management panel (the gear), unless it is open already.
@@ -462,7 +462,7 @@ async function main() {
       await click(page, `${cardOf('github-copilot')} .btn-primary`);
       await page.waitForFunction(() => window.__polls === 1);
       await page.evaluate(() => window.__usages.destroy());
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 1500)));
       assert.equal(await page.evaluate(() => window.__polls), 1, 'a destroyed page stops polling');
       await page.close();
     }
@@ -499,7 +499,7 @@ async function main() {
       await page.evaluate(() => window.__usages.destroy());
       const reads = await calls(page, 'list');
       await page.evaluate(() => window.__release('copilotStart'));
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 300)));
       assert.deepEqual(await page.evaluate(() => [window.__calls.filter(call => call[0] === 'copilotPoll').length, document.querySelector('.usage-copilot-flow')?.children.length ?? 0]), [0, 0], 'a start answered after destroy sends no poll and draws no code');
       assert.equal(await calls(page, 'list'), reads, 'and reads nothing');
       await page.close();
@@ -513,7 +513,7 @@ async function main() {
       await click(page, '.usage-config-controls .settings-actions .btn-primary');
       await page.waitForFunction(() => window.__waiting.settings?.length === 1);
       await page.evaluate(() => { window.__usages.destroy(); window.__release('settings'); });
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 300)));
       assert.equal(await page.evaluate(() => window.__loads), 0, 'a save answered after destroy reads nothing');
       await page.close();
       const token = await mount({ held: ['settings'] });
@@ -521,7 +521,7 @@ async function main() {
       await token.$eval('#usage-token-auto-refresh', el => el.click());
       await token.waitForFunction(() => window.__waiting.settings?.length === 1);
       await token.evaluate(() => { window.__usages.destroy(); window.__release('settings'); });
-      await token.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+      await rootedEvaluate(token, () => new Promise(resolve => setTimeout(resolve, 300)));
       assert.equal(await token.evaluate(() => window.__loads), 0, 'a token auto-refresh save answered after destroy reads nothing');
       await token.close();
     }

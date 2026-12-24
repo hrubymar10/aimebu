@@ -2,7 +2,7 @@
 // while the reader is there, and leaves a reader who scrolled up where they are. The rows are tall (markdown, a code block, a picture that
 // loads late), so the list is long and its height settles after the rows are drawn; the distance from the bottom is read once the list has been
 // still for several frames. Part of `make test-ui`.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -39,7 +39,7 @@ async function main() {
     for (const room of [home, second]) for (let i = 0; i < 45; i++) assert.equal((await call(`/api/rooms/${room.id}/messages`, 'POST', { body: body(i) })).status, 201);
     await page.reload(); await page.waitForSelector('#app-view:not([hidden])');
     const list = '#messages';
-    const quiet = () => page.evaluate(() => new Promise(resolve => {
+    const quiet = () => rootedEvaluate(page, () => new Promise(resolve => {
       const el = document.querySelector('#messages'); let last = '', stable = 0;
       const tick = () => { const now = [el.scrollTop, el.scrollHeight, el.querySelectorAll('.chat-msg').length].join(); stable = now === last ? stable + 1 : 0; last = now; if (stable >= 20) resolve(true); else requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
