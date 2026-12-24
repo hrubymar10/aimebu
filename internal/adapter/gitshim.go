@@ -27,14 +27,15 @@ import (
 // refusal, never a bypass. It never uses a baked-in host path, because a Docker container has no
 // /opt/homebrew, and it fails closed with a clear message when it finds none. It fails closed too when AIMEBU_GUARD_CHECKOUT is unset: the
 // shim's classification is built on it (the checkout it must protect), and CheckoutGuardEnv always sets it in the same environment that puts
-// the shim on PATH, so a missing value means the environment was stripped — the shim never runs git unguarded. The script starts with `#!/bin/sh`, so a caller that runs it without a shell (Go's exec, Node's execFileSync, `go build`) gets it run, not ENOEXEC. Global options are parsed before the subcommand from explicit allow-lists — the value options (`-C`, `-c name=value`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source`, with the `=` forms of each) and the named valueless ones (`-p`, `--paginate`, `--no-pager`, `--bare`, `--no-replace-objects`, `--literal-pathspecs`, `--version`, `--help` and the like), all but `-C`, which the shim's own `cd` applies one by one, put back in front of the arguments of the git it execs; an option whose value is missing is refused, not looped on, and an option neither list names is refused rather than shifted as valueless, because one that really takes a value would leave its value as the subcommand and every gate below would classify the wrong word (how `--attr-source HEAD config ...` used to slip past all three). The -c and --config-env pairs reach the alias probe single-quoted, so an alias value with spaces or a `!` body is probed as the one word the caller's git sees. The repository the invocation acts on is compared by file identity (`test -ef`) like the hook's and, when the command names a git dir itself (`--git-dir`, an inherited `GIT_DIR`), by canonical containment, with the probes run against that named git dir and a git dir that does not answer refused rather than passed through, and
+// the shim on PATH, so a missing value means the environment was stripped — the shim never runs git unguarded. The script starts with `#!/bin/sh`, so a caller that runs it without a shell (Go's exec, Node's execFileSync, `go build`) gets it run, not ENOEXEC. Global options are parsed before the subcommand from explicit allow-lists — the value options (`-C`, `-c name=value`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source`, with the `=` forms of each) and the named valueless ones (`-p`, `--paginate`, `--no-pager`, `--bare`, `--no-replace-objects`, `--literal-pathspecs`, `--version`, `--help` and the like), all but `-C`, which the shim's own `cd` applies one by one, put back in front of the arguments of the git it execs; an option whose value is missing is refused, not looped on, and an option neither list names is refused rather than shifted as valueless, because one that really takes a value would leave its value as the subcommand and every gate below would classify the wrong word (how `--attr-source HEAD config ...` used to slip past every gate). The -c and --config-env pairs reach the alias probe single-quoted, so an alias value with spaces or a `!` body is probed as the one word the caller's git sees. The repository the invocation acts on is compared by file identity (`test -ef`) like the hook's and, when the command names a git dir itself (`--git-dir`, an inherited `GIT_DIR`), by canonical containment, with the probes run against that named git dir and a git dir that does not answer refused rather than passed through, and
 // the subcommand is resolved through its aliases, from the command line and from the repository config (the probes carry a `--git-dir` the
 // command names, so a repository whose config holds the alias is probed through it from a directory with no repository of its own too), before
 // it is classified; an alias
 // that starts with `!` runs a shell — whose git is real git past the shim, since git puts its own exec path first on PATH while an alias
 // runs — so a shell alias is refused in the first alias loop, before any pass-through: from the agent's own worktree, under the reviewer
 // mark, from a directory with no repository of its own, and in the main checkout alike. A non-shell alias is refused when it resolves —
-// through chains — to `config`, `init` or `clone`: the gates classify those subcommands by the arguments the caller typed, and the
+// through chains — to `config`, `init`, `clone`, `remote` or `submodule`: the gates classify those subcommands by the arguments the
+// caller typed, and the
 // arguments an alias body carries are ones the gates never saw, so the alias is refused instead of run with hidden arguments, and the
 // refusal names the underlying command to run typed out. A non-lead agent loses the main checkout even when that
 // main checkout is its own AIMEBU_GUARD_CHECKOUT (an agent without a worktree, a dispatcher's case): the own-checkout exemption is a linked
@@ -48,7 +49,7 @@ import (
 // AIMEBU_GUARD_REVIEWER, loses every working tree of the project's repository but its own, like the reviewer's hook. An index named
 // through GIT_INDEX_FILE is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot write the
 // main checkout's index through the variable. Once the invocation has resolved into the protected repository, from the main checkout or any
-// of its linked worktrees, three repository-wide gates follow, because the common config is one file every worktree shares (a config write
+// of its linked worktrees, four repository-wide gates follow, because the common config is one file every worktree shares (a config write
 // from any worktree lands in the main checkout's .git/config): every `git config` write whose target is that common config is refused — the
 // default set form, `--local`, and a `--file` whose target resolves into the git dir, every path compared canonicalised (a final symlink
 // to a file followed, the same file by device and inode counted as the common config whatever the path spelling) so a `..` segment
@@ -67,6 +68,9 @@ import (
 // as far as git is concerned, the working-tree probes the guard builds on fail there, and the shim would fall open and run every command
 // unguarded — it refuses every command instead, from the main checkout and from every linked worktree, and keeps only the read of that one
 // key (`git config --get core.bare`) alive so the broken state stays visible and the message an agent sends the person carries the fact. The
+// fourth gate refuses the remote and submodule subcommands whose write forms (`remote add/set-url/set-branches/rename/remove`,
+// `submodule add/init/update/sync/deinit`) land in that same common config, with the reason named: the owner pushes from the main checkout,
+// so an agent changing `remote.<name>.url` there could redirect his push; the reads and an unrelated repository stay allowed. The
 // gates run before the per-checkout allow-lines, since a write from the agent's own worktree reaches the shared files all the same; a probe
 // that fails under the broken state is answered by the defensive refusal, not by a pass-through, because the common-dir probes are the ones
 // that still answer when `core.bare` is set (only the working-tree probes fail).
@@ -178,7 +182,7 @@ while [ $# -gt 0 ]; do
     --exec-path) pre="$pre --exec-path"; shift;;
     # The valueless global options, by name: anything else that starts with a dash is refused, because an option shifted as valueless
     # that really takes one would leave its value as the subcommand and every gate below would classify the wrong word (how
-    # --attr-source HEAD config ... used to slip past all three).
+    # --attr-source HEAD config ... used to slip past every gate).
     -p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--version|--help|--html-path|--man-path|--info-path)
       pre="$pre $(sq "$1")"; shift;;
     -*) echo "aimebu: refused: git $1 is a global option the guard does not know, so it cannot tell whether it takes a value and cannot classify what follows; run the command without it, or tell the person in your home room if this one is what the task needs." >&2
@@ -252,12 +256,12 @@ case "$c" in
   stash) stash_refused;;
 esac
 if [ -n "$aliasused" ]; then
-  # A non-shell alias's own words never reach the config/init/clone gates: the gates parse the argv the caller typed, whose first word
-  # is the alias name, not the arguments the alias body carries (how a git -c 'alias.cb=config core.bare true' cb wrote the common
-  # config). An alias that resolves — through chains — to one of the three is refused outright rather than run with hidden arguments
-  # the gates never saw; running the underlying command typed out is the way past it.
+  # A non-shell alias's own words never reach the config/init/clone/remote/submodule gates: the gates parse the argv the caller typed,
+  # whose first word is the alias name, not the arguments the alias body carries (how a git -c 'alias.cb=config core.bare true' cb wrote
+  # the common config). An alias that resolves — through chains — to one of these is refused outright rather than run with hidden
+  # arguments the gates never saw; running the underlying command typed out is the way past it.
   case "$c" in
-    config|init|clone)
+    config|init|clone|remote|submodule)
       echo "aimebu: refused: git $origc is an alias that resolves to git $c, and the guard classifies $c by the arguments the caller typed, not the ones the alias hides; run the underlying git $c command yourself." >&2
       exit 128;;
   esac
@@ -440,6 +444,36 @@ if [ "$c" = config ] && [ "$cfgact" = write ]; then
     exit 128
   fi
 fi
+# git remote and git submodule get the same repository-wide gate as the config gate, for the same shared file: remote add/set-url/
+# set-branches/rename/remove and submodule add/set-url/update/sync/deinit write the common config (remote.<name>.url and
+# submodule.<name>.url and friends live there for every worktree), and the owner pushes from the main checkout, so an agent changing a
+# remote or submodule URL there could redirect his push. The gate sits before the per-checkout allow-lines, so no route — the main
+# checkout, a linked worktree, --git-dir, GIT_DIR, -C — reaches real git first; an unrelated repository already ran above. The first word
+# after the subcommand that is not an option decides: git remote's only pre-subcommand options are the valueless -v/--verbose, the write
+# words all come first in every form the two subcommands take, and a value that spells a write word is not a shape their grammar
+# produces. submodule init is refused conservatively too: a bare 'submodule update' without --init does not write the common config, but
+# --init does, and telling one from the other needs argument parsing the gate does not do. Everything else — the reads (remote, remote
+# -v, remote show, remote get-url, submodule status, submodule foreach, submodule set-branch, which writes .gitmodules in the working
+# tree, not the common config) and an unclassifiable word — runs.
+if [ "$c" = remote ] || [ "$c" = submodule ]; then
+  remact=read
+  remi=1
+  for remw in "$@"; do
+    if [ "$remi" = 1 ]; then remi=2; continue; fi
+    case "$remw" in
+      -*) continue;;
+    esac
+    case "$c:$remw" in
+      remote:add|remote:set-url|remote:set-branches|remote:rename|remote:remove) remact=write;;
+      submodule:add|submodule:init|submodule:update|submodule:set-url|submodule:sync|submodule:deinit) remact=write;;
+    esac
+    break
+  done
+  if [ "$remact" = write ]; then
+    echo "aimebu: refused: git $c $remw writes the common config of the protected repository ($owncd/config) — remote.<name>.url and submodule.<name>.url and friends live there for every worktree — and the owner pushes from the main checkout, so an agent changing a remote or submodule URL there could redirect his push. Read all you like; tell the person in your home room if the change is what the task needs." >&2
+    exit 128
+  fi
+fi
 # git init and git clone are refused when the git directory they would use resolves into the protected repository's git dir: a plain git
 # init in a scratch directory that is not inside it creates a repository of its own and is fine, while an init or clone aimed at the
 # protected git dir (an explicit GIT_DIR or --git-dir, a --separate-git-dir inside it, a --bare target that is the git dir or the main
@@ -608,6 +642,11 @@ while [ "$depth" -lt 5 ]; do
     \!*) refused "$cmd (the alias runs a shell command, not a git subcommand)";;
   esac
   cmd=${alias%% *}
+  case "$cmd" in
+    remote|submodule)
+      echo "aimebu: refused: git $cmd reached through an alias here, and the guard classifies remote and submodule by the arguments the caller typed, not the ones the alias hides; run the underlying git $cmd command yourself." >&2
+      exit 128;;
+  esac
   depth=$((depth + 1))
 done
 # The same fail-closed cap as the first loop: a chain longer than the guard follows ends at a command the guard never classified, and

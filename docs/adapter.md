@@ -1689,7 +1689,8 @@ the remaining subcommand through its aliases (command-line `-c alias.x=...` and 
 with no repository of its own, matching where the caller's git would read it) before classifying, and an alias that starts with `!` runs a shell — whose git is real git past the shim, since git puts
 its own exec path first on `PATH` while an alias runs — so the shell alias is refused in the first alias loop, before any pass-through:
 from the agent's own worktree, under the reviewer mark, from a directory with no repository of its own, and in the main checkout alike. A
-non-shell alias that resolves — through chains — to `config`, `init` or `clone` is refused in that loop too: the gates below classify
+non-shell alias that resolves — through chains — to `config`, `init`, `clone`, `remote` or `submodule` is refused in that loop too: the
+gates below classify
 those subcommands by the arguments the caller typed, and the arguments an alias body carries are ones the gates never saw, so the alias is
 refused instead of run with hidden arguments (how `git -c 'alias.cb=config core.bare true' cb` wrote the common config), and the refusal
 names the underlying command to run typed out; aliases to every other subcommand still run. Both alias loops follow at most five hops and
@@ -1697,14 +1698,13 @@ fail closed at the cap: a chain still unresolved when the cap is reached is refu
 chain itself, past the shim. The limits of the alias handling are known and accepted for now: the resolver splits the alias value on the
 first space, so it is not `split_cmdline`-faithful — a quoted, tabbed or backslashed first word of an alias value, and an alias name that
 collides with a builtin, are not seen as `config`/`init`/`clone` — and a command that names the protected repository through
-`--git-dir`/`GIT_DIR` can still run any subcommand outside the three gated ones (for example `tag`). Known out-of-scope writes from a
-worktree to the shared common config, deliberately not gated by this change (a boundary the lead decides on): `git remote add` and
-`git submodule init`. Still outside the model entirely: git invoked past the shim (calling the real git binary directly, or reordering
+`--git-dir`/`GIT_DIR` can still run any subcommand outside the gated ones (for example `tag`). Still outside the model entirely: git invoked
+past the shim (calling the real git binary directly, or reordering
 `PATH`), and `HOME` pointed at the protected `.git` (a `--global` write lands in the repository). An
 index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
 write the main checkout's index through the variable.
 
-Past that check the shim adds three repository-wide gates, for everything that resolves into the protected repository — the main checkout or
+Past that check the shim adds four repository-wide gates, for everything that resolves into the protected repository — the main checkout or
 any of its linked worktrees — because the common config is one file every worktree shares: a config write from any worktree lands in the
 main checkout's `.git/config` and changes git's behavior everywhere at once (one such write set `core.bare = true` there and broke every git
 command in the main checkout; the writer was not proven, and a scratch directory with no `.git` of its own under a worktree is one route,
@@ -1740,7 +1740,30 @@ consumed, so `git clone --branch <name>` is not falsely refused; a plain
 `git init` in a scratch directory that is not inside the protected git dir (under a worktree, say) creates a repository of the agent's own
 and is fine, and a config write inside that new repo is the agent's own business. A target the parser cannot pin down (more positionals
 than the subcommand takes, or one it cannot resolve) is refused with a message that says plainly which of the two happened, rather than
-guessing at where the git directory would land. And defensively: when `core.bare` is set in the common config, the main
+guessing at where the git directory would land. Fourth, the write forms of `git remote` and `git submodule` are refused for the same shared
+file: `remote add`, `set-url`, `set-branches`, `rename` and `remove`, and `submodule add`, `set-url`, `init`, `update`, `sync` and
+`deinit` are refused (`remote.<name>.url`, `submodule.<name>.url` and their friends live in the common config for every worktree), and the
+owner pushes from
+the main checkout, so an agent changing a remote or submodule URL there could redirect his push — the refusal names that reason and says to
+tell the person in the home room if the change is what the task needs. Two conservatisms are known and accepted: bare `submodule update`
+without `--init` does not write the common config, but `--init` does, and the gate does not parse arguments, so the word alone is refused;
+and `submodule init` is refused the same way. `submodule set-branch` is allowed: it writes `branch = <name>` into the working tree's
+`.gitmodules` file, not the common config, and `.gitmodules` is a tracked file a worktree commit can carry, the same class of write the
+per-checkout rules already govern. The gate sits with the others, before the per-checkout allow-lines,
+so no route (the main checkout, a linked worktree, `--git-dir`, `GIT_DIR`, `-C`) reaches real git first, and the first word after the
+subcommand that is not an option decides (git remote's only pre-subcommand options are the valueless `-v`/`--verbose`, and the write words
+come first in every form the two subcommands take). Every read stays allowed — `remote`, `remote -v`, `remote show`, `remote get-url`,
+`remote update`, `submodule status`, `submodule foreach`, `submodule set-branch` — as does the same write in a repository that is not the
+protected one, and an
+alias that resolves to either subcommand is refused outright like the other gated ones. Known out-of-scope writes that remain: `submodule
+absorbgitdirs` relocates a submodule's git dir into `.git/modules` without touching the config, and the read-classified `submodule foreach`
+runs its shell command in each submodule's own repository — neither reaches the common config the gate protects. Also still outside this
+gate, each accepted rather than closed: `git push -u`, `git branch -u`, `git checkout --track` and `git worktree add --track` write
+`branch.<name>.remote` and `branch.<name>.merge` into the common config — they never write `remote.<name>.url`, so they cannot redirect a
+push by themselves (a config gate write, which the earlier gates cover, would be needed for that); the internal plumbing `git
+submodule--helper add` is not gated (the public `git submodule add` is; a caller invoking the helper by name is git-invoked-past-the-guard
+territory); and a spoofed environment `GIT_DIR=<other>/.git GIT_COMMON_DIR=<main>/.git` can point the classification at another
+repository's git dir while reading the protected common one, which is out of the model — the guard is a slip guard, not a boundary. And defensively: when `core.bare` is set in the common config, the main
 checkout stops having a working tree as far as git is concerned, the working-tree probes the rest of the guard builds on
 (`rev-parse --show-toplevel`) fail there, and the shim would fall open and run every command unguarded, the tree-writing ones included. It
 refuses every command instead, from the main checkout and from every linked worktree, with a message that names the state and says to tell

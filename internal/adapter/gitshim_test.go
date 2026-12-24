@@ -1269,3 +1269,117 @@ func TestGitShimFourthReviewHoles(t *testing.T) {
 		t.Fatalf("the read through the spaced git dir did not go through: ok=%t out=%q", ok, out)
 	}
 }
+
+// The remote/submodule gate: git remote add/set-url/set-branches/rename/remove and git submodule add/set-url/update/sync/deinit write the
+// shared common config (remote.<name>.url and friends), and the owner pushes from the main checkout, so an agent changing a remote URL there
+// could redirect his push. The gate reuses the config gate's common-dir classification: writes to the protected repository are refused before
+// git runs, whatever the route (--git-dir, GIT_DIR, -C), while its reads (remote, remote -v, remote show, remote get-url, submodule status,
+// submodule foreach, submodule set-branch — it writes .gitmodules, not the common config) stay allowed, and the same writes in a repository
+// that is not the protected one still run. Every run is bounded like
+// the stash test's (the gate sits inside the shim), and the main-checkout branch is exercised with a bare shim environment: the fixture
+// main checkout is foreign to a worker whose guard checkout is the worktree, but a worker whose own checkout IS the main checkout (the
+// dispatcher's shape) reaches the branch only when the checkout comparison passes, so the environment carries AIMEBU_GUARD_CHECKOUT=main.
+func TestGitShimRefusesRemoteAndSubmoduleWritesToTheProtectedRepo(t *testing.T) {
+	main, worktree := mainWorktreeFixture(t)
+	bin := gitBinDir(t)
+	sep := string(os.PathListSeparator)
+	shimDir := filepath.Join(filepath.Dir(main), "shim")
+	writeShim(t, shimDir, worktree)
+	shim := filepath.Join(shimDir, "git")
+	env := recursionEnv(t, shimDir+sep+bin, worktree, "")
+	gitDirEnv := append(append([]string{}, env...), "GIT_DIR="+main+"/.git")
+	outside := filepath.Join(filepath.Dir(main), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, dir string
+		env       []string
+		args      []string
+	}{
+		{"remote add from the worktree", worktree, env, []string{"remote", "add", "up", "https://example.test/up.git"}},
+		{"remote add with --git-dir", outside, env, []string{"--git-dir=" + main + "/.git", "remote", "add", "up", "https://example.test/up.git"}},
+		{"remote add with GIT_DIR", outside, gitDirEnv, []string{"remote", "add", "up", "https://example.test/up.git"}},
+		{"remote add with -C", worktree, env, []string{"-C", main, "remote", "add", "up", "https://example.test/up.git"}},
+		{"remote rename", worktree, env, []string{"remote", "rename", "up", "ups"}},
+		{"remote set-url", worktree, env, []string{"remote", "set-url", "up", "https://example.test/other.git"}},
+		{"remote set-branches", worktree, env, []string{"remote", "set-branches", "up", "main"}},
+		{"remote remove", worktree, env, []string{"remote", "remove", "ups"}},
+		{"remote add --mirror", worktree, env, []string{"remote", "add", "--mirror=fetch", "up", "https://example.test/up.git"}},
+		{"remote add after -v", worktree, env, []string{"remote", "-v", "add", "up", "https://example.test/up.git"}},
+		{"submodule add", worktree, env, []string{"submodule", "add", "https://example.test/s.git", "s"}},
+		{"submodule init", worktree, env, []string{"submodule", "init"}},
+		{"submodule update", worktree, env, []string{"submodule", "update", "--init"}},
+		{"submodule set-url", worktree, env, []string{"submodule", "set-url", "s", "https://example.test/s2.git"}},
+		{"submodule set-url with --git-dir", outside, env, []string{"--git-dir=" + main + "/.git", "submodule", "set-url", "s", "https://example.test/s2.git"}},
+		{"submodule set-url with GIT_DIR", outside, gitDirEnv, []string{"submodule", "set-url", "s", "https://example.test/s2.git"}},
+		{"submodule set-url with -C", worktree, env, []string{"-C", main, "submodule", "set-url", "s", "https://example.test/s2.git"}},
+		{"submodule sync", worktree, env, []string{"submodule", "sync"}},
+		{"submodule deinit", worktree, env, []string{"submodule", "deinit", "-f", "s"}},
+		{"remote add through an alias", worktree, env, []string{"-c", "alias.up=remote", "up"}},
+	} {
+		out, _, timedOut := runShimBounded(t, tc.dir, shim, tc.args, tc.env, 30*time.Second)
+		if timedOut {
+			t.Fatalf("%s hung: %s", tc.name, out)
+		}
+		if !strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was not refused: out=%q", tc.name, out)
+		}
+		if tc.args[0] == "-c" {
+			// An alias is refused for hiding its arguments from the classification, the way config/init/clone aliases are.
+			if !strings.Contains(out, "resolves to git remote") {
+				t.Fatalf("%s refusal = %q", tc.name, out)
+			}
+		} else if !strings.Contains(out, "could redirect his push") {
+			t.Fatalf("%s refusal = %q", tc.name, out)
+		}
+	}
+	// The refusals wrote nothing into the common config.
+	if v, _ := gitIn(t, main, nil, "config", "--file", filepath.Join(main, ".git", "config"), "--get-regexp", `^remote\.|^submodule\.`); strings.TrimSpace(v) != "" {
+		t.Fatalf("a refused remote/submodule write landed in the common config: %q", v)
+	}
+	// The main-checkout branch: a worker whose own checkout is the main checkout is refused there too.
+	mainshimDir := filepath.Join(filepath.Dir(main), "mainshim")
+	writeShim(t, mainshimDir, main)
+	mainenv := recursionEnv(t, mainshimDir+sep+bin, main, "")
+	if out, _, _ := runShimBounded(t, main, shim, []string{"remote", "add", "up", "https://example.test/up.git"}, mainenv, 30*time.Second); !strings.Contains(out, "could redirect his push") {
+		t.Fatalf("a remote add from the worker's own main checkout was not refused: out=%q", out)
+	}
+	// The reads stay allowed, and a remote add in a repository that is not the protected one still runs.
+	other := filepath.Join(filepath.Dir(main), "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok := gitIn(t, other, nil, "init", "-q"); !ok {
+		t.Fatalf("the unrelated fixture repository: %s", out)
+	}
+	for _, tc := range []struct {
+		name, dir string
+		env       []string
+		args      []string
+	}{
+		{"remote list", worktree, env, []string{"remote"}},
+		{"remote -v", worktree, env, []string{"remote", "-v"}},
+		{"remote get-url of a missing remote", worktree, env, []string{"remote", "get-url", "up"}},
+		{"remote show", worktree, env, []string{"remote", "show", "up"}},
+		{"submodule status", worktree, env, []string{"submodule", "status"}},
+		// set-branch writes .gitmodules in the working tree, not the common config; allowed like the reads (git itself may refuse
+		// it here — no submodules exist — and only the shim's decision is asserted against).
+		{"submodule set-branch", worktree, env, []string{"submodule", "set-branch", "-b", "dev", "s"}},
+		{"remote update", worktree, env, []string{"remote", "update", "up"}},
+		{"remote add in an unrelated repository", other, env, []string{"remote", "add", "up", "https://example.test/up.git"}},
+		{"remote add with --git-dir at an unrelated repository", worktree, env, []string{"--git-dir=" + other + "/.git", "remote", "add", "alt", "https://example.test/alt.git"}},
+	} {
+		// The get-url/show/update cases may fail in git itself (no such remote); only the shim's refusal is asserted against.
+		out, err, timedOut := runShimBounded(t, tc.dir, shim, tc.args, tc.env, 30*time.Second)
+		if timedOut {
+			t.Fatalf("%s hung: %s", tc.name, out)
+		}
+		if err != nil && strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was refused: %s", tc.name, out)
+		}
+	}
+	if v, _ := gitIn(t, other, nil, "config", "--get", "remote.up.url"); strings.TrimSpace(v) != "https://example.test/up.git" {
+		t.Fatalf("the unrelated repository's remote add did not land: %q", v)
+	}
+}
