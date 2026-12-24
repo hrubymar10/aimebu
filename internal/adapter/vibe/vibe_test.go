@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +80,67 @@ func persist(sessionID string, prompt, completion, cached int, cost, inPrice, ou
 mkdir -p "$d"
 printf '{"session_id":"%s","stats":{"session_prompt_tokens":%d,"session_completion_tokens":%d,"session_cached_tokens":%d,"context_tokens":%d,"session_cost":%g,"input_price_per_million":%g,"output_price_per_million":%g}}' > "$d/meta.json"
 `, sessionID[:8], sessionID, prompt, completion, cached, prompt+completion, cost, inPrice, outPrice)
+}
+
+// Once Vibe exits, a descendant that inherited stdout must not keep the turn from reporting ProcessExit and finishing: the
+// turn used to scan stdout to EOF before it reaped the harness, so a background child that kept the pipe open held the turn —
+// and the agent — open forever. The scan now runs beside the wait and is drained under a grace once the process is reaped.
+func TestTurnEndsWhenDescendantHoldsStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	run := func(t *testing.T, body string) (gotExit, gotAnswer bool) {
+		t.Helper()
+		root := t.TempDir()
+		pidFile := filepath.Join(root, "descendant.pid")
+		path, _ := script(t, root, body+"\nsleep 30 2>/dev/null &\nprintf '%s' \"$!\" > "+pidFile+"\nexit 0\n")
+		a, _ := adapterFor(t, root, path)
+		turn, err := a.Start(context.Background(), spec(t, root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return
+			}
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for event := range turn.Events() {
+				switch event.Kind {
+				case adapter.EventFinalAnswer:
+					gotAnswer = true
+				case adapter.EventProcessExit:
+					gotExit = true
+				}
+			}
+			_, _ = turn.Wait()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = turn.Cancel()
+			t.Fatal("the turn did not finish when a descendant held stdout open")
+		}
+		return gotExit, gotAnswer
+	}
+	t.Run("a terminal answer survives the drain", func(t *testing.T) {
+		gotExit, gotAnswer := run(t, "cat "+fixture(t, "ok.jsonl"))
+		if !gotExit || !gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
+	t.Run("a turn without a terminal answer still closes", func(t *testing.T) {
+		gotExit, gotAnswer := run(t, "cat "+fixture(t, "stop.jsonl"))
+		if !gotExit || gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
 }
 
 func drain(t *testing.T, turn adapter.Turn) ([]adapter.Event, adapter.ExitInfo, error) {

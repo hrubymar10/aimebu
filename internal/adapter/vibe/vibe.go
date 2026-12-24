@@ -16,7 +16,6 @@
 package vibe
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -273,15 +272,14 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker)
 	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, docker, command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, err := cmd.StdoutPipe()
+	// stdout and stderr are pipes we own (adapter.OwnStreams): cmd.Wait must reap the harness without waiting on, or closing, the
+	// read ends the scan and the drain still use — a descendant that inherited a write end would otherwise hold the turn open past
+	// the harness's own exit.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, saveDir: saveDir, before: before,
@@ -504,9 +502,12 @@ type turn struct {
 	cancel         bool
 	cancelSignaled bool
 	reap           adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
-	exit           adapter.ExitInfo
-	err            error
-	next           int
+	// scanGate is the turn's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): emit consults
+	// it, and run seals it right before the exit record, so nothing queues behind that record.
+	scanGate atomic.Pointer[adapter.StdoutScan]
+	exit     adapter.ExitInfo
+	err      error
+	next     int
 	// stderrCapture receives the harness's stderr as it is written (the per-agent output log); see adapter.TurnSpec.StderrSink.
 	stderrCapture io.Writer
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
@@ -604,7 +605,69 @@ func (e entry) text() string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (t *turn) run(stdout, stderr io.Reader) {
+// vibeScan carries what one pass over the harness's stdout produced, beside the state the scan's own loop needs: the answer
+// candidate, the stop text of a turn Vibe ended itself, the newest error notice, the session and turn state, and the logical
+// scan error a changed session ID sets.
+type vibeScan struct {
+	candidate             []byte
+	stopText, lastNotice  string
+	sessionSeen, turnSeen bool
+	firstSession          string
+	scanError             error
+}
+
+// scanLine handles one line of the harness's stdout for the scan goroutine: the entries of the stream, the conversation log, and
+// the per-line state the turn's outcome is computed from once the scan ends.
+func (t *turn) scanLine(s *vibeScan, line []byte) {
+	t.lastOutput.Store(time.Now().UnixNano())
+	var item entry
+	if json.Unmarshal(line, &item) != nil || item.Type == "" {
+		if s.turnSeen && len(bytes.TrimSpace(line)) > 0 {
+			t.conv.Event("(not an entry)")
+		}
+		return
+	}
+	if item.SessionID != "" {
+		switch {
+		case t.started && item.SessionID != t.expectedSession, s.sessionSeen && item.SessionID != s.firstSession:
+			s.scanError = errors.New("Vibe session ID changed")
+			return
+		case !s.sessionSeen:
+			s.sessionSeen, s.firstSession = true, item.SessionID
+		}
+	}
+	if s.turnSeen {
+		// Only what follows this turn's own prompt is this turn's: a resumed session replays its history first.
+		transcribe(t.conv, item, line)
+	}
+	switch item.Type {
+	case "message":
+		switch {
+		case item.Role == "user" && item.Source == "turn_start":
+			// This turn's own prompt. A resumed session replays its earlier history before it, so what came before is not this turn's.
+			s.turnSeen, s.candidate, s.stopText = true, nil, ""
+		case item.Role == "assistant" && item.GenerationStatus == "completed":
+			text := item.text()
+			if strings.Contains(text, stopEventTag) {
+				s.candidate, s.stopText = nil, text
+			} else if text != "" {
+				s.candidate, s.stopText = []byte(text), ""
+			}
+			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "message"})
+		}
+	case "reasoning":
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "reasoning"})
+	case "effect":
+		// An effect is reported once it has finished.
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "effect", Tools: []adapter.ToolEvent{{ID: item.ID}, {ID: item.ID, Done: true}}})
+	case "notice":
+		if item.Level == "error" {
+			s.lastNotice = item.Message
+		}
+	}
+}
+
+func (t *turn) run(stdout, stderr io.ReadCloser) {
 	defer close(t.events)
 	defer close(t.done)
 	defer t.activity.Stop()
@@ -614,72 +677,29 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		output = io.MultiWriter(&tail, capture)
 	}
 	stderrDone := make(chan struct{})
+	stderrProgress := make(chan struct{}, 1)
 	filtered := t.activity.Filter(output) // the launcher's exec ID line is the activity's, not the harness's output
-	go func() { _, _ = io.Copy(filtered, stderr); _ = filtered.Close(); close(stderrDone) }()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	var candidate []byte
-	stopText, lastNotice := "", ""
-	sessionSeen, turnSeen := false, false
-	firstSession := ""
-	var scanError error
-	for scanner.Scan() {
-		t.lastOutput.Store(time.Now().UnixNano())
-		var item entry
-		if json.Unmarshal(scanner.Bytes(), &item) != nil || item.Type == "" {
-			if turnSeen && len(bytes.TrimSpace(scanner.Bytes())) > 0 {
-				t.conv.Event("(not an entry)")
-			}
-			continue
-		}
-		if item.SessionID != "" {
-			switch {
-			case t.started && item.SessionID != t.expectedSession, sessionSeen && item.SessionID != firstSession:
-				scanError = errors.New("Vibe session ID changed")
-				continue
-			case !sessionSeen:
-				sessionSeen, firstSession = true, item.SessionID
-			}
-		}
-		if turnSeen {
-			// Only what follows this turn's own prompt is this turn's: a resumed session replays its history first.
-			transcribe(t.conv, item, scanner.Bytes())
-		}
-		switch item.Type {
-		case "message":
-			switch {
-			case item.Role == "user" && item.Source == "turn_start":
-				// This turn's own prompt. A resumed session replays its earlier history before it, so what came before is not this turn's.
-				turnSeen, candidate, stopText = true, nil, ""
-			case item.Role == "assistant" && item.GenerationStatus == "completed":
-				text := item.text()
-				if strings.Contains(text, stopEventTag) {
-					candidate, stopText = nil, text
-				} else if text != "" {
-					candidate, stopText = []byte(text), ""
-				}
-				t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "message"})
-			}
-		case "reasoning":
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "reasoning"})
-		case "effect":
-			// An effect is reported once it has finished.
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "effect", Tools: []adapter.ToolEvent{{ID: item.ID}, {ID: item.ID, Done: true}}})
-		case "notice":
-			if item.Level == "error" {
-				lastNotice = item.Message
-			}
-		}
-	}
-	if scanner.Err() != nil {
-		scanError = scanner.Err()
-		if t.cmd.Process != nil {
-			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
-		}
-	}
-	<-stderrDone
+	go func() {
+		defer close(stderrDone)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
+	}()
+	// The scan runs beside the wait, not before it (adapter.ScanStdout): Vibe may exit while a descendant that inherited stdout
+	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps
+	// the process first, then gives the scan a drain grace to finish the lines it can still read; on timeout the helper closes the
+	// read end under the scanner. A forced close is the end of the stream, not a scan error, so an answer parsed before it stays
+	// terminal.
+	var s vibeScan
+	scan := adapter.ScanStdout(stdout, t.cmd.Process.Pid, t.reap.Reaped, func(line []byte) {
+		t.scanLine(&s, line)
+	})
+	t.scanGate.Store(scan)
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
+	if err := scan.Finish(stdout, adapter.StdoutGrace); err != nil {
+		s.scanError = err
+	}
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	exit := adapter.ExitInfo{}
 	if waitErr != nil {
 		if status, ok := waitErr.(*exec.ExitError); ok {
@@ -688,37 +708,45 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			exit.ExitCode = 1
 		}
 	}
-	clean := exit.ExitCode == 0 && scanError == nil
-	terminal := clean && sessionSeen && turnSeen && candidate != nil && stopText == ""
+	clean := exit.ExitCode == 0 && s.scanError == nil
+	terminal := clean && s.sessionSeen && s.turnSeen && s.candidate != nil && s.stopText == ""
 	// A session exists only after a clean exit: a killed or cancelled turn persists nothing, so its handle must not be reported.
-	if clean && sessionSeen && !t.started {
-		t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: firstSession})
+	if clean && s.sessionSeen && !t.started {
+		t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: s.firstSession})
 	}
-	if sessionSeen {
-		if spent := t.usage(firstSession, terminal); spent != nil {
+	if s.sessionSeen {
+		if spent := t.usage(s.firstSession, terminal); spent != nil {
 			t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: spent})
 		}
 	}
 	if terminal {
-		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
+		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: s.candidate})
 	}
 	exit.TerminalEvent = terminal
 	if !terminal {
 		exit.StderrTail = tail.String()
 		switch {
-		case stopText != "":
-			exit.ErrorEvent = adapter.SanitizeStderr("Vibe stopped the turn: " + stopText)
+		case s.stopText != "":
+			exit.ErrorEvent = adapter.SanitizeStderr("Vibe stopped the turn: " + s.stopText)
 		case lastErrorLine(exit.StderrTail) != "":
 			exit.ErrorEvent = adapter.SanitizeStderr("Vibe error: " + lastErrorLine(exit.StderrTail) + t.keyHint(lastErrorLine(exit.StderrTail)))
-		case lastNotice != "":
-			exit.ErrorEvent = adapter.SanitizeStderr("Vibe error: " + lastNotice)
+		case s.lastNotice != "":
+			exit.ErrorEvent = adapter.SanitizeStderr("Vibe error: " + s.lastNotice)
 		}
 	}
 	t.mu.Lock()
 	exit.CancelIntent = t.cancel
-	t.exit, t.err = exit, scanError
+	t.exit, t.err = exit, s.scanError
 	t.mu.Unlock()
-	t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal): a handler the cap cut loose can
+	// keep running, but its emissions are dropped from here on, so nothing queues behind the exit record whatever it
+	// does. Queueing the exit record still needs a consumer that drains the events channel — the helper bounds the
+	// scan and the drains it owns, not this send.
+	scan.Seal()
+	t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// An abandoned scan's last handler may still be parked in emit: the exit record queued behind it stays last, and the
+	// deferred close of the events channel must not run until that send has returned (adapter.StdoutScan.Done).
+	<-scan.Done()
 }
 
 // keyHint says how a key can reach a container when Vibe reports it missing. The key comes from the host environment (forwarded by name),
@@ -747,7 +775,25 @@ func lastErrorLine(stderr string) string {
 	return last
 }
 
+// emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): run seals the scan right
+// before it emits the exit record, and an emission the seal drops can never queue behind that record, whatever a
+// handler the cap cut loose goes on to do. An emission the gate runs holds the scan's lock while it queues, so it
+// lands wholly before the exit record or not at all.
 func (t *turn) emit(event adapter.Event) {
+	if gate := t.scanGate.Load(); gate != nil {
+		gate.Emit(func() { t.enqueue(event) })
+		return
+	}
+	t.enqueue(event)
+}
+
+// emitExit queues the exit record itself: the seal exists to guard it, so it bypasses the gate.
+func (t *turn) emitExit(event adapter.Event) {
+	t.enqueue(event)
+}
+
+// enqueue assigns the event its source id and queues it.
+func (t *turn) enqueue(event adapter.Event) {
 	t.mu.Lock()
 	if event.SourceEventID == "" {
 		event.SourceEventID = fmt.Sprintf("%s:%04d", t.id, t.next)
