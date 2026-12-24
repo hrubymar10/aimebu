@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -465,6 +468,129 @@ func TestPrintFixtureParsesSessionAnswerUsageAndCompaction(t *testing.T) {
 	}
 }
 
+// Once Pi exits, a descendant that inherited stdout must not keep the turn from reporting ProcessExit and finishing: the
+// turn used to scan stdout to EOF before it reaped the harness, so a background child that kept the pipe open held the turn —
+// and the agent — open forever. The scan now runs beside the wait and is drained under a grace once the process is reaped.
+func TestTurnEndsWhenDescendantHoldsStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	run := func(t *testing.T, output string) (gotExit, gotAnswer bool) {
+		t.Helper()
+		root := t.TempDir()
+		pidFile := filepath.Join(root, "descendant.pid")
+		path := filepath.Join(root, "pi")
+		script := "#!/bin/sh\ncat >/dev/null\n" + output + "\nsleep 30 2>/dev/null &\nprintf '%s' \"$!\" > " + pidFile + "\nexit 0\n"
+		if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "held-stdout",
+			Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+			NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return
+			}
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for event := range turn.Events() {
+				switch event.Kind {
+				case adapter.EventFinalAnswer:
+					gotAnswer = true
+				case adapter.EventProcessExit:
+					gotExit = true
+				}
+			}
+			_, _ = turn.Wait()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = turn.Cancel()
+			t.Fatal("the turn did not finish when a descendant held stdout open")
+		}
+		return gotExit, gotAnswer
+	}
+	t.Run("a terminal answer survives the drain", func(t *testing.T) {
+		gotExit, gotAnswer := run(t, "cat "+func() string { p, _ := filepath.Abs(filepath.Join("testdata", "print.jsonl")); return p }())
+		if !gotExit || !gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
+	t.Run("a turn without a terminal answer still closes", func(t *testing.T) {
+		gotExit, gotAnswer := run(t, `printf '%s\n' '{"type":"session","id":"`+testSession+`"}' '{"type":"turn_start"}'`)
+		if !gotExit || gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
+}
+
+// A slow consumer of the turn's events is the turn's own progress, not a stalled stream: a consumer that starts late
+// (the supervisor busy journaling) still gets every event — the terminal record included — from a turn whose harness
+// wrote all of its output before a normal exit. The scan is not cut while a line's handling is still running, however
+// far past the grace that runs.
+func TestTurnSurvivesASlowEventConsumer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi")
+	fixture, err := filepath.Abs(filepath.Join("testdata", "print.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Far more activity events than the turn's event channel holds, so the scan blocks in a handler while the consumer
+	// is still not draining.
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\ncat >/dev/null\n")
+	for i := 0; i < 1000; i++ {
+		b.WriteString("printf '%s\\n' '{\"type\":\"tool_execution_start\",\"toolCallId\":\"x\",\"toolName\":\"bash\"}'\n")
+	}
+	b.WriteString("cat " + fixture + "\n")
+	if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "slow-consumer",
+		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	var gotAnswer, gotExit bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range turn.Events() {
+			if event.Kind == adapter.EventFinalAnswer {
+				gotAnswer = true
+			}
+			if event.Kind == adapter.EventProcessExit {
+				gotExit = true
+			}
+		}
+		_, _ = turn.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = turn.Cancel()
+		t.Fatal("the turn did not finish for a late consumer")
+	}
+	if !gotExit || !gotAnswer {
+		t.Fatalf("a normal exit lost its terminal record: process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+	}
+}
+
 func TestCompactUsesRPC(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "pi")
@@ -702,4 +828,126 @@ func TestDockerLayeringRefusedByAnOldImageNamesTheRebuild(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rebuild the harness image") {
 		t.Fatalf("an old image must be refused with the rebuild hint: %v", err)
 	}
+}
+
+// A consumer that stops draining leaves the turn's event channel full, and the scan's handler blocked mid-emit once the
+// harness has been reaped: the scan is cut at the absolute post-reap cap and abandoned — the backlog it had not yet read
+// is dropped, the events already queued and the one in flight are delivered, and the turn still closes with its process
+// exit as the last event. Nothing bounds a turn whose consumer never drains again, but the turn's end no longer hangs on
+// a handler that cannot proceed.
+func TestTurnClosesWhenTheEventChannelIsFullAfterTheReap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi")
+	// Far more activity events than the turn's event channel holds (cap 128), so the scan blocks in a handler with the
+	// rest of the backlog still unread, and the harness's own exit follows.
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	for i := 0; i < 200; i++ {
+		b.WriteString("printf '%s\\n' '{\"type\":\"tool_execution_start\",\"toolCallId\":\"x\",\"toolName\":\"bash\"}'\n")
+	}
+	if err := testenv.WriteExecutable(path, []byte(b.String()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "blocked-after-reap",
+		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No consumer: the channel fills, the handler blocks, the harness exits and is reaped, and the cap passes.
+	time.Sleep(4 * time.Second)
+	var events []adapter.Event
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range turn.Events() {
+			events = append(events, event)
+		}
+		_, _ = turn.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = turn.Cancel()
+		t.Fatal("the turn did not close once the cap had passed and a consumer returned")
+	}
+	// The abandoned scan dropped the backlog: what arrives is what the channel held plus the one event in flight, then
+	// the exit record — not every line the harness wrote.
+	if len(events) > 134 {
+		t.Fatalf("the turn delivered %d events after the cap: the abandoned scan did not drop the backlog", len(events))
+	}
+	if len(events) == 0 || events[len(events)-1].Kind != adapter.EventProcessExit {
+		t.Fatalf("the process exit is not the turn's last event: last=%v", events[len(events)-1].Kind)
+	}
+}
+
+// A handler the cap cut loose can outlive the settle and still be running when the run reports the process exit: its
+// next emission must be dropped by the seal (adapter.StdoutScan.Seal) instead of queueing behind the exit record, so
+// the exit record stays the last event the consumer sees whatever the handler does afterwards.
+func TestProcessExitStaysLastWhenAHandlerIsCutLoose(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi")
+	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"tool_execution_start\",\"toolCallId\":\"x\",\"toolName\":\"bash\"}'\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The first conversation record takes longer than the settle (2.5s against 100ms), so the handler that read the
+	// line is still inside it when the cap passes, Finish gives up on it, and the run emits the exit record before
+	// that handler ever reaches its own emission.
+	sink := &slowConversationSink{}
+	turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "late-after-exit",
+		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`), ConversationSink: sink})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []adapter.Event
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range turn.Events() {
+			events = append(events, event)
+		}
+		_, _ = turn.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		_ = turn.Cancel()
+		t.Fatal("the turn did not finish within 8s")
+	}
+	if len(events) == 0 || events[len(events)-1].Kind != adapter.EventProcessExit {
+		kinds := make([]string, 0, len(events))
+		for _, event := range events {
+			kinds = append(kinds, string(event.Kind))
+		}
+		t.Fatalf("an event landed after the process exit: kinds=%v", kinds)
+	}
+}
+
+// slowConversationSink stalls its first record past the cap's settle, so the handler holding the line is cut loose
+// while still inside it.
+type slowConversationSink struct {
+	mu    sync.Mutex
+	first bool
+	got   int
+}
+
+func (s *slowConversationSink) Record(kind adapter.ConversationKind, text string) {
+	s.mu.Lock()
+	first := !s.first
+	s.first = true
+	s.mu.Unlock()
+	if first {
+		time.Sleep(2500 * time.Millisecond)
+	}
+	s.mu.Lock()
+	s.got++
+	s.mu.Unlock()
 }

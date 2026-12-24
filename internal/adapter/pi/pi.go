@@ -2,7 +2,6 @@
 package pi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -337,15 +336,14 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
 	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, a.variant() == "docker", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, err := cmd.StdoutPipe()
+	// stdout and stderr are pipes we own (adapter.OwnStreams): cmd.Wait must reap the harness without waiting on, or closing, the
+	// read ends the scan and the drain still use — a descendant that inherited a write end would otherwise hold the turn open past
+	// the harness's own exit.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
@@ -522,9 +520,12 @@ type turn struct {
 	mu                  sync.Mutex
 	cancel              bool
 	reap                adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
-	exit                adapter.ExitInfo
-	err                 error
-	next                int
+	// scanGate is the turn's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): emit consults
+	// it, and run seals it right before the exit record, so nothing queues behind that record.
+	scanGate atomic.Pointer[adapter.StdoutScan]
+	exit     adapter.ExitInfo
+	err      error
+	next     int
 	// stderrCapture receives the harness's stderr as it is written (the per-agent output log); see adapter.TurnSpec.StderrSink.
 	stderrCapture io.Writer
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
@@ -620,7 +621,147 @@ func (t *turn) Wait() (adapter.ExitInfo, error) {
 	return t.exit, t.err
 }
 
-func (t *turn) run(stdout, stderr io.Reader) {
+// piScan carries what one pass over the harness's stdout produced, beside the state the scan's own loop needs: the answer
+// candidate, an accepted submit_answer input and its per-call arguments, the newest provider failure, the session and turn
+// state, and how the newest assistant message ended, for the evidence of an exit without an answer.
+type piScan struct {
+	candidate, submitted []byte
+	toolArgs             map[string]json.RawMessage
+	// lastError is the newest provider failure Pi reported. Pi retries
+	// retryable failures itself and may exit 0 once the retries run out, so
+	// without it the only evidence of a silent exit is an unrelated stderr
+	// line.
+	lastError                          string
+	settled, aborted, sessionConfirmed bool
+	sawTurnEnd                         bool
+	// accepted is set when aimebu_submit_answer returned its acceptance: the answer is final, Pi is stopped, and what it prints while it
+	// dies is ignored. lastStop describes the newest assistant message, for the evidence of an exit without an answer.
+	accepted            bool
+	lastStop, lastShape string
+	// erroredNoMessage records that the newest assistant message ended with a
+	// provider error that carried no error message: no auto-retry event named
+	// a failure either, so lastError stays empty and the exit would otherwise
+	// end without any provider-error label. erroredMessageHadText says whether
+	// that message carried any text, for the label's wording.
+	erroredNoMessage, erroredMessageHadText bool
+}
+
+// scanLine handles one line of the harness's stdout for the scan goroutine: the events of the stream, the conversation log, and
+// the per-line state the turn's outcome is computed from once the scan ends.
+func (t *turn) scanLine(s *piScan, line []byte) {
+	t.lastOutput.Store(time.Now().UnixNano())
+	var event piEvent
+	if json.Unmarshal(line, &event) != nil {
+		if len(bytes.TrimSpace(line)) > 0 {
+			t.conv.Event("(not an event)")
+		}
+		return
+	}
+	transcribe(t.conv, event, line)
+	if s.accepted {
+		return
+	}
+	switch event.Type {
+	case "session":
+		if event.ID != t.expectedSession {
+			return
+		}
+		s.sessionConfirmed = true
+		if !t.started {
+			t.started = true
+			t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: event.ID})
+		}
+	case "auto_retry_start":
+		if event.ErrorMessage != "" {
+			s.lastError = event.ErrorMessage
+		}
+	case "auto_retry_end":
+		switch {
+		case event.Success != nil && *event.Success:
+			s.lastError = ""
+			// The retry recovered: an unnamed provider error before it no
+			// longer describes the turn, so the exit drops the generic
+			// provider-error label with it.
+			s.erroredNoMessage, s.erroredMessageHadText = false, false
+		case event.FinalError != "":
+			s.lastError = event.FinalError
+		}
+	case "message_end", "turn_end":
+		if event.Message.Role == "assistant" && event.Message.StopReason == "error" && event.Message.ErrorMessage != "" {
+			s.lastError = event.Message.ErrorMessage
+		}
+		if event.Message.Role == "assistant" {
+			s.lastShape = replyShape(event.Message.Content)
+			s.lastStop = event.Message.StopReason
+			s.erroredNoMessage = event.Message.StopReason == "error" && event.Message.ErrorMessage == ""
+			s.erroredMessageHadText = assistantText(event.Message.Content) != ""
+			if event.Type == "turn_end" {
+				s.sawTurnEnd = true
+			}
+			// A provider-error assistant message is not an answer, even when
+			// partial streamed text reached it: adopting that text would
+			// deliver a truncated reply as the final answer and swallow the
+			// provider failure. A reasoning-only message (thinking but no
+			// text and no tool call) drops the candidate too: the stale text
+			// of an earlier message must not hide the reasoning-only silent
+			// exit that the final message names. An empty final message is
+			// left alone — the earlier text stays deliverable, as today.
+			if event.Message.StopReason == "error" || s.lastShape == "reasoning only" {
+				s.candidate = nil
+			} else if text := assistantText(event.Message.Content); text != "" {
+				s.candidate = []byte(text)
+			}
+			if event.Type == "turn_end" {
+				t.emitUsage(event.Message.Usage)
+			}
+		}
+	case "agent_settled":
+		s.settled, s.aborted = true, event.Aborted
+	case "tool_execution_start":
+		if answerToolName(event.ToolName) {
+			s.toolArgs[event.ToolCallID] = append(json.RawMessage(nil), event.Args...)
+		}
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID}}})
+	case "tool_execution_end":
+		if args, ok := s.toolArgs[event.ToolCallID]; ok {
+			if !event.IsError && len(args) > 0 && validAnswer(args) {
+				s.submitted = append([]byte(nil), args...)
+			}
+			delete(s.toolArgs, event.ToolCallID)
+		}
+		// A Pi worker that is told "End the turn now." may keep calling the tool (empty answers every few seconds until the turn
+		// limit), so acceptance ends the turn here instead of waiting for Pi to stop.
+		if answerToolName(event.ToolName) && !event.IsError && s.submitted != nil && s.sessionConfirmed {
+			var tool struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if json.Unmarshal(line, &tool) == nil && resultText(tool.Result) == agenttools.AnswerAccepted {
+				s.accepted = true
+				t.stop()
+			}
+		}
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID, Done: true}}})
+	case "compaction_end":
+		if !event.Aborted && event.Result.TokensBefore != nil && event.Result.EstimatedTokensAfter != nil {
+			t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{
+				PreTokens: *event.Result.TokensBefore, PostTokens: *event.Result.EstimatedTokensAfter}})
+		}
+	default:
+		if event.Type == "turn_start" {
+			activity := adapter.Event{Kind: adapter.EventActivity, Summary: event.Type}
+			switch event.Type {
+			case "tool_execution_start":
+				activity.Tools = []adapter.ToolEvent{{ID: event.ToolCallID}}
+			case "tool_execution_end":
+				activity.Tools = []adapter.ToolEvent{{ID: event.ToolCallID, Done: true}}
+			}
+			t.emit(activity)
+		}
+	}
+
+}
+
+func (t *turn) run(stdout, stderr io.ReadCloser) {
 	defer close(t.events)
 	defer close(t.done)
 	var tail adapter.StderrTail
@@ -629,162 +770,41 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		output = io.MultiWriter(&tail, capture)
 	}
 	stderrDone := make(chan struct{})
+	stderrProgress := make(chan struct{}, 1)
 	go func() {
-		_, _ = io.Copy(output, stderr)
-		close(stderrDone)
+		defer close(stderrDone)
+		adapter.CopyStderr(output, stderr, stderrProgress)
 	}()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	var candidate []byte
-	var submitted []byte
-	toolArgs := make(map[string]json.RawMessage)
-	// lastError is the newest provider failure Pi reported. Pi retries
-	// retryable failures itself and may exit 0 once the retries run out, so
-	// without it the only evidence of a silent exit is an unrelated stderr
-	// line.
-	lastError := ""
-	settled, aborted, sessionConfirmed, sawTurnEnd := false, false, false, false
-	// accepted is set when aimebu_submit_answer returned its acceptance: the answer is final, Pi is stopped, and what it prints while it
-	// dies is ignored. lastStop describes the newest assistant message, for the evidence of an exit without an answer.
-	accepted := false
-	lastStop := ""
-	lastShape := ""
-	// erroredNoMessage records that the newest assistant message ended with a
-	// provider error that carried no error message: no auto-retry event named
-	// a failure either, so lastError stays empty and the exit would otherwise
-	// end without any provider-error label. erroredMessageHadText says whether
-	// that message carried any text, for the label's wording.
-	erroredNoMessage, erroredMessageHadText := false, false
-	for scanner.Scan() {
-		t.lastOutput.Store(time.Now().UnixNano())
-		var event piEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			if len(bytes.TrimSpace(scanner.Bytes())) > 0 {
-				t.conv.Event("(not an event)")
-			}
-			continue
-		}
-		transcribe(t.conv, event, scanner.Bytes())
-		if accepted {
-			continue
-		}
-		switch event.Type {
-		case "session":
-			if event.ID != t.expectedSession {
-				continue
-			}
-			sessionConfirmed = true
-			if !t.started {
-				t.started = true
-				t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: event.ID})
-			}
-		case "auto_retry_start":
-			if event.ErrorMessage != "" {
-				lastError = event.ErrorMessage
-			}
-		case "auto_retry_end":
-			switch {
-			case event.Success != nil && *event.Success:
-				lastError = ""
-				// The retry recovered: an unnamed provider error before it no
-				// longer describes the turn, so the exit drops the generic
-				// provider-error label with it.
-				erroredNoMessage, erroredMessageHadText = false, false
-			case event.FinalError != "":
-				lastError = event.FinalError
-			}
-		case "message_end", "turn_end":
-			if event.Message.Role == "assistant" && event.Message.StopReason == "error" && event.Message.ErrorMessage != "" {
-				lastError = event.Message.ErrorMessage
-			}
-			if event.Message.Role == "assistant" {
-				lastShape = replyShape(event.Message.Content)
-				lastStop = event.Message.StopReason
-				erroredNoMessage = event.Message.StopReason == "error" && event.Message.ErrorMessage == ""
-				erroredMessageHadText = assistantText(event.Message.Content) != ""
-				if event.Type == "turn_end" {
-					sawTurnEnd = true
-				}
-				// A provider-error assistant message is not an answer, even when
-				// partial streamed text reached it: adopting that text would
-				// deliver a truncated reply as the final answer and swallow the
-				// provider failure. A reasoning-only message (thinking but no
-				// text and no tool call) drops the candidate too: the stale text
-				// of an earlier message must not hide the reasoning-only silent
-				// exit that the final message names. An empty final message is
-				// left alone — the earlier text stays deliverable, as today.
-				if event.Message.StopReason == "error" || lastShape == "reasoning only" {
-					candidate = nil
-				} else if text := assistantText(event.Message.Content); text != "" {
-					candidate = []byte(text)
-				}
-				if event.Type == "turn_end" {
-					t.emitUsage(event.Message.Usage)
-				}
-			}
-		case "agent_settled":
-			settled, aborted = true, event.Aborted
-		case "tool_execution_start":
-			if answerToolName(event.ToolName) {
-				toolArgs[event.ToolCallID] = append(json.RawMessage(nil), event.Args...)
-			}
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID}}})
-		case "tool_execution_end":
-			if args, ok := toolArgs[event.ToolCallID]; ok {
-				if !event.IsError && len(args) > 0 && validAnswer(args) {
-					submitted = append([]byte(nil), args...)
-				}
-				delete(toolArgs, event.ToolCallID)
-			}
-			// A Pi worker that is told "End the turn now." may keep calling the tool (empty answers every few seconds until the turn
-			// limit), so acceptance ends the turn here instead of waiting for Pi to stop.
-			if answerToolName(event.ToolName) && !event.IsError && submitted != nil && sessionConfirmed {
-				var tool struct {
-					Result json.RawMessage `json:"result"`
-				}
-				if json.Unmarshal(scanner.Bytes(), &tool) == nil && resultText(tool.Result) == agenttools.AnswerAccepted {
-					accepted = true
-					t.stop()
-				}
-			}
-			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID, Done: true}}})
-		case "compaction_end":
-			if !event.Aborted && event.Result.TokensBefore != nil && event.Result.EstimatedTokensAfter != nil {
-				t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{
-					PreTokens: *event.Result.TokensBefore, PostTokens: *event.Result.EstimatedTokensAfter}})
-			}
-		default:
-			if event.Type == "turn_start" {
-				activity := adapter.Event{Kind: adapter.EventActivity, Summary: event.Type}
-				switch event.Type {
-				case "tool_execution_start":
-					activity.Tools = []adapter.ToolEvent{{ID: event.ToolCallID}}
-				case "tool_execution_end":
-					activity.Tools = []adapter.ToolEvent{{ID: event.ToolCallID, Done: true}}
-				}
-				t.emit(activity)
-			}
-		}
-	}
-	if scanner.Err() != nil && t.cmd.Process != nil {
-		_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
-	}
-	if submitted != nil {
-		candidate = submitted
-	}
-	terminal := sessionConfirmed && sawTurnEnd && settled && !aborted && candidate != nil && scanner.Err() == nil
-	if accepted {
-		candidate = submitted
-		terminal = scanner.Err() == nil
-	}
-	if terminal {
-		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
-	}
-	<-stderrDone
+	// The scan runs beside the wait, not before it (adapter.ScanStdout): Pi may exit while a descendant that inherited stdout
+	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps
+	// the process first, then gives the scan a drain grace to finish the lines it can still read; on timeout the helper closes the
+	// read end under the scanner. A forced close is the end of the stream, not a scan error, so an answer parsed before it stays
+	// terminal.
+	s := &piScan{toolArgs: make(map[string]json.RawMessage)}
+	scan := adapter.ScanStdout(stdout, t.cmd.Process.Pid, t.reap.Reaped, func(line []byte) {
+		t.scanLine(s, line)
+	})
+	t.scanGate.Store(scan)
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
+	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	if s.submitted != nil {
+		s.candidate = s.submitted
+	}
+	terminal := s.sessionConfirmed && s.sawTurnEnd && s.settled && !s.aborted && s.candidate != nil && scanError == nil
+	if s.accepted {
+		s.candidate = s.submitted
+		terminal = scanError == nil
+	}
+	if terminal {
+		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: s.candidate})
+	}
+	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. The drain is
+	// bounded once the process has been reaped (adapter.DrainStderr): what the harness wrote is still drained, what a descendant
+	// writes after it is not waited for.
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	exit := adapter.ExitInfo{TerminalEvent: terminal}
-	if waitErr != nil && !accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
+	if waitErr != nil && !s.accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
 		if status, ok := waitErr.(*exec.ExitError); ok {
 			exit.ExitCode = status.ExitCode()
 		} else {
@@ -793,24 +813,24 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	}
 	if !terminal {
 		exit.StderrTail = withoutSessionNotice(tail.String())
-		if lastError != "" {
-			exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: " + lastError)
-		} else if erroredNoMessage {
+		if s.lastError != "" {
+			exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: " + s.lastError)
+		} else if s.erroredNoMessage {
 			// The newest assistant message ended with a provider error that named
 			// no error message and no retry named one either: the exit keeps a
 			// provider-error label anyway, a generic one when the message carries
 			// no text to quote.
-			if erroredMessageHadText {
+			if s.erroredMessageHadText {
 				exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: the provider ended the assistant message with an error but reported no error message; its partial text is not the answer")
 			} else {
 				exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: the provider ended the assistant message with an error but reported no error message")
 			}
-		} else if exit.ExitCode == 0 && !sawTurnEnd {
+		} else if exit.ExitCode == 0 && !s.sawTurnEnd {
 			exit.ErrorEvent = adapter.SilentExitMarker + "Pi exited 0 before the end of a model turn (no turn_end event, no provider error)"
-		} else if exit.ExitCode == 0 && lastShape == "reasoning only" {
+		} else if exit.ExitCode == 0 && s.lastShape == "reasoning only" {
 			// Pi's agent loop ends a run when an assistant message holds no tool call, and reports no error for it: the provider
 			// finished the stream with only reasoning (a stream cut without finish_reason is an error in Pi, so it would be lastError).
-			exit.ErrorEvent = adapter.SanitizeStderr(adapter.SilentExitMarker + "Pi model ended the turn with a reasoning-only reply: no text, no tool call (stop reason: " + lastStop + ")")
+			exit.ErrorEvent = adapter.SanitizeStderr(adapter.SilentExitMarker + "Pi model ended the turn with a reasoning-only reply: no text, no tool call (stop reason: " + s.lastStop + ")")
 		}
 	}
 	// Pi prints this notice for a fresh start too. Only a turn that was asked to
@@ -820,12 +840,19 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	}
 	t.mu.Lock()
 	exit.CancelIntent = t.cancel
-	t.exit, t.err = exit, scanner.Err()
+	t.exit, t.err = exit, scanError
 	t.mu.Unlock()
-	t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal): a handler the cap cut loose can
+	// keep running, but its emissions are dropped from here on, so nothing queues behind the exit record whatever it
+	// does. Queueing the exit record still needs a consumer that drains the events channel — the helper bounds the
+	// scan and the drains it owns, not this send.
+	scan.Seal()
+	t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// An abandoned scan's last handler may still be parked in emit: the exit record queued behind it stays last, and the
+	// deferred close of the events channel must not run until that send has returned (adapter.StdoutScan.Done).
+	<-scan.Done()
 }
 
-// sessionNotice is what Pi prints when it creates the session v2 asked for
 // by id. Every fresh turn prints it, so keeping it only misleads whoever reads
 // the evidence of a failed turn.
 var sessionNotice = regexp.MustCompile(`(?m)^Warning: No project session found with id '[^']*'; creating a new session with that id\.?[ \t]*\r?\n?`)
@@ -895,7 +922,25 @@ func (t *turn) emitUsage(usage piUsage) {
 		TokensIn: usage.Input, TokensOut: usage.Output, TokensCacheRead: usage.CacheRead, TokensCacheWrite: usage.CacheWrite, CostEstimate: usage.Cost.Total}})
 }
 
+// emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): run seals the scan right
+// before it emits the exit record, and an emission the seal drops can never queue behind that record, whatever a
+// handler the cap cut loose goes on to do. An emission the gate runs holds the scan's lock while it queues, so it
+// lands wholly before the exit record or not at all.
 func (t *turn) emit(event adapter.Event) {
+	if gate := t.scanGate.Load(); gate != nil {
+		gate.Emit(func() { t.enqueue(event) })
+		return
+	}
+	t.enqueue(event)
+}
+
+// emitExit queues the exit record itself: the seal exists to guard it, so it bypasses the gate.
+func (t *turn) emitExit(event adapter.Event) {
+	t.enqueue(event)
+}
+
+// enqueue assigns the event its source id and queues it.
+func (t *turn) enqueue(event adapter.Event) {
 	t.mu.Lock()
 	if event.SourceEventID == "" {
 		event.SourceEventID = fmt.Sprintf("%s:%04d", t.id, t.next)
