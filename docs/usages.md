@@ -526,13 +526,14 @@ toolbar (✕ close, ↻ refresh, group by) with the title on the right; the grou
 each provider's active profile first, then a divider and the other profiles, and is remembered
 in this browser. Each profile shows v1's token-expiry icon (healthy, expiring, expired; from
 `GET /api/credentials/targets`, owner only) and, when the account switcher is on, a SWITCH pill on
-the inactive ones that confirms and calls `POST /api/switcher/{tool}/use`.
+the inactive ones that confirms and calls `POST /api/switcher/{tool}/use`; on an account the server
+marks `needs_login` the pill asks Install anyway instead, with the same confirm Settings shows.
 
 The panel and Settings → Server → Accounts draw the same view (v1's tiles: a tile per provider, its accounts one under the other, each limit a
 bar with the expected-pace tick, a hairline of the last 48 hours, the numbers, the pace words and the daily target, the credits under the account),
 from a store of the panel's own. In Settings the owner also gets a gear on each tile (Enable, order, Add profile, Import, the credential setup forms),
-rename and delete on an account, and Install anyway for an account the server marks `needs_login`: a parked `reauth_required` or `needs_relogin_soon` alert, or an expired access token whose refresh path is blocked (`refresher_conflict`), even with a `refresh_failed` alert. The store requires full credentials, so a token-only stored profile is not a supported state; an expired access token with a usable refresh token keeps the ordinary switch (the switch refreshes it first), and a transient `refresh_failed` without a blocked refresh path or an expiring/expired warning keeps it too. The panel is view-only as v1's was: none of those, only
-Switch on an inactive profile (no Install anyway either), the header's refresh and group-by buttons, and a failed action's message above the view. A switcher that cannot be read
+rename and delete on an account, and Install anyway for an account the server marks `needs_login`: a parked `reauth_required` or `needs_relogin_soon` alert, or an expired access token whose refresh path is blocked (`refresher_conflict`), even with a `refresh_failed` alert. The store requires full credentials, so a token-only stored profile is not a supported state; an expired access token with a usable refresh token keeps the ordinary switch (the switch refreshes it first), and a transient `refresh_failed` without a blocked refresh path or an expiring/expired warning keeps it too. The panel is view-only as v1's was: none of those management controls, only
+Switch on an inactive profile — which itself offers Install anyway on a `needs_login` account, with no separate icon — the header's refresh and group-by buttons, and a failed action's message above the view. A switcher that cannot be read
 counts as none and the figures still show. With every provider off the panel offers an Open Settings → Usages button. A push is held while a field has focus, so a setup form being typed is not redrawn.
 
 The top-bar usages column (the owner and global admins; Refresh and Switch are the owner's) follows the same push while it is

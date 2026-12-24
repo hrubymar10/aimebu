@@ -227,6 +227,57 @@ async function main() {
       await click(page, '#app-dialog .app-dialog-ok');
       await page.waitForFunction(() => window.__calls.some(call => call[0] === 'use'));
       assert.deepEqual(await page.evaluate(() => window.__calls.find(call => call[0] === 'use')), ['use', 'codex', 'backup', true]);
+      // The install made backup the active profile; put the fixture back so the card's switch is there again.
+      await page.evaluate(async () => { delete window.__source.activeProfile; await window.__usages.load(); });
+      // The card's ⇄ offers the same way through inline: its tooltip says what the click does, cancelling
+      // changes nothing, and confirming sends the same forced install the key-off icon sends.
+      const forced = await calls(page, 'use');
+      const cardSwitch = `${cardOf('codex')} .usages-b-profile[data-profile=backup] .usages-b-switch`;
+      if (process.env.USAGES_SHOTS && scenario.needsLogin) {
+        fs.mkdirSync(process.env.USAGES_SHOTS, { recursive: true });
+        await click(page, cardSwitch); await dialog(page);
+        await settle(page);
+        await page.screenshot({ path: path.join(process.env.USAGES_SHOTS, 'usages-s3-settings-needs-login.png') });
+        await click(page, '#app-dialog .app-dialog-cancel'); await settle(page);
+      }
+      assert.match(await page.$eval(cardSwitch, el => el.title), /^Install anyway:/, `${scenario.name}: the card's switch says it installs`);
+      await click(page, cardSwitch);
+      await dialog(page);
+      assert.match(await page.$eval('#app-dialog .app-dialog-message', el => el.textContent), /Install backup's stored credentials without refreshing/, `${scenario.name}: the card's switch opens the install confirm`);
+      assert.doesNotMatch(await page.$eval('#app-dialog .app-dialog-message', el => el.textContent), /Switch to backup/, `${scenario.name}: the card's switch does not open the ordinary switch confirm`);
+      await click(page, '#app-dialog .app-dialog-cancel');
+      await settle(page);
+      assert.equal(await calls(page, 'use'), forced, `${scenario.name}: declining the card's switch installs nothing`);
+      await click(page, cardSwitch);
+      await dialog(page);
+      await click(page, '#app-dialog .app-dialog-ok');
+      await page.waitForFunction(n => window.__calls.filter(call => call[0] === 'use').length > n, {}, forced);
+      assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'use').map(call => call[3])), [true, true], `${scenario.name}: both installs go out forced`);
+      await page.close();
+    }
+    // A disabled switch keeps its disabled reason, not the install wording: a needs_login profile on a tool
+    // that is not eligible shows why it cannot switch and installs nothing.
+    {
+      const page = await mount({ load: false });
+      await page.evaluate(async () => {
+        const list = window.__source.list.bind(window.__source);
+        window.__source.list = async () => {
+          const out = await list();
+          const backup = out.providers.find(item => item.provider_name === 'codex').profiles.find(item => item.profile_name === 'backup');
+          backup.status = 'token_expired'; backup.error_kind = 'token_expired'; backup.needs_login = true;
+          return out;
+        };
+        const switcher = window.__source.switcher.bind(window.__source);
+        window.__source.switcher = async () => ({ ...(await switcher()), eligibility: [{ tool: 'codex', eligible: false, reason: 'Waiting for a free seat' }, { tool: 'claude', eligible: true }] });
+        await window.__usages.load();
+      });
+      const disabledSwitch = `${cardOf('codex')} .usages-b-profile[data-profile=backup] .usages-b-switch`;
+      assert.equal(await page.$eval(disabledSwitch, el => el.disabled), true, 'the ineligible switch is disabled');
+      assert.equal(await page.$eval(disabledSwitch, el => el.title), 'Waiting for a free seat', 'a disabled switch keeps the disabled reason as its label');
+      await click(page, disabledSwitch);
+      await settle(page);
+      assert.equal(await calls(page, 'use'), 0, 'a disabled switch sends nothing');
+      assert.equal(await page.$('#app-dialog'), null, 'a disabled switch opens no dialog');
       await page.close();
     }
     // An expired access token alone does not offer Install anyway: a usable refresh token keeps the ordinary

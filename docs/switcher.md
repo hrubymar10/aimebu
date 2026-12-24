@@ -85,11 +85,13 @@ them without refreshing the incoming profile. It still uses the normal safe
 swap or token-only fan-out, never clears a credential because it is expired,
 and may leave the selected account needing a fresh login. The CLI asks for
 confirmation; `-y` skips the prompt. The owner can choose **Install anyway**
-in Settings → Server → Accounts on a stored account the server marks
-`needs_login`: a parked account (`reauth_required` or `needs_relogin_soon`),
-or an expired access token whose tool refresh path is blocked
-(`refresher_conflict`), even when a `refresh_failed` alert is also set. The
-profile store requires a full credential (every supported write path rejects a
+in Settings → Server → Accounts, or take the same way through from the
+account card itself: on a stored account the server marks `needs_login`, the
+card's switch offers that forced install inline (the Usage page and the side
+panel alike) when the account is a parked one (`reauth_required` or
+`needs_relogin_soon`), or an expired access token whose tool refresh path is
+blocked (`refresher_conflict`), even when a `refresh_failed` alert is also
+set. The profile store requires a full credential (every supported write path rejects a
 token-only stored login), so an expired access token with no refresh token is
 not a supported store state; it is covered only once the refresher parks the
 account or the refresh path is blocked. An expired access token with a usable

@@ -28,6 +28,9 @@ export const groupLabel = groupBy => (groupBy === 'active' ? 'Group usages by pr
 const MASKS = new Set(['codex', 'claude-code', 'github-copilot', 'mistral', 'ollama-cloud']);
 const time = date => formatClock(date);
 const GROUP_ICON = html`<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M1.5 1h2v1H2v12h1.5v1h-2l-.5-.5v-13l.5-.5zm6 6h-2L5 6.5v-2l.5-.5h2l.5.5v2l-.5.5zM6 6h1V5H6v1zm7.5 1h-3l-.5-.5v-3l.5-.5h3l.5.5v3l-.5.5zM11 6h2V4h-2v2zm-3.5 6h-2l-.5-.5v-2l.5-.5h2l.5.5v2l-.5.5zM6 11h1v-1H6v1zm7.5 2h-3l-.5-.5v-3l.5-.5h3l.5.5v3l-.5.5zM11 12h2v-2h-2v2zm-1-2H8v1h2v-1zm0-5H8v1h2V5z"/></svg>`;
+// What a login-needing account's switch says and does: the same forced install the key-off icon offers, so every
+// entry point that would hit the needs-login refusal offers the way through inline (the panel has no separate icon).
+const INSTALL_ANYWAY = 'Install anyway: use the stored credentials without refreshing them';
 
 // One window's block (bar, thin line, numbers, pace words): the Inbox's usage alert card draws the same one.
 export function WindowRow({ window, usedDisplay, fetchedAt, stale }) {
@@ -68,6 +71,10 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
   const stale = staleAge(profile.last_refresh_at, refreshSec);
   const failed = store.removeFailed.value[`${tool}/${profile.profile_name}`], status = failed ? `Could not delete: ${failed}` : profileStatusLine(profile, time), credits = profile.credits ? creditsText(profile.credits) : '';
   const { use, installAnyway, rename, remove } = profileActions({ store, tool, profile, affected, hidden: (state.affected_hidden || {})[tool] || {} });
+  // A switch that would be refused for a missing login installs the stored credentials instead: the button keeps
+  // its shape and place, says what it now does, and the confirm and forced call are the account row's own. A
+  // disabled switch keeps the disabled reason as its label — an install it cannot offer says nothing.
+  const install = needsInstall && profile.has_credentials && !view.disabled;
   const reason = stale ? staleReason(profile, time) : '';
   const badge = expiryBadge(token);
   const managed = manage && switchable && state.enabled && state.owner && configured;
@@ -76,8 +83,8 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
     <div class="switcher-tile-head">
       <span class="switcher-tile-name" title=${badge?.title || ''}>${name}</span>
       ${badge && html`<span class=${badge.className} title=${badge.title} data-level=${badge.dataset.level} dangerouslySetInnerHTML=${{ __html: badge.innerHTML }}></span>`}
-      ${!view.hidden && html`<${IconButton} name="switch" label=${view.title || `Switch to ${name}`} className="usages-b-switch" disabled=${view.disabled} onClick=${use} />`}
-      ${needsInstall && !readOnly && profile.has_credentials && !view.hidden && html`<${IconButton} name="key-off" label="Install anyway: use the stored credentials without refreshing them" className="usages-b-install-anyway" disabled=${view.disabled} onClick=${installAnyway} />`}
+      ${!view.hidden && html`<${IconButton} name="switch" label=${install ? INSTALL_ANYWAY : view.title || `Switch to ${name}`} className="usages-b-switch" disabled=${view.disabled} onClick=${install ? installAnyway : use} />`}
+      ${install && !readOnly && !view.hidden && html`<${IconButton} name="key-off" label=${INSTALL_ANYWAY} className="usages-b-install-anyway" disabled=${view.disabled} onClick=${installAnyway} />`}
       ${managed && html`<${IconButton} name="edit" label=${`Rename ${name}`} className="usages-b-rename" onClick=${rename} />`}
       ${managed && html`<${IconButton} name="trash" label="Delete profile" danger className="usages-b-remove" onClick=${remove} />`}
       ${profile.active ? html`<span class="switcher-tile-active">Active</span>` : html`<span class="usages-b-inactive">Inactive</span>`}

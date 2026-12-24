@@ -162,7 +162,51 @@ async function main() {
       });
       await page.$eval('#usages-toggle', node => node.click());
       await page.waitForSelector('.usages-popover-alt .usages-b-profile[data-profile=backup]');
-      assert.equal(await page.evaluate(() => document.querySelectorAll('.usages-popover-alt .usages-b-install-anyway').length), 0, 'no Install anyway in the panel');
+      assert.equal(await page.evaluate(() => document.querySelectorAll('.usages-popover-alt .usages-b-install-anyway').length), 0, 'no separate Install anyway icon in the panel; the switch itself carries the offer');
+      // The panel's switch is the way through: on a needs_login profile it opens the install confirm (the same
+      // one Settings shows); declining changes nothing and confirming installs without refreshing.
+      await page.evaluate(() => {
+        const use = window.__popover.source.use.bind(window.__popover.source);
+        window.__useCalls = [];
+        window.__popover.source.use = (...args) => { window.__useCalls.push(args); return use(...args); };
+      });
+      const panelSwitch = '.usages-popover-alt .usages-b-profile[data-profile=backup] .usages-b-switch';
+      assert.match(await page.$eval(panelSwitch, el => el.title), /^Install anyway:/, 'the panel switch says it installs');
+      if (process.env.USAGES_SHOTS) {
+        fs.mkdirSync(process.env.USAGES_SHOTS, { recursive: true });
+        await page.$eval(panelSwitch, node => node.click());
+        await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+        await new Promise(resolve => setTimeout(resolve, 80));
+        await page.screenshot({ path: path.join(process.env.USAGES_SHOTS, 'usages-s3-panel-needs-login.png') });
+        await page.$eval('#app-dialog .app-dialog-cancel', node => node.click());
+        await page.waitForFunction(() => !document.querySelector('#app-dialog').open);
+      }
+      await page.$eval(panelSwitch, node => node.click());
+      await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+      assert.match(await page.$eval('#app-dialog .app-dialog-message', el => el.textContent), /Install backup's stored credentials without refreshing/, 'the panel switch opens the install confirm');
+      await page.$eval('#app-dialog .app-dialog-cancel', node => node.click());
+      await page.waitForFunction(() => !document.querySelector('#app-dialog').open);
+      assert.deepEqual(await page.evaluate(() => window.__useCalls), [], 'declining the panel switch installs nothing');
+      await page.$eval(panelSwitch, node => node.click());
+      await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+      await page.$eval('#app-dialog .app-dialog-ok', node => node.click());
+      await page.waitForFunction(() => window.__useCalls.length > 0);
+      assert.deepEqual(await page.evaluate(() => window.__useCalls), [['codex', 'backup', true]], 'the panel switch installs forced');
+      // A disabled panel switch keeps its disabled reason, not the install wording. The install above made
+      // backup active, so reset the fixture first, then mark codex ineligible.
+      await page.evaluate(async () => {
+        window.__useCalls.length = 0;
+        delete window.__popover.source.activeProfile;
+        const switcher = window.__popover.source.switcher.bind(window.__popover.source);
+        window.__popover.source.switcher = async () => ({ ...(await switcher()), eligibility: [{ tool: 'codex', eligible: false, reason: 'Waiting for a free seat' }, { tool: 'claude', eligible: true }] });
+        await window.__popover.load();
+      });
+      await page.waitForFunction(() => document.querySelector('.usages-popover-alt .usages-b-profile[data-profile=backup] .usages-b-switch')?.disabled === true);
+      const disabledPanel = '.usages-popover-alt .usages-b-profile[data-profile=backup] .usages-b-switch';
+      assert.equal(await page.$eval(disabledPanel, el => el.title), 'Waiting for a free seat', 'a disabled panel switch keeps the disabled reason as its label');
+      await page.$eval(disabledPanel, node => node.click());
+      await new Promise(resolve => setTimeout(resolve, 120));
+      assert.deepEqual(await page.evaluate(() => window.__useCalls), [], 'a disabled panel switch installs nothing');
       await page.evaluate(async () => {
         const list = window.__popover.source.list.bind(window.__popover.source);
         window.__popover.source.list = async () => { const out = await list(); out.providers.forEach(provider => { provider.enabled = false; }); return out; };
