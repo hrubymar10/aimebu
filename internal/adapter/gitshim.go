@@ -62,13 +62,13 @@ import (
 // the git dir or the main checkout itself, a re-init of the main checkout or of a worktree of it; every target canonicalised, one that
 // cannot be resolved up front — a `..` segment behind a part that does not exist yet, or a symlink loop — refused rather than counted
 // either way), while the value-taking options the subcommands carry (`--branch`, `--reference`,
-// `--reference-if-able`, `--object-format`, `--ref-storage-format`, `--object-storage-format`, `--revision` among the rest) are consumed so a legit clone is not refused, and a plain `git init` in a
+// `--reference-if-able`, `--object-format`, `--ref-format`, `--ref-storage-format`, `--object-storage-format`, `--revision` among the rest) are consumed so a legit clone is not refused, and a plain `git init` in a
 // scratch directory outside it creates a repository of
 // the agent's own and is fine; and, defensively, when `core.bare` is set in the common config the main checkout stops having a working tree
 // as far as git is concerned, the working-tree probes the guard builds on fail there, and the shim would fall open and run every command
 // unguarded — it refuses every command instead, from the main checkout and from every linked worktree, and keeps only the read of that one
 // key (`git config --get core.bare`) alive so the broken state stays visible and the message an agent sends the person carries the fact. The
-// fourth gate refuses the remote and submodule subcommands whose write forms (`remote add/set-url/set-branches/rename/remove`,
+// fourth gate refuses the remote and submodule subcommands whose write forms (`remote add/set-url/set-branches/rename/remove/rm`,
 // `submodule add/init/update/sync/deinit`) land in that same common config, with the reason named: the owner pushes from the main checkout,
 // so an agent changing `remote.<name>.url` there could redirect his push; the reads and an unrelated repository stay allowed. The
 // gates run before the per-checkout allow-lines, since a write from the agent's own worktree reaches the shared files all the same; a probe
@@ -178,12 +178,12 @@ while [ $# -gt 0 ]; do
     --config-env) if [ $# -ge 2 ]; then pre="$pre --config-env $(sq "$2")"; cargs="$cargs --config-env $(sq "$2")"; shift 2; else echo "aimebu: refused: git --config-env without its name=value cannot be classified." >&2; exit 128; fi;;
     --config-env=*) pre="$pre $(sq "$1")"; cargs="$cargs $(sq "$1")"; shift;;
     --attr-source) if [ $# -ge 2 ]; then pre="$pre --attr-source $(sq "$2")"; shift 2; else echo "aimebu: refused: git --attr-source without its value cannot be classified." >&2; exit 128; fi;;
-    --attr-source=*|--exec-path=*) pre="$pre $(sq "$1")"; shift;;
+    --attr-source=*|--exec-path=*|--list-cmds=*) pre="$pre $(sq "$1")"; shift;;
     --exec-path) pre="$pre --exec-path"; shift;;
     # The valueless global options, by name: anything else that starts with a dash is refused, because an option shifted as valueless
     # that really takes one would leave its value as the subcommand and every gate below would classify the wrong word (how
     # --attr-source HEAD config ... used to slip past every gate).
-    -p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--version|--help|--html-path|--man-path|--info-path)
+    -p|-P|-v|-h|--paginate|--no-pager|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--version|--help|--html-path|--man-path|--info-path)
       pre="$pre $(sq "$1")"; shift;;
     -*) echo "aimebu: refused: git $1 is a global option the guard does not know, so it cannot tell whether it takes a value and cannot classify what follows; run the command without it, or tell the person in your home room if this one is what the task needs." >&2
       exit 128;;
@@ -445,7 +445,7 @@ if [ "$c" = config ] && [ "$cfgact" = write ]; then
   fi
 fi
 # git remote and git submodule get the same repository-wide gate as the config gate, for the same shared file: remote add/set-url/
-# set-branches/rename/remove and submodule add/set-url/update/sync/deinit write the common config (remote.<name>.url and
+# set-branches/rename/remove/rm and submodule add/set-url/update/sync/deinit write the common config (remote.<name>.url and
 # submodule.<name>.url and friends live there for every worktree), and the owner pushes from the main checkout, so an agent changing a
 # remote or submodule URL there could redirect his push. The gate sits before the per-checkout allow-lines, so no route — the main
 # checkout, a linked worktree, --git-dir, GIT_DIR, -C — reaches real git first; an unrelated repository already ran above. The first word
@@ -464,7 +464,7 @@ if [ "$c" = remote ] || [ "$c" = submodule ]; then
       -*) continue;;
     esac
     case "$c:$remw" in
-      remote:add|remote:set-url|remote:set-branches|remote:rename|remote:remove) remact=write;;
+      remote:add|remote:set-url|remote:set-branches|remote:rename|remote:remove|remote:rm) remact=write;;
       submodule:add|submodule:init|submodule:update|submodule:set-url|submodule:sync|submodule:deinit) remact=write;;
     esac
     break
@@ -483,8 +483,8 @@ fi
 # the segment — or a symlink loop) is refused rather than counted either way. A target the parser cannot pin down (more positionals
 # than the subcommand takes, an unrecognized
 # option's value swallowed as one) is refused rather than guessed at; the value-taking options the subcommands carry (--branch,
-# --reference, --reference-if-able, --object-format, --ref-storage-format, --object-storage-format, --revision among the rest) are
-# consumed, so a legit clone with --branch is not refused.
+# --reference, --reference-if-able, --object-format, --ref-format, --ref-storage-format, --object-storage-format, --revision among the
+# rest) are consumed in their separate and = forms, so a legit clone with --branch or init with --ref-format is not refused.
 inprotected() {
   cnipt=$(canon "$1")
   if [ -z "$cnipt" ]; then return 0; fi
@@ -505,7 +505,7 @@ initparse() {
     case "$1" in
       --) p=1; shift;;
       --bare|--mirror) initbare=1; shift;;
-      --template|--separate-git-dir|-b|--initial-branch|-o|--origin|-u|--upload-pack|--depth|--shallow-since|--shallow-exclude|-c|--config|-j|--jobs|--filter|--server-option|--bundle-uri|--branch|--reference|--reference-if-able|--object-format|--ref-storage-format|--object-storage-format|--revision)
+      --template|--separate-git-dir|-b|--initial-branch|-o|--origin|-u|--upload-pack|--depth|--shallow-since|--shallow-exclude|-c|--config|-j|--jobs|--filter|--server-option|--bundle-uri|--branch|--reference|--reference-if-able|--object-format|--ref-format|--ref-storage-format|--object-storage-format|--revision)
         if [ $# -ge 2 ]; then
           if [ "$1" = --separate-git-dir ]; then initsep=$2; fi
           shift 2
@@ -513,6 +513,7 @@ initparse() {
           break
         fi;;
       --separate-git-dir=*) initsep=${1#*=}; shift;;
+      --ref-format=*|--ref-storage-format=*|--object-format=*|--object-storage-format=*) shift;;
       -*|--*) shift;;
       *)
         initn=$((initn + 1))

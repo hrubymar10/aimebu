@@ -1705,9 +1705,11 @@ the tree stays overwritten. The earlier half of the guard is a git shim (`gitShi
 `git` (it starts with `#!/bin/sh`, so a caller that runs it without a shell, as Go's exec, Node and `go build` do, gets it run) the guard writes to `<checkout>/.aimebu/guard/git` — a path the checkout already ignores (`info/exclude` carries `.aimebu/`, and each
 worktree's `.aimebu/.gitignore` ignores everything), so it never shows in `git status` and can never be committed — and puts first on the
 agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The shim resolves the repository the invocation acts on (global options
-parsed from an allow-list — `-C`, `-c`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source` and the
-named valueless ones (`-p`, `--paginate`, `--no-pager`, `--bare`, `--no-replace-objects`, `--literal-pathspecs`, `--version`, `--help` and
-the like), everything passed on to the git it execs but `-C`, which the shim's own `cd` applies; an option the allow-lists do not name is
+parsed from an allow-list — `-C`, `-c`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source`,
+`--exec-path` (with its optional `=` value) and `--list-cmds=<value>`, and the named valueless ones (`-p`, `-P`, `--paginate`,
+`--no-pager`, `--bare`, `--no-replace-objects`, `--no-lazy-fetch`, `--no-optional-locks`, `--no-advice`, `--literal-pathspecs`,
+`--version`, `--help`, `-v`, `-h`, `--html-path`, `--man-path`, `--info-path` and the like), everything passed on to the git it execs
+but `-C`, which the shim's own `cd` applies; an option the allow-lists do not name is
 refused instead of shifted as valueless, because one that really takes a value would leave its value as the subcommand and every gate would
 classify the wrong word; an inherited `GIT_DIR` or a `--git-dir` steers the common-dir probe, the alias probe and the working-tree probes
 too, and a git dir the command names that does
@@ -1778,13 +1780,13 @@ inside it, a `--bare` or `--mirror` target that is the git dir or the main check
 worktrees, or a clone into a directory inside it — every target canonicalised, one that cannot be resolved up front (a `..` segment behind
 a part that does not exist yet, or a symlink loop) refused rather than counted either way — while
 the value-taking options the subcommands carry (`--branch`, `--reference`, `--reference-if-able`, `--object-format`,
-`--ref-storage-format`, `--object-storage-format`, `--revision` among the rest) are
-consumed, so `git clone --branch <name>` is not falsely refused; a plain
+`--ref-format`, `--ref-storage-format`, `--object-storage-format`, `--revision` among the rest, in their separate and `=` forms) are
+consumed, so `git clone --branch <name>` and `git init --ref-format <name>` are not falsely refused; a plain
 `git init` in a scratch directory that is not inside the protected git dir (under a worktree, say) creates a repository of the agent's own
 and is fine, and a config write inside that new repo is the agent's own business. A target the parser cannot pin down (more positionals
 than the subcommand takes, or one it cannot resolve) is refused with a message that says plainly which of the two happened, rather than
 guessing at where the git directory would land. Fourth, the write forms of `git remote` and `git submodule` are refused for the same shared
-file: `remote add`, `set-url`, `set-branches`, `rename` and `remove`, and `submodule add`, `set-url`, `init`, `update`, `sync` and
+file: `remote add`, `set-url`, `set-branches`, `rename`, `remove` and `rm`, and `submodule add`, `set-url`, `init`, `update`, `sync` and
 `deinit` are refused (`remote.<name>.url`, `submodule.<name>.url` and their friends live in the common config for every worktree), and the
 owner pushes from
 the main checkout, so an agent changing a remote or submodule URL there could redirect his push — the refusal names that reason and says to

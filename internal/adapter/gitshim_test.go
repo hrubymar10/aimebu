@@ -1270,12 +1270,12 @@ func TestGitShimFourthReviewHoles(t *testing.T) {
 	}
 }
 
-// The remote/submodule gate: git remote add/set-url/set-branches/rename/remove and git submodule add/set-url/update/sync/deinit write the
-// shared common config (remote.<name>.url and friends), and the owner pushes from the main checkout, so an agent changing a remote URL there
-// could redirect his push. The gate reuses the config gate's common-dir classification: writes to the protected repository are refused before
-// git runs, whatever the route (--git-dir, GIT_DIR, -C), while its reads (remote, remote -v, remote show, remote get-url, submodule status,
-// submodule foreach, submodule set-branch — it writes .gitmodules, not the common config) stay allowed, and the same writes in a repository
-// that is not the protected one still run. Every run is bounded like
+// The remote/submodule gate: git remote add/set-url/set-branches/rename/remove/rm and git submodule add/set-url/update/sync/deinit write
+// the shared common config (remote.<name>.url and friends), and the owner pushes from the main checkout, so an agent changing a remote URL
+// there could redirect his push. The gate reuses the config gate's common-dir classification: writes to the protected repository are refused
+// before git runs, whatever the route (--git-dir, GIT_DIR, -C), while its reads (remote, remote -v, remote show, remote get-url, submodule
+// status, submodule foreach, submodule set-branch — it writes .gitmodules, not the common config) stay allowed, and the same writes in a
+// repository that is not the protected one still run. Every run is bounded like
 // the stash test's (the gate sits inside the shim), and the main-checkout branch is exercised with a bare shim environment: the fixture
 // main checkout is foreign to a worker whose guard checkout is the worktree, but a worker whose own checkout IS the main checkout (the
 // dispatcher's shape) reaches the branch only when the checkout comparison passes, so the environment carries AIMEBU_GUARD_CHECKOUT=main.
@@ -1305,6 +1305,7 @@ func TestGitShimRefusesRemoteAndSubmoduleWritesToTheProtectedRepo(t *testing.T) 
 		{"remote set-url", worktree, env, []string{"remote", "set-url", "up", "https://example.test/other.git"}},
 		{"remote set-branches", worktree, env, []string{"remote", "set-branches", "up", "main"}},
 		{"remote remove", worktree, env, []string{"remote", "remove", "ups"}},
+		{"remote rm", worktree, env, []string{"remote", "rm", "ups"}},
 		{"remote add --mirror", worktree, env, []string{"remote", "add", "--mirror=fetch", "up", "https://example.test/up.git"}},
 		{"remote add after -v", worktree, env, []string{"remote", "-v", "add", "up", "https://example.test/up.git"}},
 		{"submodule add", worktree, env, []string{"submodule", "add", "https://example.test/s.git", "s"}},
@@ -1382,4 +1383,91 @@ func TestGitShimRefusesRemoteAndSubmoduleWritesToTheProtectedRepo(t *testing.T) 
 	if v, _ := gitIn(t, other, nil, "config", "--get", "remote.up.url"); strings.TrimSpace(v) != "https://example.test/up.git" {
 		t.Fatalf("the unrelated repository's remote add did not land: %q", v)
 	}
+}
+
+// The range review's holes, each reproduced on the parent 6d8c63093: the remote write gate lacked the rm alias, the valueless
+// global-option allow-list lacked -v, -h, --no-advice and --list-cmds=<value>, and init/clone did not consume the newer --ref-format
+// spelling. The three tables are red on that parent's shim and green here.
+func TestGitShimRangeReviewHoles(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	outside := filepath.Join(filepath.Dir(main), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("remote_submodule_write_gate", func(t *testing.T) {
+		if out, ok := gitIn(t, main, nil, "remote", "add", "up", "https://example.test/up.git"); !ok {
+			t.Fatalf("the fixture remote: %s", out)
+		}
+		for _, tc := range []struct{ name, line string }{
+			{"remote rm", "git remote rm up"},
+			{"remote remove", "git remote remove up"},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				out, ok := shGit(t, worktree, env, tc.line)
+				if ok || !strings.Contains(out, "aimebu: refused") || !strings.Contains(out, "could redirect his push") {
+					t.Fatalf("%s was not refused: ok=%t out=%q", tc.name, ok, out)
+				}
+			})
+		}
+		if v, has := commonConfigHas(t, main, "remote.up.url"); !has || v != "https://example.test/up.git" {
+			t.Fatalf("a refused write changed the protected remote: %q (has=%t)", v, has)
+		}
+	})
+
+	t.Run("global_options", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, line string
+			refuse     bool
+		}{
+			{"-v", "git -v", false},
+			{"-h", "git -h", false},
+			{"--no-advice", "git --no-advice --version", false},
+			{"--list-cmds=<value>", "git --list-cmds=main", false},
+			{"unknown option still fails closed", "git --totally-unknown-option config --get user.name", true},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				out, ok := shGit(t, worktree, env, tc.line)
+				if tc.refuse {
+					if ok || !strings.Contains(out, "aimebu: refused") {
+						t.Fatalf("%s passed the guard: ok=%t out=%q", tc.name, ok, out)
+					}
+					return
+				}
+				if strings.Contains(out, "aimebu: refused") {
+					t.Fatalf("%s was refused: out=%q", tc.name, out)
+				}
+				if !ok {
+					t.Fatalf("%s failed: out=%q", tc.name, out)
+				}
+			})
+		}
+	})
+
+	t.Run("init_clone_ref_format", func(t *testing.T) {
+		clone := filepath.Join(worktree, ".aimebu", "range-clone")
+		for _, tc := range []struct{ name, line string }{
+			{"init --ref-format separate", "git init -q --ref-format reftable " + outside + "/rf-sep"},
+			{"init --ref-format=value", "git init -q --ref-format=reftable " + outside + "/rf-eq"},
+			{"init --ref-storage-format separate", "git init -q --ref-storage-format reftable " + outside + "/rsf-sep"},
+			{"init --ref-storage-format=value", "git init -q --ref-storage-format=reftable " + outside + "/rsf-eq"},
+			{"clone --ref-format separate", "git clone -q --ref-format reftable " + main + " " + clone + "-sep"},
+			{"clone --ref-format=value", "git clone -q --ref-format=reftable " + main + " " + clone + "-eq"},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				out, _ := shGit(t, worktree, env, tc.line)
+				// The host git may not know a spelling; only the shim's classification is asserted, not git's own answer.
+				if strings.Contains(out, "aimebu: refused") {
+					t.Fatalf("%s was refused: out=%q", tc.name, out)
+				}
+				if strings.Contains(out, "carries more directory arguments") {
+					t.Fatalf("%s was classified as extra positionals: out=%q", tc.name, out)
+				}
+			})
+		}
+	})
 }
