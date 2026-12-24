@@ -36,14 +36,14 @@ func TestMachineAnswersStaleControlAckWithStaleRev(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	hello, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-test",
 		SupportsStopReplay: true, Capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}})
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := conn.Read(ctx); err != nil {
+	if _, _, err := readWithin(t, conn, "hello acknowledgement"); err != nil {
 		t.Fatal(err)
 	}
 	status, card, raw := f.spawnRequest(t, "stale-rev", "worker")
@@ -70,9 +70,7 @@ func TestMachineAnswersStaleControlAckWithStaleRev(t *testing.T) {
 		}
 		// A spawn frame may be queued before the control; skip what is not the control.
 		for {
-			readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_, body, err := conn.Read(readCtx)
-			cancel()
+			_, body, err := readWithin(t, conn, desired+" control")
 			if err != nil {
 				t.Fatalf("%s control not delivered: %v", desired, err)
 			}
@@ -92,14 +90,12 @@ func TestMachineAnswersStaleControlAckWithStaleRev(t *testing.T) {
 
 	ack, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: card.ID,
 		Generation: pause.Generation, Level: "control", Ref: fmt.Sprint(pause.DesiredRev)})
-	writeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	writeCtx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	if err := conn.Write(writeCtx, websocket.MessageText, ack); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, body, err := conn.Read(readCtx)
+	_, body, err := readWithin(t, conn, "answer to the stale ack")
 	if err != nil {
 		t.Fatalf("no answer to the stale ack: %v", err)
 	}

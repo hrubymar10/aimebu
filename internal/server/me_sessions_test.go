@@ -346,9 +346,7 @@ func TestEventSocketClosesWhenItsOwnSessionSignsOut(t *testing.T) {
 	if status, _ := f.as(t, signedIn{f.cookie, f.csrf}, "POST", "/api/logout", map[string]any{}); status != 204 {
 		t.Fatalf("logout = %d", status)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, _, err := c.Read(ctx)
+	_, _, err := readWithin(t, c, "revoked socket close")
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
 		t.Fatalf("revoked socket=%v", err)
 	}
@@ -375,9 +373,7 @@ func TestEventSocketClosesWhenItsSessionIsRevokedFromElsewhere(t *testing.T) {
 	if status, _ := f.as(t, me, "DELETE", "/api/me/sessions/"+otherID, nil); status != 204 {
 		t.Fatalf("revoke = %d", status)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, _, err := c.Read(ctx)
+	_, _, err := readWithin(t, c, "revoked socket close")
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
 		t.Fatalf("revoked socket=%v", err)
 	}
@@ -412,8 +408,8 @@ func TestKickDoesNotBlockNewSocketsWhileClosing(t *testing.T) {
 		// The handshake completes before the handler registers the socket, so the lock shows up one frame later: the
 		// server's ready frame is written only after the registration, so a held lock means this read times out.
 		readFrame(t, fresh)
-	case <-time.After(3 * time.Second):
-		t.Fatal("a new event socket could not connect while a stalled peer's socket was being closed")
+	case <-time.After(waitGuard):
+		timedOut(t, "a new event socket connecting while a stalled peer's socket was being closed", waitGuard)
 	}
 	select {
 	case <-kicked:
@@ -446,9 +442,7 @@ func (f *fixture) dialSocketAs(t *testing.T, who signedIn) *websocket.Conn {
 
 func expectSocketClosed(t *testing.T, conn *websocket.Conn) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, _, err := conn.Read(ctx)
+	_, _, err := readWithin(t, conn, "revoked socket close")
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
 		t.Fatalf("socket=%v, want the policy-violation close", err)
 	}

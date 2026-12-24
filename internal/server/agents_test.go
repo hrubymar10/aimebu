@@ -619,7 +619,7 @@ func TestSpawnReplayChecksAuthorizationFirst(t *testing.T) {
 }
 
 func waitFor(t *testing.T, test func() bool) {
-	waitForGuard(t, 4*time.Second, test)
+	waitForGuard(t, waitGuard, test)
 }
 
 func waitForGuard(t *testing.T, guard time.Duration, test func() bool) {
@@ -631,7 +631,8 @@ func waitForGuard(t *testing.T, guard time.Duration, test func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("timed out waiting for state")
+	dumpGoroutines("state did not arrive")
+	t.Fatalf("timed out waiting for state within %s (the goroutines are on stderr)", guard)
 }
 
 func TestSpawnEchoIdempotencyWriterAndControl(t *testing.T) {
@@ -1104,8 +1105,8 @@ func TestSpawnRetryAfterDeliveryFailureResendsUntilConfirmed(t *testing.T) {
 	select {
 	case err := <-done:
 		logLine(err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("supervisor did not stop")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor stopping", waitGuard)
 	}
 	if strings.Contains(logText(), "aak_") || strings.Contains(logText(), issuedKey) {
 		t.Fatal("raw agent key leaked to supervisor log")

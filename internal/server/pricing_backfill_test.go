@@ -41,7 +41,7 @@ func TestServerAnswersWhilePricingBackfillRuns(t *testing.T) {
 	close(release)
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the backfill did not reach its end")
+	case <-time.After(waitGuard):
+		timedOut(t, "the backfill reaching its end", waitGuard)
 	}
 }

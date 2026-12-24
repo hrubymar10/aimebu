@@ -72,8 +72,9 @@ func connectFakeSupervisor(t *testing.T, f *fixture, keys map[string]string) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Error("supervisor did not stop")
+		case <-time.After(waitGuard):
+			dumpGoroutines("supervisor did not stop")
+			t.Errorf("supervisor did not stop within %s (the goroutines are on stderr)", waitGuard)
 		}
 		journal.Close()
 	})

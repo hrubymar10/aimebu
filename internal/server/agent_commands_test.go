@@ -32,7 +32,7 @@ func (f *fixture) dialCommandMachineCaps(t *testing.T, open []protocol.CommandOp
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.CloseNow() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-commands",
 		SupportsStopReplay: true, SupportsCommands: true, SupportsContainerCommands: containers, CommandOpen: open, CommandExits: exits})
@@ -51,10 +51,8 @@ func readCommandFrame(t *testing.T, conn *websocket.Conn, want func(protocol.Fra
 	// Under full gate load even a frame for a write this test just sent can
 	// take past 10 s to be read: wait generously, the frame either arrives or
 	// the test fails with the real read error, never on a tight budget.
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := conn.Read(ctx)
+		_, raw, err := readWithin(t, conn, "command frame")
 		if err != nil {
 			t.Fatalf("waiting for a frame: %v", err)
 		}
@@ -71,7 +69,7 @@ func readCommandFrame(t *testing.T, conn *websocket.Conn, want func(protocol.Fra
 func writeCommandFrame(t *testing.T, conn *websocket.Conn, frame protocol.Frame) {
 	t.Helper()
 	raw, _ := json.Marshal(frame)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
@@ -208,8 +206,8 @@ func TestRunCommandAfterHelloAckDoesNotWaitForTheRestOfTheHandshake(t *testing.T
 	conn := f.dialCommandMachine(t, nil, nil)
 	select {
 	case <-handshake:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the handshake never queued its hello acknowledgement")
+	case <-time.After(waitGuard):
+		timedOut(t, "the handshake queueing its hello acknowledgement", waitGuard)
 	}
 	answer := make(chan commandCall, 1)
 	go func() {
@@ -218,7 +216,7 @@ func TestRunCommandAfterHelloAckDoesNotWaitForTheRestOfTheHandshake(t *testing.T
 		body, _ := io.ReadAll(resp.Body)
 		answer <- commandCall{resp.StatusCode, body}
 	}()
-	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
+	readCtx, cancelRead := context.WithTimeout(context.Background(), frameReadLimit)
 	defer cancelRead()
 	run := make(chan protocol.Frame, 1)
 	readErr := make(chan error, 1)
@@ -1193,9 +1191,9 @@ func sendCommandReport(t *testing.T, conn *websocket.Conn, machine *machineConn,
 		open = append(open, protocol.CommandOpen{JobID: run.JobID, AgentID: run.AgentID, Generation: run.Generation, Pid: 42})
 	}
 	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, MachineID: machine.id, CommandOpen: open})
-	for deadline := time.Now().Add(5 * time.Second); machine.commandReport.Load() == nil; {
+	for deadline := time.Now().Add(waitGuard); machine.commandReport.Load() == nil; {
 		if time.Now().After(deadline) {
-			t.Fatal("the server never took the report")
+			timedOut(t, "the server taking the report", waitGuard)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -1199,8 +1199,8 @@ func TestPassStartsTheWorktreeRecheckOnceAtStartAndThenOnTheCadence(t *testing.T
 	}
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the re-check did not run at server start (the zero time is due at once)")
+	case <-time.After(waitGuard):
+		timedOut(t, "the re-check running at server start (the zero time is due at once)", waitGuard)
 	}
 	// A pass within the cadence starts no second one.
 	if _, err := d.Pass(context.Background()); err != nil {
@@ -1223,7 +1223,7 @@ func TestPassStartsTheWorktreeRecheckOnceAtStartAndThenOnTheCadence(t *testing.T
 	}
 	releaseOnce()
 	// The first goroutine's own exit also frees the guard; give it a moment to store false.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for d.worktreeSweepRunning.Load() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1232,8 +1232,8 @@ func TestPassStartsTheWorktreeRecheckOnceAtStartAndThenOnTheCadence(t *testing.T
 	}
 	select {
 	case <-recheckDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the re-check did not start again on the shortened cadence")
+	case <-time.After(waitGuard):
+		timedOut(t, "the re-check starting again on the shortened cadence", waitGuard)
 	}
 }
 
@@ -1275,8 +1275,8 @@ func TestPassDoesNotArmTheWorktreeRecheckTheSweepSkipped(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the re-check did not start once the close sweep's hold was released")
+	case <-time.After(waitGuard):
+		timedOut(t, "the re-check starting once the close sweep's hold was released", waitGuard)
 	}
 }
 

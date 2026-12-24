@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func waitRecoveryOptions(t *testing.T, f *fixture, agentID, want string) string 
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	last := ""
 	for {
 		var options string
@@ -113,7 +114,8 @@ func waitRecoveryOptions(t *testing.T, f *fixture, agentID, want string) string 
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("recovery options never contained %q: %s", want, last)
+			dumpGoroutines(fmt.Sprintf("recovery options missing %q", want))
+			t.Fatalf("recovery options never contained %q within %s (the goroutines are on stderr): %s", want, waitGuard, last)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -216,8 +218,8 @@ func TestCompactionLoopGuardFallbacks(t *testing.T) {
 				if frame.Type != protocol.TurnInterrupt || frame.AgentID != agent.ID || frame.TurnID != turn.ID || frame.Reason != "compaction loop" {
 					t.Fatalf("frame=%+v", frame)
 				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("no turn_interrupt frame reached the machine")
+			case <-time.After(waitGuard):
+				timedOut(t, "the turn_interrupt frame reaching the machine", waitGuard)
 			}
 			time.Sleep(50 * time.Millisecond)
 			assertNoControlFrames(t, frames)
@@ -243,8 +245,8 @@ func TestCompactionLoopGuardFallbacks(t *testing.T) {
 			if frame.Type != protocol.TurnInterrupt || frame.TurnID != turn.ID {
 				t.Fatalf("frame=%+v", frame)
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("no turn_interrupt frame reached the machine")
+		case <-time.After(waitGuard):
+			timedOut(t, "the turn_interrupt frame reaching the machine", waitGuard)
 		}
 		assertNoControlFrames(t, frames)
 		if desired := loopAgentDesired(t, f, agent.ID); desired != "not_accepting" {

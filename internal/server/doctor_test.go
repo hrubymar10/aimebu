@@ -60,8 +60,8 @@ func TestDoctorDatabaseConcurrentRequestIsBusy(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first request did not enter integrity check")
+	case <-time.After(waitGuard):
+		timedOut(t, "the first request entering the integrity check", waitGuard)
 	}
 	status, _ := doctorRequest(t, f, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+key) })
 	if status != http.StatusTooManyRequests {

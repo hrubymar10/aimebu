@@ -72,13 +72,13 @@ func TestLocalSupervisorMismatchPausesDispatchAndOffersRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), waitGuard)
 		defer cancel()
 		hello, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "local-journal", SupervisorVersion: version, SupervisorEnvironment: environment, SupportsRetireAtIdle: retire})
 		if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 			t.Fatal(err)
 		}
-		_, raw, err := conn.Read(ctx)
+		_, raw, err := readWithin(t, conn, "hello acknowledgement")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,9 +90,7 @@ func TestLocalSupervisorMismatchPausesDispatchAndOffersRestart(t *testing.T) {
 	}
 	old := dial("old-build", "old-environment", true)
 	defer old.CloseNow()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	_, raw, err := old.Read(ctx)
+	_, raw, err := readWithin(t, old, "retire at idle")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,13 +139,13 @@ func TestUpgradedSupervisorWaitsForMatchingServerBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitGuard)
 	defer cancel()
 	hello, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "local-journal", SupervisorVersion: "new-supervisor", SupervisorEnvironment: "new-environment", SupportsRetireAtIdle: true})
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err := conn.Read(ctx)
+	_, raw, err := readWithin(t, conn, "hello acknowledgement")
 	if err != nil {
 		t.Fatal(err)
 	}

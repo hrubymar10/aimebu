@@ -29,7 +29,7 @@ func (f *fixture) dialInstanceBuildErr(journal, build string, agents []protocol.
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: journal,
 		SupervisorVersion: build, SupportsRetireAtIdle: true, SupportsStopReplay: true, Agents: agents})
@@ -173,12 +173,12 @@ func TestRetiringInstanceStaleGenerationIsRefusedWithoutAReport(t *testing.T) {
 
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: agent.ID, TurnID: turn.ID, Generation: 0,
 		Exit: &adapter.ExitInfo{ExitCode: 0}})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := old.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, data, err := old.Read(ctx)
+	_, data, err := readWithin(t, old, "answer to the stale process frame")
 	if err != nil {
 		t.Fatalf("no answer to the stale process frame: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestOldBuildHelloAfterMatchingCurrentClosesIsAdmittedAsCurrent(t *testing.T
 	if err := current.CloseNow(); err != nil {
 		t.Fatalf("closing the matching-build current connection: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		f.srv.machineMu.Lock()
 		gone := f.srv.machines[f.machineID] == nil && f.srv.retiringMachines[f.machineID]["journal-stay"] == nil
@@ -223,7 +223,7 @@ func TestOldBuildHelloAfterMatchingCurrentClosesIsAdmittedAsCurrent(t *testing.T
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the closed matching-build current connection was still registered")
+			timedOut(t, "the closed matching-build current connection unregistering", waitGuard)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -270,12 +270,12 @@ func TestStaleGenerationFromTheActiveConnectionIsStillReported(t *testing.T) {
 	}
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: agent.ID, TurnID: turn.ID, Generation: 0,
 		Exit: &adapter.ExitInfo{ExitCode: 0}})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, data, err := conn.Read(ctx)
+	_, data, err := readWithin(t, conn, "answer to the stale process frame")
 	if err != nil {
 		t.Fatalf("no answer to the stale process frame: %v", err)
 	}
@@ -380,9 +380,9 @@ func TestRetiringSwapRacesAStaleFrameAndReportsNothing(t *testing.T) {
 	// connection, some on one in the retiring set, while the hellos above flip the flag under the server's lock.
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: agent.ID, TurnID: turn.ID, Generation: 0,
 		Exit: &adapter.ExitInfo{ExitCode: 0}})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	var helloErr error
 	for time.Now().Before(deadline) {
 		select {

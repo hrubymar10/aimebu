@@ -22,7 +22,7 @@ func writeRawMachineFrame(t *testing.T, conn *websocket.Conn, frame map[string]a
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
@@ -32,10 +32,8 @@ func writeRawMachineFrame(t *testing.T, conn *websocket.Conn, frame map[string]a
 // readRawMachineFrame reads frames until one the test waits for, spelled as JSON.
 func readRawMachineFrame(t *testing.T, conn *websocket.Conn, want func(frame map[string]any) bool) map[string]any {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := conn.Read(ctx)
+		_, raw, err := readWithin(t, conn, "raw machine frame")
 		if err != nil {
 			t.Fatalf("waiting for a frame: %v", err)
 		}

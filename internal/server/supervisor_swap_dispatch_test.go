@@ -61,7 +61,7 @@ func TestSupervisorSwapDropsThePreviousInstanceAfterTheAck(t *testing.T) {
 		}
 	}()
 	failed := dial("failed")
-	waitForGuard(t, 3*time.Second, func() bool { return pendingRetire() != nil })
+	waitForGuard(t, waitGuard, func() bool { return pendingRetire() != nil })
 	f.srv.machineMu.Lock()
 	failedConn := f.srv.machines[f.machineID]
 	f.srv.machineMu.Unlock()
@@ -69,7 +69,7 @@ func TestSupervisorSwapDropsThePreviousInstanceAfterTheAck(t *testing.T) {
 	failed.CloseNow()
 	f.srv.spawnMu.Unlock()
 	locked = false
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		return f.srv.machines[f.machineID] == previous && !previous.retiring && f.srv.retiringMachines[f.machineID]["old"] == nil
@@ -82,12 +82,12 @@ func TestSupervisorSwapDropsThePreviousInstanceAfterTheAck(t *testing.T) {
 	f.srv.spawnMu.Lock()
 	locked = true
 	current := dial("new")
-	waitForGuard(t, 3*time.Second, func() bool { return pendingRetire() == previous })
+	waitForGuard(t, waitGuard, func() bool { return pendingRetire() == previous })
 	f.srv.spawnMu.Unlock()
 	locked = false
 	readCommandFrame(t, current, func(frame protocol.Frame) bool { return frame.Type == protocol.HelloAck })
 	readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.RetireAtIdle })
-	waitForGuard(t, 3*time.Second, func() bool { return pendingRetire() == nil })
+	waitForGuard(t, waitGuard, func() bool { return pendingRetire() == nil })
 	if c, err := f.srv.machineForDispatch(f.machineID); err != nil || c.journalID != "new" {
 		t.Fatalf("the acked replacement does not dispatch: %+v %v", c, err)
 	}
@@ -118,7 +118,7 @@ func TestSupervisorSwapKeepsDispatchAvailable(t *testing.T) {
 	}()
 	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID,
 		JournalID: "new", SupervisorVersion: "matching", SupportsRetireAtIdle: true, SupportsAgentKeys: true})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		return f.srv.machines[f.machineID] != nil && f.srv.machines[f.machineID].journalID == "new" &&

@@ -214,14 +214,14 @@ func TestCLIProfileRemovalNotifiesOpenUsagesView(t *testing.T) {
 	done := make(chan struct{})
 	defer func() { cancel(); <-done }()
 	go func() { reader.Run(ctx); close(done) }()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(waitGuard)
 	for {
 		if _, ok := reader.StoredProfile("claude-code", "old"); ok {
 			break
 		}
 		select {
 		case <-deadline:
-			t.Fatal("initial stored profile was not published")
+			timedOut(t, "the initial stored profile being published", waitGuard)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

@@ -122,10 +122,10 @@ func TestTheCodexOverwriteCheckRunsOnUsageRefreshesAndBeforeTurns(t *testing.T) 
 		t.Fatal(err)
 	}
 	f.srv.usagesChanged()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for readLive(t, live) != rotated {
 		if time.Now().After(deadline) {
-			t.Fatalf("a usage refresh did not put the newest login back: %s", readLive(t, live))
+			timedOut(t, "a usage refresh putting the newest login back", waitGuard)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -260,10 +260,10 @@ func TestBackupDatabaseCleansSnapshotAfterClientDisconnect(t *testing.T) {
 	cancel()
 	response.Body.Close()
 	close(release)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for f.srv.backupActive.Load() {
 		if time.Now().After(deadline) {
-			t.Fatal("snapshot request did not finish")
+			timedOut(t, "the snapshot request finishing", waitGuard)
 		}
 		time.Sleep(time.Millisecond)
 	}

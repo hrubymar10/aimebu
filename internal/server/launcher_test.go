@@ -34,8 +34,8 @@ func TestOwnerEnablesMachineLauncherBeforeCatalogSpawn(t *testing.T) {
 	go client.RunOnce(ctx)
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	resp := f.request(http.MethodGet, base, nil, false)
 	var listed struct {
@@ -169,8 +169,8 @@ func TestLauncherPreflightRejectsSpawnBeforeAgentCreation(t *testing.T) {
 	go client.RunOnce(ctx)
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	command := filepath.Join(t.TempDir(), "launcher")
 	if err := testenv.WriteExecutable(command, []byte("#!/bin/sh\necho fixture-version\n"), 0755); err != nil {
@@ -385,8 +385,8 @@ func TestOwnerAddsAMistralVibeHarness(t *testing.T) {
 	go client.RunOnce(ctx)
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	path := filepath.Join(t.TempDir(), "vibe")
 	if err := testenv.WriteExecutable(path, []byte("#!/bin/sh\necho 'vibe 2.25.0'\n"), 0755); err != nil {
@@ -468,8 +468,8 @@ func TestOwnerAddsADockerOpenCodeHarness(t *testing.T) {
 	go client.RunOnce(ctx)
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	path := filepath.Join(t.TempDir(), "opencode-docker")
 	if err := testenv.WriteExecutable(path, []byte("#!/bin/sh\necho 1.19.4\n"), 0755); err != nil {
@@ -537,8 +537,8 @@ func TestLauncherListSaysWhyAContainerVersionIsUnknown(t *testing.T) {
 	go client.RunOnce(ctx)
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	path := filepath.Join(t.TempDir(), "claude-docker")
 	if err := testenv.WriteExecutable(path, []byte("#!/bin/sh\necho 2.1.310 (Claude Code)\n"), 0755); err != nil {

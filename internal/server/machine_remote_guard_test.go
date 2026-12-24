@@ -677,13 +677,13 @@ func TestRemoteMachineConnectionRefusedWhileDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: remote, JournalID: "journal-remote"})
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err = conn.Read(ctx)
+	_, raw, err = readWithin(t, conn, "answer to the refused hello")
 	if err != nil {
 		t.Fatalf("no answer to the refused hello: %v", err)
 	}
@@ -775,13 +775,13 @@ func TestRemoteMachineConnectionAdmittedWhenForceEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	rawHello, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: remote, JournalID: "journal-remote"})
 	if err := conn.Write(ctx, websocket.MessageText, rawHello); err != nil {
 		t.Fatal(err)
 	}
-	_, frameRaw, err := conn.Read(ctx)
+	_, frameRaw, err := readWithin(t, conn, "answer to the admitted hello")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -794,14 +794,13 @@ func TestRemoteMachineConnectionAdmittedWhenForceEnabled(t *testing.T) {
 	}
 	// The admitted connection is delivered its pending spawn: the next frames on the websocket name it (hello_ack and
 	// the machine's desired state may come first).
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		if time.Now().After(deadline) {
-			t.Fatal("the pending spawn was not delivered to the admitted machine")
+			dumpGoroutines("pending spawn delivery")
+			t.Fatalf("the pending spawn was not delivered to the admitted machine within %s (the goroutines are on stderr)", waitGuard)
 		}
-		readCtx, readCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, frameRaw, err := conn.Read(readCtx)
-		readCancel()
+		_, frameRaw, err := readWithin(t, conn, "pending spawn frame")
 		if err != nil {
 			t.Fatalf("reading the admitted connection: %v", err)
 		}

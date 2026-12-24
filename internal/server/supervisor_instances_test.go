@@ -42,7 +42,7 @@ func dialInstanceFrames(t *testing.T, f *fixture, journal, build, environment st
 
 func waitForActiveInstance(t *testing.T, f *fixture, activeJournal, retiringJournal string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		active, err := f.srv.machineForDispatch(f.machineID)
 		f.srv.machineMu.Lock()
@@ -82,7 +82,7 @@ func TestSupervisorSwapKeepsWarmToolboxUntilOldProcessEnds(t *testing.T) {
 	}
 	readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.RetireAtIdle })
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
 		if err != nil {
@@ -125,7 +125,7 @@ func TestSupervisorRestartKeepsWarmToolboxUntilNextDelivery(t *testing.T) {
 	}
 	old, _ := dialInstance(t, f, "first-journal", "first", []string{agent.ID}, nil)
 	_ = old.CloseNow()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		if _, err := f.srv.machineForOwner(f.machineID, "first-journal"); err != nil {
 			break
@@ -287,7 +287,7 @@ func TestSupervisorInstancesRouteCommandLogAndEndToOwner(t *testing.T) {
 	answered := make(chan commandAnswer, 1)
 	go func() {
 		frame, err := f.srv.machineCommand(context.Background(), f.machineID,
-			protocol.Frame{V: protocol.Version, Type: protocol.CommandLogRead, JobID: run.JobID, ReqID: "owner-log", LogPath: job.LogPath}, 5*time.Second)
+			protocol.Frame{V: protocol.Version, Type: protocol.CommandLogRead, JobID: run.JobID, ReqID: "owner-log", LogPath: job.LogPath}, waitGuard)
 		answered <- commandAnswer{frame, err}
 	}()
 	logRead := readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandLogRead })
@@ -297,8 +297,8 @@ func TestSupervisorInstancesRouteCommandLogAndEndToOwner(t *testing.T) {
 		if result.err != nil || result.frame.Log != "old output" {
 			t.Fatalf("owner log %+v %v", result.frame, result.err)
 		}
-	case <-time.After(6 * time.Second):
-		t.Fatal("owner did not answer log")
+	case <-time.After(waitGuard):
+		timedOut(t, "the owner answering log", waitGuard)
 	}
 	writeCommandFrame(t, current, commandEndedFrame(run, run.Generation, 0))
 	denied := readCommandFrame(t, current, func(frame protocol.Frame) bool { return frame.Type == protocol.Error && frame.JobID == run.JobID })
@@ -323,7 +323,7 @@ func handoverKeyScenario(t *testing.T) {
 	}
 	old, _ := dialInstance(t, f, "first-journal", "first", []string{agent.ID}, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "idle"}}, Processes: 1}})
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		oldConn, _ := f.srv.machineForOwner(f.machineID, "first-journal")
 		oldConn.warmMu.Lock()
@@ -350,7 +350,7 @@ func handoverKeyScenario(t *testing.T) {
 		t.Fatalf("warm handover gate %v: %v", blocked, err)
 	}
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 2, Agents: []protocol.WarmAgent{}, Processes: 0}})
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(waitGuard)
 	for {
 		blocked, err = f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
 		if err != nil {
@@ -391,7 +391,7 @@ func TestDeadRetiringInstanceStopsRefusingDeliveries(t *testing.T) {
 	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
 		Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "idle"}}, Processes: 1}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		c := f.srv.machines[f.machineID]
@@ -404,7 +404,7 @@ func TestDeadRetiringInstanceStopsRefusingDeliveries(t *testing.T) {
 	})
 	// The old instance dies hard: its connection closes without a clean report and is kept with the frozen warm list.
 	_ = old.CloseNow()
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		return f.srv.machines[f.machineID] == nil && f.srv.retiringMachines[f.machineID]["first-journal"] != nil
@@ -412,7 +412,7 @@ func TestDeadRetiringInstanceStopsRefusingDeliveries(t *testing.T) {
 	f.srv.Version = "second"
 	current, _ := dialInstance(t, f, "second-journal", "second", nil, nil)
 	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
 		if err != nil {
@@ -440,7 +440,7 @@ func TestFreshlyClosedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
 	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
 		Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "idle"}}, Processes: 1}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		c := f.srv.machines[f.machineID]
@@ -452,7 +452,7 @@ func TestFreshlyClosedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
 		return c.warm != nil
 	})
 	_ = old.CloseNow()
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		return f.srv.machines[f.machineID] == nil && f.srv.retiringMachines[f.machineID]["first-journal"] != nil
@@ -460,7 +460,7 @@ func TestFreshlyClosedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
 	f.srv.Version = "second"
 	current, _ := dialInstance(t, f, "second-journal", "second", nil, nil)
 	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		c := f.srv.machines[f.machineID]
@@ -489,7 +489,7 @@ func TestConnectedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
 	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
 		Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "busy"}}, Processes: 1}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		c := f.srv.machines[f.machineID]
@@ -503,7 +503,7 @@ func TestConnectedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
 	f.srv.Version = "second"
 	current, _ := dialInstance(t, f, "second-journal", "second", nil, nil)
 	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		return f.srv.machines[f.machineID] != nil && f.srv.machines[f.machineID].journalID == "second-journal" &&
@@ -526,7 +526,7 @@ func TestSupervisorInstancesMachineWideStateComesFromActive(t *testing.T) {
 	readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.RetireAtIdle })
 	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.HarnessStatus,
 		Harnesses: []protocol.HarnessRow{{HarnessSetting: protocol.HarnessSetting{Tool: "fake", Variant: "new"}}}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		rows, err := f.db.MachineHarnesses(t.Context(), f.machineID)
 		return err == nil && len(rows) == 1 && rows[0].Variant == "new"
 	})
@@ -554,7 +554,7 @@ func TestSupervisorInstancesSumWarmReports(t *testing.T) {
 		Warm: &protocol.WarmReport{Seq: 1, Processes: 1, Agents: []protocol.WarmAgent{{AgentID: "old-agent", State: "idle"}}}})
 	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
 		Warm: &protocol.WarmReport{Seq: 1, Processes: 2}})
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.warmSeenMu.Lock()
 		defer f.srv.warmSeenMu.Unlock()
 		return f.srv.warmSeen[f.machineID].count == 3
@@ -612,7 +612,7 @@ func TestCommandRunGoesToTheInstanceTheJobNames(t *testing.T) {
 	answered := make(chan error, 1)
 	go func() {
 		_, err := f.srv.machineCommand(context.Background(), f.machineID, protocol.Frame{V: protocol.Version, Type: protocol.CommandRun, ReqID: job.ID, JobID: job.ID,
-			AgentID: agent.ID, Command: &protocol.CommandSpec{JobID: job.ID, AgentID: agent.ID, Cmd: job.Cmd, CheckoutPath: "/tmp/toolbox"}}, 3*time.Second)
+			AgentID: agent.ID, Command: &protocol.CommandSpec{JobID: job.ID, AgentID: agent.ID, Cmd: job.Cmd, CheckoutPath: "/tmp/toolbox"}}, waitGuard)
 		answered <- err
 	}()
 	run := readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandRun })

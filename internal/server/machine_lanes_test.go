@@ -112,7 +112,7 @@ func waitFrameWithin(t *testing.T, conn *websocket.Conn, want func(protocol.Fram
 	t.Helper()
 	ch := make(chan frameResult, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), frameReadLimit)
 		defer cancel()
 		for {
 			_, raw, err := conn.Read(ctx)
@@ -138,7 +138,7 @@ func waitFrameWithin(t *testing.T, conn *websocket.Conn, want func(protocol.Fram
 		}
 		return result.frame
 	case <-time.After(guard):
-		t.Fatalf("%s did not arrive within %s", what, guard)
+		timedOut(t, what, guard)
 		return protocol.Frame{}
 	}
 }
@@ -203,7 +203,7 @@ func waitCondition(t *testing.T, guard time.Duration, what string, cond func() b
 	deadline := time.Now().Add(guard)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+			timedOut(t, what, guard)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -313,7 +313,7 @@ func TestHeldAnswerDoesNotFillInboundQueueWithOtherAgentActivity(t *testing.T) {
 		writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Activity, AgentID: agentB.ID, Generation: 0,
 			TurnID: turnB.ID, SourceEventID: fmt.Sprintf("b-%d", i), Summary: "working"})
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		ids := eventSourceIDs(t, f, turnB.ID, "supervisor_activity")
 		if len(ids) == activities {
@@ -627,7 +627,7 @@ func TestInboundEnqueueAndStopRace(t *testing.T) {
 			frame := protocol.Frame{V: protocol.Version, Type: protocol.Activity, AgentID: agent.ID, Generation: 0,
 				TurnID: turn.ID, SourceEventID: fmt.Sprintf("r-%d", i), Summary: "working"}
 			raw, _ := json.Marshal(frame)
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 			err := conn.Write(ctx, websocket.MessageText, raw)
 			cancel()
 			if err != nil {
@@ -824,8 +824,8 @@ func TestWriterQueueTransientRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("send during transient full queue: %v", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("sender did not recover when writer drained")
+	case <-time.After(waitGuard):
+		timedOut(t, "the sender recovering when the writer drained", waitGuard)
 	}
 	next := <-c.sendQueue
 	if next.Type != protocol.Pong || next.ReqID != "after" {
@@ -913,8 +913,8 @@ func TestWriterQueueCompetingFailureAndShutdown(t *testing.T) {
 			if !errors.Is(err, ErrMachineUnavailable) {
 				t.Fatalf("shutdown err = %v", err)
 			}
-		case <-time.After(time.Second):
-			t.Fatal("sender did not return promptly on shutdown")
+		case <-time.After(waitGuard):
+			timedOut(t, "the sender returning on shutdown", waitGuard)
 		}
 		if cause := c.disconnectCause(); cause != "server shutting down" {
 			t.Fatalf("cause = %q", cause)

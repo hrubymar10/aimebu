@@ -65,8 +65,8 @@ func TestSetUsagesWaitsForStartedRefreshesWithoutCancellingSwitchWork(t *testing
 	}
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the switch did not start a usage refresh")
+	case <-time.After(waitGuard):
+		timedOut(t, "the switch starting a usage refresh", waitGuard)
 	}
 
 	next, err := newIsolatedUsages(t.TempDir())
@@ -90,8 +90,8 @@ func TestSetUsagesWaitsForStartedRefreshesWithoutCancellingSwitchWork(t *testing
 	unblock()
 	select {
 	case <-swapped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("SetUsages did not return after the refresh finished")
+	case <-time.After(waitGuard):
+		timedOut(t, "SetUsages returning after the refresh finished", waitGuard)
 	}
 
 	for i := 0; i < 10; i++ {

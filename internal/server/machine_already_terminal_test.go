@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/goccy/go-json"
@@ -28,13 +27,13 @@ func TestTerminalMismatchExitIsRefusedAsAlreadyTerminal(t *testing.T) {
 	}
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: agent.ID, TurnID: turn.ID, Generation: turn.Generation,
 		Exit: &adapter.ExitInfo{ExitCode: 0}})
-	readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	writeCtx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := conn.Write(readCtx, websocket.MessageText, raw); err != nil {
+		if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
 			t.Fatal(err)
 		}
-		_, data, err := conn.Read(readCtx)
+		_, data, err := readWithin(t, conn, "answer to the mismatched process frame")
 		if err != nil {
 			t.Fatalf("no answer to the mismatched process frame: %v", err)
 		}

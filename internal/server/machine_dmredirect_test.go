@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/goccy/go-json"
@@ -46,12 +45,12 @@ func TestMachineAnswerFromPersonDMFollowsLiveRoomReference(t *testing.T) {
 		sum := sha256.Sum256([]byte(candidate))
 		raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agent.ID,
 			Generation: 0, TurnID: turn.ID, AnswerRev: 0, Digest: hex.EncodeToString(sum[:]), Candidate: candidate})
-		ioCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		ioCtx, cancel := context.WithTimeout(ctx, waitGuard)
 		defer cancel()
 		if err := conn.Write(ioCtx, websocket.MessageText, raw); err != nil {
 			t.Fatal(err)
 		}
-		_, raw, err = conn.Read(ioCtx)
+		_, raw, err = readWithin(t, conn, "answer receipt")
 		if err != nil {
 			t.Fatal(err)
 		}

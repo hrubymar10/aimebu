@@ -238,7 +238,7 @@ func TestAgentSweepRaceKeepsTheRowReadyAndTheAgentFailsItsSpawn(t *testing.T) {
 	rawMessage := protocol.SpawnCheckoutGonePrefix + "/removed/agent-worktree"
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.SpawnResult, AgentID: own.AgentID, Generation: card.Generation,
 		ReqID: fmt.Sprintf("%s/%d", own.AgentID, card.Generation), Result: "error", Message: rawMessage})
-	writeCtx, writeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), waitGuard)
 	defer writeCancel()
 	if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
@@ -451,8 +451,8 @@ func TestAgentToolResumeWaitsForTheAgentWorktreeLock(t *testing.T) {
 	var p posted
 	select {
 	case p = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the resume did not finish after the lock was released")
+	case <-time.After(waitGuard):
+		timedOut(t, "the resume finishing after the lock was released", waitGuard)
 	}
 	if p.err != nil {
 		t.Fatalf("the resume request failed: %v", p.err)

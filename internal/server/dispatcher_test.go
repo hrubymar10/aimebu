@@ -498,13 +498,13 @@ func TestPassDoesNotWaitForTheCloseSweep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Pass waited for the close sweep")
+	case <-time.After(waitGuard):
+		timedOut(t, "Pass returning without waiting for the close sweep", waitGuard)
 	}
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the close sweep never started")
+	case <-time.After(waitGuard):
+		timedOut(t, "the close sweep starting", waitGuard)
 	}
 	d.lastWorktreeSweep = time.Now().Add(-2 * time.Minute)
 	if _, err := d.Pass(context.Background()); err != nil {
@@ -516,11 +516,11 @@ func TestPassDoesNotWaitForTheCloseSweep(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	releaseOnce()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for d.worktreeSweepRunning.Load() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if d.worktreeSweepRunning.Load() {
-		t.Fatal("the sweep never finished")
+		timedOut(t, "the sweep finishing", waitGuard)
 	}
 }

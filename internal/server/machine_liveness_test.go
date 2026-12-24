@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -54,14 +55,15 @@ func TestMachineHeldWriterDoesNotDelayFrameBehindHeartbeat(t *testing.T) {
 			writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: heartbeat})
 			writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, MachineID: machine.id,
 				CommandOpen: []protocol.CommandOpen{{JobID: "job-behind-heartbeat", AgentID: "agt_test", Generation: 0, Pid: 42}}})
-			deadline := time.Now().Add(5 * time.Second)
+			deadline := time.Now().Add(waitGuard)
 			for {
 				snapshot := machine.commandReport.Load()
 				if snapshot != nil && snapshot.ids["job-behind-heartbeat"] {
 					return
 				}
 				if time.Now().After(deadline) {
-					t.Fatal("a held writer delayed the frame queued behind " + heartbeat)
+					dumpGoroutines("a held writer delayed the frame queued behind " + heartbeat)
+					t.Fatalf("a held writer delayed the frame queued behind %s within %s (the goroutines are on stderr)", heartbeat, waitGuard)
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -139,8 +141,8 @@ func TestMachineReconnectAnswersHeartbeatWhilePendingSpawnsWaitForWriter(t *test
 	readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.HelloAck })
 	select {
 	case <-handshake:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the reconnecting handshake never queued its hello acknowledgement")
+	case <-time.After(waitGuard):
+		timedOut(t, "the reconnecting handshake queueing its hello acknowledgement", waitGuard)
 	}
 
 	held := make(chan struct{})
@@ -164,10 +166,8 @@ func TestMachineReconnectAnswersHeartbeatWhilePendingSpawnsWaitForWriter(t *test
 
 	release()
 	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ping})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := conn.Read(ctx)
+		_, raw, err := readWithin(t, conn, "pong for the reconnecting supervisor's ping")
 		if err != nil {
 			t.Fatalf("a held writer left the reconnecting supervisor's ping unanswered during the handshake: %v", err)
 		}
@@ -216,7 +216,7 @@ func clearCapturedEvents(transport *captureTransport) {
 
 func waitMachineWarning(t *testing.T, transport *captureTransport, phrase string) *sentry.Event {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		telemetry.Current().Flush(time.Second)
 		for _, event := range reportedEvents(transport) {
@@ -225,7 +225,8 @@ func waitMachineWarning(t *testing.T, transport *captureTransport, phrase string
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no warning %q arrived", phrase)
+			dumpGoroutines(fmt.Sprintf("warning %q missing", phrase))
+			t.Fatalf("no warning %q arrived within %s (the goroutines are on stderr)", phrase, waitGuard)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -257,10 +258,11 @@ func TestMachineSeenFlushDeadlineIsOnlyLogged(t *testing.T) {
 	}
 	conn, machine := f.dialReportingInstance(t, "journal-seen-deadline", true)
 	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Pong})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for machine.lastSeenFlushFailures.Load() < 2 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the flusher made %d failed attempts, want at least 2 while saves time out", machine.lastSeenFlushFailures.Load())
+			dumpGoroutines("the flusher attempts")
+			t.Fatalf("the flusher made %d failed attempts within %s, want at least 2 while saves time out (the goroutines are on stderr)", machine.lastSeenFlushFailures.Load(), waitGuard)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -311,10 +313,11 @@ func TestMachineSeenStaleEscalatesOncePerEpisode(t *testing.T) {
 	clearCapturedEvents(transport)
 	telemetry.ResetCaptured()
 	failures := machine.lastSeenFlushFailures.Load()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for machine.lastSeenFlushFailures.Load() < failures+2 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the flusher made %d failed attempts, want at least %d", machine.lastSeenFlushFailures.Load(), failures+2)
+			dumpGoroutines("the flusher attempts")
+			t.Fatalf("the flusher made %d failed attempts within %s, want at least %d (the goroutines are on stderr)", machine.lastSeenFlushFailures.Load(), waitGuard, failures+2)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

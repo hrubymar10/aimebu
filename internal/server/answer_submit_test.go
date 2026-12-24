@@ -84,8 +84,9 @@ func installAnswerMachine(t *testing.T, f *fixture, supported, answerSubmit bool
 					if waiter != nil {
 						waiter <- protocol.Frame{V: protocol.Version, Type: protocol.AnswerSubmitResult, ReqID: frame.ReqID, Result: receipt.Result, Digest: receipt.Digest}
 					}
-				case <-time.After(5 * time.Second):
-					t.Error("the server never receipted the submitted answer")
+				case <-time.After(waitGuard):
+					dumpGoroutines("the server never receipted the submitted answer")
+					t.Errorf("the server never receipted the submitted answer within %s (the goroutines are on stderr)", waitGuard)
 				case <-machine.done:
 					return
 				}
@@ -270,8 +271,8 @@ func TestAnswerSubmitPendingReplyEndsWithTheConnection(t *testing.T) {
 		if frame.Type != protocol.AnswerSubmit {
 			t.Fatalf("frame %+v", frame)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no answer_submit frame reached the machine")
+	case <-time.After(waitGuard):
+		timedOut(t, "the answer_submit frame reaching the machine", waitGuard)
 	}
 	// The stand-in supervisor dies without answering.
 	closeMachine()

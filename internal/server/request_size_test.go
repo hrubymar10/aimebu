@@ -122,12 +122,12 @@ func TestSlowJSONBodyMeetsAReadDeadline(t *testing.T) {
 	if _, err := conn.Write([]byte(request)); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(waitGuard)); err != nil {
 		t.Fatal(err)
 	}
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
-		t.Fatalf("no answer for a stalled body within 5s: %v (elapsed %v)", err, time.Since(start))
+		t.Fatalf("no answer for a stalled body within %s: %v (elapsed %v)", waitGuard, err, time.Since(start))
 	}
 	response.Body.Close()
 	if response.StatusCode != 400 {

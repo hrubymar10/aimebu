@@ -174,10 +174,8 @@ func TestMachineReadLoopAnswersPingWhileWarmWriteIsSlow(t *testing.T) {
 		t.Fatal("warm write did not begin")
 	}
 	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ping})
-	readCtx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := conn.Read(readCtx)
+		_, raw, err := readWithin(t, conn, "pong after warm write")
 		if err != nil {
 			t.Fatalf("ping stalled behind warm write: %v", err)
 		}
@@ -905,7 +903,7 @@ func TestQueueFullStopsReportWarningWithFixedCause(t *testing.T) {
 
 // machineWaitGuard is how long the machine-wire tests wait for a state that stays once it is reached. It only stops a test that would
 // otherwise hang for good; the tests never depend on how soon a state arrives, so a loaded machine makes them slower, not red.
-const machineWaitGuard = 30 * time.Second
+const machineWaitGuard = waitGuard
 
 func TestMachineReconnectReplaysExitWithoutRerun(t *testing.T) {
 	t.Parallel()
@@ -1144,21 +1142,20 @@ func TestMachineRejectsStaleGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-test", Agents: []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}}})
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = conn.Read(ctx)
-	if err != nil {
+	if _, _, err = readWithin(t, conn, "hello acknowledgement"); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ = json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: agent.ID, Generation: 1, TurnID: turn.ID, Level: "accepted"})
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, data, err := conn.Read(ctx)
+	_, data, err := readWithin(t, conn, "stale generation answer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1205,12 +1202,12 @@ func TestMachineRejectsAnswerForAnotherAgentsTurn(t *testing.T) {
 	send := func(agentID string) protocol.Frame {
 		t.Helper()
 		raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agentID, Generation: 0, TurnID: turnB.ID, AnswerRev: 0, Digest: digest, Candidate: candidate})
-		ioCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		ioCtx, cancel := context.WithTimeout(ctx, waitGuard)
 		defer cancel()
 		if err := conn.Write(ioCtx, websocket.MessageText, raw); err != nil {
 			t.Fatal(err)
 		}
-		_, raw, err := conn.Read(ioCtx)
+		_, raw, err := readWithin(t, conn, "foreign answer response")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1270,13 +1267,13 @@ func TestMachineRejectedFrameReachesSentry(t *testing.T) {
 	otherConn := other.dialMachine(t, nil)
 	defer otherConn.Close(websocket.StatusNormalClosure, "")
 	foreignRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: "agt_not_on_that_machine", Generation: 0})
-	foreignCtx, foreignCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	foreignCtx, foreignCancel := context.WithTimeout(context.Background(), waitGuard)
 	defer foreignCancel()
 	if err := otherConn.Write(foreignCtx, websocket.MessageText, foreignRaw); err != nil {
 		t.Fatal(err)
 	}
 	// The error frame back proves the server read and refused it before the assertion runs.
-	if _, _, err := otherConn.Read(foreignCtx); err != nil {
+	if _, _, err := readWithin(t, otherConn, "foreign process refusal"); err != nil {
 		t.Fatal(err)
 	}
 	candidate := `{"messages":[]}`
@@ -1285,12 +1282,12 @@ func TestMachineRejectedFrameReachesSentry(t *testing.T) {
 	send := func(agentID string) protocol.Frame {
 		t.Helper()
 		raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agentID, Generation: 0, TurnID: turnB.ID, AnswerRev: 0, Digest: digest, Candidate: candidate})
-		ioCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		ioCtx, cancel := context.WithTimeout(ctx, waitGuard)
 		defer cancel()
 		if err := conn.Write(ioCtx, websocket.MessageText, raw); err != nil {
 			t.Fatal(err)
 		}
-		_, raw, err := conn.Read(ioCtx)
+		_, raw, err := readWithin(t, conn, "foreign agent answer response")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1347,7 +1344,7 @@ func TestMachineSpawnResultRefusalIsNotAServerError(t *testing.T) {
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.SpawnResult, AgentID: agent.ID, Generation: card.Generation,
 		ReqID: fmt.Sprintf("%s/%d", agent.ID, card.Generation), Result: "error",
 		Message: "the agent's previous process could not be confirmed ended"})
-	writeCtx, writeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), waitGuard)
 	defer writeCancel()
 	if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
@@ -1396,14 +1393,14 @@ func TestMachineAnswerDuringImportReplaysAfterReconnect(t *testing.T) {
 	frame := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agent.ID,
 		Generation: 0, TurnID: turn.ID, AnswerRev: 0, Digest: digest, Candidate: candidate}
 	raw, _ := json.Marshal(frame)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	f.srv.maintenance.Store(true)
 	defer f.srv.maintenance.Store(false)
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+	if _, _, err := readWithin(t, conn, "maintenance close"); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
 		t.Fatalf("machine socket after import frame: %v", err)
 	}
 	if _, _, err := f.db.ReceiptByTurn(ctx, turn.ID, 0); err == nil {
@@ -1415,7 +1412,7 @@ func TestMachineAnswerDuringImportReplaysAfterReconnect(t *testing.T) {
 	if err := reconnected.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, reply, err := reconnected.Read(ctx)
+	_, reply, err := readWithin(t, reconnected, "replayed answer receipt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1450,14 +1447,12 @@ func TestRevokedMachineSocketClosesAndDispatchStops(t *testing.T) {
 	if err := f.db.RevokeMachine(context.Background(), f.machineID); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	// The revocation stops the machine's agents and bumps their desired revisions, so the agent here is a pending stop the moment the
 	// revoke commits. The connection's replay of pending stops may send that control before the heartbeat's revocation check closes the
 	// socket: telling the machine to stop the agent is the revocation working, not a frame to fail on, so it is tolerated like the
 	// heartbeat until the close.
 	for {
-		_, raw, err := conn.Read(ctx)
+		_, raw, err := readWithin(t, conn, "revoked machine close")
 		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
 			break
 		}
@@ -1475,7 +1470,7 @@ func TestRevokedMachineSocketClosesAndDispatchStops(t *testing.T) {
 			t.Fatalf("unexpected frame before revoked machine closed: %+v", frame)
 		}
 	}
-	dispatchCtx, dispatchCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	dispatchCtx, dispatchCancel := context.WithTimeout(context.Background(), waitGuard)
 	defer dispatchCancel()
 	if err := f.srv.Dispatch(dispatchCtx, delivery); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("revoked machine dispatch=%v", err)
@@ -1505,7 +1500,7 @@ func TestMachineReconcilesJournaledStaleGenerationAnswer(t *testing.T) {
 	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0,
 		OpenTurns: []protocol.OpenTurn{{TurnID: turn.ID, Exec: "exited", HasAnswer: true, AnswerRev: 0, Digest: digest}}}})
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ioCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ioCtx, cancel := context.WithTimeout(ctx, waitGuard)
 	defer cancel()
 	for _, frame := range []protocol.Frame{
 		{V: protocol.Version, Type: protocol.Ack, AgentID: agent.ID, Generation: 0, TurnID: turn.ID, Level: "accepted"},
@@ -1515,7 +1510,7 @@ func TestMachineReconcilesJournaledStaleGenerationAnswer(t *testing.T) {
 		if err := conn.Write(ioCtx, websocket.MessageText, raw); err != nil {
 			t.Fatal(err)
 		}
-		_, raw, err := conn.Read(ioCtx)
+		_, raw, err := readWithin(t, conn, "journaled stale answer response")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1861,12 +1856,12 @@ func TestOversizeAnswerGetsReceiptInsteadOfDroppingMachineFrame(t *testing.T) {
 	frame := protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agent.ID,
 		Generation: 0, TurnID: turn.ID, Digest: digest, AnswerTooLarge: true}
 	raw, _ := json.Marshal(frame)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err := conn.Read(ctx)
+	_, raw, err := readWithin(t, conn, "oversize answer receipt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2692,16 +2687,14 @@ func TestMachineSpawnResultOtherErrorKeepsItsReport(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.SpawnResult, AgentID: agent.ID, Generation: card.Generation,
 		ReqID: fmt.Sprintf("%s/%d", agent.ID, card.Generation), Result: "error", Message: "launcher unavailable: stub"})
-	writeCtx, writeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), waitGuard)
 	defer writeCancel()
 	if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
 	// Only the refusal of an unconfirmed previous process is silent; any other error spawn_result is answered with its error
 	// frame, which is the report of an unclassified failure.
-	readCtx, readCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer readCancel()
-	if _, _, err := conn.Read(readCtx); err != nil {
+	if _, _, err := readWithin(t, conn, "unclassified spawn_result error frame"); err != nil {
 		t.Fatalf("an unclassified spawn_result error must keep its report (an error frame): %v", err)
 	}
 }

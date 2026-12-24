@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/goccy/go-json"
@@ -49,12 +48,12 @@ func TestMachineAnswerLogsOneLinePerTurn(t *testing.T) {
 	sum := sha256.Sum256([]byte(candidate))
 	digest := hex.EncodeToString(sum[:])
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Answer, AgentID: agent.ID, Generation: 0, TurnID: turn.ID, AnswerRev: 0, Digest: digest, Candidate: candidate})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, reply, err := conn.Read(ctx)
+	_, reply, err := readWithin(t, conn, "answer receipt")
 	if err != nil {
 		t.Fatal(err)
 	}

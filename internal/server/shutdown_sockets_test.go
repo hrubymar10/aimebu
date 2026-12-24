@@ -44,18 +44,16 @@ func TestEventStreamShutdownClosesBeforeStore(t *testing.T) {
 	response.Body.Close()
 	select {
 	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("event poll did not start")
+	case <-time.After(waitGuard):
+		timedOut(t, "the event poll starting", waitGuard)
 	}
 	shutdownDone := make(chan error, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 		defer cancel()
 		shutdownDone <- f.srv.ShutdownSockets(ctx)
 	}()
-	readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancelRead()
-	_, _, err = conn.Read(readCtx)
+	_, _, err = readWithin(t, conn, "event stream shutdown close")
 	if websocket.CloseStatus(err) != websocket.StatusGoingAway {
 		t.Fatalf("event stream close = %v, want 1001", err)
 	}
@@ -70,8 +68,8 @@ func TestEventStreamShutdownClosesBeforeStore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("shutdown did not join the event poller")
+	case <-time.After(waitGuard):
+		timedOut(t, "shutdown joining the event poller", waitGuard)
 	}
 	telemetry.Current().Flush(time.Second)
 	transport.mu.Lock()
@@ -90,11 +88,11 @@ func TestMachineSocketShutdownSendsGoingAway(t *testing.T) {
 	f := newFixture(t)
 	conn := f.dialMachine(t, nil)
 	defer conn.CloseNow()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- f.srv.ShutdownSockets(ctx) }()
-	_, _, err := conn.Read(ctx)
+	_, _, err := readWithin(t, conn, "machine shutdown close")
 	if websocket.CloseStatus(err) != websocket.StatusGoingAway {
 		t.Fatalf("machine close = %v, want 1001", err)
 	}
@@ -135,8 +133,8 @@ func TestSocketShutdownDeadlineDoesNotWaitForeverForHandler(t *testing.T) {
 	response.Body.Close()
 	select {
 	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("event poll did not start")
+	case <-time.After(waitGuard):
+		timedOut(t, "the event poll starting", waitGuard)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
@@ -163,7 +161,7 @@ func TestSocketShutdownDeadlineDoesNotWaitForeverForHandler(t *testing.T) {
 	go func() { f.srv.socketWG.Wait(); close(joined) }()
 	select {
 	case <-joined:
-	case <-time.After(3 * time.Second):
-		t.Fatal("handler did not finish after test released it")
+	case <-time.After(waitGuard):
+		timedOut(t, "handler finishing after test released it", waitGuard)
 	}
 }

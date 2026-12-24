@@ -37,8 +37,8 @@ func TestMachineHarnessSettingsValidateOnSupervisorAndAudit(t *testing.T) {
 	go func() { done <- client.RunOnce(ctx) }()
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	resp = f.request(http.MethodGet, url, nil, false)
 	var first struct {
@@ -94,7 +94,7 @@ func TestMachineHarnessSettingsValidateOnSupervisorAndAudit(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("supervisor did not stop")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor stopping", waitGuard)
 	}
 }

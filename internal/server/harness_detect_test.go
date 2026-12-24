@@ -155,8 +155,8 @@ func connectSupervisor(t *testing.T, f *fixture) string {
 	go client.RunOnce(ctx)
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not connect")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor connecting", waitGuard)
 	}
 	return client.ConfigDir
 }

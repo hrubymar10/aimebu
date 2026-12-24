@@ -22,7 +22,7 @@ func TestOldKeyFrameSupervisorReconnectsBeforeHandoverDelivery(t *testing.T) {
 	}
 	old, _ := dialInstance(t, f, "first-journal", "first", []string{agent.ID}, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}})
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "idle"}}, Processes: 1}})
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		oldConn, _ := f.srv.machineForOwner(f.machineID, "first-journal")
 		oldConn.warmMu.Lock()
@@ -32,7 +32,7 @@ func TestOldKeyFrameSupervisorReconnectsBeforeHandoverDelivery(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("old warm process was not observed")
+			timedOut(t, "the old warm process being observed", waitGuard)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -43,7 +43,7 @@ func TestOldKeyFrameSupervisorReconnectsBeforeHandoverDelivery(t *testing.T) {
 	}
 	readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.RetireAtIdle })
 	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 2}})
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(waitGuard)
 	for {
 		blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
 		if err != nil {
@@ -53,17 +53,15 @@ func TestOldKeyFrameSupervisorReconnectsBeforeHandoverDelivery(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("old warm process did not release")
+			timedOut(t, "the old warm process releasing", waitGuard)
 		}
 		time.Sleep(time.Millisecond)
 	}
 	if err := f.srv.Dispatch(t.Context(), delivery); err != ErrMachineUnavailable {
 		t.Fatalf("delivery before key: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := current.Read(ctx)
+		_, raw, err := readWithin(t, current, "key handover retry close")
 		if err != nil {
 			if websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
 				t.Fatalf("expected clean retry close, got %v", err)

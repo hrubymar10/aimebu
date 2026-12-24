@@ -115,8 +115,8 @@ func TestAttachmentGetOverHTTPAsksTheSupervisorToSave(t *testing.T) {
 		if frame.Generation != 0 {
 			t.Fatalf("attachment_save frame generation %d, want the default turn's unchecked 0", frame.Generation)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("no attachment_save frame reached the machine")
+	case <-time.After(waitGuard):
+		timedOut(t, "the attachment_save frame reaching the machine", waitGuard)
 	}
 }
 
@@ -191,8 +191,8 @@ func TestAttachmentSaveCarriesTheTurnGeneration(t *testing.T) {
 		if frame.Generation != 1 {
 			t.Fatalf("attachment_save frame generation %d, want the turn's 1", frame.Generation)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("no attachment_save frame reached the machine")
+	case <-time.After(waitGuard):
+		timedOut(t, "the attachment_save frame reaching the machine", waitGuard)
 	}
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -75,7 +76,7 @@ func TestACodexSwitchInstallsTheActiveProfileAgainWhenARunningSessionOverwritesI
 	}
 	tick := func(n int) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(waitGuard)
 		for {
 			mu.Lock()
 			have := len(waits)
@@ -84,7 +85,7 @@ func TestACodexSwitchInstallsTheActiveProfileAgainWhenARunningSessionOverwritesI
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("check %d was never waited for", n)
+				timedOut(t, fmt.Sprintf("check %d being waited for", n), waitGuard)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -120,14 +121,14 @@ func TestACodexSwitchInstallsTheActiveProfileAgainWhenARunningSessionOverwritesI
 	// file again. Wait for it before WaitUsageRefreshes: that call cancels the switch background
 	// context, and the watcher's select over the fired timer and the cancelled context is then
 	// undecided, so a cancelled-first pick would skip the check and leave the old login behind.
-	reinstallDeadline := time.Now().Add(5 * time.Second)
+	reinstallDeadline := time.Now().Add(waitGuard)
 	for {
 		got := read()
 		if strings.Contains(got, "acct-new") && !strings.Contains(got, "acct-old") {
 			break
 		}
 		if time.Now().After(reinstallDeadline) {
-			t.Fatalf("the second check did not install the active profile again in time: %s", got)
+			timedOut(t, "the second check installing the active profile again", waitGuard)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -151,8 +151,8 @@ func TestChangedMachineScheduleReachesTestLockInAgentCommand(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("supervisor did not stop")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor stopping", waitGuard)
 	}
 }
 
@@ -178,7 +178,7 @@ func TestQuietHoursHelloAndLivePushAreCapabilityGated(t *testing.T) {
 		}
 		defer conn.CloseNow()
 		hello, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "quiet-journal", SupportsQuietHoursConfig: capable})
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), waitGuard)
 		if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 			t.Fatal(err)
 		}

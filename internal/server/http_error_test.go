@@ -248,13 +248,13 @@ func TestLongLivedSupervisorDisconnectOpensTheRestartWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitGuard)
 	hello, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-drop",
 		SupervisorVersion: f.srv.Version, SupervisorEnvironment: f.srv.LocalSupervisorEnvironment})
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err := conn.Read(ctx)
+	_, raw, err := readWithin(t, conn, "hello acknowledgement")
 	cancel()
 	if err != nil {
 		t.Fatal(err)
@@ -266,13 +266,14 @@ func TestLongLivedSupervisorDisconnectOpensTheRestartWindow(t *testing.T) {
 	// The registration refreshed the timestamp; put the long-lived state back, so only the disconnect can open the window.
 	f.srv.localSupervisorLastSeen.Store(hourAgo)
 	conn.Close(websocket.StatusNormalClosure, "")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		if seen := f.srv.localSupervisorLastSeen.Load(); seen != hourAgo && time.Since(time.Unix(seen, 0)) < localSupervisorRestartWindow {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the disconnect did not open the restart window: lastSeen=%d", f.srv.localSupervisorLastSeen.Load())
+			dumpGoroutines("the disconnect did not open the restart window")
+			t.Fatalf("the disconnect did not open the restart window within %s (the goroutines are on stderr): lastSeen=%d", waitGuard, f.srv.localSupervisorLastSeen.Load())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

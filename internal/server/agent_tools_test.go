@@ -1051,8 +1051,8 @@ func TestLeadToolCannotEscalateOrActAfterStop(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("supervisor did not stop")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor stopping", waitGuard)
 	}
 }
 
@@ -1397,8 +1397,8 @@ func TestLeadToolSpawnStopAndUsageHeadroom(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("supervisor did not stop")
+	case <-time.After(waitGuard):
+		timedOut(t, "the supervisor stopping", waitGuard)
 	}
 }
 

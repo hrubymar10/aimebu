@@ -38,7 +38,7 @@ func TestMachineSpawnResultCheckoutGoneIsClassified(t *testing.T) {
 	rawMessage := protocol.SpawnCheckoutGonePrefix + "/Users/alice/private/removed-tree"
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.SpawnResult, AgentID: agent.ID, Generation: card.Generation,
 		ReqID: fmt.Sprintf("%s/%d", agent.ID, card.Generation), Result: "error", Message: rawMessage})
-	writeCtx, writeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), waitGuard)
 	defer writeCancel()
 	if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)

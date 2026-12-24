@@ -84,8 +84,8 @@ func TestTeamFlowMigrationInterruptSendsTheStopControl(t *testing.T) {
 		if frame.Type != protocol.Control || frame.AgentID != leaderID || frame.DesiredState != "stopped" {
 			t.Fatalf("frame sent to the machine: %+v", frame)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("no stop control reached the agent's machine")
+	case <-time.After(waitGuard):
+		timedOut(t, "the stop control reaching the agent's machine", waitGuard)
 	}
 }
 
@@ -135,8 +135,8 @@ func TestTeamFlowMigrationInterruptUsesTheTurnInterruptFrame(t *testing.T) {
 				if frame.Type != protocol.TurnInterrupt || frame.AgentID != leaderID || frame.TurnID != turnID || frame.ReqID == "" || frame.Reason == "" {
 					t.Fatalf("first frame sent to the machine: %+v", frame)
 				}
-			case <-time.After(time.Second):
-				t.Fatal("no turn_interrupt frame reached the agent's machine")
+			case <-time.After(waitGuard):
+				timedOut(t, "the turn_interrupt frame reaching the agent's machine", waitGuard)
 			}
 			stopped := false
 			select {
@@ -156,8 +156,8 @@ func TestTeamFlowMigrationInterruptUsesTheTurnInterruptFrame(t *testing.T) {
 					if again.StatusCode != 200 || frame.Type != protocol.TurnInterrupt || frame.TurnID != turnID {
 						t.Fatalf("repeat: %d %+v", again.StatusCode, frame)
 					}
-				case <-time.After(time.Second):
-					t.Fatal("a repeat did not send the frame again")
+				case <-time.After(waitGuard):
+					timedOut(t, "a repeated turn_interrupt frame", waitGuard)
 				}
 			}
 			card, err := f.db.AgentCardByID(t.Context(), leaderID)

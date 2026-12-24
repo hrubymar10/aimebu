@@ -247,7 +247,7 @@ func TestWritingOffAnInstanceThatJustDisconnected(t *testing.T) {
 	// The hello is old; the instance was connected until now.
 	ageInstance(t, f, "journal-lost")
 	conn.CloseNow()
-	waitForGuard(t, 3*time.Second, func() bool {
+	waitForGuard(t, waitGuard, func() bool {
 		f.srv.machineMu.Lock()
 		defer f.srv.machineMu.Unlock()
 		return f.srv.machines[f.machineID] == nil

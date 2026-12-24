@@ -40,12 +40,12 @@ func sendAnswer(t *testing.T, conn *websocket.Conn, agentID string, turnID strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	ioCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ioCtx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ioCtx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err = conn.Read(ioCtx)
+	_, raw, err = readWithin(t, conn, "answer receipt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func sendAnswer(t *testing.T, conn *websocket.Conn, agentID string, turnID strin
 // not missed.
 func waitForLog(t *testing.T, buf *lockedBuffer, contains string) string {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		if line := strings.Contains(buf.String(), contains); line {
 			for _, entry := range strings.Split(buf.String(), "\n") {
@@ -71,7 +71,8 @@ func waitForLog(t *testing.T, buf *lockedBuffer, contains string) string {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("log line with %q did not appear; log:\n%s", contains, buf.String())
+			dumpGoroutines(fmt.Sprintf("log line %q missing", contains))
+			t.Fatalf("log line with %q did not appear within %s (the goroutines are on stderr); log:\n%s", contains, waitGuard, buf.String())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -158,7 +159,7 @@ func TestSlowNonAnswerFrameKeepsPlainLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ioCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ioCtx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ioCtx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)

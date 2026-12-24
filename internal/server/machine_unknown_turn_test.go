@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/goccy/go-json"
@@ -26,14 +25,12 @@ func expectHelloRefused(t *testing.T, f *fixture, agents []protocol.HelloAgent) 
 	defer conn.CloseNow()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-refused",
 		SupervisorVersion: f.srv.Version, SupportsRetireAtIdle: true, SupportsAgentKeys: true, SupportsWarm: true, SupportsCommands: true, Agents: agents})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer readCancel()
-	if _, _, err = conn.Read(readCtx); err == nil {
+	if _, _, err = readWithin(t, conn, "refused hello close"); err == nil {
 		t.Fatal("the hello was admitted")
 	}
 	if status := websocket.CloseStatus(err); status != websocket.StatusPolicyViolation {

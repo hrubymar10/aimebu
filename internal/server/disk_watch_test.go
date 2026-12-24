@@ -452,14 +452,14 @@ func TestDiskWatchHelloReportAndStaleFlag(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		var n int
 		if err := f.db.DoctorReadDB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM message WHERE author_kind='system' AND body LIKE 'Disk space is low%'`).Scan(&n); err == nil && n > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("disk watch report did not post a notice")
+			timedOut(t, "the disk watch report posting a notice", waitGuard)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -519,10 +519,8 @@ func TestDiskWatchConfigPushedOnSettingsChange(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("PUT settings status %d", resp.StatusCode)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := conn.Read(ctx)
+		_, raw, err := readWithin(t, conn, "disk_watch_config")
 		if err != nil {
 			t.Fatalf("waiting for disk_watch_config: %v", err)
 		}

@@ -452,8 +452,8 @@ func TestAccountSwitchHoldsKeepAlivePings(t *testing.T) {
 		select {
 		case frame := <-machine.sendQueue:
 			return frame
-		case <-time.After(5 * time.Second):
-			t.Fatal("no frame")
+		case <-time.After(waitGuard):
+			timedOut(t, "a frame from the retire request", waitGuard)
 			return protocol.Frame{}
 		}
 	}
@@ -521,8 +521,8 @@ func TestAgentSettingsReachAnIdleSupervisor(t *testing.T) {
 				return settingsAfter(t, machine)
 			}
 			return frame
-		case <-time.After(5 * time.Second):
-			t.Fatal("no agent_settings frame")
+		case <-time.After(waitGuard):
+			timedOut(t, "an agent_settings frame", waitGuard)
 			return protocol.Frame{}
 		}
 	}
@@ -558,8 +558,8 @@ func settingsAfter(t *testing.T, machine *machineConn) protocol.Frame {
 			if frame.Type == protocol.AgentSettingsFrame {
 				return frame
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("no agent_settings frame")
+		case <-time.After(waitGuard):
+			timedOut(t, "an agent_settings frame", waitGuard)
 			return protocol.Frame{}
 		}
 	}

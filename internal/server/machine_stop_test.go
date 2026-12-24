@@ -184,9 +184,7 @@ func TestOldSupervisorReplayAckIsNotProofOfAStop(t *testing.T) {
 	if len(snapshot.Desired) != 1 || snapshot.Desired[0].DesiredRev != 0 || snapshot.Desired[0].Desired != "stopped" {
 		t.Fatalf("legacy snapshot: %+v", snapshot.Desired)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	_, raw, err := conn.Read(ctx)
-	cancel()
+	_, raw, err := readWithin(t, conn, "replayed stop control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +195,7 @@ func TestOldSupervisorReplayAckIsNotProofOfAStop(t *testing.T) {
 	// The agent is observed stopped (the server marks it so when it queues the stop), yet this ack answers a replay: an older supervisor acks
 	// as soon as it sees a control, possibly while the process lives, so a replay ack proves nothing.
 	ack, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: "agt_old_stop", Level: "control", Ref: "1"})
-	ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitGuard)
 	if err := conn.Write(ctx, websocket.MessageText, ack); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -233,19 +231,19 @@ func TestLegacyLiveStopAckCountsAfterObservedStop(t *testing.T) {
 	// The stop below must be a live one: wait until the connection has queued what was pending when it connected, or a stop that lands in
 	// that window is delivered as a replay (whose legacy ack is deliberately not trusted).
 	var connected *machineConn
-	for deadline := time.Now().Add(3 * time.Second); connected == nil || connected == stub; {
+	for deadline := time.Now().Add(waitGuard); connected == nil || connected == stub; {
 		f.srv.machineMu.Lock()
 		connected = f.srv.machines[f.machineID]
 		f.srv.machineMu.Unlock()
 		if time.Now().After(deadline) {
-			t.Fatal("the machine connection was not registered")
+			timedOut(t, "the machine connection registering", waitGuard)
 		}
 		time.Sleep(time.Millisecond)
 	}
 	select {
 	case <-connected.replayDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the connection did not finish replaying pending stops")
+	case <-time.After(waitGuard):
+		timedOut(t, "the connection finishing its pending stop replay", waitGuard)
 	}
 	resp := f.request("POST", "/api/agents/"+card.ID+"/control", map[string]any{"desired": "stopped", "rev": card.DesiredRev}, true)
 	resp.Body.Close()
@@ -255,9 +253,7 @@ func TestLegacyLiveStopAckCountsAfterObservedStop(t *testing.T) {
 	// The machine first gets the spawn it missed; the live stop follows.
 	var control protocol.Frame
 	for control.Type != protocol.Control {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		_, raw2, err := conn.Read(ctx)
-		cancel()
+		_, raw2, err := readWithin(t, conn, "live stop control")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -276,13 +272,13 @@ func TestLegacyLiveStopAckCountsAfterObservedStop(t *testing.T) {
 		t.Fatalf("before the ack the stop is pending: %d %v", len(pending), err)
 	}
 	ack, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: control.AgentID, Generation: control.Generation, Level: "control", Ref: fmt.Sprint(control.DesiredRev)})
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitGuard)
 	if err := conn.Write(ctx, websocket.MessageText, ack); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	cancel()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		pending, err := f.db.PendingStopControlsForMachine(t.Context(), f.machineID)
 		if err != nil {
@@ -292,7 +288,7 @@ func TestLegacyLiveStopAckCountsAfterObservedStop(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("legacy live stop ack was not applied")
+			timedOut(t, "the legacy live stop ack applying", waitGuard)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -336,8 +332,8 @@ func TestReplayReservesQueueSpaceForLiveMachineTraffic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("replay did not resume after the writer drained the queue")
+	case <-time.After(waitGuard):
+		timedOut(t, "replay resuming after the writer drained the queue", waitGuard)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
@@ -25,13 +24,13 @@ func (f *fixture) helloKeys(t *testing.T, takes bool, held []string) protocol.Fr
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitGuard)
 	defer cancel()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-keys", SupportsStopReplay: true, SupportsAgentKeys: takes, HeldKeys: held})
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err = conn.Read(ctx)
+	_, raw, err = readWithin(t, conn, "hello acknowledgement")
 	if err != nil {
 		t.Fatal(err)
 	}

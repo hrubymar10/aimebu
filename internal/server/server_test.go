@@ -229,9 +229,7 @@ func (f *fixture) dial(t *testing.T, after int64, origin string) *websocket.Conn
 }
 func readFrame(t *testing.T, c *websocket.Conn) map[string]json.RawMessage {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, b, err := c.Read(ctx)
+	_, b, err := readWithin(t, c, "event frame")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +647,9 @@ func TestSlowClientQueueIsBounded(t *testing.T) {
 		_, high, _ := f.db.EventBounds(context.Background())
 		c := f.dial(t, high, f.http.URL)
 		defer c.Close(websocket.StatusNormalClosure, "")
-		readFrame(t, c) // ready
+		if _, _, err := readWithin(t, c, "ready frame"); err != nil {
+			t.Fatalf("ready frame: %v", err)
+		}
 		appendBurst := func(n int) error {
 			return f.db.Tx(context.Background(), func(tx *store.Tx) error {
 				for i := 0; i < n; i++ {
@@ -664,10 +664,8 @@ func TestSlowClientQueueIsBounded(t *testing.T) {
 		if err := appendBurst(burst); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		for got := 0; got < burst; {
-			_, b, err := c.Read(ctx)
+			_, b, err := readWithin(t, c, fmt.Sprintf("burst frame after %d events", got))
 			if err != nil {
 				t.Fatalf("burst read after %d events: %v", got, err)
 			}
@@ -685,7 +683,7 @@ func TestSlowClientQueueIsBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 		for {
-			_, b, err := c.Read(ctx)
+			_, b, err := readWithin(t, c, "frame after burst")
 			if err != nil {
 				t.Fatalf("stream closed right after the burst: %v", err)
 			}
@@ -712,7 +710,9 @@ func TestSlowClientQueueIsBounded(t *testing.T) {
 		c := f.dial(t, high, f.http.URL)
 		defer c.Close(websocket.StatusNormalClosure, "")
 		c.SetReadLimit(-1)
-		readFrame(t, c) // ready
+		if _, _, err := readWithin(t, c, "ready frame"); err != nil {
+			t.Fatalf("ready frame: %v", err)
+		}
 		payload := `{"value":"` + strings.Repeat("x", 32<<10) + `"}`
 		if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
 			for i := 0; i < 160; i++ {
@@ -727,10 +727,8 @@ func TestSlowClientQueueIsBounded(t *testing.T) {
 		// Stay stalled past the fixture's 100 ms write timeout, then drain the frames the
 		// stalled write left on the wire and check the server closed with 1008.
 		time.Sleep(250 * time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 		for {
-			_, _, err := c.Read(ctx)
+			_, _, err := readWithin(t, c, "stalled stream close")
 			if err != nil {
 				if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 					t.Fatalf("close=%v", err)
@@ -768,9 +766,7 @@ func TestEventPollErrorClosesSocketAndRetriesBusy(t *testing.T) {
 	fail.Store(true)
 	resp := f.request("POST", "/api/rooms/"+f.room.ID+"/messages", map[string]string{"body": "trigger poll"}, true)
 	resp.Body.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, _, err := c.Read(ctx)
+	_, _, err := readWithin(t, c, "event poll failure close")
 	if websocket.CloseStatus(err) != websocket.StatusInternalError || !strings.Contains(err.Error(), "event poll failed; reconnect") {
 		t.Fatalf("poll failure close=%v", err)
 	}
@@ -820,9 +816,7 @@ func TestEventSocketClosesAfterLogout(t *testing.T) {
 		t.Fatalf("logout=%d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, _, err := c.Read(ctx)
+	_, _, err := readWithin(t, c, "revoked socket close")
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
 		t.Fatalf("revoked socket=%v", err)
 	}
@@ -845,9 +839,7 @@ func TestEventSocketClosesAfterExpiry(t *testing.T) {
 	defer c.Close(websocket.StatusNormalClosure, "")
 	readFrame(t, c)
 	expired.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, _, err := c.Read(ctx)
+	_, _, err := readWithin(t, c, "expired socket close")
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Fatalf("expired socket=%v", err)
 	}
@@ -873,9 +865,7 @@ func TestEventSocketSessionCheckDBErrorClosesForReconnect(t *testing.T) {
 	defer c.Close(websocket.StatusNormalClosure, "")
 	readFrame(t, c)
 	fail.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, _, err := c.Read(ctx)
+	_, _, err := readWithin(t, c, "session check failure close")
 	if websocket.CloseStatus(err) != websocket.StatusInternalError || !strings.Contains(err.Error(), "session check failed; reconnect") || attempts.Load() != 4 {
 		t.Fatalf("database check failure: close=%v attempts=%d", err, attempts.Load())
 	}
@@ -955,20 +945,14 @@ func TestEventReplayStopsAfterSessionRevokedMidReplay(t *testing.T) {
 	}
 	c := f.dial(t, 0, f.http.URL)
 	defer c.Close(websocket.StatusNormalClosure, "")
-	select {
-	case <-secondBatch:
-	case <-time.After(3 * time.Second):
-		t.Fatal("replay did not reach second batch")
-	}
+	receive(t, "replay reaching the second batch", secondBatch, waitGuard)
 	if err := f.srv.Auth.RevokeSession(context.Background(), f.cookie.Value); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(15 * time.Millisecond)
 	close(release)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	for {
-		_, raw, err := c.Read(ctx)
+		_, raw, err := readWithin(t, c, "revoked replay")
 		if err != nil {
 			if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 				t.Fatalf("replay close=%v", err)

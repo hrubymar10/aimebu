@@ -32,8 +32,8 @@ func TestMachineInboundNestedCompactionWorkerIsAwaited(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("nested compaction worker did not finish")
+	case <-time.After(waitGuard):
+		timedOut(t, "the nested compaction worker finishing", waitGuard)
 	}
 	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
 		t.Fatalf("connection wait returned after %s, before the nested worker timed out", elapsed)
