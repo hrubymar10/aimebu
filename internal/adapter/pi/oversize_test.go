@@ -126,10 +126,18 @@ func oversizeTurnEvents() []map[string]any {
 	}
 }
 
-// oversizeRpcFakePi is a stand-in Pi whose explicit Compact operation answers with the one RPC line given; its turn
-// never runs, because the fixture session is oversize and a failed or refused compact never starts the turn.
+// oversizeRpcFakePi is a stand-in Pi whose explicit Compact operation answers with the one RPC line given; a print
+// invocation is the turn itself, which records its arguments and prints the successful turn's events.
 func oversizeRpcFakePi(t *testing.T, root, rpcLine string) string {
 	t.Helper()
+	var turnLines []string
+	for _, event := range oversizeTurnEvents() {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turnLines = append(turnLines, string(raw))
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 case " $* " in
   *" --mode rpc "*)
@@ -140,8 +148,11 @@ case " $* " in
     ;;
 esac
 echo started >> %q
+printf '%%s\n' "$@" >> %q
 cat >/dev/null
-`, filepath.Join(root, "rpc-args"), quoteShellLines([]string{rpcLine}), filepath.Join(root, "turn-started"))
+printf '%%s\n' %s
+`, filepath.Join(root, "rpc-args"), quoteShellLines([]string{rpcLine}), filepath.Join(root, "turn-started"),
+		filepath.Join(root, "turn-args"), quoteShellLines(turnLines))
 	path := filepath.Join(root, "pi")
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -284,11 +295,9 @@ func TestFittingSessionIsNotCompacted(t *testing.T) {
 }
 
 // The compact's nothing-left-to-compact refusal (Pi's "Nothing to compact (session too small)", on the RPC response
-// and wrapped in the compaction_end error message) is a structural condition of the stored session — the branch after
-// the newest compaction holds no complete turn to summarize, so a retry cannot succeed. The start failure carries the
-// adapter's ErrSessionUncompactable beside the overflow evidence, so the supervisor reports the outcome without a
-// failed-start dispatch and the store continues the agent on a fresh native session as after any other failed compact.
-func TestOversizedSessionCompactRefusalClassifiesAsUncompactable(t *testing.T) {
+// and wrapped in the compaction_end error message) is a no-op success: the turn starts on the original stored session
+// and completes normally without a precompaction event, and the refusal never fails the start or resets the session.
+func TestOversizedSessionNothingToCompactKeepsSession(t *testing.T) {
 	for name, rpcLine := range map[string]string{
 		"response error":       `{"type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small)"}`,
 		"compaction_end error": `{"type":"compaction_end","errorMessage":"Compaction failed: Nothing to compact (session too small)"}`,
@@ -296,23 +305,56 @@ func TestOversizedSessionCompactRefusalClassifiesAsUncompactable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			writeOversizeFixtures(t, root, &[3]int64{oversizeUsedTokens - 250000, 250000, 0})
+			rpcArgs := filepath.Join(root, "rpc-args")
+			turnArgs := filepath.Join(root, "turn-args")
 			turnMarker := filepath.Join(root, "turn-started")
 			path := oversizeRpcFakePi(t, root, rpcLine)
-			_, err := startOversizeTurn(t, root, path)
-			if err == nil {
-				t.Fatal("the turn started on a session the compact refused")
+			turn, err := startOversizeTurn(t, root, path)
+			if err != nil {
+				t.Fatalf("start on a nothing-to-compact refusal: %v", err)
 			}
-			if !errors.Is(err, adapter.ErrSessionUncompactable) {
-				t.Fatalf("the refusal is not classified as an uncompactable session: %q", err)
+			var compactions []adapter.Event
+			for event := range turn.Events() {
+				if event.Kind == adapter.EventCompaction {
+					compactions = append(compactions, event)
+				}
 			}
-			if !adapter.ContextOverflow(err.Error()) {
-				t.Fatalf("the refusal does not carry the overflow evidence: %q", err)
+			exit, err := turn.Wait()
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !strings.Contains(err.Error(), fmt.Sprint(oversizeUsedTokens)) || !strings.Contains(err.Error(), fmt.Sprint(oversizeWindow)) {
-				t.Fatalf("the refusal does not name the stored size and the declared window: %q", err)
+			if !exit.TerminalEvent || exit.ExitCode != 0 {
+				t.Fatalf("exit=%+v, want a successful terminal exit", exit)
 			}
-			if _, statErr := os.Stat(turnMarker); !os.IsNotExist(statErr) {
-				t.Fatalf("the turn's harness was started although the compact refused: %v", statErr)
+			if len(compactions) != 0 {
+				t.Fatalf("the no-op refusal emitted %d compaction events: %+v", len(compactions), compactions)
+			}
+			rpc, err := os.ReadFile(rpcArgs)
+			if err != nil {
+				t.Fatalf("the explicit Compact operation never ran: %v", err)
+			}
+			if got := strings.Count(string(rpc), "--mode\nrpc\n"); got != 1 {
+				t.Fatalf("ran %d explicit Compact operations, want one: %q", got, rpc)
+			}
+			if !strings.Contains(string(rpc), "--session-id\n"+testSession+"\n") {
+				t.Fatalf("the compact did not target the stored session: %q", rpc)
+			}
+			args, err := os.ReadFile(turnArgs)
+			if err != nil {
+				t.Fatalf("the turn never started: %v", err)
+			}
+			if got := strings.Count(string(args), "--session-id"); got != 1 {
+				t.Fatalf("ran %d turns, want one actual turn: %q", got, args)
+			}
+			if !strings.Contains(string(args), "--session-id\n"+testSession+"\n") {
+				t.Fatalf("the turn did not run on the original session: %q", args)
+			}
+			started, err := os.ReadFile(turnMarker)
+			if err != nil {
+				t.Fatalf("the turn's harness never started: %v", err)
+			}
+			if got := strings.Count(string(started), "started"); got != 1 {
+				t.Fatalf("started %d turns, want one: %q", got, started)
 			}
 		})
 	}

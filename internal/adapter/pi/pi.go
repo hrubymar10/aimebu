@@ -293,16 +293,21 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	// while no turn of the session runs. A compact that fails leaves the stored session unusable, so the turn is not
 	// started: the start failure's evidence names the stored size and the declared window and classifies as a context
 	// overflow, so the agent continues on a fresh native session with the overflow handoff, the way it continues an
-	// overflow the harness itself reported. A session whose size or whose declared window is unknown skips the check; the
+	// overflow the harness itself reported. The nothing-left-to-compact refusal is the exception: nothing is left to
+	// compact, so the refusal is a no-op success and the turn starts on the original stored session without a
+	// precompaction event. A session whose size or whose declared window is unknown skips the check; the
 	// named silent-exit evidence ("Pi exited 0 before the end of a model turn") is the backstop.
 	var preCompaction *adapter.Compaction
 	if spec.NativeSessionStarted && spec.NativeSessionHandle != "" && declaredWindow > 0 {
 		if used, ok := storedSessionTokens(sessionDir, spec.NativeSessionHandle); ok && used > declaredWindow {
 			compaction, compactErr := a.Compact(ctx, spec)
-			if compactErr != nil {
+			switch {
+			case errors.Is(compactErr, adapter.ErrSessionUncompactable):
+			case compactErr != nil:
 				return nil, oversizeSessionError(used, declaredWindow, compactErr)
+			default:
+				preCompaction = &compaction
 			}
-			preCompaction = &compaction
 		}
 	}
 	cmd := exec.Command(command, adapter.LauncherArgs(spec, args)...)
