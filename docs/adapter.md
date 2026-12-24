@@ -1686,9 +1686,15 @@ no branch moves and no environment marker is involved), so the scratch-worktree 
 crashed `git worktree add` that leaves a HEAD-less `worktrees/<name>` directory: until it is pruned or removed, one direct-real-git
 `checkout --detach` in the main checkout passes the hook (the shim still refuses `checkout` itself, so that takes a deliberate shim bypass).
 The same hook also freezes the lead's held pins, in every working tree of the project's repository (the main checkout and every worktree, the agent's own included, because the refs are shared): a transaction that
-deletes, renames, moves or force-updates a `refs/heads/held/*` branch that already exists is refused with a message that names the rule, while creating a new `held/*` branch stays allowed. The hook checks existence
+deletes, renames, moves or force-updates a `refs/heads/held/*` branch or a `refs/tags/held/*` tag that already exists is refused with a message that names the rule (held-branch rule for a branch, held-tag rule for a
+tag), while creating a new `held/*` branch or tag stays allowed. The hook checks existence
 itself (`git rev-parse --verify`) instead of trusting the event's old value, which is the caller's expectation, not the ref's current one — a `git branch -f` of an existing branch reports the zero OID. An update that
-changes nothing stays allowed, and so does pack-refs retiring the loose copy of a ref it has just packed (the packed entry keeps the ref), so `git gc` and `git pack-refs` keep working in a worktree. A branch renamed
+changes nothing stays allowed, and so does pack-refs retiring the loose copy of a ref it has just packed (the packed entry keeps the ref), so `git gc` and `git pack-refs` keep working in a worktree: that exception
+is narrowed to the shape the retirement actually has, an event whose new value is the zero OID and whose old value is not, because the packed-plus-loose state (packed-refs carries the ref and a loose file sits beside
+it) used to excuse every change of the ref, a delete or force-update included — on git 2.98.0 a real delete of a packed-plus-loose ref reports zero to zero (with an expected value, an old-to-zero transaction first,
+which is safe because the delete of the packed entry it prepares is a zero-to-zero transaction the rule refuses, so the ref survives in packed-refs), and a force-update reports old to new; only pack-refs' retirement
+reports an old value to the zero OID while both the packed entry and the loose file exist. A fetch is refused when it would overwrite an existing held tag and passes when it only adds one (a `fetch +refs/tags/*:refs/tags/*`
+of a remote that re-points an existing held tag is refused and the tag keeps its old value). A branch renamed
 into `held/*` under a fresh name is not seen — git's rename creates the new name without a reference-transaction event; a rename out of `held/*` is caught through the deletion of the held name. A commit or reset on a held branch checked out in a worktree is refused too, because it moves the held ref: pins are frozen once created.
 Config hooks run in addition to the repository's `.git/hooks`
 (the owner's pre-push stays), the variables exist only in agent processes (a person's shell, in the same checkout, is not affected),
@@ -1851,7 +1857,7 @@ Even in its own checkout a branch that another worktree of the repository has ch
 refs/heads/<branch>`) does not check worktree ownership the way `git branch -f` does, so the hook looks the moved branch up in `git worktree list`
 itself and refuses when another checkout holds it; `HEAD` and a branch checked out nowhere still move there.
 `git worktree add` run by a reviewer is refused too (it writes the new worktree's `HEAD` from inside it); scratch work goes in a clone of its own
-checkout, which has a git directory of its own and is never refused. The held-branch rule applies as for everyone. The hook sees ref moves only: a reviewer's
+checkout, which has a git directory of its own and is never refused. The held-branch and held-tag rule applies as for everyone. The hook sees ref moves only: a reviewer's
 file edits and `git add` in the worker's worktree are not stopped (no sandbox exists where the reviewer runs), but nothing it writes there can be
 committed, and its working directory is not the worker's tree. A reviewer's delivered role text states all of this (`reviewerCheckoutRule`). A
 reviewer's `run_command` jobs get the reviewer's hook too: a job frame carries no role and no reviewer flag, so the aimebu-supervisor remembers, per agent,

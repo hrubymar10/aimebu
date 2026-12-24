@@ -34,15 +34,22 @@ const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 // directory is the common one) of THIS project's repository — the repository the agent's own checkout shares — and not the toplevel of the agent's
 // own checkout; two paths are one checkout when they are the same file (test -ef: device and inode), not when their strings match, because git
 // can spell one directory two ways (a firmlink or a bind mount, a symlinked parent) and the leader's own checkout then looked like a foreign one.
-// The same hook also holds the held-branch rule, in every working tree of THIS project's repository (the main checkout and every worktree, the
-// agent's own included, because the refs are shared): a transaction that deletes, renames (a deletion of the old name), moves or force-updates a
-// refs/heads/held/* branch that already exists is refused with a message that names the rule, while creating a new held/* branch stays allowed.
+// The same hook also holds the held rule, in every working tree of THIS project's repository (the main checkout and every worktree, the
+// agent's own included, because the refs are shared): a transaction that deletes, renames (a deletion of the old name), moves or force-updates
+// a refs/heads/held/* branch or a refs/tags/held/* tag that already exists is refused with a message that names the rule (held-branch rule
+// for a branch, held-tag rule for a tag), while creating a new held/* branch or tag stays allowed.
 // Held branches are the lead's pins, so a lead (which gets no guard) is exempt. The event's old value is the caller's expectation, not the ref's
 // current one — a `git branch -f` that updates an existing branch reports the zero OID, and a rename creates the new name with no event at all —
 // so the hook checks existence itself (`git rev-parse --verify`) instead of trusting old. An update that changes nothing (the ref already points at
 // the new value, as when pack-refs re-records a ref it has just packed) is no move and stays allowed, and so does pack-refs retiring the loose copy
 // of a ref that packed-refs already carries: there the loose file goes and the packed entry stays, so the ref survives the deletion, and `git gc`
-// and `git pack-refs` keep working in a worktree. Every other change to an existing held ref is refused, a commit or reset
+// and `git pack-refs` keep working in a worktree. That retirement exception is narrowed to the shape the retirement actually has — the event's
+// new value is the zero OID and its old value is not — because the packed-plus-loose state (packed-refs carries the ref and a loose file sits
+// beside it) used to excuse every change of the ref, deletes and force-updates included: on git 2.98.0 a real delete of a packed-plus-loose ref
+// reports zero to zero (with an expected value, an old-to-zero transaction first, which is safe because the delete of the packed entry it
+// prepares is a zero-to-zero transaction this rule refuses, so the ref survives in packed-refs), and a force-update reports old to new; only
+// pack-refs' retirement reports an old value to the zero OID while both the packed entry and the loose file exist. Every other change to an
+// existing held ref is refused, a commit or reset
 // on a held branch checked out in a worktree included: it moves the held ref, so pins are frozen once created.
 // Every other repository, a scratch repo a test fixture builds and a clone of the agent's own checkout included, has a common git
 // directory of its own and is never refused: the environment reaches every subprocess of the agent, so a guard on every standalone checkout would
@@ -55,20 +62,20 @@ const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 // exists without its HEAD file yet, whereas a detach finds every registered worktree's HEAD in place. A checkout that is no git repository,
 // or a git that cannot tell, refuses nothing.
 //
-// The hook is assembled as checkoutGuardHead (everything through the held-branch rule, shared by every agent) + the own-checkout exit
+// The hook is assembled as checkoutGuardHead (everything through the held rule, shared by every agent) + the own-checkout exit
 // (checkoutGuardOwnExit, or the reviewer's reviewerGuardOwnCheck) + the tail (checkoutGuardTail, or the reviewer's reviewerGuardTail).
 const checkoutGuardHead = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + checkoutGuardEnvName + `" ] || return 0; ` +
 	`own=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
 	`owncd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; ` +
 	`here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
 	`gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 0; cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$cd" -ef "$owncd" ] || return 0; ` +
-	`moves=; headold=; held=; while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) ;; *) continue;; esac; moves="$moves $ref"; [ "$ref" = HEAD ] && headold=$old; ` +
-	`case "$ref" in refs/heads/held/*) ;; *) continue;; esac; ` +
+	`moves=; headold=; held=; while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) moves="$moves $ref"; [ "$ref" = HEAD ] && headold=$old;; refs/tags/held/*) ;; *) continue;; esac; ` +
+	`case "$ref" in refs/heads/held/*|refs/tags/held/*) ;; *) continue;; esac; ` +
 	`cur=$(git rev-parse --verify --quiet "$ref" 2>/dev/null) || cur=; ` +
 	`if [ -n "$cur" ] && [ "$new" != "$cur" ]; then ` +
-	`if grep -q " $ref\$" "$cd/packed-refs" 2>/dev/null && [ -f "$cd/$ref" ]; then continue; fi; held="$held $ref"; fi; done; ` +
+	`if [ "$new" = 0000000000000000000000000000000000000000 ] && [ "$old" != 0000000000000000000000000000000000000000 ] && grep -q " $ref\$" "$cd/packed-refs" 2>/dev/null && [ -f "$cd/$ref" ]; then continue; fi; held="$held $ref"; fi; done; ` +
 	`if [ -n "$held" ]; then for r in $held; do ` +
-	`echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2; done; return 1; fi; `
+	`case "$r" in refs/tags/*) echo "aimebu: refused (held-tag rule): the held tag $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ tag instead; the lead unpins and repins." >&2;; *) echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2;; esac; done; return 1; fi; `
 
 // checkoutGuardOwnExit ends the shared part of the hook for an agent that is not a reviewer. In the agent's own linked worktree (its git
 // directory is not the common one) every ref move is the agent's own business (a commit there moves its branch, a detach moves its HEAD),

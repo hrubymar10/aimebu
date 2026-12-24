@@ -387,6 +387,141 @@ func TestCheckoutGuardHeldBranchesAreFrozen(t *testing.T) {
 	}
 }
 
+// A worker may create a new held/* tag but never delete, move or force-update one that already exists — lightweight or
+// annotated, loose or packed, in its own worktree or in the main checkout — and every refusal names the tag rule.
+// Ordinary tags, the creation of a new held tag and a force-update that changes nothing stay allowed.
+func TestCheckoutGuardHeldTagsAreFrozen(t *testing.T) {
+	main, worktree := guardFixture(t)
+	for _, args := range [][]string{{"tag", "held/pin", "HEAD~1"}, {"tag", "-m", "note", "held/ann", "HEAD"}, {"tag", "plain"}, {"tag", "-m", "note", "plainann"}} {
+		if out, ok := gitIn(t, main, nil, args...); !ok {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	pin := revParse(t, main, "refs/tags/held/pin")
+	ann := revParse(t, main, "refs/tags/held/ann")
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
+	// Creating new held tags (lightweight and annotated, the main checkout included), ordinary tags, a force-update
+	// that changes nothing, and pack-refs packing the loose copies it just wrote stay allowed.
+	for _, args := range [][]string{
+		{"tag", "held/new"}, {"tag", "-m", "note", "held/newann"}, {"tag", "-f", "held/pin", "HEAD~1"},
+		{"tag", "plain2"}, {"tag", "-d", "plain2"}, {"tag", "-d", "plain"}, {"tag", "-d", "plainann"},
+	} {
+		if out, ok := gitIn(t, worktree, env, args...); !ok {
+			t.Errorf("git %v in the worktree was refused: %s", args, out)
+		}
+	}
+	if out, ok := gitIn(t, main, env, "tag", "held/inmain"); !ok {
+		t.Errorf("a new held tag in the main checkout was refused: %s", out)
+	}
+	// Deleting, renaming (a deletion of the old name), moving or force-updating an existing held tag is refused, first
+	// with the refs still loose (the state a just-created held tag is in), then with the same refs packed by the
+	// pack-refs at the end of the loose pass.
+	for _, pass := range []string{"loose", "packed"} {
+		for _, args := range [][]string{
+			{"tag", "-d", "held/pin"}, {"tag", "-d", "held/ann"},
+			{"tag", "-f", "held/pin", "HEAD"}, {"tag", "-f", "held/ann", "HEAD~1"},
+			{"update-ref", "-d", "refs/tags/held/pin"}, {"update-ref", "-d", "refs/tags/held/ann"},
+			{"update-ref", "refs/tags/held/pin", "HEAD"},
+			{"tag", "-d", "held/new"}, {"tag", "-d", "held/inmain"},
+		} {
+			out, ok := gitIn(t, worktree, env, args...)
+			if ok || !strings.Contains(out, "held-tag rule") {
+				t.Errorf("%s: git %v in the worktree: ok=%t out=%q", pass, args, ok, out)
+			}
+		}
+		if out, ok := gitIn(t, main, env, "update-ref", "-d", "refs/tags/held/pin"); ok || !strings.Contains(out, "held-tag rule") {
+			t.Errorf("%s: held tag delete in main: ok=%t out=%q", pass, ok, out)
+		}
+		if pass == "loose" {
+			if out, ok := gitIn(t, worktree, env, "pack-refs", "--all"); !ok {
+				t.Fatalf("pack-refs before the packed pass: %s", out)
+			}
+		}
+	}
+	for name, want := range map[string]string{"held/pin": pin, "held/ann": ann} {
+		if got := revParse(t, main, "refs/tags/"+name); got != want {
+			t.Errorf("%s moved: %s, want %s", name, got, want)
+		}
+	}
+	// A fetch case is not tested here: this machine's git build takes no local path as a fetch source (git 2.98.0 answers
+	// every local-path fetch, ls-remote, pull and clone with "is not a git command"), and a test must not reach a network
+	// remote. The refusal follows from the rule itself: a fetch writes refs/tags/held/* through the same reference
+	// transaction the hook already guards.
+	// A branch outside held/ and a tag outside held/ are the worker's to manage.
+	if out, ok := gitIn(t, worktree, env, "tag", "plain3"); !ok {
+		t.Errorf("ordinary tag create after the refusals: %s", out)
+	}
+}
+
+// The packed-plus-loose state — packed-refs carries the ref and a loose file sits beside it, the state a worktree's
+// next write to a packed ref leaves behind — used to let every change of such a held ref through the pack-refs
+// exception. Deleting and force-updating a held branch or tag in that state are refused like every other change of an
+// existing held ref, while pack-refs retiring the loose copies still passes.
+func TestCheckoutGuardHeldPackedPlusLooseIsFrozenToo(t *testing.T) {
+	main, worktree := guardFixture(t)
+	for _, args := range [][]string{{"branch", "held/pb", "HEAD"}, {"tag", "held/pt", "HEAD"}, {"pack-refs", "--all"}} {
+		if out, ok := gitIn(t, main, nil, args...); !ok {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	want := revParse(t, main, "refs/heads/held/pb")
+	// Recreate the loose copies over the packed entries, the state the exception used to excuse wholesale.
+	for _, rel := range []string{"refs/heads/held/pb", "refs/tags/held/pt"} {
+		loose := filepath.Join(main, ".git", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(loose), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(loose, []byte(want+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	packed, err := os.ReadFile(filepath.Join(main, ".git", "packed-refs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"refs/heads/held/pb", "refs/tags/held/pt"} {
+		if !strings.Contains(string(packed), " "+ref+"\n") {
+			t.Fatalf("%s is not packed: %s", ref, packed)
+		}
+	}
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
+	for _, args := range [][]string{
+		{"branch", "-D", "held/pb"}, {"branch", "-f", "held/pb", "master~1"}, {"update-ref", "-d", "refs/heads/held/pb"},
+	} {
+		out, ok := gitIn(t, worktree, env, args...)
+		if ok || !strings.Contains(out, "held-branch rule") {
+			t.Errorf("git %v in the worktree: ok=%t out=%q", args, ok, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"tag", "-d", "held/pt"}, {"tag", "-f", "held/pt", "master~1"}, {"update-ref", "-d", "refs/tags/held/pt"},
+	} {
+		out, ok := gitIn(t, worktree, env, args...)
+		if ok || !strings.Contains(out, "held-tag rule") {
+			t.Errorf("git %v in the worktree: ok=%t out=%q", args, ok, out)
+		}
+	}
+	if out, ok := gitIn(t, worktree, env, "pack-refs", "--all"); !ok {
+		t.Errorf("pack-refs retiring the packed-plus-loose held refs was refused: %s", out)
+	}
+	if got := revParse(t, main, "refs/heads/held/pb"); got != want {
+		t.Errorf("held/pb moved: %s, want %s", got, want)
+	}
+	if got := revParse(t, main, "refs/tags/held/pt"); got != want {
+		t.Errorf("held/pt moved: %s, want %s", got, want)
+	}
+}
+
+// revParse resolves one rev in dir and fails the test when git cannot.
+func revParse(t *testing.T, dir, rev string) string {
+	t.Helper()
+	out, ok := gitIn(t, dir, nil, "rev-parse", rev)
+	if !ok {
+		t.Fatalf("git rev-parse %s in %s: %s", rev, dir, out)
+	}
+	return strings.TrimSpace(out)
+}
+
 // aliasGit puts a git as git's exec path that spells the toplevel a `git -C` call reports (the hook's reading of the agent's own checkout)
 // through alias instead of root, the way git on a firmlinked or bind-mounted volume names one directory by two paths (the common directory
 // is left alone: git reports it from the resolved git directory). It gives the env to use.
