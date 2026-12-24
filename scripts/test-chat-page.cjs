@@ -127,16 +127,25 @@ async function main() {
     await page.evaluate(installServer);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate((rooms) => { for (const [id, count] of Object.entries(rooms)) window.__seed(id, count); }, rooms);
-    await page.evaluate(async ({ module }) => {
-      (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', login: 'me', owner: true, admin: true });
-      const { Chat } = await import(module);
-      window.__calls = [];
-      const chat = window.__chat = new Chat(() => {});
-      chat.projectRole = () => 'owner';
-      chat.onLatest = room => window.__calls.push(['latest', room.id]);
-      chat.onOpenMessage = found => window.__calls.push(['openMessage', found.id]);
-      chat.setInbox({ answer: async () => true });
-    }, { module: MODULE });
+    // The boot promise is rooted in the page on purpose: the inspector awaits an evaluate's promise through a weak handle
+    // (V8's ProtocolPromiseHandler arms it as weak immediately), and once the async boot has finished nothing in the page
+    // holds the promise any more, so a renderer GC between fulfillment and the delivery of the CDP response collects it and
+    // fails the pending evaluate with "Promise was collected" even though the boot completed. Storing the promise on window
+    // keeps it reachable until the second evaluate reads it, which makes the boot immune to that GC.
+    await page.evaluate(module => {
+      window.__mount = (async module => {
+        (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', login: 'me', owner: true, admin: true });
+        const { Chat } = await import(module);
+        window.__calls = [];
+        const chat = window.__chat = new Chat(() => {});
+        chat.projectRole = () => 'owner';
+        chat.onLatest = room => window.__calls.push(['latest', room.id]);
+        chat.onOpenMessage = found => window.__calls.push(['openMessage', found.id]);
+        chat.setInbox({ answer: async () => true });
+      })(module);
+      window.__mount.catch(() => {}); // a failed boot is reported by the evaluate below, not as an unhandled rejection
+    }, MODULE);
+    await page.evaluate(() => window.__mount);
     if (setup) await page.evaluate(setup);
     return page;
   };
