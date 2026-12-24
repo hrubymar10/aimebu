@@ -254,8 +254,12 @@ to the one that matches its build and environment (see above). The local manager
   start, a drain, or an earlier start) less than 15 seconds ago and no supervisor
   holds the journal lock yet, the start logs `supervisor swap: a spawn marked …
   is in flight` and spawns nothing; it still returns success, so the caller is
-  not told that no process was started. A pass starts the active instance once
-  the guard has passed, so the delay is bounded by one guard window plus one pass.
+  not told that no process was started. The guard ends as soon as a pass sees
+  the spawned process holding its journal lock, or the spawned process is gone,
+  so a later exit or restart starts its replacement on the next pass (the
+  manager looks every two seconds). Only a spawn whose process never takes its
+  lock keeps the guard for the full 15 seconds; that wait is what keeps a slow
+  supervisor start from being answered with a second process beside it.
 - **A crash is finished by a drain instance.** A journal whose lock is free and
   that still owes work (an open turn, a job, an end the server never
   acknowledged, a warm process of the dead holder) gets `aimebu supervisor

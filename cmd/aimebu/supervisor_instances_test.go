@@ -196,6 +196,84 @@ func TestStartDetachedSupervisorHonoursTheSpawnGuard(t *testing.T) {
 	}
 }
 
+// The spawn guard only waits for a process that has not taken its journal lock yet. Once a pass sees the spawned instance holding its
+// journal, a later exit is answered on the next pass, not after the rest of the 15-second window.
+func TestReplacementStartsOnTheNextPassAfterTheSpawnedInstanceTookItsLock(t *testing.T) {
+	r := newInstanceRig(t)
+	ctx := context.Background()
+	journal, err := supervisor.OpenJournal(ctx, r.legacy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := startDetachedSupervisor(r.m, r.m.config); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.spawns) != 1 || r.spawns[0] != (spawnCall{}) {
+		t.Fatalf("the startup start: %+v", r.spawns)
+	}
+	r.views = []instanceView{{path: r.legacy(), held: true, pid: 4242, journalID: "old"}}
+	r.conns["old"], r.active = true, true
+	r.states["old"] = "active"
+	r.pass(t, time.Second)
+	// The old instance exits two seconds after the spawn, well inside the guard window.
+	r.views = []instanceView{{path: r.legacy()}}
+	r.conns, r.active, r.states = map[string]bool{}, false, map[string]string{}
+	r.pass(t, time.Second)
+	if len(r.spawns) != 2 || r.spawns[1] != (spawnCall{}) {
+		t.Fatalf("the replacement waited for the rest of the spawn guard: %+v", r.spawns)
+	}
+}
+
+// A held view only clears the spawn guard when its process is the one that was spawned. An older, slower process taking the same
+// journal's lock must not clear the guard of a newer spawned process that is still starting.
+func TestOlderHolderDoesNotClearTheGuardOfTheSpawnedProcess(t *testing.T) {
+	r := newInstanceRig(t)
+	r.m.lastSpawn = r.now
+	r.m.lastSpawnJournal = r.legacy()
+	r.m.lastSpawnPID = os.Getpid()
+	r.active = true
+	r.views = []instanceView{{path: r.legacy(), held: true, pid: 4242, journalID: "old"}}
+	r.conns["old"] = true
+	r.pass(t, time.Second)
+	// The older holder exits quickly; the newer spawned process is alive and inside its guard.
+	r.active = false
+	r.conns = map[string]bool{}
+	r.states = map[string]string{}
+	r.views = []instanceView{{path: r.legacy()}}
+	r.pass(t, 2*time.Second)
+	if len(r.spawns) != 0 {
+		t.Fatalf("an older holder cleared the guard of the live spawned process and started another: %+v", r.spawns)
+	}
+	r.pass(t, instanceSpawnGuard)
+	if len(r.spawns) != 1 {
+		t.Fatalf("no instance was started after the guard of the spawned process ran out: %+v", r.spawns)
+	}
+}
+
+// A spawn whose process is already gone is not in flight either: the guard does not keep the machine without a supervisor for the rest
+// of its window.
+func TestSpawnGuardEndsWhenTheSpawnedProcessIsGone(t *testing.T) {
+	r := newInstanceRig(t)
+	cmd := exec.Command("sh", "-c", ":")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	r.m.lastSpawn = r.now
+	r.m.lastSpawnJournal = r.legacy()
+	r.m.lastSpawnPID = pid
+	r.pass(t, 2*time.Second)
+	if len(r.spawns) != 1 || r.spawns[0] != (spawnCall{}) {
+		t.Fatalf("a gone spawned process kept the machine without a supervisor: %+v", r.spawns)
+	}
+}
+
 func TestFirstInstanceStartsOnTheLegacyJournalAndWaitsForAnUnconnectedHolder(t *testing.T) {
 	r := newInstanceRig(t)
 	r.pass(t, 0)
@@ -824,6 +902,55 @@ func TestDrainThatLeavesTheSameDebtBacksOff(t *testing.T) {
 	}
 	if len(notices) != 2 {
 		t.Fatalf("the second episode's notice: %v", notices)
+	}
+}
+
+// A drain that takes its lock and ends inside the spawn guard, leaving the same debt, is backed off on the first free pass after that:
+// the observed lock says its episode ran, so the same-debt answer does not wait for the rest of the guard.
+func TestDrainThatLeavesTheSameDebtAfterTakingItsLockBacksOff(t *testing.T) {
+	logged := newLogCapture(t)
+	r := newInstanceRig(t)
+	var notices []string
+	r.m.stuckNotice = func(journal, debt string) { notices = append(notices, journal+"/"+debt) }
+	path := filepath.Join(r.dir, "journals", "stuck.sqlite")
+	writeStuckJournal(t, path, "turn_stale")
+	r.active = true
+	r.views = []instanceView{{path: path}}
+	r.pass(t, 0)
+	if len(r.spawns) != 1 || !r.spawns[0].drain {
+		t.Fatalf("the stuck journal was not drained: %+v", r.spawns)
+	}
+	// The drain takes its lock two seconds later, the way a healthy drain starts.
+	r.views = []instanceView{{path: path, held: true, pid: 4242, journalID: "drain"}}
+	r.pass(t, 2*time.Second)
+	// It exits before the 15-second guard is over, leaving the journal free and owing exactly the same work.
+	r.views = []instanceView{{path: path}}
+	r.pass(t, 3*time.Second)
+	if len(r.spawns) != 1 {
+		t.Fatalf("another drain was started for the same debt after the observed lock: %+v", r.spawns)
+	}
+	if n := strings.Count(logged.String(), "still owes the same work a drain instance was left"); n != 1 {
+		t.Fatalf("the back-off was logged %d times, want once: %s", n, logged.String())
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "stuck.sqlite/1 open turn, 1 pending exit") {
+		t.Fatalf("the stuck-journal notice: %v", notices)
+	}
+	// A drain that never took its lock is still covered by the 15-second guard: inside the window it gets no inspection or second drain.
+	r2 := newInstanceRig(t)
+	r2.active = true
+	r2.views = []instanceView{{path: path}}
+	r2.pass(t, 0)
+	if len(r2.spawns) != 1 || !r2.spawns[0].drain {
+		t.Fatalf("the second rig's stuck journal was not drained: %+v", r2.spawns)
+	}
+	r2.views = []instanceView{{path: path}}
+	r2.pass(t, 10*time.Second)
+	if len(r2.spawns) != 1 {
+		t.Fatalf("a drain that never held its journal was replaced inside the spawn guard: %+v", r2.spawns)
+	}
+	r2.pass(t, 6*time.Second)
+	if len(r2.spawns) != 1 {
+		t.Fatalf("a drain that never held its journal was not backed off after the spawn guard: %+v", r2.spawns)
 	}
 }
 

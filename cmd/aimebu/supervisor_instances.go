@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/server"
@@ -62,9 +64,11 @@ type instanceTrack struct {
 	journalID                               string // learned from the lock, or by opening the journal while it was free
 	identityLogged                          bool   // the one log line about why this holder without an ID in its lock stays unidentified was written
 	// What a started drain was left to finish, and when: a later pass that finds the journal free again and owing exactly that knows the
-	// drain ended without progress, and backs off instead of starting another (the endless drain loop of A13-13).
+	// drain ended without progress, and backs off instead of starting another (the endless drain loop of A13-13). A drain a pass saw
+	// holding its journal has started its episode, so the same-debt answer does not wait out the spawn guard after it ends.
 	drainDebt      string
 	drainStartedAt time.Time
+	drainTookLock  bool
 	// The back-off that rule led to: until when no drain starts for the same debt, and whether this episode's one log line and notice went out.
 	backoffUntil  time.Time
 	backoffDebt   string
@@ -131,11 +135,38 @@ func (m *detachedSupervisorManager) track(path string) *instanceTrack {
 
 func (m *detachedSupervisorManager) startInstance(journal string, drain bool) error {
 	m.lastSpawn = m.now()
+	m.lastSpawnJournal = journal
+	if m.lastSpawnJournal == "" {
+		m.lastSpawnJournal = supervisorJournalPath(m.config.root)
+	}
+	m.lastSpawnPID = 0
 	if m.spawn != nil {
 		return m.spawn(journal, drain)
 	}
-	_, err := startSupervisorInstance(m.config, journal, drain)
+	pid, err := startSupervisorInstance(m.config, journal, drain)
+	if err == nil {
+		m.lastSpawnPID = pid
+	}
 	return err
+}
+
+// spawnInFlight says whether the last spawn may still be starting before it takes its journal lock. The guard window bounds that wait; a
+// spawn whose process is already gone no longer needs it, so its replacement can start right away.
+func (m *detachedSupervisorManager) spawnInFlight(now time.Time) bool {
+	if m.lastSpawn.IsZero() || now.Sub(m.lastSpawn) >= instanceSpawnGuard {
+		return false
+	}
+	if m.lastSpawnPID > 1 && errors.Is(processExists(m.lastSpawnPID), syscall.ESRCH) {
+		m.clearSpawn()
+		return false
+	}
+	return true
+}
+
+func (m *detachedSupervisorManager) clearSpawn() {
+	m.lastSpawn = time.Time{}
+	m.lastSpawnJournal = ""
+	m.lastSpawnPID = 0
 }
 
 // pass is one look at the machine's instances. It is the whole of the manager's policy:
@@ -176,6 +207,12 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 	}
 	now := m.now()
 	views := m.scanInstances()
+	for _, v := range views {
+		if v.held && v.path == m.lastSpawnJournal && (m.lastSpawnPID <= 1 || v.pid == m.lastSpawnPID) {
+			m.clearSpawn()
+			break
+		}
+	}
 	var conns map[string]bool
 	if m.connections != nil {
 		conns = m.connections()
@@ -196,6 +233,13 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			t.heldSince, t.unconnectedSince, t.emptySince = time.Time{}, time.Time{}, time.Time{}
 			t.identityLogged = false
 			continue
+		}
+		// The journal is held now, so its per-journal spawn and inspection intervals no longer apply. The manager-wide spawn guard is cleared
+		// above only when the held process is the spawned one (or no PID was recorded). A drain that took its lock has started its episode,
+		// so the first free pass after it ends is the same-debt answer.
+		t.spawnedAt, t.inspectedAt = time.Time{}, time.Time{}
+		if !t.drainStartedAt.IsZero() {
+			t.drainTookLock = true
 		}
 		if supervisor.IsLegacyJournal(v.path) {
 			legacyHeld = true
@@ -282,7 +326,7 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			continue
 		}
 		t := m.track(v.path)
-		if now.Sub(t.inspectedAt) < instanceInspectEvery || now.Sub(t.spawnedAt) < instanceSpawnGuard || now.Sub(m.lastSpawn) < instanceSpawnGuard {
+		if now.Sub(t.inspectedAt) < instanceInspectEvery || now.Sub(t.spawnedAt) < instanceSpawnGuard || m.spawnInFlight(now) {
 			continue
 		}
 		t.inspectedAt = now
@@ -299,13 +343,13 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 				}
 			}
 			// Whatever a drain left is gone: the next debt, if one comes, is a new episode.
-			t.drainDebt, t.drainStartedAt = "", time.Time{}
+			t.drainDebt, t.drainStartedAt, t.drainTookLock = "", time.Time{}, false
 			t.backoffUntil, t.backoffDebt, t.backoffLogged = time.Time{}, "", false
 			continue
 		}
 		debt := state.Debt
 		drain := activeUp || started
-		if drain && !t.drainStartedAt.IsZero() && now.Sub(t.drainStartedAt) >= instanceSpawnGuard && t.drainDebt == debt.Signature() {
+		if drain && !t.drainStartedAt.IsZero() && (t.drainTookLock || now.Sub(t.drainStartedAt) >= instanceSpawnGuard) && t.drainDebt == debt.Signature() {
 			// The drain this debt was left to has ended and the journal owes exactly what it did before: one more drain right away would
 			// only loop. Back off, say once what is owed, and let a person see it.
 			if t.backoffDebt != t.drainDebt || t.backoffUntil.IsZero() {
@@ -324,7 +368,7 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			started = true
 		}
 		if drain {
-			t.drainDebt, t.drainStartedAt = debt.Signature(), now
+			t.drainDebt, t.drainStartedAt, t.drainTookLock = debt.Signature(), now, false
 			t.backoffUntil, t.backoffDebt, t.backoffLogged = time.Time{}, "", false
 			log.Printf("supervisor swap: journal %s still owes work and nobody holds it (%s); starting a drain instance", filepath.Base(v.path), debt)
 		} else {
@@ -334,7 +378,7 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			fmt.Fprintln(m.stderr, "supervisor respawn:", err)
 		}
 	}
-	if !activeUp && !started && blockers == 0 && unconnected < maxUnconnectedInstances && now.Sub(m.lastSpawn) >= instanceSpawnGuard {
+	if !activeUp && !started && blockers == 0 && unconnected < maxUnconnectedInstances && !m.spawnInFlight(now) {
 		journal := ""
 		if legacyHeld {
 			path, err := supervisor.NewInstanceJournalPath(m.supervisorDir(), now)

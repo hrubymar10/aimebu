@@ -531,9 +531,10 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 	previousStartLimit := daemonStartLimit
 	daemonStartLimit = 90 * time.Second
 	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
-	// A replacement cannot start until instanceSpawnGuard (15 s) has passed since the last spawn, and the gate runs this
-	// package in shards beside Chromium and the other Go binaries; a phase ceiling as generous as the start limit keeps a
-	// loaded gate from failing a healthy swap. A healthy swap never reaches it, so a longer one costs nothing.
+	// A replacement cannot start until the spawned process has taken its journal lock or instanceSpawnGuard (15 s) has passed
+	// since the last spawn, and the gate runs this package in shards beside Chromium and the other Go binaries; a phase ceiling
+	// as generous as the start limit keeps a loaded gate from failing a healthy swap. A healthy swap never reaches it, so a longer
+	// one costs nothing.
 	const swapWait = 90 * time.Second
 	t.Setenv("AIMEBU_ALLOW", "192.0.2.0/24") // The host loopback address must be admitted even when people set a LAN-only list.
 	gate := filepath.Join(t.TempDir(), "release-fake-answer")
