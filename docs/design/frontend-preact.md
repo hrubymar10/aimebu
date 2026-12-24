@@ -194,23 +194,39 @@ The PENDING block is empty since 2026-12-02: every proposed entry was either mov
 
 ### The boot-root rule (enforced by `scripts/test-boot-root-rule.cjs`)
 
-A page script's long async boot evaluate — an async `<page>.evaluate` whose body awaits a dynamic
-`import()` — must run through `rootedEvaluate` (`scripts/page-goto.cjs`), not through a bare
-`page.evaluate`. The renderer holds an evaluate's protocol result promise only weakly once the
-async function has fulfilled; nothing in the page then keeps the promise reachable, so a GC in the
-window between fulfillment and the delivery of the CDP response collects it and fails the pending
-evaluate with "Promise was collected" (commits 02bca4961 and c0bd40cb6). `rootedEvaluate` runs the
-boot through a non-async string evaluate that stores the promise on `window` with a no-op catch,
-then a second evaluate reads it back — the rooted promise stays reachable until it is delivered.
+A page script's long async boot evaluate — an async `<page>.evaluate` whose body can stay pending
+beyond a tick: it awaits a timer (`setTimeout`, a zero-delay one included), `requestAnimationFrame`,
+a dynamic `import()`, or a helper defined inside the body that does (a local `wait(ms)`, an
+`until()` polling loop, `tick()`, `press()`) — must run through `rootedEvaluate`
+(`scripts/page-goto.cjs`), not through a bare `page.evaluate`. The renderer holds an evaluate's
+protocol result promise only weakly once the async function has fulfilled; nothing in the page then
+keeps the promise reachable, so a GC in the window between fulfillment and the delivery of the CDP
+response collects it and fails the pending evaluate with "Promise was collected" (commits
+02bca4961 and c0bd40cb6). `rootedEvaluate` runs the boot through a non-async string evaluate that
+stores the promise on `window` with a no-op catch, then a second evaluate reads it back — the
+rooted promise stays reachable until it is delivered.
 
 The scanner counts, per `scripts/*.cjs`, every async `evaluate`/`evaluateHandle` call whose body
-opens and closes an `import(` inside the call's own arguments (a brace-matching scan that honours
-strings, template literals and regexes, so an `import()` in a nested call or a regex in the body
-cannot confuse it). The scope is exactly that shape: a call whose body holds no `import()`, a
-non-async call or a `waitForFunction` is not counted. The outer scan has known blind spots — an
-aliased `evaluate`, a comment between `(` and `async`, a `waitForFunction(async …)` and a
-string-body evaluate that builds a boot are not matched, and a comment or string there that
-mentions "evaluate(async … import(" can be counted in error. An allowlist entry pins a file at its sanctioned count: a file the map does
+awaits one of those pending shapes inside the call's own arguments (a brace-matching scan that
+honours strings, template literals and regexes, so a timer or an `import()` in a nested call or a
+regex in the body cannot confuse it). A body that only iterates operations without awaiting a timer
+(a `for` loop of fetches or application calls) stays out, and so do an ordinary fetch, an image
+decode, a `waitForFunction` (a Puppeteer call, not an evaluate) and an animation's `.finished`
+promise. The outer scan has known blind spots — a helper defined outside the body (script-level, or
+in the page: `test-quota-page.cjs`'s `window.__stores.limit.sync` and its `window.__render`, an
+in-page timer helper, and `test-ui.cjs`'s `quota.sync`; the body awaits a name, not a timer literal,
+so the scan cannot see it — `test-quota-page.cjs`'s sync helper and its three default-limit
+guard-state resets and `test-ui.cjs`'s clean-focus read are therefore routed through
+`rootedEvaluate` by hand), a deferred function handed to a plain evaluate by name
+(`scripts/settle-colour.cjs`'s `settleScript`, likewise routed through `rootedEvaluate`), a
+non-async-keyword evaluate
+(`page.evaluate(() => new Promise(resolve => setTimeout(…)))` — the `settle`/`wait` helpers and
+inline sleep evaluates of the page tests, for example `test-columns-page.cjs`'s `wait` helpers and
+`test-quota-page.cjs`'s `settle`), an aliased `evaluate`, a comment
+between `(` and `async`, a `waitForFunction(async …)` and a string-body evaluate that builds a boot
+are not matched, and a comment or string there that mentions "evaluate(async … setTimeout(" can be
+counted in error. The guard carries a fixture self-test that pins each shape the rule covers, red
+on the import-only scanner the rule widened from. An allowlist entry pins a file at its sanctioned count: a file the map does
 not name fails with a message naming `rootedEvaluate`, and an entry whose count no longer matches
 the scan fails too. The map is empty today — every page script, `test-ui.cjs` included, roots its
 boots through `rootedEvaluate` — and a new exception needs an explicit, reasoned entry in the

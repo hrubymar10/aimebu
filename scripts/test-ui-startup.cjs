@@ -187,7 +187,7 @@ async function main() {
     await domClick(failedPreStreamPage, '#login-form button');
     await failedPreStreamPage.waitForFunction(() => typeof window.__failStuckSnapshot === 'function');
     await failedPreStreamPage.waitForFunction(() => !document.querySelector('#startup-status button').hidden);
-    await failedPreStreamPage.evaluate(async () => { window.__failStuckSnapshot(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await rootedEvaluate(failedPreStreamPage, async () => { window.__failStuckSnapshot(); await new Promise(resolve => setTimeout(resolve, 0)); });
     assert.equal(await failedPreStreamPage.$eval('#startup-status button', button => !button.hidden), true, 'failed late snapshot hid Retry');
     assert.equal(await failedPreStreamPage.$eval('#app-view', node => node.getAttribute('aria-busy')), null, 'failed late snapshot kept workspace busy');
     await failedPreStreamContext.close();
@@ -212,7 +212,7 @@ async function main() {
     await latePage.waitForFunction(() => typeof window.__releaseLatePreview === 'function');
     await domClick(latePage, '#logout');
     await latePage.waitForSelector('#login-view:not([hidden])');
-    await latePage.evaluate(async () => { window.__releaseLatePreview(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await rootedEvaluate(latePage, async () => { window.__releaseLatePreview(); await new Promise(resolve => setTimeout(resolve, 0)); });
     assert.equal(await latePage.$eval('.import-v1-dialog', dialog => dialog.open), false, 'late preview opened wizard after sign-out');
     await latePage.locator('#login-form [name=login]').fill('owner');
     await latePage.locator('#login-form [name=password]').fill('test-password-123');

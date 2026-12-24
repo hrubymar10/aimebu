@@ -199,7 +199,7 @@ async function main() {
     // The entries are read again without a change: the same list stays.
     {
       const page = await mount();
-      assert.equal(await page.evaluate(async () => { const before = window.__menu.store.entries.value; for (const button of document.querySelectorAll('.room-controls button')) button.hidden = button.hidden; await new Promise(resolve => setTimeout(resolve, 60)); return window.__menu.store.entries.value === before; }), true, 'unchanged entries keep their list');
+      assert.equal(await rootedEvaluate(page, async () => { const before = window.__menu.store.entries.value; for (const button of document.querySelectorAll('.room-controls button')) button.hidden = button.hidden; await new Promise(resolve => setTimeout(resolve, 60)); return window.__menu.store.entries.value === before; }), true, 'unchanged entries keep their list');
       await page.close();
     }
   }

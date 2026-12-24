@@ -345,7 +345,7 @@ async function main() {
     await open(page);
     assert.equal(await page.$eval('.col-resizer-thread', node => node.hidden), false, 'the handle shows with an open thread');
     // The thread's handle sits on the panel's edge line, not in a gap, so it shows no grip dots at rest (while the pointer moves); the other handles do.
-    assert.deepEqual(await page.evaluate(async () => { document.documentElement.classList.add('col-grips'); await new Promise(resolve => setTimeout(resolve, 400)); const out = ['.col-resizer-thread', '.col-resizer-rooms', '.col-resizer-agents'].map(selector => getComputedStyle(document.querySelector(selector), '::after').opacity); document.documentElement.classList.remove('col-grips'); return out; }), ['0', '1', '1'], 'no grip dots on the thread handle, the rooms and members handles keep theirs');
+    assert.deepEqual(await rootedEvaluate(page, async () => { document.documentElement.classList.add('col-grips'); await new Promise(resolve => setTimeout(resolve, 400)); const out = ['.col-resizer-thread', '.col-resizer-rooms', '.col-resizer-agents'].map(selector => getComputedStyle(document.querySelector(selector), '::after').opacity); document.documentElement.classList.remove('col-grips'); return out; }), ['0', '1', '1'], 'no grip dots on the thread handle, the rooms and members handles keep theirs');
     let state = await thread(page);
     assert.deepEqual([state.panel, state.variable], [420, '420px'], 'the thread opens at its default width');
     await drag(page, 'thread', -100);

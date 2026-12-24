@@ -1372,7 +1372,7 @@ async function main() {
     await page.evaluate(async () => { const source = window.__panel.source; for (let i = 0; i < 40; i++) await source.onEvent({ agent_id: 'other', room_id: 'r2', kind: 'turn_recorded', payload_json: '{}', created_at: '2026-01-01T10:05:00Z' }); });
     await settle(page);
     assert.equal(await roomReads(), readsBefore, 'events about another room\'s agents read nothing');
-    await page.evaluate(async () => { const source = window.__panel.source; const events = []; for (let i = 0; i < 60; i++) events.push(source.onEvent({ agent_id: 'a1', room_id: 'r1', kind: 'turn_recorded', payload_json: '{}', created_at: '2026-01-01T10:05:00Z' })); await Promise.all(events); await new Promise(resolve => setTimeout(resolve, 900)); });
+    await rootedEvaluate(page, async () => { const source = window.__panel.source; const events = []; for (let i = 0; i < 60; i++) events.push(source.onEvent({ agent_id: 'a1', room_id: 'r1', kind: 'turn_recorded', payload_json: '{}', created_at: '2026-01-01T10:05:00Z' })); await Promise.all(events); await new Promise(resolve => setTimeout(resolve, 900)); });
     const burst = (await roomReads()) - readsBefore;
     assert.ok(burst >= 2 && burst <= 4, `60 events about this room read the agents once, and once more after: ${burst} reads`);
     await page.close();

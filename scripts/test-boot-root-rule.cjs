@@ -1,17 +1,31 @@
 // The boot-root rule (docs/design/frontend-preact.md, "The boot-root rule"): a page script's long
-// async boot evaluate — an async <expr>.evaluate whose body awaits a dynamic import() or otherwise
-// holds the protocol for a while — must run through rootedEvaluate (scripts/page-goto.cjs), which
-// stores the boot promise on window so the renderer cannot collect it between fulfillment and the
-// delivery of the CDP response ("Promise was collected", 02bca4961). The scanner counts, per
-// scripts/*.cjs, every async evaluate/evaluateHandle call whose body awaits import() and whose
-// call is not already the rooted shape (the outer evaluate is a string expression that only
-// stores the promise, so it is non-async and does not match). The scope is exactly that shape: an
-// async evaluate whose body opens and closes an import() inside the call's own arguments — a call
-// whose body holds no import(), a non-async call or a waitForFunction is not counted. Known blind
-// spots of the outer scan: an aliased evaluate, a comment between "(" and "async", a
-// waitForFunction(async …) and a string-body evaluate that builds a boot are not matched; a
-// comment or string between "(" and "async" that mentions "evaluate(async … import(" can be
-// counted in error. An allowlist entry pins a file at
+// async boot evaluate — an async <expr>.evaluate whose body can stay pending beyond a tick, or
+// otherwise holds the protocol for a while — must run through rootedEvaluate (scripts/page-goto.cjs),
+// which stores the boot promise on window so the renderer cannot collect it between fulfillment and
+// the delivery of the CDP response ("Promise was collected", 02bca4961). The scanner counts, per
+// scripts/*.cjs, every async evaluate/evaluateHandle call whose body awaits a timer (setTimeout, a
+// zero-delay one included), requestAnimationFrame, a dynamic import(), or a helper defined inside
+// the body that does (a local wait(ms), an until() polling loop, tick(), press()), and whose call
+// is not already the rooted shape (the outer evaluate is a string expression that only stores the
+// promise, so it is non-async and does not match). A body that only iterates operations without
+// awaiting a timer (a for loop of fetches or application calls) stays out, and so do an ordinary
+// fetch, an image decode, waitForFunction (a Puppeteer call, not an evaluate) and an animation's
+// .finished promise. Known blind spots of the outer scan: a helper defined outside the body —
+// script-level, or in the page like test-quota-page.cjs's window.__stores.limit.sync and its
+// window.__render (an in-page timer helper; the sync helper near the top of that file and its
+// three default-limit guard-state resets) and test-ui.cjs's quota.sync (the clean-focus read) —
+// is not seen, because the body awaits a name, not a timer literal; those five sites are routed
+// through rootedEvaluate by hand. The same holds for a deferred function handed to a plain
+// evaluate by name (scripts/settle-colour.cjs's settleScript, now routed through rootedEvaluate
+// itself), a non-async-keyword evaluate
+// (page.evaluate(() => new Promise(resolve => setTimeout(…)))) — the settle/wait helpers and
+// inline sleep evaluates of the page tests (for example test-columns-page.cjs's wait helpers and
+// test-quota-page.cjs's settle) — an aliased evaluate, a
+// comment between "(" and "async", a waitForFunction(async …) and a string-body evaluate that
+// builds a boot are not matched; a comment or string between "(" and "async" that mentions
+// "evaluate(async … setTimeout(" can be counted in error. The fixture self-test below pins each
+// shape the rule covers, red on the parent's import-only scanner, plus the short bodies that must
+// not count. An allowlist entry pins a file at
 // its sanctioned count: a file the map does not name fails with a message naming rootedEvaluate,
 // and an entry whose count no longer matches the scan fails too. The map is empty today; a new
 // exception needs an explicit, reasoned entry here.
@@ -86,9 +100,34 @@ function matchCall(text, start) {
 const files = fs.readdirSync(scriptsDir).filter(name => name.endsWith('.cjs') && name !== path.basename(__filename));
 const counts = new Map(); // file -> [{ line, receiver, kind }]
 const problems = [];
-for (const file of files) {
-  const text = fs.readFileSync(path.join(scriptsDir, file), 'utf8');
-  const lines = [];
+// The pending-body test: an async evaluate whose body can stay pending beyond a tick — it awaits a
+// timer (setTimeout, a zero-delay one included: it still yields to another task, and several
+// callbacks chain those ticks), requestAnimationFrame, a dynamic import(), or a helper defined
+// inside the body that does (a local wait(ms), until() polling loop, tick() or press()). A body
+// that only iterates operations without awaiting a timer (a for loop of fetches or application
+// calls) stays out, and so do an ordinary fetch, an image decode, waitForFunction (a Puppeteer
+// call, not an evaluate) and an animation's .finished promise. Known blind spots of the scan: a
+// helper defined outside the body — script-level, or in the page like test-quota-page.cjs's
+// window.__stores.limit.sync and its window.__render (an in-page timer helper; the sync helper
+// near the top of that file and its three default-limit guard-state resets) and test-ui.cjs's
+// quota.sync (the clean-focus read) — is not seen, because the body awaits a name, not a timer
+// literal; those five sites are routed through rootedEvaluate by hand. The same holds for a
+// deferred function handed to a plain evaluate by name (scripts/settle-colour.cjs's
+// settleScript, now routed through rootedEvaluate itself); a non-async-keyword evaluate
+// (page.evaluate(() => new Promise(resolve =>
+// setTimeout(...)))) — the settle/wait helpers and inline sleep evaluates of the page tests (for
+// example test-columns-page.cjs's wait helpers and test-quota-page.cjs's settle) — an aliased
+// evaluate, a comment between "(" and "async", a
+// waitForFunction(async …) and a string-body evaluate that builds a boot are not matched; a
+// comment or string between "(" and "async" that mentions "evaluate(async … setTimeout(" can be
+// counted in error. An allowlist entry pins a file at
+// its sanctioned count: a file the map does not name fails with a message naming rootedEvaluate,
+// and an entry whose count no longer matches the scan fails too. The map is empty today; a new
+// exception needs an explicit, reasoned entry here.
+const pendingBody = body => /\bimport\s*\(/.test(body) || /\bsetTimeout\s*\(/.test(body) || /\brequestAnimationFrame\s*\(/.test(body);
+
+const scanWith = (text, pending) => {
+  const found = [];
   // An async call to evaluate/evaluateHandle on any receiver: the body is brace-matched from the
   // first "(" after the name so an import() inside a nested call cannot end it early.
   const re = /(?<![\w$.])([\w$.]*)\.?(evaluate|evaluateHandle)\s*\(\s*async\b/g;
@@ -96,15 +135,53 @@ for (const file of files) {
   while ((match = re.exec(text))) {
     const open = text.indexOf('(', match.index + match[0].indexOf('('));
     const end = matchCall(text, open + 1); // the lexer counts the call's own "(" as already open
-    if (end < 0) { problems.push(`${file}: an async ${match[2]} call near line ${text.slice(0, match.index).split('\n').length} did not scan to its closing parenthesis — the scanner or the file is malformed; fix before relying on the count`); continue; }
+    if (end < 0) return { found, malformed: `${text.slice(0, match.index).split('\n').length}` };
     const body = text.slice(open + 1, end - 1);
-    // The body itself is scanned with the same bracket logic: the import( must open and close
+    // The body itself is scanned with the same bracket logic: the pending await must open and close
     // inside this call's arguments, not across them.
-    if (!/\bimport\s*\(/.test(body)) continue;
+    if (!pending(body)) continue;
     const receiver = match[1] || 'page';
-    lines.push({ line: text.slice(0, match.index).split('\n').length, receiver, kind: match[2] });
+    found.push({ line: text.slice(0, match.index).split('\n').length, receiver, kind: match[2] });
   }
-  if (lines.length) counts.set(file, lines);
+  return { found, malformed: null };
+};
+
+const scan = text => scanWith(text, pendingBody);
+
+for (const file of files) {
+  const text = fs.readFileSync(path.join(scriptsDir, file), 'utf8');
+  const { found, malformed } = scan(text);
+  if (malformed) { problems.push(`${file}: an async evaluate call near line ${malformed} did not scan to its closing parenthesis — the scanner or the file is malformed; fix before relying on the count`); continue; }
+  if (found.length) counts.set(file, found);
+}
+
+// The fixtures: the shapes the rule covers, red on the parent scanner (whose body test saw only
+// import()), plus the short body that must not count. Each fixture names what the widened rule
+// counts and what the import-only rule counted, so a widening that stops covering a shape fails
+// here.
+const fixtures = [
+  { name: 'a timer await', code: 'page.evaluate(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });', pending: 1 },
+  { name: 'a zero-delay tick', code: 'page.evaluate(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });', pending: 1 },
+  { name: 'a requestAnimationFrame await', code: 'page.evaluate(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });', pending: 1 },
+  { name: 'a polling until loop', code: 'page.evaluate(async () => { const until = async () => { while (!ready()) await new Promise(resolve => setTimeout(resolve, 20)); }; await until(); });', pending: 1 },
+  { name: 'a local wait(ms) helper', code: 'page.evaluate(async () => { const wait = ms => new Promise(resolve => setTimeout(resolve, ms)); await wait(50); });', pending: 1 },
+  { name: 'a dynamic import()', code: 'page.evaluate(async () => { await import("/js/ui.js"); });', pending: 1 },
+  { name: 'a short body that must not count', code: 'page.evaluate(async () => { return document.title; });', pending: 0 },
+  { name: 'a fetch loop that must not count', code: 'page.evaluate(async () => { for (const path of paths) await fetch(path); });', pending: 0 },
+  // The blind spot pinned, not fixed: a deferred function handed to a plain evaluate by name is
+  // invisible to the body scan (the argument is not an inline async body). settle-colour.cjs's
+  // settleScript is that shape, so it is routed through rootedEvaluate instead of left to this gap.
+  { name: 'a deferred helper passed by name that must not count', code: 'page.evaluate(settleScript);', pending: 0 },
+];
+const importOnly = body => /\bimport\s*\(/.test(body);
+for (const fixture of fixtures) {
+  const scanned = scan(fixture.code);
+  assert.equal(scanned.malformed, null, `the fixture "${fixture.name}" did not scan to its closing parenthesis`);
+  assert.equal(scanned.found.length, fixture.pending, `the fixture "${fixture.name}" counts ${scanned.found.length}, expected ${fixture.pending}`);
+  const parent = scanWith(fixture.code, importOnly).found.length;
+  if (fixture.name === 'a dynamic import()') assert.equal(parent, 1, 'the import() shape must stay covered');
+  else if (fixture.pending) assert.equal(parent, 0, `the fixture "${fixture.name}" must be red on the parent's import-only scanner`);
+  else assert.equal(parent, 0, `the fixture "${fixture.name}" must not count on the parent's scanner either`);
 }
 
 // The allowlist. Empty today: every scripts/*.cjs, test-ui.cjs included, roots its boot

@@ -74,7 +74,7 @@ async function main() {
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
   const confirmOk = async page => { await page.waitForFunction(() => document.querySelector('#app-dialog')?.open); await page.$eval('#app-dialog .app-dialog-ok', el => el.click()); };
-  const copyWith = (page, writeText) => page.evaluate(async writeText => {
+  const copyWith = (page, writeText) => rootedEvaluate(page, async writeText => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: new Function(`return ${writeText}`)() } });
     document.querySelector('#machine-pair-copy').click();
     await new Promise(resolve => setTimeout(resolve, 0));

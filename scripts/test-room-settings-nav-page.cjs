@@ -302,7 +302,7 @@ async function main() {
 
     // Close and reopen at once: the history walk of the close is asynchronous, and its popstate must not close the dialog opened right after it.
     {
-      const stays = await page.evaluate(async () => {
+      const stays = await rootedEvaluate(page, async () => {
         const dialog = document.querySelector('#room-info-dialog'), toggle = document.querySelector('#room-info');
         const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         const failures = [];

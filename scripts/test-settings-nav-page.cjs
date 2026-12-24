@@ -1,7 +1,7 @@
 // Settings navigation in the real app on a scratch server: every level has its own address (#settings/<section>/<category>[/<sub>]), the browser's Back and
 // Forward walk the levels, a link opens Settings where it points (and closing it never leaves the app), a phone stacks the levels with a back arrow, and the room
 // the person was in comes back in the address when Settings closes (a fresh server has no room, so that address is empty). Part of `make test-ui`.
-const { gotoPage } = require('./page-goto.cjs');
+const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
@@ -131,7 +131,7 @@ async function main() {
 
     // Close and reopen at once: the history walk of the close is asynchronous, and its popstate must not close the dialog opened right after it.
     {
-      const stays = await page.evaluate(async () => {
+      const stays = await rootedEvaluate(page, async () => {
         const dialog = document.querySelector('#settings-dialog'), toggle = document.querySelector('#settings-toggle');
         const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         const failures = [];

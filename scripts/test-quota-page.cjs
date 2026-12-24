@@ -67,7 +67,7 @@ async function main() {
     }, held, fail);
     return page;
   };
-  const sync = async (page, what, options) => { await page.evaluate(async (what, options) => { await window.__stores[what].sync(options); await window.__render(); }, what, options); };
+  const sync = async (page, what, options) => { await rootedEvaluate(page, async (what, options) => { await window.__stores[what].sync(options); await window.__render(); }, what, options); };
   const calls = (page, name) => page.evaluate(name => window.__calls.filter(call => call[0] === name).length, name);
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
   const click = (page, selector) => page.$eval(selector, el => el.click());
@@ -250,9 +250,9 @@ async function main() {
     // Default daily limits: only for someone who may change them; blank is no limit; a bad value is refused; the saved note and a refusal.
     {
       const page = await mount();
-      await page.evaluate(async () => { window.__guardState = { ...window.__guardState, can_edit: false }; await window.__stores.limit.sync(); await window.__render(); });
+      await rootedEvaluate(page, async () => { window.__guardState = { ...window.__guardState, can_edit: false }; await window.__stores.limit.sync(); await window.__render(); });
       assert.equal(await page.evaluate(() => document.querySelector('.usage-limit-default').hidden), true, 'someone who may not edit sees nothing');
-      await page.evaluate(async () => { window.__guardState = { ...window.__guardState, can_edit: true }; await window.__stores.limit.sync(); await window.__render(); });
+      await rootedEvaluate(page, async () => { window.__guardState = { ...window.__guardState, can_edit: true }; await window.__stores.limit.sync(); await window.__render(); });
       assert.deepEqual(await page.evaluate(() => [document.querySelector('.usage-limit-default').hidden, document.querySelector('#default-cost-cap').value, document.querySelector('#default-cost-cap').placeholder]), [false, '', 'No limit']);
       await type(page, '#default-cost-cap', '-3');
       await click(page, '.usage-limit-default .btn-primary');
@@ -270,7 +270,7 @@ async function main() {
       assert.equal(await page.$eval('.usage-limit-default .btn-primary', el => el.disabled), false, 'a refusal leaves Save usable');
       await page.close();
       const failing = await mount({ fail: 403 });
-      await failing.evaluate(async () => { await window.__stores.limit.sync(); await window.__render(); });
+      await rootedEvaluate(failing, async () => { await window.__stores.limit.sync(); await window.__render(); });
       assert.equal(await failing.evaluate(() => document.querySelector('.usage-limit-default').hidden), true, 'a failed read leaves the card out');
       await failing.close();
     }

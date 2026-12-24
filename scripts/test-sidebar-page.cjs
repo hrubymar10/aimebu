@@ -104,7 +104,7 @@ async function main() {
     return page;
   };
   // A project's actions live in the menu behind its ☰ button: open it, press the item, wait for the list to draw again.
-  const projectAct = (page, id, item) => page.evaluate(async (id, item) => {
+  const projectAct = (page, id, item) => rootedEvaluate(page, async (id, item) => {
     const row = document.querySelector(`[data-room-id=${id}] > .room-item`); row.querySelector('.project-menu-btn').click();
     await new Promise(resolve => setTimeout(resolve, 30)); row.querySelector(`.project-menu-${item}`).click();
   }, id, item);
@@ -1433,7 +1433,7 @@ async function main() {
     const page = await mount();
     const order = () => page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId));
     // Reads the move items of a project's menu: open it, look, close it with the button again.
-    const state = async id => page.evaluate(async id => {
+    const state = async id => rootedEvaluate(page, async id => {
       const row = document.querySelector(`[data-room-id=${id}] > .room-item`), button = row.querySelector('.project-menu-btn'); button.click();
       await new Promise(resolve => setTimeout(resolve, 30));
       const result = { up: row.querySelector('.project-menu-up').disabled, down: row.querySelector('.project-menu-down').disabled, add: row.querySelector('.project-menu-add').disabled, label: button.getAttribute('aria-label'), title: button.title, popup: button.getAttribute('aria-haspopup'), expanded: button.getAttribute('aria-expanded') };

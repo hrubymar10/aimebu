@@ -60,7 +60,7 @@ async function main() {
     for (const button of [...placed.notify.buttons, ...placed.update.buttons]) assert.ok(button.title && button.named && button.text === '' && button.type === 'button', `icon button: ${JSON.stringify(button)}`);
 
     // A call draws at once: attention shows the bar, Enable is off while the browser asks, and the bar closes once it answered; Dismiss is saved.
-    const notified = await page.evaluate(async () => {
+    const notified = await rootedEvaluate(page, async () => {
       const out = {}; const bar = window.__notify.bar, enable = () => bar.querySelector('.notification-banner-enable');
       window.__notify.attention(); out.shown = !bar.hidden;
       enable().click(); out.asking = [enable().disabled, window.__asks.length];
@@ -71,7 +71,7 @@ async function main() {
     assert.deepEqual(notified, { shown: true, asking: [true, 1], answered: [true, false], dismissed: [true, 1, true] });
 
     // The update banner says what the server found, with the version in bold and the command as code; a refused answer is in the bar's tooltip.
-    const updated = await page.evaluate(async () => {
+    const updated = await rootedEvaluate(page, async () => {
       const bar = window.__update.bar, out = {};
       window.__status = { checked: true, state: 'available', version: 'v2.1.0' };
       await window.__update.setAccount({ admin: true, owner: false });
@@ -95,7 +95,7 @@ async function main() {
     // On a phone each banner collapses to one line with a "Details" switch, and only one banner shows at a time: the update banner first,
     // the notification offer once it is answered. A desktop width keeps both banners open with all their controls.
     await page.setViewport({ width: 390, height: 844 });
-    const compact = await page.evaluate(async () => {
+    const compact = await rootedEvaluate(page, async () => {
       const out = {}; const notify = window.__notify.bar, update = window.__update.bar;
       await window.__update.refresh(); // redrawn at the phone's width, so the banner draws its compact line and takes the slot
       out.updateCompact = [!update.hidden, [...update.querySelectorAll(':scope > button')].map(button => button.className), update.querySelector('.update-banner-text').textContent];
@@ -226,7 +226,7 @@ async function main() {
     // reaches the panel edge (the thread is beside it). The thread-open banner has no rule of its own — it follows --col, which is
     // the members column's reservation at this width (the pre-existing --col: 0 rule for a docked thread is in the 701-1279 block).
     await page.setViewport({ width: 1280, height: 900 });
-    const wide = await page.evaluate(async () => {
+    const wide = await rootedEvaluate(page, async () => {
       const main = document.querySelector('#app-view'), chat = main.querySelector('.chat'), bar = chat.querySelector('.notification-banner');
       let thread = chat.querySelector('.thread-panel');
       if (!thread) { thread = document.createElement('aside'); thread.className = 'thread-panel'; thread.id = 'x-thread'; chat.append(thread); }

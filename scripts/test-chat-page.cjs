@@ -3830,7 +3830,7 @@ async function main() {
       messages.push({ id: `rm_a_${name}`, seq, no: seq, room_id: 'rm_a', author_kind: 'user', author_id: author, author_name: author === 'usr_me' ? 'me' : 'ann', body: `live ${name}`, created_at: new Date(Date.parse('2026-01-10T12:00:00Z') + seq * 1000).toISOString(), reply_to: `rm_a_${parent}`, thread_root: 'rm_a_m120', thread_count: 20 });
       await window.__chat.refreshMessages();
     }, { name, parent, author });
-    const toEnd = () => page.evaluate(async () => { const list = document.querySelector('#thread-messages'); list.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); list.scrollTop = list.scrollHeight; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+    const toEnd = () => rootedEvaluate(page, async () => { const list = document.querySelector('#thread-messages'); list.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); list.scrollTop = list.scrollHeight; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
     // A tail under f2 (three replies at the end), so a reply in the middle is well above what the reader at the bottom sees.
     await live('t1', 'f2'); await live('t2', 't1'); await live('t3', 't2'); await settle(page);
     await toEnd();
@@ -4349,7 +4349,7 @@ async function main() {
       await window.__macroPicker.refresh();
     });
     assert.deepEqual(await options(page), ['<GREET>Hello'], 'a macro prefix offers its macro');
-    await page.evaluate(async () => { const draft = document.querySelector('body > textarea'); draft.dispatchEvent(new Event('blur')); await new Promise(resolve => setTimeout(resolve, 180)); });
+    await rootedEvaluate(page, async () => { const draft = document.querySelector('body > textarea'); draft.dispatchEvent(new Event('blur')); await new Promise(resolve => setTimeout(resolve, 180)); });
     await page.evaluate(async () => { window.__macros = { greet: 'Hello again' }; await window.__macroPicker.refresh(); });
     assert.deepEqual(await options(page), ['<GREET>Hello again'], 'a dismissed list reads the macros again');
     await page.evaluate(async () => { const draft = document.querySelector('body > textarea'); draft.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); window.__macros = { greet: 'Hello third' }; await window.__macroPicker.refresh(); });

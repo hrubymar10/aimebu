@@ -179,7 +179,7 @@ async function main() {
     {
       await domClick(first, '#settings-backup-tab'); // Backup & restore is its own category
       await first.waitForFunction(() => !document.querySelector('#settings-backup').hidden);
-      const exported = await first.evaluate(async () => {
+      const exported = await rootedEvaluate(first, async () => {
         let blob = null; const make = URL.createObjectURL; URL.createObjectURL = value => { blob = value; return make.call(URL, value); };
         document.querySelector('#settings-backup-export').click();
         for (let i = 0; i < 100 && !blob; i++) await new Promise(resolve => setTimeout(resolve, 50));
@@ -251,7 +251,7 @@ async function main() {
     assert.match(await first.$eval('#macros-list', node => node.textContent), /No macros match the search/);
     await first.evaluate(() => { const box = document.querySelector('#macros-search'); box.value = ''; box.dispatchEvent(new Event('input')); });
     assert.equal(await first.$$eval('#macros-list .snippet-row', nodes => nodes.length), 2, 'clearing the search shows every macro again');
-    const copied = await first.evaluate(async () => {
+    const copied = await rootedEvaluate(first, async () => {
       let text = null; const original = navigator.clipboard?.writeText;
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { text = value; } } });
       document.querySelector('#macros-copy').click(); await new Promise(resolve => setTimeout(resolve, 100));
@@ -267,7 +267,7 @@ async function main() {
     // Harnesses: nothing is seeded, so add Codex by hand, give it models in the UI, and see them reach the spawn catalog.
     {
       const machineID = await first.evaluate(async () => (await (await fetch('/api/machines')).json()).machines?.[0]?.id || (await (await fetch('/api/machines')).json())[0]?.id);
-      const made = await first.evaluate(async id => {
+      const made = await rootedEvaluate(first, async id => {
         const { csrf_token } = await (await fetch('/api/me')).json();
         // The supervisor is a process of its own that this script starts without waiting: the machine can be paired in the store before its hello has been
         // handled, and the API then answers 503 "machine needs an updated connected supervisor" before it saves anything. Retry only that answer.
@@ -2811,7 +2811,7 @@ async function main() {
     {
       await rootedEvaluate(first, async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
-      const added = await first.evaluate(async () => {
+      const added = await rootedEvaluate(first, async () => {
         const held = document.querySelector('#messages'); held.id = 'messages-held';
         const list = document.createElement('div'); list.id = 'messages'; list.className = held.className; held.after(list);
         const chat = window.__fixtureChat(list);
@@ -4006,7 +4006,7 @@ async function main() {
         window.__quota = { store, host, node: () => store.node, sync: async options => { await store.sync(options); await new Promise(resolve => setTimeout(resolve, 60)); }, remove: () => { render(null, host); host.remove(); delete window.__quota; } };
       }, source);
       await mountQuota(false);
-      await settingsPage.evaluate(async () => {
+      await rootedEvaluate(settingsPage, async () => {
         const quota = window.__quota;
         await quota.sync({ owner: true, enabled: true });
         const input = window.__typingInput = quota.node().querySelector('[aria-label="local weekly limit (%)"]');
@@ -4018,7 +4018,7 @@ async function main() {
       quotaMock.tools.claude.decisions.unshift(quotaMock.decision('claude', 'stay', 'local', null, 'x'));
       quotaMock.tools.claude.last_decision = quotaMock.tools.claude.decisions[0];
       quotaMock.tools.codex.config.enabled = true; quotaMock.tools.codex.saved = true; // another tab saved codex meanwhile
-      const typing = await settingsPage.evaluate(async () => {
+      const typing = await rootedEvaluate(settingsPage, async () => {
         const quota = window.__quota, node = () => quota.node(), input = window.__typingInput;
         await quota.sync({ owner: true, enabled: true });
         const out = { same: document.activeElement === input && node().contains(input), value: input.value, statusMoved: node().querySelector('.quota-evaluated').textContent !== window.__evaluatedBefore, decisions: node().querySelectorAll('.quota-tool[data-tool="claude"] .quota-decision').length, codexDuringEdit: node().querySelector('#quota-codex-enabled').checked };
@@ -4030,7 +4030,7 @@ async function main() {
         return out;
       });
       quotaMock.tools.codex.config.enabled = !quotaMock.tools.codex.config.enabled;
-      typing.cleanFocusRefreshed = await settingsPage.evaluate(async enabled => {
+      typing.cleanFocusRefreshed = await rootedEvaluate(settingsPage, async enabled => {
         const quota = window.__quota;
         await quota.sync({ owner: true, enabled: true });
         const refreshed = quota.node().querySelector('#quota-codex-enabled').checked === enabled && document.activeElement?.id === 'quota-codex-enabled';
@@ -4045,7 +4045,7 @@ async function main() {
         window.__hostileData = { profiles: { claude: ['<i>p</i>', 'q'], codex: [] }, tools: { claude: tool, codex: { ...tool, state: {}, decisions: [], last_decision: null } } };
       });
       await mountQuota(true);
-      const hostile = await settingsPage.evaluate(async () => {
+      const hostile = await rootedEvaluate(settingsPage, async () => {
         const quota = window.__quota;
         await quota.sync({ owner: true, enabled: true });
         const box = quota.node().querySelector('.quota-tool[data-tool="claude"]');
@@ -4635,7 +4635,7 @@ async function main() {
       // Taps land on the empty right end of a line, never on a mention or a link. The point is read after the scroll settles (the
       // box is re-read until it is stable for two frames, as domClick does): a scrollIntoView on a busy host can still be
       // still in motion when the tap fires, and a tap at the pre-scroll point lands on another row or empty space, missing the row.
-      const tapMessage = async index => { const point = await touch.evaluate(async index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; row.scrollIntoView({ block: 'center' }); const boxOf = () => { const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return [box.x, box.y, box.width, box.height].join(); }; let before = boxOf(); for (let guard = 0; guard < 20; guard++) { await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); const now = boxOf(); if (now === before) break; before = now; } const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return { x: box.right - 6, y: box.y + box.height / 2 }; }, index); await touch.touchscreen.tap(point.x, point.y); };
+      const tapMessage = async index => { const point = await rootedEvaluate(touch, async index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; row.scrollIntoView({ block: 'center' }); const boxOf = () => { const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return [box.x, box.y, box.width, box.height].join(); }; let before = boxOf(); for (let guard = 0; guard < 20; guard++) { await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); const now = boxOf(); if (now === before) break; before = now; } const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return { x: box.right - 6, y: box.y + box.height / 2 }; }, index); await touch.touchscreen.tap(point.x, point.y); };
       // A synthetic tap on a busy host can be swallowed (no click derived from it) or arrive doubled (the touch-derived click plus a
       // compatibility click, which selects and then toggles the row back off): after each tap the wanted state is waited for, and a
       // tap that did not leave row `index` open and the others closed is tried again, up to three times, before the state assertion
@@ -5323,13 +5323,13 @@ async function main() {
       await tab('rooms');
       assert.deepEqual(await where(), { active: ['rooms'], current: 'rooms', rooms: true, agents: false });
       // The open rooms drawer ends above the bar, and its last row can be scrolled fully into view above it.
-      const drawer = await agentPage.evaluate(async () => { const side = document.querySelector('.sidebar'); const last = [...side.querySelectorAll('.room-item, .dm-row, [data-room-id]')].pop(); last?.scrollIntoView({ block: 'end' }); await new Promise(r => setTimeout(r, 50)); const tabs = document.querySelector('#mobile-tabs').getBoundingClientRect(), box = side.getBoundingClientRect(), row = last?.getBoundingClientRect(); return { aboveBar: box.bottom <= tabs.top + 0.5, lastVisible: !row || row.bottom <= tabs.top + 0.5 }; });
+      const drawer = await rootedEvaluate(agentPage, async () => { const side = document.querySelector('.sidebar'); const last = [...side.querySelectorAll('.room-item, .dm-row, [data-room-id]')].pop(); last?.scrollIntoView({ block: 'end' }); await new Promise(r => setTimeout(r, 50)); const tabs = document.querySelector('#mobile-tabs').getBoundingClientRect(), box = side.getBoundingClientRect(), row = last?.getBoundingClientRect(); return { aboveBar: box.bottom <= tabs.top + 0.5, lastVisible: !row || row.bottom <= tabs.top + 0.5 }; });
       assert.deepEqual(drawer, { aboveBar: true, lastVisible: true }, 'the rooms drawer is not covered by the bottom bar');
       await tab('chat');
       assert.deepEqual(await where(), { active: ['chat'], current: 'chat', rooms: false, agents: false });
       // A notch phone: with a 34px bottom inset the bar grows by the inset, its tabs keep their full height inside it, and the
       // chat ends exactly at the bar's top (no gap, no overflow into the safe area).
-      const notch = await agentPage.evaluate(async () => {
+      const notch = await rootedEvaluate(agentPage, async () => {
         document.documentElement.style.setProperty('--sab', '34px'); await new Promise(r => setTimeout(r, 50));
         const bar = document.querySelector('#mobile-tabs').getBoundingClientRect(), tab = document.querySelector('.mobile-tab').getBoundingClientRect(), chat = document.querySelector('.chat').getBoundingClientRect();
         const result = { barHeight: Math.round(bar.height), bottomAtViewport: Math.abs(bar.bottom - innerHeight) < 1, tabInside: tab.bottom <= bar.bottom - 34 + 0.5 && tab.height >= 40, chatMeetsBar: Math.abs(chat.bottom - bar.top) < 1 };
@@ -6517,7 +6517,7 @@ async function main() {
       assert.equal(await first.$eval('#prompt-tail', el => el.maxLength), 2000);
       // A failed save keeps what was typed (and does not redraw the boxes); a conflict reloads but keeps the text and warns.
       {
-        const draft = await first.evaluate(async () => {
+        const draft = await rootedEvaluate(first, async () => {
           const original = window.fetch, box = document.querySelector('#prompt-tail');
           const failWith = status => { window.fetch = async (path, options) => String(path).startsWith('/api/prompts/') && options?.method === 'PUT' ? new Response(JSON.stringify({ error: 'x', message: 'nope' }), { status, headers: { 'Content-Type': 'application/json' } }) : original(path, options); };
           // Every wait is for a state the page reaches (the save settled, the lock is on), never for a guessed time: the saves round-trip to
@@ -6554,7 +6554,7 @@ async function main() {
         assert.deepEqual(draft, { failed: { same: true, value: 'DRAFT NOT SAVED', error: 'nope' }, conflict: { value: 'DRAFT NOT SAVED', error: true },
           pending: { scope: true, boxes: true, buttons: true, busy: true }, after: { scope: false, boxes: false, buttons: false, busy: false } }, 'prompt drafts survive a failed save, and the page is locked while a save is pending');
         // Only real edits come back after a reload: an untouched box shows the newer text another editor saved, a typed one is kept.
-        const restored = await first.evaluate(async () => {
+        const restored = await rootedEvaluate(first, async () => {
           const { csrf_token } = await (await fetch('/api/me')).json();
           const call = async (path, method, body) => { const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token }, body: body ? JSON.stringify(body) : undefined }); return response.json().catch(() => ({})); };
           const field = key => document.querySelector(`#prompt-${key}`);
@@ -6961,7 +6961,7 @@ async function main() {
     assert.deepEqual(await first.$eval('#machine-refresh', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-refresh'), el.textContent]), ['Refresh', 'Refresh', true, '']);
     const pairCommand = await first.$eval('#machine-pair-command', el => el.textContent);
     assert.ok(pairCommand.includes('aimebu supervisor --pair'));
-    const copiedPair = await first.evaluate(async () => {
+    const copiedPair = await rootedEvaluate(first, async () => {
       const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
       let copied = '';
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text; } } });
@@ -6979,7 +6979,7 @@ async function main() {
     await first.waitForFunction(() => { const button = document.querySelector('#machine-pair-copy'); return button.title === 'Copy command' && button.getAttribute('aria-label') === 'Copy command' && !!button.querySelector('.icon-mask-copy') && !button.querySelector('.icon-mask-check'); }, { timeout: 8000 });
     // A copy that fails right after one that worked does not leave "Copied" standing beside "Copy failed", and the earlier timer does not
     // fire into the next state.
-    const failedAfterCopy = await first.evaluate(async () => {
+    const failedAfterCopy = await rootedEvaluate(first, async () => {
       const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
       const press = async writeText => {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -6999,7 +6999,7 @@ async function main() {
     assert.deepEqual(failedAfterCopy, { first: 'Copied', title: 'Copy command', check: false, error: 'Copy failed. Select the command and copy it manually.' }, 'a failed copy resets the button');
     // Two copies in flight: whichever settles last decides what the button and the error say, so a failure that settles first leaves no
     // error under a "Copied", and a success that settles first leaves "Copy command" beside the failure.
-    const overlapping = await first.evaluate(async () => {
+    const overlapping = await rootedEvaluate(first, async () => {
       const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
       const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
       const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -7020,7 +7020,7 @@ async function main() {
       }
     });
     assert.deepEqual(overlapping, { failFirst: { title: 'Copied', error: '' }, successFirst: { title: 'Copy command', error: 'Copy failed. Select the command and copy it manually.' } }, 'the copy that settles last decides');
-    await first.evaluate(async () => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }); document.querySelector('#machine-pair-copy').click(); await new Promise(resolve => setTimeout(resolve, 0)); delete navigator.clipboard; }); // a copy that works clears the error
+    await rootedEvaluate(first, async () => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }); document.querySelector('#machine-pair-copy').click(); await new Promise(resolve => setTimeout(resolve, 0)); delete navigator.clipboard; }); // a copy that works clears the error
     const token = pairCommand.match(/'(amp_[^']+)'$/)?.[1]; assert.ok(token);
     const paired = await first.evaluate(async token => {
       const response = await fetch('/api/machine-pairings/redeem', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
@@ -8371,7 +8371,7 @@ async function main() {
     await appReady(invitedPage);
     assert.equal(await invitedPage.$eval('#usages-toggle', el => el.hidden), false, 'owner sign-in left Usages hidden');
     assert.equal(await invitedPage.$eval('#room-title', el => el.textContent), 'Choose a room', 'empty next account inherited prior chat header');
-    const oldRoomLeak = await invitedPage.evaluate(async () => {
+    const oldRoomLeak = await rootedEvaluate(invitedPage, async () => {
       window.__releaseOldRooms();
       await new Promise(resolve => setTimeout(resolve, 0));
       return { aborted: window.__oldRoomSignal.aborted,
@@ -8465,7 +8465,7 @@ async function main() {
       body.closest('.chat-msg').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
       body.closest('.chat-msg').querySelector('.message-actions .message-reply').click();
     });
-    const keptDraft = await invitedPage.evaluate(async () => {
+    const keptDraft = await rootedEvaluate(invitedPage, async () => {
       window.__releaseHeldSend();
       await new Promise(resolve => setTimeout(resolve, 0));
       return { draft: document.querySelector('#composer textarea').value, reply: !document.querySelector('#reply-chip').hidden };
