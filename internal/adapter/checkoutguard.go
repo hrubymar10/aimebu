@@ -21,7 +21,9 @@ import (
 // the project's main checkout, and the main checkout is the owner's (his server builds from it); a Docker launcher mounts folders at their host
 // paths, so the main checkout is writable from the container, and a native agent has no sandbox at all. The guard is git's own: environment
 // variables (GIT_CONFIG_COUNT/KEY/VALUE) define a config-based hook on the reference-transaction event, which git runs in addition to the
-// repository's own .git/hooks (so the owner's pre-push and the rest stay). It exists only in the agent's process: a person's shell has none of
+// repository's own .git/hooks (so the owner's pre-push and the rest stay). The same injected config defines the author guard's pre-commit
+// hook (authorGuardHook below), which refuses a commit whose author differs from the checkout's configured Git identity in every working
+// tree of the project's repository; leads are exempt from both. It exists only in the agent's process: a person's shell has none of
 // it. It needs git 2.54 or newer (config-based hooks); an older git ignores the variables, so the adapter checks the version and says so.
 
 // checkoutGuardEnvName names the variable that holds the agent's own checkout path, as the agent's process sees it.
@@ -99,6 +101,24 @@ const checkoutGuardHook = checkoutGuardHead + checkoutGuardOwnExit + checkoutGua
 // reviewerGuardHook is the hook of a reviewer (see CheckoutGuardEnv): checkoutGuardHook with reviewerGuardOwnCheck and
 // reviewerGuardTail in place of checkoutGuardOwnExit and checkoutGuardTail.
 const reviewerGuardHook = checkoutGuardHead + reviewerGuardOwnCheck + reviewerGuardTail
+
+// The author guard is the third config hook, a pre-commit hook that refuses a commit whose author differs from the checkout's configured
+// Git identity. Git resolves the author before pre-commit and exports GIT_AUTHOR_NAME/EMAIL, so hooking pre-commit catches --author,
+// GIT_AUTHOR_*, -c user.*/author.* and GIT_CONFIG_* overrides without any change to the shim. It applies to every working tree of THIS
+// project's repository, the main checkout and every linked task worktree alike (the comparison of common git directories), because that
+// is where agents commit; a scratch repository or a clone has a common git directory of its own and is never refused. An unset identity
+// passes: when no file configures both name and email, the reference call fails or prints nothing (user.useConfigOnly=true stops git from
+// guessing from the host), and a plain commit cannot succeed there anyway. The two dates/timezones are stripped before comparing the
+// idents byte for byte. Leads are exempt (the author check is the one commit check leads do not get), and only the author is compared:
+// the committer is out of scope.
+const authorGuardHook = `g() { ` +
+	`[ -n "$` + checkoutGuardEnvName + `" ] || return 0; ` +
+	`owncd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; ` +
+	`cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$cd" -ef "$owncd" ] || return 0; ` +
+	`want=$(env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_AUTHOR_DATE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT git -c user.useConfigOnly=true var GIT_AUTHOR_IDENT 2>/dev/null) || return 0; [ -n "$want" ] || return 0; ` +
+	`got=$(git var GIT_AUTHOR_IDENT 2>/dev/null) || return 0; [ -n "$got" ] || return 0; ` +
+	`want=${want% *}; want=${want% *}; got=${got% *}; got=${got% *}; ` +
+	`if [ "$got" != "$want" ]; then echo "aimebu: refused: the commit's author \"$got\" is not this checkout's configured Git identity \"$want\"; commit without --author, GIT_AUTHOR_* or -c user.*/author.* (for an amend add --reset-author)." >&2; return 1; fi; }; g`
 
 // guardHookFor puts the agent's own checkout in front of a hook command as an assignment to the variable the hook reads. The assignment
 // overrides any AIMEBU_GUARD_CHECKOUT the agent's environment carries, so the hook compares against the checkout CheckoutGuardEnv chose
@@ -219,10 +239,12 @@ func IsDispatcherTurn(spec TurnSpec) bool {
 }
 
 // CheckoutGuardEnv adds the git guards to the environment of an agent's process: the checkout guard, a config-based reference-transaction
-// hook (see above) with the agent's own checkout as its process sees it, and the commit guard (commitguard.go), a commit-msg and a
-// pre-commit hook that ask the server (when the turn has agent access). A lead is exempt from the checkout guard only (it fast-forwards master
-// in the main checkout): the turn's lead capability (the role's cap_is_lead, carried on the spec) or a context that names the "lead" role key,
-// as older contexts did, exempts the turn. The commit guard runs for every agent. A turn with no agent (a probe) and a diagnostic turn get
+// hook (see above) with the agent's own checkout as its process sees it, the author guard, a config-based pre-commit hook (see above) that
+// refuses a commit whose author differs from the checkout's configured identity, and the commit guard (commitguard.go), a commit-msg and a
+// pre-commit hook that ask the server (when the turn has agent access). A lead is exempt from the checkout guard and the author guard (it
+// fast-forwards master in the main checkout and commits under its own identity, and the author check is the one commit check leads do not
+// get): the turn's lead capability (the role's cap_is_lead, carried on the spec) or a context that names the "lead" role key, as older
+// contexts did, exempts the turn from both. The commit guard runs for every agent. A turn with no agent (a probe) and a diagnostic turn get
 // neither. A Docker launcher is told by name to forward the variables. command is what a Docker launcher is run as. When the git that will run
 // is too old for config hooks, the env is returned unchanged (a version that cannot be found counts as new enough), one line is logged and the
 // agent's conversation log gets one notice that the guards are not active.
@@ -241,8 +263,8 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 	}
 	if git.tooOld {
 		if _, told := guardNoticed.LoadOrStore(spec.Agent.ID, struct{}{}); !told {
-			log.Printf("adapter: the git guards (main-checkout, commit) are not active for agent %s: %s", spec.Agent.ID, git.reason)
-			ConversationFor(spec).Warning("The git guards are not active for this agent (" + git.reason + "): nothing stops a git command of yours from moving HEAD or a branch in a checkout that is not your own, and nothing checks your commits against the owner's prohibited-substring list. Work only in your task worktree.")
+			log.Printf("adapter: the git guards (main-checkout, author, commit) are not active for agent %s: %s", spec.Agent.ID, git.reason)
+			ConversationFor(spec).Warning("The git guards are not active for this agent (" + git.reason + "): nothing stops a git command of yours from moving HEAD or a branch in a checkout that is not your own, nothing checks a commit's author against the checkout's configured identity, and nothing checks your commits against the owner's prohibited-substring list. Work only in your task worktree.")
 		}
 		return env
 	}
@@ -260,6 +282,7 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 			hook = guardHookFor(reviewerGuardHook, checkout)
 		}
 		settings = append(settings, [2]string{"hook.aimebu-guard.event", "reference-transaction"}, [2]string{"hook.aimebu-guard.command", hook})
+		settings = append(settings, [2]string{"hook.aimebu-author.event", "pre-commit"}, [2]string{"hook.aimebu-author.command", guardHookFor(authorGuardHook, checkout)})
 		vars = append(vars, checkoutGuardEnvName+"="+checkout)
 		if reviewer {
 			vars = append(vars, ShimGuardEnvName+"=1")

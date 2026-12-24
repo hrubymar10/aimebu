@@ -269,7 +269,7 @@ func TestCheckoutGuardEnvIsForwardedToADockerLauncher(t *testing.T) {
 	spec.VisibleCheckoutPath = "/box/wt"
 	env := CheckoutGuardEnv(spec, []string{"HARNESS_DOCKER_FORWARD_ENV=AIMEBU_AGENT_KEY"}, true, "pi-docker-test")
 	joined := strings.Join(env, "\n")
-	for _, want := range []string{"AIMEBU_GUARD_CHECKOUT=/box/wt", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=hook.aimebu-guard.event", "HARNESS_DOCKER_FORWARD_ENV=AIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1"} {
+	for _, want := range []string{"AIMEBU_GUARD_CHECKOUT=/box/wt", "GIT_CONFIG_COUNT=4", "GIT_CONFIG_KEY_0=hook.aimebu-guard.event", "GIT_CONFIG_KEY_2=hook.aimebu-author.event", "HARNESS_DOCKER_FORWARD_ENV=AIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1,GIT_CONFIG_KEY_2,GIT_CONFIG_VALUE_2,GIT_CONFIG_KEY_3,GIT_CONFIG_VALUE_3"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("%s missing from %q", want, joined)
 		}

@@ -607,10 +607,10 @@ func TestGitShimRunsDirectlyAndKeepsGlobalOptions(t *testing.T) {
 	if out, err := shimDirect(t, worktree, env, "--version"); err != nil || !strings.HasPrefix(out, "git version") {
 		t.Fatalf("git --version through the shim: %v: %s", err, out)
 	}
-	if out, err := shimDirect(t, worktree, env, "-c", "user.name=Zed", "-c", "user.email=z@z", "commit", "-q", "--allow-empty", "-m", "opts", "--author=Zed <z@z>"); err != nil {
-		t.Fatalf("git -c ... commit in the agent's own worktree through the shim: %v: %s", err, out)
+	if out, err := shimDirect(t, worktree, env, "-c", "user.name=Zed", "-c", "user.email=z@z", "config", "--get-regexp", `^user\.(name|email)$`); err != nil || !strings.Contains(out, "user.name Zed") || !strings.Contains(out, "user.email z@z") {
+		t.Fatalf("git -c user.* through the shim: %v: %s", err, out)
 	}
-	if out, err := shimDirect(t, worktree, env, "-c", "core.abbrev=12", "log", "-1", "--format=%an %h"); err != nil || !strings.HasPrefix(out, "Zed ") || len(strings.TrimSpace(out)) != len("Zed ")+12 {
+	if out, err := shimDirect(t, worktree, env, "-c", "core.abbrev=12", "log", "-1", "--format=%an %h"); err != nil || !strings.HasPrefix(out, "t ") || len(strings.TrimSpace(out)) != len("t ")+12 {
 		t.Fatalf("-c core.abbrev did not reach git: %v: %q", err, out)
 	}
 	gitDir := filepath.Join(main, ".git")

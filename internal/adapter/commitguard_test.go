@@ -177,7 +177,7 @@ func TestCommitGuardEnvCarriesTheAddressAndTheKey(t *testing.T) {
 	}
 	spec.AgentTools = &AgentToolsAccess{AgentID: spec.Agent.ID, ServerURL: "http://127.0.0.1:9997", Key: guardKey, Command: "/x/aimebu"}
 	env := strings.Join(CheckoutGuardEnv(spec, nil, false, ""), "\n")
-	for _, want := range []string{commitGuardURLEnvName + "=http://127.0.0.1:9997\n", "AIMEBU_AGENT_KEY=" + guardKey, "commit-msg", "pre-commit", "GIT_CONFIG_COUNT=6"} {
+	for _, want := range []string{commitGuardURLEnvName + "=http://127.0.0.1:9997\n", "AIMEBU_AGENT_KEY=" + guardKey, "commit-msg", "pre-commit", "hook.aimebu-author.event", "GIT_CONFIG_COUNT=8"} {
 		if !strings.Contains(env+"\n", want) {
 			t.Errorf("%q missing from %q", want, env)
 		}

@@ -60,10 +60,11 @@ func TestReviewerSpawnsInACheckoutOfItsOwnAndCannotWriteTheWorkers(t *testing.T)
 	if !containsEnv(env, "AIMEBU_GUARD_CHECKOUT="+reviewerPath) {
 		t.Skip("git older than 2.54: the guard is not set")
 	}
+	// The author is the checkout's configured identity, so the author guard lets the commit reach the checkout guard this test observes.
 	run := func(dir string, args ...string) (string, error) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(env, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		cmd.Env = append(env, "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}

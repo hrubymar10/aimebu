@@ -1731,7 +1731,8 @@ only, and a turn can begin on the instance a supervisor swap replaced, so an age
 first delivery here: the reviewer's hook refuses only ref moves outside the agent's own checkout, so an unknown worker's job loses only a scratch
 `git worktree add` (and any other move in another worktree) for that short while; a lead's job stays exempt (`agent_is_lead`).
 
-Leads are exempt from this guard (a lead fast-forwards master in the main checkout; the commit guard below still applies to them): the
+Leads are exempt from this guard and from the author check below (a lead fast-forwards master in the main checkout and commits under its own
+identity; the author check is the one commit check leads do not get, while the commit guard's server hooks below still apply to them): the
 delivery carries the lead capability its role row names (`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts
 on the turn spec). `DeliverFrame` and `Frame.Delivery` carry that flag and `agent_is_reviewer` across the wire, including a resumed or warm
 turn; a context that names the `lead` role key is exempt too, which a supervisor that gets no field falls back to; an older
@@ -1739,7 +1740,7 @@ supervisor ignores the field. Dispatchers and every other role are guarded, a di
 worktree). A turn with no agent (a probe) and a diagnostic turn get no guard. A git older than 2.54 ignores the variables, so the adapter runs
 `git --version` once per machine (native) or per launcher (`HARNESS_DOCKER_RUN_COMMAND`, Docker); the probe runs synchronously
 on the agent's first turn for that machine or launcher, and its answer is cached after it. When the version is known and older it adds
-no guard (the commit guard below included), logs `adapter: the git guards (main-checkout, commit) are not active for agent <id>: <reason>`,
+no guard (the author check and the commit guard below included), logs `adapter: the git guards (main-checkout, author, commit) are not active for agent <id>: <reason>`,
 and writes one notice per agent to the conversation log. A version that cannot be read counts as new enough (the guard is set; an old git
 ignores it). The guard stops an
 accident, not an agent that unsets its own environment.
@@ -1754,22 +1755,47 @@ exempt exactly as the lead's turns are: the server tells the supervisor with
 `agent_is_lead` on the `command_run` frame, from `cap_is_lead` of the calling agent's
 role row — the leader's release-gate job moves worktrees in the main checkout. A job
 that comes with no flag (an older server) stays guarded: jobs fail closed. A job gets
-the checkout guard only: the commit guard's hooks authenticate as the agent, and a job
-carries none of the agent's keys (docs/contract.md, `command_run`), so a commit made
-inside a `run_command` job is not checked against the owner's prohibited-substring
-list — a commit that needs that check belongs in a turn, where the agent's own Bash
-runs with the full guard.
+the checkout guard and the author check (both need no server key or agent key: they
+are the same non-lead block of `CheckoutGuardEnv`), so a commit inside a non-lead
+`run_command` job whose author differs from the checkout's configured Git identity is
+refused like a turn's. A job does not get the commit guard: its hooks authenticate as
+the agent, and a job carries none of the agent's keys (docs/contract.md, `command_run`),
+so a commit made inside a `run_command` job is not checked against the owner's
+prohibited-substring list — a commit that needs that check belongs in a turn, where the
+agent's own Bash runs with the full guard.
 
 ## Commit guard
 
 The owner's prohibited-substring list used to live in briefs and in the owner's own pre-push hook, so a slip was found late. The same
-injected git config as the main-checkout guard (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the hooks themselves are in internal/adapter/commitguard.go) also defines a
-`commit-msg` and a `pre-commit` hook (`hook.aimebu-commit-msg.*`, `hook.aimebu-pre-commit.*`) in every agent's process, native and
-Docker, leads included (the lead exemption of the checkout guard is about a different concern), whenever the turn has agent access
-(a turn that cannot reach the server as the agent gets no commit hooks). The owner's own hooks keep running. A `run_command` job carries
-no agent key and so no commit guard: its git commits are not checked against the prohibited-substring list (the main-checkout guard section
-above names the rule).
+injected git config as the main-checkout guard (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the commit-guard hooks
+themselves are in internal/adapter/commitguard.go) also defines the commit guard's `commit-msg` and `pre-commit` hooks
+(`hook.aimebu-commit-msg.*`, `hook.aimebu-pre-commit.*`) in every agent's process, native and Docker, leads included (the lead
+exemption of the checkout guard is about a different concern), whenever the turn has agent access (a turn that cannot reach the server as
+the agent gets no commit hooks). That same injected config defines the author check's own `pre-commit` hook (`hook.aimebu-author.*`) for
+every non-lead agent, native and Docker; it needs no server access or agent key, and it is the one commit check leads do not get. The
+owner's own hooks keep running. A `run_command` job carries no agent key and so no commit guard: its git commits are not checked against
+the prohibited-substring list (the main-checkout guard section above names the rule), but a non-lead job does carry the author check.
 
+- **The author check** (`hook.aimebu-author.*`, a third hook in the same injected config, `authorGuardHook` in
+  internal/adapter/checkoutguard.go) refuses a commit whose author differs from the checkout's configured Git identity. Git resolves the
+  author before `pre-commit` and exports `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`, so this one hook catches `--author`,
+  `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`, `-c user.*`, `-c author.*` and `GIT_CONFIG_*` overrides. The checkout's configured identity is
+  what `git -c user.useConfigOnly=true var GIT_AUTHOR_IDENT` prints in the hook's working tree after unsetting `GIT_AUTHOR_NAME`,
+  `GIT_AUTHOR_EMAIL`, `GIT_AUTHOR_DATE`, `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`; the hook compares that with its own
+  `git var GIT_AUTHOR_IDENT`, stripping the two trailing date/timezone fields from both and comparing the rest byte for byte. It covers
+  every working tree of the project's repository — the main checkout and every linked task worktree, because the comparison is of the
+  common Git directory (`rev-parse --path-format=absolute --git-common-dir`) by file identity — since that is where agents commit. A
+  scratch repository or a clone has a common Git directory of its own and is never refused. An unset identity passes: when no file
+  configures both name and email the reference call fails or prints nothing (a plain commit cannot succeed there anyway). Leads are
+  exempt and get no `hook.aimebu-author` config key at all: the author check is the one commit check leads do not get, while the commit
+  guard's server hooks still run for a lead turn with agent access. `run_command` jobs get the author check too (the same non-lead
+  `CheckoutGuardEnv` block; it needs no agent key), so a non-lead job's foreign-author commit is refused like a turn's. A refusal names
+  both identities: `aimebu: refused: the commit's author "<got>" is not this checkout's configured Git identity "<want>"; commit
+  without --author, GIT_AUTHOR_* or -c user.*/author.* (for an amend add --reset-author).` An amend keeps the original commit's author,
+  so amending a foreign-authored commit is refused and needs `--reset-author` (or an `--author` that matches the configured identity).
+  Only the author is checked; the committer (`GIT_COMMITTER_*`, `-c committer.*`) is out of scope. Limits: like the commit guard this is
+  a slip guard, not a security boundary: `git commit --no-verify` skips it, an agent can unset its environment, and commands that create
+  commits without running `pre-commit` (a `git cherry-pick` replay, plumbing such as `git commit-tree`) are not checked.
 - **The hooks do no matching.** They are POSIX sh, `git`, `curl`, `mktemp` and `cut`: the `commit-msg` hook posts the message file, the
   `pre-commit` hook posts `git diff --cached -U0`, to the server's `POST /api/agent/commit-guard` (docs/api.md) as the agent. The agent's
   own `AIMEBU_AGENT_KEY` goes in a header file, never an argument list; `AIMEBU_COMMIT_GUARD_URL` is the server address as the agent's
@@ -1804,9 +1830,10 @@ above names the rule).
   never telling the agent to edit a file it does not own. A server that cannot be reached (or refuses the key) refuses it with "commit
   guard could not reach aimebu (...); tell the person in your home room", and a text over the route's limit with "commit guard: the text to
   check is too large; tell the person in your home room". The hook removes its temporary directory with a `trap`, however it ends.
-- **Too-old git** (before 2.54): no guard at all, with the notice of the main-checkout guard above.
-- **Limits:** `git commit --no-verify` skips both hooks, and an agent can unset its environment. This is a slip guard, not a security
-  boundary; the owner's pre-push hook stays the last line. Pattern syntax is Go's, not POSIX's, in the rare case they differ.
+- **Too-old git** (before 2.54): no guard at all (the author check included), with the notice of the main-checkout guard above.
+- **Limits:** `git commit --no-verify` skips both commit-guard hooks and the author check, and an agent can unset its environment. This is
+  a slip guard, not a security boundary; the owner's pre-push hook stays the last line. Pattern syntax is Go's, not POSIX's, in the rare
+  case they differ.
 
 ## Command guard
 
@@ -1851,8 +1878,9 @@ generated from a project setting and carried by the harness itself.
     container's folders. No flag or environment variable names a rules path either (`--ignore-rules` only turns the loading off). What a
     Docker Codex turn still gets is everything the launch environment carries: the main-checkout guard's
     reference-transaction hook and its git shim (`CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the shim reaches the container as
-    `HARNESS_DOCKER_PATH_PREPEND`) and the commit guard's two hooks with the container's own server endpoint (`commitGuardURL`,
-    internal/adapter/commitguard.go, resolved through `DockerMCPAt`), both riding the same injected `GIT_CONFIG_*` git config. A warm Codex
+    `HARNESS_DOCKER_PATH_PREPEND`), the author check's pre-commit hook (same file), and the commit guard's two hooks with the container's
+    own server endpoint (`commitGuardURL`, internal/adapter/commitguard.go, resolved through `DockerMCPAt`), all riding the same injected
+    `GIT_CONFIG_*` git config. A warm Codex
     reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed guard ends that process. The rules
     file is parsed in unit tests against the Starlark string literal grammar (Starlark specification, `spec.md`, "Strings" and "String
     escapes"); when the `codex` binary is installed, a test also runs `codex execpolicy check -r <file> <tokens>` against the generated

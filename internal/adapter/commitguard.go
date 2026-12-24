@@ -7,7 +7,9 @@ import (
 // The commit guard refuses an agent's commit whose message, or whose added lines, match a pattern the owner keeps in a local file. The owner's
 // prohibited-substring list used to live only in briefs and in his own pre-push hook, so a slip was found late; the guard finds it at commit
 // time. It rides on the same environment-injected git config as the checkout guard (checkoutguard.go): a commit-msg hook and a pre-commit hook
-// that exist only in the agent's process, run in addition to the repository's own hooks, and need git 2.54.
+// that exist only in the agent's process, run in addition to the repository's own hooks, and need git 2.54. (That injected config also carries
+// the checkout guard's reference-transaction hook and the local author guard's pre-commit hook, which need no server; they are described in
+// checkoutguard.go.)
 //
 // The hooks do no matching. They post the commit message, or the staged diff (`git diff --cached -U0`), with curl to the server's
 // POST /api/agent/commit-guard (internal/server/agent_commit_guard.go) as the agent, and the server matches against the pattern file it reads
