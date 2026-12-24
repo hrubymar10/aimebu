@@ -61,13 +61,22 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
-    await page.evaluate(async ({ projects, room, selected, module }) => {
-      (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: true, admin: true });
-      const { KnowledgePanel } = await import(module);
-      window.__room = room; window.__dialogs = [];
-      window.__knowledge = new KnowledgePanel(() => ({ projects, selectedProjectID: selected }), () => window.__room);
-      window.__knowledge.setRoom(room);
+    // The boot promise is rooted in the page on purpose: the inspector awaits an evaluate's promise through a weak handle
+    // (V8's ProtocolPromiseHandler arms it as weak immediately), and once the async boot has finished nothing in the page
+    // holds the promise any more, so a renderer GC between fulfillment and the delivery of the CDP response collects it and
+    // fails the pending evaluate with "Promise was collected" even though the boot completed. Storing the promise on window
+    // keeps it reachable until the second evaluate reads it, which makes the boot immune to that GC.
+    await page.evaluate(({ projects, room, selected, module }) => {
+      window.__mount = (async ({ projects, room, selected, module }) => {
+        (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: true, admin: true });
+        const { KnowledgePanel } = await import(module);
+        window.__room = room; window.__dialogs = [];
+        window.__knowledge = new KnowledgePanel(() => ({ projects, selectedProjectID: selected }), () => window.__room);
+        window.__knowledge.setRoom(room);
+      })({ projects, room, selected, module });
+      window.__mount.catch(() => {}); // a failed boot is reported by the evaluate below, not as an unhandled rejection
     }, { projects, room, selected, module: KNOWLEDGE });
+    await page.evaluate(() => window.__mount);
     return page;
   };
   const view = page => page.evaluate(() => {

@@ -55,17 +55,26 @@ async function main() {
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
-    await page.evaluate(async ({ module, owner, role }) => {
-      (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: owner });
-      const { AgentsPanel } = await import(module);
-      const { HttpAgentSource } = await import('/js/agent-source.js');
-      window.__calls = []; window.__rosters = [];
-      window.__panel = new AgentsPanel(new HttpAgentSource(), agent => window.__calls.push(['recovery', agent.id]), roster => {
-        window.__rosters.push({ roomID: roster.roomID, state: roster.state, ids: (roster.agents || []).map(item => item.id), available: window.__panel?.store.available.peek() });
-        window.__calls.push(['change', (roster.agents || []).map(item => item.id).join(',')]);
-      }, agent => window.__calls.push(['private', agent.id]), human => window.__calls.push(['human', human.id]));
-      window.__panel.projectRole = () => role;
+    // The boot promise is rooted in the page on purpose: the inspector awaits an evaluate's promise through a weak handle
+    // (V8's ProtocolPromiseHandler arms it as weak immediately), and once the async boot has finished nothing in the page
+    // holds the promise any more, so a renderer GC between fulfillment and the delivery of the CDP response collects it and
+    // fails the pending evaluate with "Promise was collected" even though the boot completed. Storing the promise on window
+    // keeps it reachable until the second evaluate reads it, which makes the boot immune to that GC.
+    await page.evaluate(({ module, owner, role }) => {
+      window.__mount = (async ({ module, owner, role }) => {
+        (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: owner });
+        const { AgentsPanel } = await import(module);
+        const { HttpAgentSource } = await import('/js/agent-source.js');
+        window.__calls = []; window.__rosters = [];
+        window.__panel = new AgentsPanel(new HttpAgentSource(), agent => window.__calls.push(['recovery', agent.id]), roster => {
+          window.__rosters.push({ roomID: roster.roomID, state: roster.state, ids: (roster.agents || []).map(item => item.id), available: window.__panel?.store.available.peek() });
+          window.__calls.push(['change', (roster.agents || []).map(item => item.id).join(',')]);
+        }, agent => window.__calls.push(['private', agent.id]), human => window.__calls.push(['human', human.id]));
+        window.__panel.projectRole = () => role;
+      })({ module, owner, role });
+      window.__mount.catch(() => {}); // a failed boot is reported by the evaluate below, not as an unhandled rejection
     }, { module: PANEL, owner, role });
+    await page.evaluate(() => window.__mount);
     return page;
   };
   const room = (id, patch = {}) => ({ id, project_id: 'p1', kind: 'task', title: id, lifecycle: 'open', ...patch });
