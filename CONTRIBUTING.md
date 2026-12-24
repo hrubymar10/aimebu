@@ -187,7 +187,8 @@ A new page test (one that starts Chromium) is added as a line of `scripts/ui-tes
 
 `make test` and `make test-race` run `go test -json` through
 `scripts/gotestprogress` (the standard library and the JSON package the repo already
-uses, no new dependency; `make` builds it into `tmp/`).
+uses, no new dependency; `make` builds it into `tmp/<gohostos>-<gohostarch>/`, so a
+Mac build and a Linux build of one checkout never collide).
 Plain `go test ./...` prints nothing for a package until the whole package is
 done, so a stuck test looks like silence. The runner prints:
 

@@ -5,9 +5,16 @@
 
 # Go tests run through scripts/gotestprogress, which turns `go test -json` into progress: each package's start and end with a count, every
 # failing test with its output, and, when nothing happens for a while, which tests are running and for how long (see CONTRIBUTING.md,
-# "Reading the test output"). It is built into tmp/ and rebuilt when its source changes. Its exit status is go test's.
+# "Reading the test output"). It is built into tmp/<gohostos>-<gohostarch>/ and rebuilt when its source changes. Its exit status is go test's.
 # PLAIN=1 runs plain go test instead; PROGRESS_FLAGS passes flags to it (for example PROGRESS_FLAGS='-quiet 10s -hang 2m').
-GOTESTPROGRESS := tmp/gotestprogress
+# The path is keyed by the host platform (GOHOSTOS/GOHOSTARCH, not GOOS/GOARCH: the helper runs on the machine that built it, and a
+# cross-compile GOOS in the environment must not send the tests a binary they cannot exec), so a Mac build and a Linux build of one
+# checkout never collide. The `go env` runs when make reads the file, before any target, and must stay silent when go is missing (the
+# Makefile tests run make without it), so an answer without both words falls back to "unknown" — such a machine cannot build or run the
+# helper anyway.
+GOTESTPROGRESS_WORDS := $(shell go env GOHOSTOS GOHOSTARCH 2>/dev/null)
+GOTESTPROGRESS_DIR := tmp/$(if $(word 2,$(GOTESTPROGRESS_WORDS)),$(word 1,$(GOTESTPROGRESS_WORDS))-$(word 2,$(GOTESTPROGRESS_WORDS)),unknown)
+GOTESTPROGRESS := $(GOTESTPROGRESS_DIR)/gotestprogress
 PROGRESS_FLAGS ?=
 # Go's own limit for one package's test binary is 10 minutes, which a slow runner (CI's two CPUs) can pass under -race without any test being
 # wrong; the progress runner's HANG? line, not this limit, is what finds a stuck test. GO_TEST_TIMEOUT=10m goes back to Go's default.
@@ -27,8 +34,8 @@ GO_TEST_SHARDS ?= $(shell [ $(NCPU) -ge 8 ] && echo internal/server=4,internal/s
 export GO_TEST_SHARDS
 
 $(GOTESTPROGRESS): $(wildcard scripts/gotestprogress/*.go) go.mod
-	@mkdir -p tmp
-	go build -o $@ ./scripts/gotestprogress
+	@mkdir -p $(@D)
+	GOOS=$(word 1,$(GOTESTPROGRESS_WORDS)) GOARCH=$(word 2,$(GOTESTPROGRESS_WORDS)) go build -o $@ ./scripts/gotestprogress
 
 # gotest runs go test with the given arguments, through the progress runner unless PLAIN=1.
 define gotest
