@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -103,15 +102,14 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// The session owns its output pipes the way a turn does (adapter.OwnStreams): the wait then reaps the process without
+	// closing a read end the scan still reads, and runs beside the scan, so a descendant that inherited a pipe cannot
+	// turn the session's end into a hang.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	if endWrite != nil {
@@ -122,6 +120,8 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 	}
 	w := &warmSession{fp: l.fingerprint(), cmd: cmd, stdin: stdin, exited: make(chan struct{}), capture: adapter.JoinWriters(spec.StderrSink, a.stderrCapture), containerized: containerized, container: container, onBackground: spec.OnBackgroundResult, configDir: l.configDir, account: l.account}
 	w.lastOutput.Store(time.Now().UnixNano())
+	w.waitDone = make(chan error, 1)
+	go func() { w.waitDone <- cmd.Wait() }()
 	go w.run(stdout, stderr)
 	if spec.LauncherReportsSessionEnd {
 		// An invalid fd is rejected at launcher startup. Surface that as a
@@ -171,11 +171,17 @@ type warmSession struct {
 	stray strayOutput
 	// onBackground is told of a background job's answer between turns (see backgroundResult and adapter.TurnSpec.OnBackgroundResult); nil: nobody is.
 	onBackground func()
+	// waitDone is cmd.Wait's own end, run beside the scan (see run); run takes the reap from here instead of waiting
+	// behind the scan.
+	waitDone chan error
 	// configDir is the Claude state directory the process was started with (the launch's, compaction.go): each turn reads the
 	// agent's auto-compact configuration from it afresh, so a /autocompact change applies to the next turn.
 	configDir string
 	// account is that state's .claude.json account-state file (the launch's, accountFile), read the same way.
 	account string
+	// scanGate is the session's stdout scan, stored by run as soon as the scan exists (adapter.StdoutScan): each turn
+	// takes it as its emit gate, and run seals the scan before the exit record of the turn that dies with the process.
+	scanGate atomic.Pointer[adapter.StdoutScan]
 }
 
 // strayOutput is a bounded record of the output a live process writes between turns: the type of each event and the start of the first few.
@@ -302,6 +308,7 @@ func (w *warmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	t := &turn{id: spec.TurnID, warm: w, echoMarker: `{"turn_id":` + string(marker), expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted || w.confirmed, events: make(chan adapter.Event, 32), done: make(chan struct{}), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(w.configDir, w.account)}
 	t.cmd = w.cmd
 	w.cur, w.state = t, newRunState()
+	t.scanGate.Store(w.scanGate.Load())
 	if w.killTimer != nil {
 		w.killTimer.Stop()
 		w.killTimer = nil
@@ -320,46 +327,53 @@ func (w *warmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	return t, nil
 }
 
-// run reads the process's output for as long as it lives.
-func (w *warmSession) run(stdout, stderr io.Reader) {
+// run reads the process's output for as long as it lives. The stdout scan runs beside the process wait (adapter.ScanStdout),
+// so reaping the harness never waits for the stream's end: a descendant that inherited a pipe can withhold EOF
+// indefinitely, and the process's exit is what ends the session, not the descendant's. Once the process has been
+// reaped, both drains are bounded (adapter.StdoutGrace, adapter.StderrGrace) and the read ends are closed.
+func (w *warmSession) run(stdout, stderr io.ReadCloser) {
 	output := io.Writer(&w.tail)
 	if w.capture != nil {
 		output = io.MultiWriter(&w.tail, w.capture)
 	}
 	stderrDone := make(chan struct{})
-	// The launcher's exec ID line is the identity's, not the harness's output. The filter is closed once the stderr is read to its end, which
-	// is before the session counts as exited, so an identity that says "never started" has seen everything the launcher wrote.
+	stderrProgress := make(chan struct{}, 1)
+	// The launcher's exec ID line is the identity's, not the harness's output. The filter is closed once the stderr copy ends — on its
+	// own, or bounded by the drain below — before the session counts as exited, so an identity that says "never started" has seen
+	// everything the launcher wrote.
 	filtered := w.container.Filter(output)
-	go func() { _, _ = io.Copy(filtered, stderr); _ = filtered.Close(); close(stderrDone) }()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	for scanner.Scan() {
+	go func() {
+		defer close(stderrDone)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
+	}()
+	scan := adapter.ScanStdout(stdout, w.Pid(), w.reap.Reaped, func(line []byte) {
 		w.lastOutput.Store(time.Now().UnixNano())
-		line := append([]byte(nil), scanner.Bytes()...)
+		kept := append([]byte(nil), line...)
 		w.mu.Lock()
 		t, s := w.cur, w.state
 		w.mu.Unlock()
 		if t == nil {
 			// Between turns the process should say nothing a turn needs; what it does say is kept for the next turn's journal. An answer to a
 			// background job's end is lost all the same, so the supervisor is told and the agent gets a real turn to report it.
-			w.noteStray(line)
-			if w.onBackground != nil && backgroundResult(line) {
+			w.noteStray(kept)
+			if w.onBackground != nil && backgroundResult(kept) {
 				w.onBackground()
 			}
-			continue
+			return
 		}
-		t.handleLine(s, line)
+		t.handleLine(s, kept)
 		if s.sawResult {
 			w.endTurnAtResult(t, s)
 		}
-	}
-	scanError := scanner.Err()
-	if scanError != nil {
-		w.killGroup()
-	}
-	<-stderrDone
-	err := w.cmd.Wait()
+	})
+	w.scanGate.Store(scan)
+	err := <-w.waitDone
 	w.reap.MarkReaped()
+	// A scan error that no forced close caused has already killed the group (ScanStdout), and Finish's own close ends a
+	// scan that a descendant's held pipe would otherwise hold past the session's death.
+	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
 	w.mu.Lock()
 	if err != nil {
 		if status, ok := err.(*exec.ExitError); ok {
@@ -380,6 +394,13 @@ func (w *warmSession) run(stdout, stderr io.Reader) {
 		// The process ended inside a turn (a crash, a cancel, the end that follows an error result): the turn ends as a one-process turn does.
 		t.conclude(s, scanError)
 		exit := t.exitInfo(s, w.tail.String(), err)
+		// An abandoned scan's last handler may still be parked in this turn's emit; the exit record queued behind it stays
+		// last, and finish's close of the events channel must not run until that send has returned (adapter.StdoutScan.Done).
+		<-scan.Done()
+		// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal); by the scan's own end no
+		// handler call is outstanding, so this closes a turn's emissions for good.
+		t.scanGate.Store(scan)
+		scan.Seal()
 		t.finish(exit, scanError)
 	}
 }
@@ -407,7 +428,7 @@ func (t *turn) finish(exit adapter.ExitInfo, scanError error) {
 	t.mu.Lock()
 	t.exit, t.err = exit, scanError
 	t.mu.Unlock()
-	t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
 	close(t.events)
 	close(t.done)
 }

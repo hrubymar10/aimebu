@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -556,6 +558,73 @@ printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tool events = %+v, want %+v", got, want)
 	}
+}
+
+// Once the CLI exits, a descendant that inherited stdout must not keep the turn from reporting ProcessExit and finishing: the
+// turn used to scan stdout to EOF before it reaped the harness, so a background child that kept the pipe open held the turn —
+// and the agent — open forever. The scan now runs beside the wait and is drained under a grace once the process is reaped.
+func TestTurnEndsWhenDescendantHoldsStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	run := func(t *testing.T, output string) (gotExit, gotAnswer bool) {
+		t.Helper()
+		root := t.TempDir()
+		pidFile := filepath.Join(root, "descendant.pid")
+		path := filepath.Join(root, "claude")
+		script := "#!/bin/sh\ncat >/dev/null\n" + output + "\nsleep 30 2>/dev/null &\nprintf '%s' \"$!\" > " + pidFile + "\nexit 0\n"
+		if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "held-stdout",
+			Agent: adapter.AgentSpec{ID: "agt_test", Tool: "claude", Model: "haiku"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
+			NotesJSON: json.RawMessage(`[]`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return
+			}
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for event := range turn.Events() {
+				switch event.Kind {
+				case adapter.EventFinalAnswer:
+					gotAnswer = true
+				case adapter.EventProcessExit:
+					gotExit = true
+				}
+			}
+			_, _ = turn.Wait()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = turn.Cancel()
+			t.Fatal("the turn did not finish when a descendant held stdout open")
+		}
+		return gotExit, gotAnswer
+	}
+	t.Run("a terminal answer survives the drain", func(t *testing.T) {
+		output := `printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}' '{"type":"result","result":"{\"messages\":[]}"}'`
+		gotExit, gotAnswer := run(t, output)
+		if !gotExit || !gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
+	t.Run("a turn without a terminal answer still closes", func(t *testing.T) {
+		gotExit, gotAnswer := run(t, `printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'`)
+		if !gotExit || gotAnswer {
+			t.Fatalf("process exit emitted=%t final answer emitted=%t", gotExit, gotAnswer)
+		}
+	})
 }
 
 func TestOversizedStdoutLineKillsProcessGroupBeforeWait(t *testing.T) {

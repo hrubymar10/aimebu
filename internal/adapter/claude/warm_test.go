@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,6 +196,46 @@ sleep 60
 }
 
 // A process that dies inside a turn (a crash) ends the turn without a terminal event, and what it spent is reported as partial.
+// A warm CLI that dies mid-turn while a descendant inherited stdout must still end its turn: the session's scan runs
+// beside the process wait, so once the process has been reaped the scan is bounded by the grace and the turn ends with
+// the process's own exit — not held open by the descendant's pipe.
+func TestWarmTurnEndsWhenADescendantHoldsStdout(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "descendant.pid")
+	path := filepath.Join(root, "claude")
+	script := "#!/bin/sh\nwhile IFS= read -r line; do\nprintf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":7}}}'\nsleep 30 2>/dev/null &\nprintf '%s' \"$!\" > " + pidFile + "\nexit 0\ndone\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{Command: path, Variant: "native", AllowNative: true}
+	spec := warmSpec(t, "t1")
+	session, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := session.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid != 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	started := time.Now()
+	events, exit := drain(t, turn)
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("the turn took %v to end once the CLI died, want a grace-bounded end", elapsed)
+	}
+	if exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("exit = %+v, want the CLI's own exit without a terminal event (events=%v)", exit, kinds(events))
+	}
+}
+
 func TestWarmSessionCrashInATurn(t *testing.T) {
 	body := `printf '%s\n' '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":7}}}'
 exit 3

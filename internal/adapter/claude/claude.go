@@ -2,7 +2,6 @@
 package claude
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"fmt"
@@ -220,15 +219,14 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// stdout and stderr are pipes we own (adapter.OwnStreams): cmd.Wait must reap the harness without waiting on, or closing, the
+	// read ends the scan and the drain still use — a descendant that inherited a write end would otherwise hold the turn open past
+	// the harness's own exit.
+	stdout, stderr, start, err := adapter.OwnStreams(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 	input := l.input
@@ -459,11 +457,15 @@ type turn struct {
 	mu              sync.Mutex
 	cancel          bool
 	reap            adapter.Reaper // set as soon as the process has been waited for, before the exit is reported
-	exit            adapter.ExitInfo
-	err             error
-	next            int
-	stderrCapture   io.Writer
-	warm            *warmSession // set when the turn runs in a live process that outlives it
+	// scanGate is the turn's stdout scan, stored as soon as the scan exists (adapter.StdoutScan): emit consults it,
+	// and the run that ends the turn seals it right before the exit record, so nothing queues behind that record. A
+	// turn in a live warm process gets the session's scan here (warm.go startTurn).
+	scanGate      atomic.Pointer[adapter.StdoutScan]
+	exit          adapter.ExitInfo
+	err           error
+	next          int
+	stderrCapture io.Writer
+	warm          *warmSession // set when the turn runs in a live process that outlives it
 	// echoMarker is how this turn's own input begins (`{"turn_id":"…"`), set for a turn in a live process: there the CLI repeats each input
 	// line it reads (--replay-user-messages), and only a result that follows that repeat answers this turn (see ignoreResult).
 	echoMarker string
@@ -569,7 +571,7 @@ func (t *turn) Wait() (adapter.ExitInfo, error) {
 	return t.exit, t.err
 }
 
-func (t *turn) run(stdout, stderr interface{ Read([]byte) (int, error) }) {
+func (t *turn) run(stdout, stderr io.ReadCloser) {
 	defer close(t.events)
 	defer close(t.done)
 	var tail adapter.StderrTail
@@ -578,32 +580,42 @@ func (t *turn) run(stdout, stderr interface{ Read([]byte) (int, error) }) {
 		output = io.MultiWriter(&tail, t.stderrCapture)
 	}
 	stderrDone := make(chan struct{})
-	go func() { _, _ = io.Copy(output, stderr); close(stderrDone) }()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	stderrProgress := make(chan struct{}, 1)
+	go func() { defer close(stderrDone); adapter.CopyStderr(output, stderr, stderrProgress) }()
+	// The scan runs beside the wait, not before it (adapter.ScanStdout): the CLI may exit while a descendant that inherited stdout
+	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps
+	// the process first, then gives the scan a drain grace to finish the lines it can still read; on timeout the helper closes the
+	// read end under the scanner. A forced close is the end of the stream, not a scan error, so an answer parsed before it stays
+	// terminal.
 	s := newRunState()
-	for scanner.Scan() {
+	scan := adapter.ScanStdout(stdout, t.cmd.Process.Pid, t.reap.Reaped, func(line []byte) {
 		t.lastOutput.Store(time.Now().UnixNano())
-		t.handleLine(s, append([]byte(nil), scanner.Bytes()...))
-	}
-	scanError := scanner.Err()
-	if scanError != nil {
-		// Once scanning stops, an active child could block forever writing
-		// to the unread stdout pipe, and its open stderr would hold the
-		// copy below. End its process group before Wait.
-		if t.cmd.Process != nil {
-			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
-		}
-	}
-	t.conclude(s, scanError)
-	<-stderrDone
-	err := t.cmd.Wait()
+		t.handleLine(s, append([]byte(nil), line...))
+	})
+	t.scanGate.Store(scan)
+	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
-	exit := t.exitInfo(s, tail.String(), err)
+	// A scan error that no forced close caused has already ended the process group through the reaped guard
+	// (adapter.ScanStdout), before the wait could hang on a child blocked writing into the unread pipe.
+	scanError := scan.Finish(stdout, adapter.StdoutGrace)
+	t.conclude(s, scanError)
+	// The harness has exited, so its stderr is complete; a descendant that inherited the pipe may still hold it open. The drain is
+	// bounded once the process has been reaped (adapter.DrainStderr): what the harness wrote is still drained, what a descendant
+	// writes after it is not waited for.
+	adapter.DrainStderr(stderrDone, stderr, stderrProgress, adapter.StderrGrace)
+	exit := t.exitInfo(s, tail.String(), waitErr)
 	t.mu.Lock()
 	t.exit, t.err = exit, scanError
 	t.mu.Unlock()
-	t.emit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// The scan is sealed before the exit record is queued (adapter.StdoutScan.Seal): a handler the cap cut loose can
+	// keep running, but its emissions are dropped from here on, so nothing queues behind the exit record whatever it
+	// does. Queueing the exit record still needs a consumer that drains the events channel — the helper bounds the
+	// scan and the drains it owns, not this send.
+	scan.Seal()
+	t.emitExit(adapter.Event{Kind: adapter.EventProcessExit, Exit: &exit})
+	// An abandoned scan's last handler may still be parked in emit: the exit record queued behind it stays last, and the
+	// deferred close of the events channel must not run until that send has returned (adapter.StdoutScan.Done).
+	<-scan.Done()
 }
 
 // runState is what one turn has seen of the harness's output so far.
@@ -979,7 +991,25 @@ func (t *turn) confirmSession(raw json.RawMessage) {
 	}
 }
 
+// emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): the run that ends the turn
+// seals the scan right before it emits the exit record, and an emission the seal drops can never queue behind that
+// record, whatever a handler the cap cut loose goes on to do. An emission the gate runs holds the scan's lock while it
+// queues, so it lands wholly before the exit record or not at all.
 func (t *turn) emit(event adapter.Event) {
+	if gate := t.scanGate.Load(); gate != nil {
+		gate.Emit(func() { t.enqueue(event) })
+		return
+	}
+	t.enqueue(event)
+}
+
+// emitExit queues the exit record itself: the seal exists to guard it, so it bypasses the gate.
+func (t *turn) emitExit(event adapter.Event) {
+	t.enqueue(event)
+}
+
+// enqueue assigns the event its source id and queues it.
+func (t *turn) enqueue(event adapter.Event) {
 	t.mu.Lock()
 	if event.SourceEventID == "" {
 		event.SourceEventID = fmt.Sprintf("%s:%04d", t.id, t.next)
