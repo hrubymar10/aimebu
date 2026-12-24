@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -108,8 +109,16 @@ func TestDispatcherTrackOwnsResearchRoomItCreated(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE agent SET desired='active',observed='idle' WHERE id=?`, foreign.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AddExistingAgentToTaskRoom(ctx, gunn.ID, taskRoomID, foreign.ID); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("add lead-owned researcher to the track's room err = %v; want ErrForbidden", err)
+	if _, _, err := s.AddExistingAgentToTaskRoom(ctx, gunn.ID, taskRoomID, foreign.ID); err != nil {
+		var foreignAgent *ForeignAgentError
+		if !errors.As(err, &foreignAgent) || !errors.Is(err, ErrForbidden) {
+			t.Fatalf("add lead-owned researcher to the track's room err = %v; want ForeignAgentError wrapping ErrForbidden", err)
+		}
+		if !strings.Contains(err.Error(), "leadlex") || !strings.Contains(err.Error(), "the project leader") {
+			t.Fatalf("own-both refusal does not name the agent and its owner: %v", err)
+		}
+	} else {
+		t.Fatalf("add lead-owned researcher to the track's room: want a refusal")
 	}
 
 	// roomRev reads s.db directly, so it must run before the Tx that will

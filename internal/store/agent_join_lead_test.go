@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -33,8 +34,10 @@ func TestLeadJoinsWorkerAcrossDispatcherTracks(t *testing.T) {
 		t.Fatalf("lead cross-track replay joined=%v err=%v; want joined=false", joined, err)
 	}
 	// The non-lead rule still binds: a dispatcher cannot seat another track's
-	// agent into its own room.
-	if _, _, err := s.AddExistingAgentToTaskRoom(ctx, f.dispB, f.roomB, f.workerAJoin); err != ErrForbidden {
-		t.Fatalf("dispatcher B joining A worker to B room = %v, want forbidden", err)
+	// agent into its own room, and the refusal names the agent and its owner
+	// while still matching ErrForbidden.
+	var foreign *ForeignAgentError
+	if _, _, err := s.AddExistingAgentToTaskRoom(ctx, f.dispB, f.roomB, f.workerAJoin); !errors.As(err, &foreign) || !errors.Is(err, ErrForbidden) {
+		t.Fatalf("dispatcher B joining A worker to B room = %v, want ForeignAgentError wrapping forbidden", err)
 	}
 }

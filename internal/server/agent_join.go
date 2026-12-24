@@ -29,6 +29,7 @@ func (s *Server) agentToolAddAgentToRoom(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	card, joined, err := s.Store.AddExistingAgentToTaskRoom(r.Context(), caller.ID, roomID, req.AgentID)
+	var foreignAgent *store.ForeignAgentError
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrAgentJoinRoomNotFound):
@@ -41,6 +42,8 @@ func (s *Server) agentToolAddAgentToRoom(w http.ResponseWriter, r *http.Request)
 			apiError(w, 409, "room_closed", err.Error())
 		case errors.Is(err, store.ErrAgentJoinAgentStopped):
 			apiError(w, 409, "agent_stopped", err.Error())
+		case errors.As(err, &foreignAgent):
+			apiError(w, 403, "forbidden", foreignAgent.Error())
 		case errors.Is(err, store.ErrRoomNotOwned):
 			apiError(w, 403, "room_not_owned", "this room is owned by another coordinator; add agents in a room your track owns, or ask the project leader to reassign it to your track")
 		default:
