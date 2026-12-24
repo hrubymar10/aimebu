@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,15 +24,23 @@ func warmHeldCount(f *fixture, machine *machineConn) int {
 
 func warmSavedCount(t *testing.T, f *fixture, machineID string) int {
 	t.Helper()
-	raw, ok, err := f.srv.Store.GlobalSettingValue(context.Background(), warmSeenKeyPrefix+machineID)
-	if err != nil || !ok {
-		t.Fatalf("no saved warm report: %v %v", ok, err)
-	}
-	var record warmSeenRecord
-	if err := json.Unmarshal([]byte(raw), &record); err != nil {
-		t.Fatal(err)
+	record, ok := f.srv.Store.WarmSeen(machineID)
+	if !ok {
+		t.Fatal("no saved warm report")
 	}
 	return record.Count
+}
+
+// storeWarmSeenSave is the default save path through the store's state file,
+// for tests that wrap the save seam to count calls.
+func storeWarmSeenSave(f *fixture) func(context.Context, string, string) error {
+	return func(ctx context.Context, key, value string) error {
+		var record warmSeenRecord
+		if err := json.Unmarshal([]byte(value), &record); err != nil {
+			return err
+		}
+		return f.srv.Store.SetWarmSeen(ctx, strings.TrimPrefix(key, warmSeenKeyPrefix), record)
+	}
 }
 
 func TestWarmStateStaleAfterClaimIsIgnoredInFull(t *testing.T) {
@@ -46,7 +55,7 @@ func TestWarmStateStaleAfterClaimIsIgnoredInFull(t *testing.T) {
 	machine.journalID = "warm-claim"
 	machine.helloAcked.Store(true)
 	var saves atomic.Int64
-	baseSave := f.srv.Store.SetGlobalSettingValue
+	baseSave := storeWarmSeenSave(f)
 	f.srv.saveWarmSeen = func(ctx context.Context, key, value string) error {
 		saves.Add(1)
 		return baseSave(ctx, key, value)
@@ -293,7 +302,7 @@ func TestWarmConcurrentClaimScopeState(t *testing.T) {
 	machine.journalID = "warm-concurrent"
 	machine.sendQueue = make(chan protocol.Frame, 512)
 	var saves atomic.Int64
-	baseSave := f.srv.Store.SetGlobalSettingValue
+	baseSave := storeWarmSeenSave(f)
 	f.srv.saveWarmSeen = func(ctx context.Context, key, value string) error {
 		saves.Add(1)
 		return baseSave(ctx, key, value)

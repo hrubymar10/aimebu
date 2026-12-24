@@ -1306,7 +1306,10 @@ func TestLeadToolSpawnStopAndUsageHeadroom(t *testing.T) {
 	go func() { done <- client.RunOnce(ctx) }()
 	// The machine's hello needs the ready handshake before the spawn's model is listed on it; machineWaitGuard bounds it like the other
 	// supervisor connections.
-	waitForGuard(t, machineWaitGuard, func() bool { _, err := f.srv.machineForID(f.machineID); return err == nil })
+	waitForGuard(t, machineWaitGuard, func() bool {
+		c, err := f.srv.machineForID(f.machineID)
+		return err == nil && c.helloAcked.Load()
+	})
 	spawnBody := map[string]string{"room_id": f.room.ID, "role_key": "reviewer", "tool": "fake", "variant": "test", "model": "test"}
 	resp := f.toolPost(t, "/api/agent/agents", key, "lead-spawn-1", spawnBody)
 	var spawned store.AgentCard

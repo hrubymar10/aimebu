@@ -85,19 +85,17 @@ func (s *Server) retireHostWarm(ctx context.Context, tool string) (release func(
 	return release, nil
 }
 
-// warmSeenKeyPrefix names the global setting that keeps a machine's last warm report across a restart of the server.
+// warmSeenKeyPrefix names the legacy saved row of a machine's last warm report, kept before the state file; it is read only when no state file was ever written, and revoking the machine removes both.
 const warmSeenKeyPrefix = "machine_warm_seen:"
 
 // warmSeenRecord is what a machine's supervisor last said about what it has running: warm slots and cache pings together, and when.
-type warmSeenRecord struct {
-	Count int    `json:"count"`
-	At    string `json:"at"`
-}
+type warmSeenRecord = store.WarmSeenRecord
 
 // hostMayHaveWarm says the host's supervisor may have processes running the server cannot see now (it is not connected). It does not when the host
 // never connected, or when the last thing it said about what it has running (what a supervisor that keeps nothing warm says at connect, its last
 // warm_state of slots and pings, or the final one a cleanly stopping supervisor sends) was nothing, and no ping of the host is scoped now. The last
-// report is kept in the database, so a server that restarted still has it; a host with no report at all is assumed to have some.
+// report is kept in the advisory state file, so a server that restarted still has it; a host with no report at all is assumed to have some. A legacy
+// saved row is read only when the state file was absent at server start: a file that exists but cannot be read or parsed stays conservative.
 func (s *Server) hostMayHaveWarm(ctx context.Context, host store.Machine) bool {
 	if !host.LastSeen.Valid || host.LastSeen.String == "" {
 		return false
@@ -107,13 +105,18 @@ func (s *Server) hostMayHaveWarm(ctx context.Context, host store.Machine) bool {
 	s.warmSeenMu.Unlock()
 	count := seen.count
 	if !known {
-		raw, ok, err := s.Store.GlobalSettingValue(ctx, warmSeenKeyPrefix+host.ID)
-		if err != nil || !ok {
-			return true
-		}
-		var record warmSeenRecord
-		if json.Unmarshal([]byte(raw), &record) != nil {
-			return true
+		record, ok := s.Store.WarmSeen(host.ID)
+		if !ok {
+			if !s.Store.WarmSeenFileAbsent() {
+				return true
+			}
+			raw, legacy, err := s.Store.GlobalSettingValue(ctx, warmSeenKeyPrefix+host.ID)
+			if err != nil || !legacy {
+				return true
+			}
+			if json.Unmarshal([]byte(raw), &record) != nil {
+				return true
+			}
 		}
 		count = record.Count
 	}
@@ -144,7 +147,7 @@ type warmSeenEntry struct {
 	seq   uint64
 }
 
-// noteWarmSeen records, in memory and (when it changed) in the database, how many processes (warm slots and pings) a machine's supervisor last said it
+// noteWarmSeen records, in memory and (when it changed) in the state file, how many processes (warm slots and pings) a machine's supervisor last said it
 // has running (0 for one that cannot keep any), for hostMayHaveWarm. It is unordered: a count that comes with a counter value goes through
 // applyWarmCount instead.
 func (s *Server) noteWarmSeen(machineID string, count int) {
@@ -167,7 +170,7 @@ const (
 	warmStale
 )
 
-// applyWarmCount applies a count the supervisor gave with its counter value, under the lock that also writes the database, so the saved value is the
+// applyWarmCount applies a count the supervisor gave with its counter value, under the lock that also writes the state file, so the saved value is the
 // newest one whatever the order the frames are handled in. A count from a connection that is no longer the machine's is ignored; so is one older than
 // what this connection already gave (a supervisor that restarts starts its counter again, but it does so on a new connection). warmApplied says the
 // count is held and saved; warmStale says a newer number is already held; warmNotCurrent and warmSaveFailed mean the caller must not tell the
@@ -236,17 +239,18 @@ func (s *Server) setWarmSeenLocked(machineID string, entry warmSeenEntry) error 
 	}
 	previous, had := s.warmSeen[machineID]
 	if !had || previous.count != entry.count {
-		raw, err := json.Marshal(warmSeenRecord{Count: entry.count, At: time.Now().UTC().Format(time.RFC3339)})
-		if err != nil {
-			return err
-		}
+		record := warmSeenRecord{Count: entry.count, At: time.Now().UTC().Format(time.RFC3339)}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		save := s.Store.SetGlobalSettingValue
 		if s.saveWarmSeen != nil {
-			save = s.saveWarmSeen
-		}
-		if err := save(ctx, warmSeenKeyPrefix+machineID, string(raw)); err != nil {
+			raw, err := json.Marshal(record)
+			if err != nil {
+				return err
+			}
+			if err := s.saveWarmSeen(ctx, warmSeenKeyPrefix+machineID, string(raw)); err != nil {
+				return err
+			}
+		} else if err := s.Store.SetWarmSeen(ctx, machineID, record); err != nil {
 			return err
 		}
 	}
@@ -309,7 +313,9 @@ func (s *Server) handleWarmClaim(c *machineConn, frame protocol.Frame) {
 	result := s.applyWarmCount(c, frame.WarmSeq, frame.WarmCount, false)
 	c.warmApplyMu.Unlock()
 	if result == warmApplied || result == warmStale {
-		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.WarmClaimAckFrame, ReqID: frame.ReqID})
+		if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.WarmClaimAckFrame, ReqID: frame.ReqID}); err != nil {
+			log.Printf("warm_claim ack not sent: machine=%s seq=%d count=%d reason=%v", c.id, frame.WarmSeq, frame.WarmCount, err)
+		}
 	}
 }
 
@@ -319,9 +325,13 @@ func (s *Server) forgetWarmSeen(ctx context.Context, machineID string) {
 	delete(s.warmSeen, machineID)
 	delete(s.warmByInstance, machineID)
 	s.warmSeenMu.Unlock()
-	if err := s.Store.DeleteGlobalSettingValue(ctx, warmSeenKeyPrefix+machineID); err != nil {
+	if err := s.Store.DeleteWarmSeen(ctx, machineID); err != nil {
 		log.Printf("machine %s: its last warm report was not removed: %v", machineID, err)
 		telemetry.ReportWarning(ctx, "machine", fmt.Errorf("its last warm report was not removed: %w", err))
+	}
+	if err := s.Store.DeleteGlobalSettingValue(ctx, warmSeenKeyPrefix+machineID); err != nil {
+		log.Printf("machine %s: its legacy warm report was not removed: %v", machineID, err)
+		telemetry.ReportWarning(ctx, "machine", fmt.Errorf("its legacy warm report was not removed: %w", err))
 	}
 }
 

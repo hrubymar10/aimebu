@@ -22,8 +22,12 @@ and prints why it was not applied.
 The archive contains the server database, config, keys, provider OAuth copies
 under `switcher/` and `usages/`, stopped supervisor journals, each agent's
 current conversation log, and the attachments named by active rows in the
-database snapshot. It is a plaintext archive: keep it private, including when
-copying it off this machine. Files in the attachments folder with
+database snapshot. It also archives `server/machine-warm-seen.json`, the
+advisory file where the server keeps each machine's last warm report across a
+restart; it is an ordinary data-root file written atomically, so a backup
+copies a complete old or new version and restore puts it back in place. It is
+a plaintext archive: keep it private, including when copying it off this
+machine. Files in the attachments folder with
 no active row in that snapshot are excluded. Attachments already removed by
 retention are excluded. If an active row's file has disappeared, the
 manifest lists its ID under `missing_attachments`; backup prints a warning and

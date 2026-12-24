@@ -683,8 +683,11 @@ func TestHostsLastWarmReportSurvivesARestartOfTheServer(t *testing.T) {
 		t.Fatal("a ping that was about to run when the report was last updated must refuse the switch")
 	}
 	f.srv.forgetWarmSeen(ctx, host.ID)
-	if _, ok, _ := f.srv.Store.GlobalSettingValue(ctx, warmSeenKeyPrefix+host.ID); ok {
+	if _, ok := f.srv.Store.WarmSeen(host.ID); ok {
 		t.Fatal("the saved report must go with the machine")
+	}
+	if _, ok, _ := f.srv.Store.GlobalSettingValue(ctx, warmSeenKeyPrefix+host.ID); ok {
+		t.Fatal("the legacy saved report must go with the machine")
 	}
 }
 
@@ -694,16 +697,11 @@ func TestWarmCountsApplyInTheOrderOfTheirNumbers(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	ctx := context.Background()
 	machine := connectHost(t, f, true)
 	saved := func() int {
-		raw, ok, err := f.srv.Store.GlobalSettingValue(ctx, warmSeenKeyPrefix+machine.id)
-		if err != nil || !ok {
-			t.Fatalf("no saved report: %v %v", ok, err)
-		}
-		var record warmSeenRecord
-		if err := json.Unmarshal([]byte(raw), &record); err != nil {
-			t.Fatal(err)
+		record, ok := f.srv.Store.WarmSeen(machine.id)
+		if !ok {
+			t.Fatal("no saved report")
 		}
 		return record.Count
 	}
@@ -766,9 +764,9 @@ func TestWarmClaimIsSavedThenAnswered(t *testing.T) {
 	f.srv.warmSeenMu.Lock()
 	count := f.srv.warmSeen[machine.id].count
 	f.srv.warmSeenMu.Unlock()
-	raw, ok, _ := f.srv.Store.GlobalSettingValue(context.Background(), warmSeenKeyPrefix+machine.id)
-	if count != 1 || !ok || !strings.Contains(raw, `"count":1`) {
-		t.Fatalf("the claim must be held and saved before it is answered: held=%d saved=%q", count, raw)
+	record, ok := f.srv.Store.WarmSeen(machine.id)
+	if count != 1 || !ok || record.Count != 1 || record.At == "" {
+		t.Fatalf("the claim must be held and saved before it is answered: held=%d saved=%+v ok=%t", count, record, ok)
 	}
 	stale := &machineConn{id: machine.id, sendQueue: make(chan protocol.Frame, 2), done: make(chan struct{})}
 	f.srv.handleWarmClaim(stale, protocol.Frame{ReqID: "c2", WarmSeq: 4, WarmCount: 1})

@@ -1603,7 +1603,7 @@ The server's view of a host can only be ahead of reality, never behind. A superv
 before it keeps a process: when a turn ends and its process would go idle it sends `warm_claim` (the count of
 processes it has running, warm and pings, including that one) and keeps the process only once the server answers
 `warm_claim_ack`; with the socket down, no answer within 20 s, a stale connection, or a count the server could not
-save (it answers only after the count is in the database, and memory is never ahead of what was saved), the process
+save (it answers only after the count is in the state file, and memory is never ahead of what was saved), the process
 is ended instead and the next turn runs cold. The wait is not sat out when it can no longer be answered at all: a
 supervisor that begins stopping, or the connection the claim went out on ending (even if a reconnect has replaced
 it), cuts it short (a stop-cut claim is the stop's own planned end and reports nothing; a dropped connection is an
@@ -1632,9 +1632,14 @@ after it has ended everything and before the connection closes) listed none, **n
 counts the cache pings that run or are held in quarantine, which are processes on the login though they hold no
 slot), and the server holds no live ping scope for the host (a ping scopes its agent before its process exists, so
 one that began just before the drop is seen even if its report did not arrive). The last report is kept in the
-database (the global setting `machine_warm_seen:<machine id>`, count and time; no table of its own), so a
-server that restarted still has it and switching is not wedged when the host's last word was none; revoking the
-machine removes it. A host with no report at all that had connected before is assumed to have some.
+advisory state file `server/machine-warm-seen.json` beside the database (count and time per machine; written
+atomically with the directory fsync's unsupported error ignored, fsynced before the count is answered, and
+loaded at server start), so a server that restarted still has it and switching is not wedged when the host's last
+word was none; an older `machine_warm_seen:<machine id>` legacy row is read as a fallback only when the state
+file was absent at server start (first boot after the upgrade), and revoking the machine removes both. A state
+file that exists but cannot be read or parsed is taken conservatively as possibly having warm processes, never
+as a reason to trust the legacy row. A host with no report at all that had connected before is assumed to have
+some.
 
 A cache ping is a turn on the same login that the server's check for a running turn cannot see, so the request
 also covers pings: the server first holds the tool's pings back (the tool joins `paused_tools` in a

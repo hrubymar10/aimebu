@@ -55,6 +55,7 @@ type Store struct {
 	maxDepth      int
 	attachmentDir string
 	dbPath        string
+	warmSeenState *warmSeenStore
 	// txBarrier is read-held by every transaction. HoldDispatch write-locks and releases it at once, which waits for the
 	// transactions that are open and makes the next ones see the hold; nothing holds it for longer.
 	txBarrier sync.RWMutex
@@ -198,7 +199,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, readDB: readDB, maxDepth: depth, attachmentDir: filepath.Join(filepath.Dir(path), "attachments"), dbPath: path}
+	s := &Store{db: db, readDB: readDB, maxDepth: depth, attachmentDir: filepath.Join(filepath.Dir(path), "attachments"), dbPath: path, warmSeenState: loadWarmSeen(warmSeenPath(path))}
 	// A resolved recovery's late process exit used to leave a recovery block
 	// with no open item or active turn behind it. Clear only those orphaned
 	// blocks on startup; every remaining hold keeps its block.
@@ -263,6 +264,11 @@ func openStoreWithBusyRetry(ctx context.Context, db *sql.DB, path string) error 
 }
 
 func (s *Store) Close() error {
+	if s.warmSeenState != nil {
+		// Wait for a warm-seen write already in flight before closing the store.
+		s.warmSeenState.mu.Lock()
+		s.warmSeenState.mu.Unlock()
+	}
 	readErr := s.readDB.Close()
 	writeErr := s.db.Close()
 	if readErr != nil {
