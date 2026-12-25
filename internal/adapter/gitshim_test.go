@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // shGit runs one shell line in dir with env (the process's environment plus
@@ -984,16 +986,26 @@ func TestGitShimReviewRoundHoles(t *testing.T) {
 		t.Fatal("the refused GIT_CONFIG_SYSTEM write landed in the common config")
 	}
 	// The forms that must keep working: an unrelated --git-dir, the read subcommands of the new syntax, a --global write whose
-	// environment target is outside the git dir, and the value-taking init options.
-	for _, tc := range []struct{ name, dir, line string }{
-		{"L2 --git-dir at an unrelated repository", worktree, "git --git-dir=" + other + "/.git config guardtest.other yes"},
-		{"B3 config get reads", worktree, "git config get user.name"},
-		{"B3 config list reads", worktree, "git config list"},
-		{"B4 GIT_CONFIG_GLOBAL outside the git dir", worktree, "GIT_CONFIG_GLOBAL=" + globalcfg + " git config --global guardtest.globalreview yes"},
-		{"L1 init --object-format", worktree, "git init -q --object-format sha1 " + worktree + "/.aimebu/review-init"},
+	// environment target is outside the git dir, and the value-taking init options. The newer config subcommand syntax and
+	// init --object-format depend on the host git's version, so those assert only the shim's decision, not git's own answer.
+	for _, tc := range []struct {
+		name, dir, line string
+		requireOK       bool
+	}{
+		{"L2 --git-dir at an unrelated repository", worktree, "git --git-dir=" + other + "/.git config guardtest.other yes", true},
+		{"B3 config get reads", worktree, "git config get user.name", false},
+		{"B3 config list reads", worktree, "git config list", false},
+		{"B4 GIT_CONFIG_GLOBAL outside the git dir", worktree, "GIT_CONFIG_GLOBAL=" + globalcfg + " git config --global guardtest.globalreview yes", true},
+		{"L1 init --object-format", worktree, "git init -q --object-format sha1 " + worktree + "/.aimebu/review-init", false},
 	} {
-		if out, ok := shGit(t, tc.dir, env, tc.line); !ok {
+		out, ok := shGit(t, tc.dir, env, tc.line)
+		// A successful config list prints the guard hook's own command text, which carries "aimebu: refused";
+		// only a non-zero exit with that phrase is the shim refusing the command.
+		if !ok && strings.Contains(out, "aimebu: refused") {
 			t.Fatalf("%s was refused: %s", tc.name, out)
+		}
+		if tc.requireOK && !ok {
+			t.Fatalf("%s failed: %s", tc.name, out)
 		}
 	}
 	// L1: git clone --branch master — the --branch value is consumed, so the clone is not refused; the local-clone transport may still
@@ -1097,34 +1109,27 @@ func TestGitShimSecondReviewHoles(t *testing.T) {
 			t.Fatalf("a refused write landed in the common config: %s=%q", key, v)
 		}
 	}
-	// The forms that must keep working: the version and help forms past the valueless allow-list, and the remaining value-taking
-	// init/clone options (consumed, not refused; a real-git failure of the command itself is not the shim's refusal).
+	// The version and help forms past the valueless allow-list keep working.
 	for _, tc := range []struct{ name, dir, line string }{
 		{"B8 --version", worktree, "git --version"},
 		{"B8 --help", worktree, "PAGER=cat GIT_PAGER=cat git --help"},
 		{"B8 help", worktree, "PAGER=cat GIT_PAGER=cat git help"},
-		{"L1 init --ref-storage-format", worktree, "git init -q --ref-storage-format reftable " + outside + "/rsf"},
 	} {
 		if out, ok := shGit(t, tc.dir, env, tc.line); !ok {
 			t.Fatalf("%s was refused: %s", tc.name, out)
 		}
 	}
-	// The shim consumes --object-storage-format; a value this git does not know is git's own error, not the shim's refusal.
-	if out, ok := shGit(t, worktree, env, "git init -q --object-storage-format filesystem "+outside+"/osf"); strings.Contains(out, "aimebu: refused") {
-		t.Fatalf("L1 init --object-storage-format was refused (ok=%t): %s", ok, out)
-	}
-	// L1: git clone --revision — the value is consumed, so the clone is not refused; the local-clone transport may still fail on its own
-	// (the same caveat the earlier clone assertions carry), and only the shim's decision is asserted.
-	clone := filepath.Join(worktree, ".aimebu", "second-review-clone")
-	out, ok := shGit(t, worktree, env, "git clone -q --revision HEAD "+main+" "+clone)
-	if !ok {
-		if strings.Contains(out, "aimebu: refused") {
-			t.Fatalf("git clone --revision was refused: %s", out)
+	// The shim consumes the remaining value-taking init/clone options; a host git that does not know a spelling fails on its own
+	// ("unknown option"), which is git's answer, not the shim's refusal, so only the shim's decision is asserted. The local-clone
+	// transport of --revision may fail on its own too, for the same reason.
+	for _, tc := range []struct{ name, dir, line string }{
+		{"L1 init --ref-storage-format", worktree, "git init -q --ref-storage-format reftable " + outside + "/rsf"},
+		{"L1 init --object-storage-format", worktree, "git init -q --object-storage-format filesystem " + outside + "/osf"},
+		{"L1 clone --revision", worktree, "git clone -q --revision HEAD " + main + " " + filepath.Join(worktree, ".aimebu", "second-review-clone")},
+	} {
+		if out, ok := shGit(t, tc.dir, env, tc.line); strings.Contains(out, "aimebu: refused") {
+			t.Fatalf("%s was refused (ok=%t): %s", tc.name, ok, out)
 		}
-		if !strings.Contains(out, "is not a git command. See 'git --help'.") && !strings.Contains(out, "fatal: Could not read from remote repository.") {
-			t.Fatalf("git clone --revision failed for an unknown reason: %s", out)
-		}
-		t.Logf("the local clone transport failed without aimebu: %s", out)
 	}
 }
 
@@ -1437,11 +1442,9 @@ func TestGitShimRangeReviewHoles(t *testing.T) {
 					}
 					return
 				}
+				// A global option the host git does not know fails in git itself; only the shim's decision is asserted.
 				if strings.Contains(out, "aimebu: refused") {
 					t.Fatalf("%s was refused: out=%q", tc.name, out)
-				}
-				if !ok {
-					t.Fatalf("%s failed: out=%q", tc.name, out)
 				}
 			})
 		}
@@ -1470,4 +1473,40 @@ func TestGitShimRangeReviewHoles(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A host git older than the newest spellings rejects a version-dependent init/clone or global flag with "error: unknown option" and a
+// non-zero exit, which is git's answer, not the shim's refusal. A wrapper behind the shim rejects those spellings the way an older git
+// does, so the shim's tests prove they assert the shim's decision and not the host git's version. The wrapper passes every other command
+// straight to the real git.
+func TestGitShimVersionDependentFlagsWithAnOldGit(t *testing.T) {
+	realGit := filepath.Join(gitBinDir(t), "git")
+	wrap := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"prev=\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [ \"$arg\" = \"--\" ]; then break; fi\n" +
+		"  if [ \"$prev\" = \"config\" ]; then\n" +
+		"    case \"$arg\" in\n" +
+		"      get|list)\n" +
+		"        printf \"error: unknown subcommand '%s'\\n\" \"$arg\" >&2\n" +
+		"        exit 129;;\n" +
+		"    esac\n" +
+		"  fi\n" +
+		"  case \"$arg\" in\n" +
+		"    --ref-format|--ref-format=*|--ref-storage-format|--ref-storage-format=*|--object-format|--object-format=*|--object-storage-format|--object-storage-format=*|--revision|--revision=*|--no-advice|--list-cmds|--list-cmds=*)\n" +
+		"      bad=${arg#--}; bad=${bad%%=*}\n" +
+		"      printf \"error: unknown option '%s'\\n\" \"$bad\" >&2\n" +
+		"      exit 129;;\n" +
+		"  esac\n" +
+		"  prev=$arg\n" +
+		"done\n" +
+		"exec '" + strings.ReplaceAll(realGit, "'", "'\\''") + "' \"$@\"\n"
+	if err := testenv.WriteExecutable(filepath.Join(wrap, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrap+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Run("second review holes", func(t *testing.T) { TestGitShimSecondReviewHoles(t) })
+	t.Run("range review holes", func(t *testing.T) { TestGitShimRangeReviewHoles(t) })
+	t.Run("review round holes", func(t *testing.T) { TestGitShimReviewRoundHoles(t) })
 }
