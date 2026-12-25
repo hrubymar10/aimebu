@@ -589,8 +589,19 @@ func TestAcceptsGzip(t *testing.T) {
 // next-default preview together measure 658,477 entry bytes and 1,399,636
 // across scripts, so the entry ceiling stands and the all-scripts ceiling goes
 // to the next 1024 above the measure (1,399,808 = 1,367 x 1024).
+// The rc.8 event-handler containment, per-room roster cache, M1 switch
+// continuity controls, usage prelimit threshold setting and machine-scoped
+// next-default preview together measure 658,477 entry bytes and 1,399,765
+// across scripts. The G8 shorter, dismissable keep-alive cache-miss warning
+// (keepAliveOf in web/js/pages/agents/model.js gaining the short warning and
+// the detail tooltip, the dismissal map and its prune in
+// web/js/pages/agents/agents-list.js, the one-row clip scoped to the
+// collapsed card in web/css/components-app.css) on top measures 659,256
+// entry bytes and 1,400,544 across scripts (+779 over the base), so the
+// all-scripts ceiling goes to the next 1024 above the measure (1,400,832 =
+// 1,368 x 1024) and the entry ceiling stands.
 const entryCeiling = 659_456
-const allScriptsCeiling = 1_399_808
+const allScriptsCeiling = 1_400_832
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

@@ -1790,6 +1790,70 @@ async function main() {
     assert.equal(await page.evaluate(() => document.querySelector('#agents-list .agent-card[data-agent-id="c1"]')?.getAttribute('data-stale')), null, 'a fresh room draws its cards without a stale mark');
     await page.close();
   }
+  // The keep-alive warning is one short line on a collapsed card, dismissable per ping on that device; the tooltip carries the full text.
+  {
+    const page = await mount();
+    const pingA = new Date(Date.now() - 36e5).toISOString(), pingB = new Date(Date.now() - 18e5).toISOString();
+    const pingC = new Date(Date.now() - 9e5).toISOString(), pingD = new Date(Date.now() - 3e5).toISOString();
+    const warmKeep = ping => ({ warm: { state: 'warm', sleeps_at: '2026-01-01T10:05:00Z' }, keep_alive: { interval_minutes: 50, pings_per_stretch: 28, last_at: ping, last_ping_at: ping, stretch_active: true, last_ok: true, missed: true } });
+    const line = page => page.$eval('[data-agent-id=a1] .agent-keepalive', node => ({ text: node.textContent, hidden: node.hidden, title: node.title }));
+    const rows = page => page.$eval('[data-agent-id=a1] .agent-keepalive', node => { const text = node.querySelector('.agent-keepalive-text').getBoundingClientRect(), button = node.querySelector('.agent-keepalive-dismiss').getBoundingClientRect(); return { oneRow: node.getBoundingClientRect().height < 20, sameRow: button.top < text.bottom + 1 }; });
+    await show(page, 'r1', [agent('a1', 'ada', warmKeep(pingA))]);
+    const shown = await line(page);
+    assert.equal(shown.hidden, false, 'the warning shows on the collapsed card');
+    assert.match(shown.text, /^Process: warm · Cache miss at \d\d:\d\d · rewritten$/, 'the collapsed card names the miss shortly');
+    assert.match(shown.title, /did not find the cache/, 'the tooltip carries the full explanation');
+    assert.deepEqual(await rows(page), { oneRow: true, sameRow: true }, 'the text and the dismiss button share one row at the default panel width');
+    await page.click('[data-agent-id=a1] .agent-keepalive-dismiss');
+    await settle(page);
+    assert.deepEqual(await line(page), { text: 'Process: warm', hidden: false, title: '' }, 'dismissing hides only the warning, not the Process part');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('aimebu2.keepAliveDismissed'))), { a1: pingA }, 'one entry per agent, keyed on the dismissed ping');
+    // A fresh page is the same device, so the dismissal survives a reload and the remount that follows it.
+    const again = await mount();
+    await show(again, 'r1', [agent('a1', 'ada', warmKeep(pingA))]);
+    assert.equal((await line(again)).text, 'Process: warm', 'the dismissal survives a reload');
+    // A new last_ping_at is a new ping: the warning shows again.
+    await refresh(again, 'r1', [agent('a1', 'ada', warmKeep(pingB))]);
+    assert.match((await line(again)).text, /^Process: warm · Cache miss at \d\d:\d\d · rewritten$/, 'a new last_ping_at warns again');
+    // The sleeping wording is longer: it ellipsizes on the one row instead of wrapping.
+    await refresh(again, 'r1', [agent('a1', 'ada', { warm: { state: 'sleeping', sleeps_at: '2026-01-01T10:05:00Z' }, keep_alive: { interval_minutes: 50, pings_per_stretch: 28, last_at: pingB, last_ping_at: pingB, stretch_active: true, last_ok: true, missed: true } })]);
+    assert.match((await line(again)).text, /^Process: sleeping · Cache miss at \d\d:\d\d · rewritten$/, 'the sleeping card names the miss shortly');
+    assert.deepEqual(await rows(again), { oneRow: true, sameRow: true }, 'the longer sleeping wording stays on the one row with the button');
+    // A write prunes entries older than a day: a warning only shows while its stretch of pings is running.
+    await again.evaluate(old => { const map = JSON.parse(localStorage.getItem('aimebu2.keepAliveDismissed')); map.gone = old; localStorage.setItem('aimebu2.keepAliveDismissed', JSON.stringify(map)); }, new Date(Date.now() - 1728e5).toISOString());
+    await again.click('[data-agent-id=a1] .agent-keepalive-dismiss');
+    await settle(again);
+    assert.deepEqual(await again.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('aimebu2.keepAliveDismissed')))), ['a1'], 'a write drops entries older than a day');
+    // A stored non-object must not break the dismiss: the read falls back to an empty map.
+    await again.evaluate(() => localStorage.setItem('aimebu2.keepAliveDismissed', '5'));
+    await refresh(again, 'r1', [agent('a1', 'ada', warmKeep(pingC))]);
+    await again.click('[data-agent-id=a1] .agent-keepalive-dismiss');
+    await settle(again);
+    assert.deepEqual(await again.evaluate(() => JSON.parse(localStorage.getItem('aimebu2.keepAliveDismissed'))), { a1: pingC }, 'a stored non-object reads as an empty map and the dismiss still lands');
+    // An unparsable ping time is kept on write, so the dismissal for it sticks; day-old entries still go.
+    await again.evaluate(() => { const map = JSON.parse(localStorage.getItem('aimebu2.keepAliveDismissed')); map.odd = 'not-a-date'; localStorage.setItem('aimebu2.keepAliveDismissed', JSON.stringify(map)); });
+    await refresh(again, 'r1', [agent('a1', 'ada', warmKeep(pingD))]);
+    await again.click('[data-agent-id=a1] .agent-keepalive-dismiss');
+    await settle(again);
+    assert.deepEqual(await again.evaluate(() => JSON.parse(localStorage.getItem('aimebu2.keepAliveDismissed'))), { a1: pingD, odd: 'not-a-date' }, 'a write keeps an unparsable entry while dropping day-old ones');
+    // The expanded card keeps its regular Cache line either way, and its tooltip still spells the miss out.
+    await again.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await settle(again);
+    const expanded = await again.$eval('[data-agent-id=a1] .agent-keepalive', node => ({ text: node.textContent, title: node.title }));
+    assert.match(expanded.text, /Cache: kept warm every 50 min/, 'the expanded card keeps its regular Cache line');
+    assert.doesNotMatch(expanded.text, /Cache miss/, 'the expanded card shows no dismissed warning');
+    assert.match(expanded.title, /did not find the cache/, 'the tooltip still carries the full explanation');
+    // The expanded card's regular Cache line wraps instead of clipping: with the cost estimate at the end, a clipped line would hide what the pings cost.
+    const pricedKeep = ping => ({ warm: { state: 'sleeping', sleeps_at: '2026-01-01T10:05:00Z' }, keep_alive: { interval_minutes: 50, pings_per_stretch: 28, last_at: ping, last_ping_at: ping, stretch_active: true, last_ok: true, missed: true, estimate_usd: 0.42 } });
+    await refresh(again, 'r1', [agent('a1', 'ada', warmKeep(pingD)), agent('b1', 'ben', pricedKeep(pingD))]);
+    await again.$eval('[data-agent-id=b1] .agent-expand', node => node.click());
+    await settle(again);
+    const priced = await again.$eval('[data-agent-id=b1] .agent-keepalive', node => { const text = node.querySelector('.agent-keepalive-text'); return { text: node.textContent, clip: text.scrollWidth > text.clientWidth, lines: Math.round(text.getBoundingClientRect().height / 16) }; });
+    assert.match(priced.text, /Process: sleeping · Cache: kept warm every 50 min, up to 28 pings after its last turn ≈ \$0\.42$/, 'the expanded card spells the whole regular Cache line including the cost estimate');
+    assert.equal(priced.clip, false, 'the expanded Cache line is not clipped');
+    assert.ok(priced.lines >= 2, 'the expanded Cache line wraps instead of holding one row');
+    await page.close(); await again.close();
+  }
   // A stale event callback captured before reset is dropped before it can write activity or turns.
   {
     const page = await mount();

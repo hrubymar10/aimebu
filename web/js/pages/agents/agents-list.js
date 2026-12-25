@@ -18,6 +18,13 @@ const PATHS = {
   compact: 'M2 5h5v2H5.4l3.1 3.1-1.4 1.4L4 8.4V11H2zM18 5v6h-2V8.4l-3.1 3.1-1.4-1.4L14.6 7H13V5zM7 14h6v2H7z',
 };
 
+// A person can dismiss the keep-alive warning for one ping: the choice is device-local (a per-ping notice is not an account preference), one entry per
+// agent keyed on the dismissed ping's time, so the next ping warns again. Entries older than a day are dropped on every write: a warning only shows
+// while its stretch of pings is running, so an older entry can never matter again.
+const KEEPALIVE_DISMISSED = 'aimebu2.keepAliveDismissed';
+const readKeepAliveDismissed = () => { try { const parsed = JSON.parse(localStorage.getItem(KEEPALIVE_DISMISSED) || '{}'); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}; } catch { return {}; } };
+const writeKeepAliveDismissed = map => { const cutoff = Date.now() - 864e5; try { localStorage.setItem(KEEPALIVE_DISMISSED, JSON.stringify(Object.fromEntries(Object.entries(map).filter(([, pingAt]) => Number.isNaN(Date.parse(pingAt)) || Date.parse(pingAt) > cutoff)))); } catch { /* private mode: nothing to remember */ } };
+
 function Glyph({ name }) {
   return html`<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path d=${PATHS[name]} fill="currentColor" /></svg>`;
 }
@@ -125,6 +132,10 @@ export class AgentCard extends Component {
   render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, stale, api }) {
     const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage), live = liveOf(agent);
     const actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
+    // The collapsed card shows the short warning until it is dismissed for this ping; the expanded card shows the regular Cache line either way.
+    const keepWarning = !expanded && !!keep?.warning && readKeepAliveDismissed()[agent.id] !== keep.at;
+    const warmLine = agent.warm?.state === 'sleeping' ? 'Process: sleeping' : agent.warm?.state === 'warm' ? 'Process: warm' : '';
+    const keepLine = keepWarning ? keep.warning : expanded && keep ? `Cache: ${keep.text.replace(/^Cache /, '')}` : '';
     const { src, label } = harnessIcon(agent.tool || '');
     const name = agentLabel(agent) || agent.id, dm = `Message ${agent.name || agent.slug || 'agent'} privately`;
     const roleName = agent.role_label || (agent.role || agent.role_key || 'Agent').replace(/[_-]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase());
@@ -147,7 +158,7 @@ export class AgentCard extends Component {
           ${quick.includes('stop') && html`<${QuickButton} className="agent-stop icon-btn-danger" label="Stop" icon="stop" disabled=${reason('act-stop').disabled} title=${reason('act-stop').title} onClick=${() => api.store.control(agent.id, 'stop')} />`}
           ${!expanded && html`<${IconButton} name="chevron-right" label="Open agent profile" className="agent-expand" aria-expanded="false" onClick=${toggle} />`}</div></div>
       <small class="agent-meta">${`${harnessName(agent.tool) || 'unknown'} · ${agent.model || 'unknown'}`}</small>
-      <small class="agent-keepalive" hidden=${(!keep && !agent.warm) || (!expanded && !keep?.warning)} title=${keep?.warning || ''}>${[agent.warm?.state === 'sleeping' ? 'Process: sleeping' : agent.warm?.state === 'warm' ? 'Process: warm' : '', keep?.warning || (keep ? `Cache: ${keep.text.replace(/^Cache /, '')}` : '')].filter(Boolean).join(' · ')}</small>
+      <small class="agent-keepalive" hidden=${(!keep && !agent.warm) || (!expanded && !keepLine && !warmLine)} title=${(keepWarning || expanded) && keep?.detail ? keep.detail : ''}><span class="agent-keepalive-text">${[warmLine, keepLine].filter(Boolean).join(' · ')}</span>${keepWarning && html`<${IconButton} name="close" label="Hide this keep-alive warning" className="agent-keepalive-dismiss" onClick=${() => { const dismissed = readKeepAliveDismissed(); dismissed[agent.id] = keep.at; writeKeepAliveDismissed(dismissed); this.forceUpdate(); }} />`}</small>
       <small class="agent-role-update">${agent.role_updated ? 'Role updated · respawn to apply' : ''}</small>
       <div class="agent-health">${(agent.health_flags || []).map((flag, index) => html`<span key=${`${flag.code}${index}`} class=${`health-flag health-${flag.code}`} title=${healthLabel(flag)}>${healthLabel(flag)}</span>`)}</div>
       <p class="agent-activity" data-time-tip=${absoluteTimes(activity.last && `Last agent event: ${absoluteTime(activity.last)}`, activity.seen && `Supervisor seen: ${absoluteTime(activity.seen)}`) || 'No activity time recorded'}>${activity.text}</p>

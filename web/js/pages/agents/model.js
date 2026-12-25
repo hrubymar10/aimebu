@@ -129,7 +129,8 @@ export function dotOf(agent, state, now = Date.now()) {
 }
 
 // What a card says about the prompt cache keep-alive: how often it is pinged, what a stretch of pings costs (measured from the last ping when there is
-// one), and a warning when the last ping missed the cache or failed. Null when keep-alive does not apply to the agent.
+// one), and a warning when the last ping missed the cache or failed. The card shows the short `warning` on its one line and keeps the full `detail`
+// (with any error text) for the tooltip; `at` is the raw ping time a dismissal is keyed on. Null when keep-alive does not apply to the agent.
 export function keepAliveOf(agent) {
   const keep = agent.keep_alive;
   if (!keep) return null;
@@ -138,12 +139,17 @@ export function keepAliveOf(agent) {
   // Only while pings are still planned: after the stretch ends the agent sleeps and the warning would read as spending that goes on.
   const when = Date.parse(keep.last_ping_at || keep.last_at), time = Number.isFinite(when) ? formatClock(when, { hour12: false }) : '';
   const at = time ? ` at ${time}` : '';
-  let warning = '';
+  let warning = '', detail = '';
   if (keep.stretch_active === true) {
-    if (keep.last_ok === false) warning = `The last ping${at} failed${keep.last_error ? `: ${keep.last_error}` : ''}.`;
-    else if (keep.missed) warning = `The last ping${at} did not find the cache (it had expired, or the ping differed from a real turn): it paid to write it again.`;
+    if (keep.last_ok === false) {
+      warning = `Ping failed${at}`;
+      detail = `The last ping${at} failed${keep.last_error ? `: ${keep.last_error}` : ''}.`;
+    } else if (keep.missed) {
+      warning = `Cache miss${at} · rewritten`;
+      detail = `The last ping${at} did not find the cache (it had expired, or the ping differed from a real turn): it paid to write it again.`;
+    }
   }
-  return { text: `Cache kept warm every ${keep.interval_minutes} min${cost}`, warning };
+  return { text: `Cache kept warm every ${keep.interval_minutes} min${cost}`, warning, detail, at: keep.last_ping_at || keep.last_at || '' };
 }
 
 export function activityOf(agent, state) {

@@ -268,8 +268,13 @@ assert.equal(keepLine({ interval_minutes: 50, pings_per_stretch: 28, last_ok: tr
   // The warning names the ping's time (local) and shows only while the stretch of pings is still running.
   const pingAt = '2026-11-08T15:41:00Z', clock = new Date(pingAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const base = { interval_minutes: 50, pings_per_stretch: 28, last_at: pingAt, last_ping_at: pingAt };
-  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: false, last_error: 'no key' }).warning, `The last ping at ${clock} failed: no key.`);
-  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: true, missed: true }).warning, `The last ping at ${clock} did not find the cache (it had expired, or the ping differed from a real turn): it paid to write it again.`);
+  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: false, last_error: 'no key' }).warning, `Ping failed at ${clock}`);
+  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: true, missed: true }).warning, `Cache miss at ${clock} · rewritten`);
+  // The full explanation, with any error text, is the tooltip, and `at` is the raw ping time a dismissal is keyed on.
+  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: false, last_error: 'no key' }).detail, `The last ping at ${clock} failed: no key.`);
+  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: true, missed: true }).detail, `The last ping at ${clock} did not find the cache (it had expired, or the ping differed from a real turn): it paid to write it again.`);
+  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: true, missed: true }).at, pingAt, 'at is the raw ping time, exactly what the card keys a dismissal on');
+  assert.equal(keepLine({ ...base, stretch_active: true, last_ok: false, last_error: '' }).detail, `The last ping at ${clock} failed.`, 'a failure without an error text still spells itself out in the tooltip');
   assert.equal(keepLine({ ...base, stretch_active: false, last_ok: true, missed: true }).warning, '', 'a miss after the stretch ended shows nothing');
   assert.equal(keepLine({ ...base, stretch_active: false, last_ok: false, last_error: 'no key' }).warning, '', 'a failure after the stretch ended shows nothing');
   assert.equal(keepLine({ ...base, last_ok: true, missed: true }).warning, '', 'without stretch_active nothing is shown');

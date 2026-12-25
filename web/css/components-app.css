@@ -181,6 +181,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .agent-role { color: var(--accent); font-size: var(--font-xs); }
 .agent-role-update { display: block; color: var(--warning); font-size: var(--font-xs); margin-top: 3px; }
 .agent-meta, .agent-activity { color: var(--text-muted); font-size: var(--font-xs); }
+.agent-keepalive { display: flex; align-items: center; }
+.agent-keepalive[hidden] { display: none; }
+.agent-card:not(.expanded) .agent-keepalive-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-keepalive .agent-keepalive-dismiss { flex: none; width: 16px; height: 16px; min-height: 16px; padding: 0; margin-left: 4px; vertical-align: -3px; }
+.agent-keepalive .agent-keepalive-dismiss .icon-mask { width: 10px; height: 10px; }
 .agent-recovery { color: var(--orange); display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-sm); }
 .agent-recovery[hidden] { display: none; }
 .agent-switch-status { margin: var(--space-2) 0; color: var(--orange); font-size: var(--font-sm); }
