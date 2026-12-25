@@ -207,6 +207,10 @@ func (s *Server) StartTokenCopies(ctx context.Context, configure ...func(*usages
 			}
 			return s.credentialAlerts(tr)
 		})
+		// A usage poll the provider rejected is retried once before it alerts
+		// when a refresh of the same tool is in flight or just finished: the
+		// rejection may name the login that refresh is replacing.
+		s.Usages.SetRefreshActivity(tr.RefreshActivity)
 		available := s.TokenAutoRefreshAvailable
 		if available == nil {
 			available = usages.HarnessDockerCtrlAvailable

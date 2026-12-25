@@ -365,6 +365,28 @@ func (r *Reader) SetRejectionTimes(fn func() map[string]time.Time) {
 	r.mu.Unlock()
 }
 
+// SetRefreshActivity installs the source of the per-tool refresh activity the
+// rejected-poll retry is gated on. Nil (no refresher wired) means a rejected
+// poll retries only when the credential file changed under it.
+func (r *Reader) SetRefreshActivity(fn func(tool string) bool) {
+	r.mu.Lock()
+	r.refreshActivity = fn
+	r.mu.Unlock()
+}
+
+// refreshRecent says whether a credential refresh of the tool is in flight or
+// finished within the last minute: a poll rejected inside that window may have
+// used the login the refresh is replacing, so it retries once before alerting.
+func (r *Reader) refreshRecent(provider string) bool {
+	r.mu.RLock()
+	fn := r.refreshActivity
+	r.mu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn(authTool(provider))
+}
+
 // SetTokenSetting installs the lifecycle of the token auto-refresh setting; the
 // snapshot then reports its availability and per-tool state.
 func (r *Reader) SetTokenSetting(t *TokenSetting) {
@@ -673,6 +695,29 @@ func (r *Reader) refreshLocalOneWithOptions(ctx context.Context, i int, force bo
 	livePath := []string{r.codexPath, r.claudePath}[i]
 	printBefore := fileFingerprint(livePath)
 	p, err := fetch(ctx)
+	// A poll the provider just rejected may have used the login a refresh is
+	// replacing — but only then: the retry is worth a second request only
+	// inside the revocation window, which is when the credential file changed
+	// under the poll (the rotation committed while the request ran) or a
+	// refresh of the tool is in flight or finished within the last minute (the
+	// window before the file shows it). One retry with the current login keeps
+	// the rejection — and the alert it would raise, naming the old token — out
+	// of that window; the alert only fires when the current login is rejected
+	// too. Exactly one retry per poll.
+	if rejectedLogin(p) {
+		retryPrint := fileFingerprint(livePath)
+		if retryPrint != printBefore || r.refreshRecent(key) {
+			retried, rerr := fetch(ctx)
+			if !rejectedLogin(retried) || rerr == nil {
+				// The retry is the result this poll reports, and the login the
+				// file held at its read is the baseline the late-drop check
+				// judges: a retry inside the window would otherwise be dropped
+				// as stale and its alert — when the retry is rejected too —
+				// would never fire or would name the token already replaced.
+				p, err, printBefore = retried, rerr, retryPrint
+			}
+		}
+	}
 	// The harness may have rotated the file, or the owner switched accounts,
 	// while the request was in flight: that result describes a login that is no
 	// longer live, so drop it. The next poll tick sees the new fingerprint.

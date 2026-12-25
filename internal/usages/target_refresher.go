@@ -125,6 +125,13 @@ type TargetRefresher struct {
 	spending int
 	closing  bool
 
+	// activityMu guards the per-tool refresh-run activity the rejected-poll
+	// retry reads (RefreshActivity): a run counts from the moment its spend
+	// begins until its outcome is settled, and a finished run keeps the retry
+	// window open for a while on every outcome.
+	activityMu sync.Mutex
+	activity   map[string]*toolActivityState
+
 	mu       sync.Mutex
 	accounts map[string]*targetAccount // tool/token-hash -> in-memory attempt state
 	alerted  map[string]bool
@@ -229,6 +236,13 @@ type TargetRefresherConfig struct {
 	WarmupPinned func(tool, name string) bool
 }
 
+// toolActivityState is one tool's refresh-run activity: how many runs are in
+// flight and when the last one finished (zero until then).
+type toolActivityState struct {
+	running    int
+	lastFinish time.Time
+}
+
 // NewTargetRefresher builds the refresher over cfg. It is OFF until SetEnabled.
 func NewTargetRefresher(cfg TargetRefresherConfig) *TargetRefresher {
 	r := &TargetRefresher{
@@ -236,6 +250,7 @@ func NewTargetRefresher(cfg TargetRefresherConfig) *TargetRefresher {
 		accounts: map[string]*targetAccount{},
 		alerted:  map[string]bool{},
 		logged:   map[string]string{},
+		activity: map[string]*toolActivityState{},
 		executors: map[string]refreshExecutor{
 			"claude": dockerRefreshExecutor{},
 			"codex":  codexRefreshExecutor{},
@@ -355,6 +370,12 @@ func (r *TargetRefresher) nowFn() time.Time {
 
 func (r *TargetRefresher) root() string { return r.cfg.Root }
 
+// refreshRecentWindow is how long after a refresh run finishes a rejected
+// usage poll may still have raced it: the run's rotation can commit to the
+// credentials file shortly before the run settles, and a poll that started
+// before that commit carries the login the run replaced.
+const refreshRecentWindow = time.Minute
+
 func (r *TargetRefresher) stateStore() *refreshStateStore {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -362,6 +383,65 @@ func (r *TargetRefresher) stateStore() *refreshStateStore {
 		r.state = newRefreshStateStore(r.root())
 	}
 	return r.state
+}
+
+// RefreshActivity says whether a refresh run of the tool is in flight or
+// finished within the last minute: a usage poll of that tool rejected inside
+// that window may have used the login the run is replacing, so the poll
+// retries once with the current login before alerting (see Reader's
+// rejected-poll retry). The activity is tracked per run in memory: a run is
+// active from the moment its spend begins (before the CLI starts) until its
+// outcome is settled — the early commit of a rotation clears the journal while
+// the CLI still runs, so the persisted state cannot tell this — and a
+// finished run stays active for the window on every outcome, success or
+// failure. The scope is the tool, not the account: the poll paths know the
+// credential file or profile they polled, not the token hash a run spent, and
+// mapping the two would need the journal the run mutates; a refresh of one
+// profile therefore makes a rejected poll of another profile of the same tool
+// retry once.
+func (r *TargetRefresher) RefreshActivity(tool string) bool {
+	r.activityMu.Lock()
+	defer r.activityMu.Unlock()
+	state := r.activity[tool]
+	if state == nil {
+		return false
+	}
+	if state.running > 0 {
+		return true
+	}
+	if state.lastFinish.IsZero() {
+		return false
+	}
+	now := r.now()
+	return !now.Before(state.lastFinish) && now.Sub(state.lastFinish) <= refreshRecentWindow
+}
+
+// beginRun counts a refresh run of the tool in as active. Called when the
+// run's spend begins, before the CLI starts.
+func (r *TargetRefresher) beginRun(tool string) {
+	r.activityMu.Lock()
+	defer r.activityMu.Unlock()
+	state := r.activity[tool]
+	if state == nil {
+		state = &toolActivityState{}
+		r.activity[tool] = state
+	}
+	state.running++
+}
+
+// endRun records that a refresh run of the tool finished, whatever its
+// outcome: the finished run keeps the retry window open for a while.
+func (r *TargetRefresher) endRun(tool string) {
+	r.activityMu.Lock()
+	defer r.activityMu.Unlock()
+	state := r.activity[tool]
+	if state == nil {
+		return
+	}
+	if state.running > 0 {
+		state.running--
+	}
+	state.lastFinish = r.now()
 }
 
 // rawProfiles lists the switcher's profiles for tool. Unlike the fetch path it
@@ -782,6 +862,13 @@ func (r *TargetRefresher) spend(ctx context.Context, p StoredProfile, start []by
 	}
 	defer r.endSpend()
 	tool := p.Tool
+	// The run is active for the rejected-poll retry from before the CLI starts
+	// until its outcome is settled, and the window stays open for a while after
+	// — on every outcome, success or failure (the early commit of a rotation
+	// clears the journal while the CLI still runs, so the persisted state cannot
+	// tell this window).
+	r.beginRun(tool)
+	defer r.endRun(tool)
 	runStarted := r.now()
 	var dir, tmpPath string
 	var err error

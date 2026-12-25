@@ -540,7 +540,8 @@ of its migration, and a profile whose store file is still a link are left alone.
 **Reactive refresh.** The due check reads only the token's own expiry, and a
 provider can end a login long before it (a token with ten days left that answers
 401). So when the usage poll reads the **active** profile of a migrated tool as
-rejected (`auth_missing`, the state that makes spawn skip a launcher), the server
+rejected (`auth_missing`, the state that makes spawn skip a launcher) — a
+rejection the poll's one retry inside the revocation window could not clear — the server
 treats that profile as due once and refreshes it through the same spend path,
 then fans it out as a scheduled refresh does (`TargetRefresher.RefreshRejected`,
 started from the usage-alert pass; Codex and Claude alike). Limits: **one attempt

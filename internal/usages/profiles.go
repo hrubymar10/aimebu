@@ -437,6 +437,30 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 		}
 		profile, fetchErr = r.fetchStoredProfile(ctx, i, base, data)
 	}
+	// A stored poll the provider just rejected may have used the login a
+	// refresh is replacing — but only then: the retry is worth a second
+	// request only inside the revocation window, which is when this profile's
+	// copy changed under the poll (the rotation committed while the request
+	// ran) or a refresh of the tool is in flight or finished within the last
+	// minute. One retry with the login the copy holds now keeps the rejection
+	// — and the bell event it would raise, naming the old token — out of that
+	// window; the alert only fires when the current login is rejected too.
+	// Exactly one retry per poll.
+	if rejectedLogin(profile) && sp.CredPath != "" {
+		if fresh, rerr := r.readStored(sp.CredPath); rerr == nil && len(fresh) > 0 {
+			freshPrint := fingerprint(fresh)
+			if freshPrint != credPrint || r.refreshRecent(key) {
+				retried, ferr2 := r.fetchStoredProfile(ctx, i, base, fresh)
+				if !rejectedLogin(retried) || ferr2 == nil {
+					// The retry is the result this poll reports, and the copy's
+					// state at its read is the baseline the late-drop check
+					// judges, so a retry inside the window is neither dropped
+					// nor reported under the token it replaced.
+					profile, fetchErr, credPrint = retried, ferr2, freshPrint
+				}
+			}
+		}
+	}
 	transient := fetchErr != nil && (profile.Status == "fetch_error" || profile.Status == "timeout")
 	var failures int
 	var retryAt time.Time

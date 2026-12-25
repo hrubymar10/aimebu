@@ -319,7 +319,17 @@ Claude Code; a Claude login whose Keychain read was refused is told to allow
 access to the `Claude Code-credentials` item and restart the server instead,
 because its login is not lost; the other providers repeat their own rejection
 message, which
-names the fix in Settings → Server → Accounts). An inactive stored
+names the fix in Settings → Server → Accounts). A rejected poll is first
+retried once with the login the credentials file holds at retry time — but
+only inside the revocation window, when the retry is worth a second request:
+the credential file changed under the poll (a token refresh committed its
+rotation while the rejected request was still running), or a refresh of the
+same tool is in flight or finished within the last minute (the window before
+the file shows it). Inside that window the retry usually reads the new login
+and the rejection — and the alert that would name the old token — never
+surfaces; when the retry is rejected too, the alert fires and names the token
+the retry sent, the current one. Each poll retries at most once, and only
+once. An inactive stored
 profile gets the bell event only, no Inbox item; if it becomes active while
 still rejected, the item opens then. The episode raises once: further
 rejected polls add nothing, also after a server restart while the episode is
