@@ -162,9 +162,13 @@ type Reader struct {
 	// rejection episode was first seen (the alert tracker's state); the
 	// snapshot turns it into the windows' RejectedAt for the chart.
 	rejectionTimes func() map[string]time.Time
-	forceMu        sync.Mutex
-	lastForce      time.Time
-	forceCooldown  time.Duration
+	// refreshActivity, when set, says whether a credential refresh of the
+	// tool is in flight or finished within the last minute: a poll rejected
+	// inside that window may have used the login the refresh is replacing.
+	refreshActivity func(tool string) bool
+	forceMu         sync.Mutex
+	lastForce       time.Time
+	forceCooldown   time.Duration
 	// profiles lists switcher profiles whose read-only usage is kept in
 	// response.Providers[i].Profiles[1:] (index 0 is the live account);
 	// activePrint is the fingerprint of the live credentials behind each

@@ -327,7 +327,7 @@ func (r *TargetRefresher) warmupProfile(ctx context.Context, c warmupCandidate) 
 	rotated, readErr := os.ReadFile(tmpPath)
 	if readErr == nil && !bytes.Equal(start, rotated) && validRotated(p.Tool, rotated) &&
 		(accessTokenOf(p.Tool, start) != accessTokenOf(p.Tool, rotated) || refreshTokenChanged(p.Tool, start, rotated)) {
-		if err := r.commitRotated(p, start, rotated, c.hash, r.account(p.Tool, c.hash), startedAt, dir, &keepTemp); err != nil {
+		if err := r.commitRotated(p, start, rotated, c.hash, nil, r.account(p.Tool, c.hash), startedAt, dir, &keepTemp); err != nil {
 			return err
 		}
 		if next, err := refreshToken(rotated, p.Tool); err == nil {

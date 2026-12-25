@@ -48,10 +48,14 @@ const (
 // refreshJournalEntry records one run in flight. At most one exists per
 // (tool, profile); it is removed when the run ends in a known outcome.
 type refreshJournalEntry struct {
-	Tool      string    `json:"tool"`
-	Name      string    `json:"name"`
-	Phase     string    `json:"phase"`
-	SpentHash string    `json:"spent_hash"`
+	Tool      string `json:"tool"`
+	Name      string `json:"name"`
+	Phase     string `json:"phase"`
+	SpentHash string `json:"spent_hash"`
+	// AlsoSpent names the hashes of the intermediate rotations of the same run that some profiles may still carry: an early commit that
+	// advanced only some holders leaves the rest on the spent token and the moved ones on an intermediate one, and recovery has to find
+	// both. The entry stays keyed by the token the run spent until every holder has moved.
+	AlsoSpent []string  `json:"also_spent,omitempty"`
 	Rescue    string    `json:"rescue,omitempty"`
 	TempDir   string    `json:"temp_dir,omitempty"`
 	StartedAt time.Time `json:"started_at"`

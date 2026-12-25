@@ -365,7 +365,13 @@ started, with no alert and no backoff for the account. A CLI run that has
 already started is not interrupted by a shutdown. The run limit starts
 counting only once the image exists. A failure is reported once:
 an account failure that already went out as its own alert (refresh-failed) does
-not raise a second, pass-level report.
+not raise a second, pass-level report. A Claude turn of an agent that ended on
+a rejected login (the provider revoked the access token at a rotation, or it
+expired with nothing newer on disk) raises a `credential_alert`
+(`login_revoked`) for the owner as well, once per agent and hour, beside the
+recovery card the agent's room gets; the supervisor re-delivers such a turn
+once when a newer token reached the live file within 30 s (see
+[supervisor.md](supervisor.md) and [switcher.md](switcher.md)).
 
 - **On** converts each tool on the server, in the background: the same as
   `aimebu switcher migrate-copies --tool <tool>`, whose safety refusals (a live token
@@ -451,7 +457,14 @@ only for Scheduled mode and saving validates every line.
 A CLI can still rotate its OAuth grant on use. Warmup runs under the same
 per-account maintenance lock and spend-once journal as token refresh; a rotated
 credential is rescued and copied back to every matching stored profile under
-the switcher lock, then fanned out to token-only targets. A started request
+the switcher lock, then fanned out to token-only targets. A token refresh
+commits and fans out each rotation as soon as the CLI writes it to its
+throwaway copy, without waiting for the CLI to exit; every commit is the same
+persist-first commit the post-exit path makes, so the store is always committed
+before any target is written and a crash recovers to the rotated pair — for
+every holder of the account, whichever rotation of the run it still carries
+(the journal keeps naming the token the run spent until every holder has
+moved). A started request
 with an unknown failed outcome is held from being tried again with that grant.
 An unsent request raises a refresh-failed alert without changing the account's
 terminal state. A started CLI keeps the one-hour attempt interval; a CLI that

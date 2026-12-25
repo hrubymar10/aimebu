@@ -819,6 +819,15 @@ func (r *TargetRefresher) spend(ctx context.Context, p StoredProfile, start []by
 		return r.noteFailure(acct, tool, p.Name, "cannot write the refresh journal: "+cleanDetail(err.Error()), false)
 	}
 	flag := r.modelFlag(tool)
+	// The CLI rewrites its throwaway credential copy the moment it rotates the
+	// login, long before the `-p` run exits. A watcher commits and fans out each
+	// newer login as it appears, so the live target is rewritten while the CLI is
+	// still finishing its work. The commits are the persist-first commits the
+	// post-exit path makes, so the journal phases, the compare-and-swap and the
+	// store-before-target order stay the ones recovery already knows.
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	watcher := newSpendWatcher(r, p, start, hash, acct, runStarted, dir, &keepTemp)
+	go watcher.watch(watchCtx, tmpPath)
 	// A server shutdown must not kill a CLI that is in the middle of spending the
 	// token: the run is bounded by its own timeout, not by ctx, and the commit
 	// below proceeds even if ctx was cancelled meanwhile. The pass starts no
@@ -834,6 +843,11 @@ func (r *TargetRefresher) spend(ctx context.Context, p StoredProfile, start []by
 	}
 	run, runErr := runRefreshExecutor(detachForRun(ctx), r.executors[tool], dir, flag, onStart)
 
+	// The run is over: no further rotation can appear in the copy, and no commit
+	// the watcher started may still be in flight when the outcome is judged.
+	stopWatch()
+	<-watcher.done
+
 	if !run.Started && ctx.Err() != nil {
 		// The image build ended with the shutdown, before any CLI existed: nothing was spent, so it is neither a failure of the account nor an alert.
 		r.clearJournal(store, tool, p.Name)
@@ -846,7 +860,10 @@ func (r *TargetRefresher) spend(ctx context.Context, p StoredProfile, start []by
 	key := tool + "/" + p.Name
 	switch attempt.Outcome {
 	case OutcomeRefreshed:
-		return r.commitRotated(p, start, attempt.Rotated, hash, acct, runStarted, dir, &keepTemp)
+		// The watcher has been committing rotations as they appeared; the final read
+		// is committed the same way, from the newest login each holder holds, and
+		// the run is a success only when that commit landed.
+		return watcher.settleFinal(attempt.Rotated)
 	case OutcomeNotSent:
 		r.clearJournal(store, tool, p.Name)
 		if attempt.Noop {
@@ -915,11 +932,15 @@ type holder struct {
 	data []byte
 }
 
-// holders lists every profile of tool whose store file holds the refresh token
-// with this hash. The same account can be stored under more than one profile, and
-// a run spends one token for all of them, so a commit has to reach every holder.
-// A linked store file (an unmigrated install) is never touched.
-func (r *TargetRefresher) holders(tool, hash string) ([]holder, error) {
+// holders lists every profile of tool whose store file holds one of these refresh-token hashes. The same account can be stored under
+// more than one profile, and a run spends one token for all of them, so a commit has to reach every holder; a run whose early commits
+// moved only some holders must also reach the ones an intermediate rotation left behind. A linked store file (an unmigrated install) is
+// never touched.
+func (r *TargetRefresher) holders(tool string, hashes []string) ([]holder, error) {
+	want := make(map[string]bool, len(hashes))
+	for _, hash := range hashes {
+		want[hash] = true
+	}
 	profiles, err := r.rawProfiles(tool)
 	if err != nil {
 		return nil, err
@@ -933,7 +954,7 @@ func (r *TargetRefresher) holders(tool, hash string) ([]holder, error) {
 		if err != nil {
 			continue
 		}
-		if token, err := refreshToken(data, tool); err == nil && tokenHash(tool, token) == hash {
+		if token, err := refreshToken(data, tool); err == nil && want[tokenHash(tool, token)] {
 			out = append(out, holder{p: p, data: data})
 		}
 	}
@@ -944,8 +965,8 @@ func (r *TargetRefresher) holders(tool, hash string) ([]holder, error) {
 // login (same access token): a provider that keeps the refresh token unchanged
 // leaves a committed profile still "holding" the spent hash, and it must not be
 // committed again or counted as unfinished.
-func (r *TargetRefresher) pendingHolders(tool, hash string, rotated []byte) ([]holder, error) {
-	hs, err := r.holders(tool, hash)
+func (r *TargetRefresher) pendingHolders(tool string, hashes []string, rotated []byte) ([]holder, error) {
+	hs, err := r.holders(tool, hashes)
 	if err != nil {
 		return nil, err
 	}
@@ -970,8 +991,28 @@ func (r *TargetRefresher) pendingHolders(tool, hash string, rotated []byte) ([]h
 // copy and must not spend again. A profile that was removed or re-logged in
 // meanwhile no longer holds the token; the compare-and-swap kept a rescue file for
 // it and that is not an error.
-func (r *TargetRefresher) commitToHolders(tool, hash string, rotated []byte, runStarted time.Time) ([]string, error) {
-	hs, err := r.pendingHolders(tool, hash, rotated)
+// holderSearchHashes is the tokens a commit must find holders by: the token the run spent, plus every intermediate rotation the run's
+// earlier commits may have left some holders carrying. A nil or empty holderHashes means the run's first commit, whose holders all carry
+// the spent token.
+func holderSearchHashes(spentHash string, holderHashes []string) []string {
+	out := []string{spentHash}
+	for _, hash := range holderHashes {
+		if hash != spentHash {
+			out = append(out, hash)
+		}
+	}
+	return out
+}
+
+// commitToHolders commits the rotated credentials to every profile still holding one of these refresh-token hashes, each through the
+// compare-and-swap. It returns the names it committed. A non-nil error means a profile STILL holds one of the tokens afterwards (an I/O
+// error, a lock failure, a listing error): the credentials are
+// not committed everywhere and the caller must retry the commit from its rescue
+// copy and must not spend again. A profile that was removed or re-logged in
+// meanwhile no longer holds the token; the compare-and-swap kept a rescue file for
+// it and that is not an error.
+func (r *TargetRefresher) commitToHolders(tool string, hashes []string, rotated []byte, runStarted time.Time) ([]string, error) {
+	hs, err := r.pendingHolders(tool, hashes, rotated)
 	if err != nil {
 		return nil, fmt.Errorf("list %s profiles: %w", tool, err)
 	}
@@ -985,12 +1026,12 @@ func (r *TargetRefresher) commitToHolders(tool, hash string, rotated []byte, run
 		}
 		committed = append(committed, h.p.Name)
 	}
-	left, err := r.pendingHolders(tool, hash, rotated)
+	left, err := r.pendingHolders(tool, hashes, rotated)
 	if err != nil {
 		return committed, errors.Join(append(errs, fmt.Errorf("re-list %s profiles: %w", tool, err))...)
 	}
 	if len(left) > 0 {
-		return committed, errors.Join(append(errs, fmt.Errorf("%d profile(s) still hold the spent refresh token", len(left)))...)
+		return committed, errors.Join(append(errs, fmt.Errorf("%d profile(s) still hold an earlier refresh token of this run", len(left)))...)
 	}
 	if len(errs) > 0 {
 		log.Printf("usages: token refresh %s: a profile changed during the commit and kept a rescue file: %s", tool, errString(errors.Join(errs...)))
@@ -999,11 +1040,13 @@ func (r *TargetRefresher) commitToHolders(tool, hash string, rotated []byte, run
 }
 
 // commitRotated is the persist-first success path: write the new credentials to a
-// rescue file, journal `rotated`, commit them to every holder of the spent token,
-// then delete the rescue and fan out. If any holder cannot be committed the
-// journal and the rescue stay, so the next pass retries the COMMIT (never the
-// spend).
-func (r *TargetRefresher) commitRotated(p StoredProfile, start, rotated []byte, hash string, acct *targetAccount, runStarted time.Time, tempDir string, keepTemp *bool) error {
+// rescue file, journal `rotated`, commit them to every holder of the tokens the
+// run's holders may still carry, then delete the rescue and fan out. The journal
+// always names spentHash — the token the run spent — and lists any intermediate
+// rotation beside it, so a crash or a failed commit is settled by recovery
+// against every token a holder may still carry, and the commit (never the spend)
+// is what gets retried.
+func (r *TargetRefresher) commitRotated(p StoredProfile, start, rotated []byte, spentHash string, holderHashes []string, acct *targetAccount, runStarted time.Time, tempDir string, keepTemp *bool) error {
 	tool := p.Tool
 	key := tool + "/" + p.Name
 	store := r.stateStore()
@@ -1016,8 +1059,13 @@ func (r *TargetRefresher) commitRotated(p StoredProfile, start, rotated []byte, 
 		telemetry.ReportCause(context.Background(), "credentials", "token refresh: cannot persist the rotated credentials first (a crash now loses the new login)")
 		atRisk = true
 	}
-	r.holdPending(tool, hash, rotated)
-	entry := refreshJournalEntry{Tool: tool, Name: p.Name, Phase: journalRotated, SpentHash: hash, Rescue: rescue, StartedAt: runStarted.UTC()}
+	r.holdPending(tool, spentHash, rotated)
+	entry := refreshJournalEntry{Tool: tool, Name: p.Name, Phase: journalRotated, SpentHash: spentHash, Rescue: rescue, StartedAt: runStarted.UTC()}
+	for _, hash := range holderHashes {
+		if hash != spentHash {
+			entry.AlsoSpent = append(entry.AlsoSpent, hash)
+		}
+	}
 	if rescue == "" {
 		entry.TempDir = tempDir // recovery can still read the new credentials from the temp copy
 	}
@@ -1034,7 +1082,7 @@ func (r *TargetRefresher) commitRotated(p StoredProfile, start, rotated []byte, 
 			*keepTemp = false
 		}
 	}
-	committed, err := r.commitToHolders(tool, hash, rotated, runStarted)
+	committed, err := r.commitToHolders(tool, holderSearchHashes(spentHash, holderHashes), rotated, runStarted)
 	if err != nil {
 		detail := cleanDetail("commit failed, will retry from the rescue copy: " + err.Error())
 		r.mu.Lock()
@@ -1046,18 +1094,18 @@ func (r *TargetRefresher) commitRotated(p StoredProfile, start, rotated []byte, 
 		return fmt.Errorf("commit rotated %s credentials: %s", key, detail)
 	}
 	if len(committed) == 0 {
-		// No profile holds the spent token any more: it was removed or logged in
+		// No profile holds any token of this run any more: it was removed or logged in
 		// again while the CLI ran, so the new credentials have no profile to go to.
 		// They stay in the rescue copy (and the one the compare-and-swap would
 		// have written) for a human; nothing is lost and nothing is retried.
 		r.clearJournal(store, tool, p.Name)
-		r.dropPending(tool, hash)
+		r.dropPending(tool, spentHash)
 		settled()
 		detail := "the profile changed or was removed while the refresh ran; the rotated credentials were kept in a rescue file"
 		r.emit("commit_aborted", key, detail)
 		return fmt.Errorf("commit rotated %s credentials: %s", key, detail)
 	}
-	r.finishCommit(tool, p.Name, hash, rescue, acct)
+	r.finishCommit(tool, p.Name, spentHash, rescue, acct)
 	settled()
 	log.Printf("usages: token refresh %s outcome=rotated", key)
 	for _, name := range committed {
@@ -1272,12 +1320,15 @@ func (r *TargetRefresher) recover(ctx context.Context) {
 func (r *TargetRefresher) recoverEntry(ctx context.Context, e refreshJournalEntry) error {
 	store := r.stateStore()
 	key := e.Tool + "/" + e.Name
-	hs, err := r.holders(e.Tool, e.SpentHash)
+	// The holders a crash may have left behind carry the spent token or any intermediate rotation an early commit of the same run moved
+	// them to; recovery has to reach both.
+	hashes := holderSearchHashes(e.SpentHash, e.AlsoSpent)
+	hs, err := r.holders(e.Tool, hashes)
 	if err != nil {
 		return err // cannot judge now; the entry stays
 	}
 	if len(hs) == 0 {
-		// No profile holds the spent token any more: a commit, a login or a
+		// No profile holds any token of this run any more: a commit, a login or a
 		// removal already replaced it. Nothing to repeat; keep any rescue file.
 		log.Printf("usages: token refresh recovery %s: no profile holds the spent token, dropping the journal entry", key)
 		r.clearJournal(store, e.Tool, e.Name)
@@ -1305,7 +1356,7 @@ func (r *TargetRefresher) recoverEntry(ctx context.Context, e refreshJournalEntr
 	if runStarted.IsZero() {
 		runStarted = time.Now()
 	}
-	committed, err := r.commitToHolders(e.Tool, e.SpentHash, rotated, runStarted)
+	committed, err := r.commitToHolders(e.Tool, hashes, rotated, runStarted)
 	if err != nil {
 		r.holdPending(e.Tool, e.SpentHash, rotated)
 		r.emit("recovery", key, cleanDetail("committing the rotated credentials failed, will retry: "+err.Error()))

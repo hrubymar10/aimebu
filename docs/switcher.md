@@ -336,7 +336,17 @@ spends refresh tokens. The live `~/.claude` and `~/.codex` files become
 *targets*: copies with the access token (Codex: plus the account id) and **no
 refresh token** (Claude: the `refreshToken` key is deleted; Codex:
 `refresh_token` is `""` with `auth_mode: chatgptAuthTokens`). Sessions use the
-access token until it expires and re-read the file when it is rewritten.
+access token until it expires. A rotation makes the provider revoke the access
+token it replaced, and the tools differ in what a session then does: Codex
+re-reads the live target on a 401 and answers with the newer access token for
+its own account (supervisor.md, warm Codex); **Claude does not re-read the
+file mid-turn**, so a Claude session that hits a just-rotated token ends its
+turn with `Failed to authenticate: OAuth token revoked`. The supervisor
+re-delivers the failed turn once on the same session when a newer login
+reached the credentials file within 30 s of the failure (supervisor.md, the
+login bullet). When no newer token arrives within the wait, the turn fails
+with that named, and a `credential_alert` (`login_revoked`) goes to the
+owner's feed.
 
 Target writes carry a compare-and-swap guard: the writer snapshots the file
 it read (whether it exists and the SHA-256 of its full contents; the file's
@@ -498,7 +508,16 @@ files the CLI left and its output, (5) on success writes the rotated credential 
 that still holds the spent token (compare-and-swap under the switcher lock; a
 removed, renamed or re-logged-in profile leaves the rescue file instead), deletes
 the rescue file and fans the full credential out to the targets as token-only
-copies.
+copies. The CLI rewrites its throwaway copy as soon as it rotates the login, so
+the commit and the fan-out run then, without waiting for the CLI to exit; the
+commits are the same persist-first commits the post-exit path makes, and every
+commit of a run — each rotation as it appears, and the final one after the run —
+is made from the run's start against every rotation the run has observed, so a
+holder an earlier commit moved (or left) on an intermediate rotation is advanced
+too. The journal keeps naming the token the run spent (with every rotation the
+run has observed recorded beside it) until every holder of the account has
+moved, so recovery reaches every profile, whichever rotation of the run it still
+carries.
 
 Outcomes: a request that never left the machine backs the account off 5 minutes,
 doubling to 30, and is retried. A CLI that ran and failed with no proof the request
