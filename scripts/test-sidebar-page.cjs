@@ -4,6 +4,7 @@
 'use strict';
 const { gotoPage, rootedEvaluate } = require('./page-goto.cjs');
 const { settleColour } = require('./settle-colour.cjs');
+const { settleViewport } = require('./settle-viewport.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -2181,13 +2182,14 @@ async function main() {
     await page.evaluate(() => document.querySelector('#app-dialog')?.close());
 
     // The menu stays inside the viewport at the bottom right corner, and it is legible in every theme (text against the menu at 4.5:1 or more).
-    await page.setViewport({ width: 900, height: 500 }); await settle(page); // the resize closes an open menu: let it land first
+    await settleViewport(page, { width: 900, height: 500 }); // the resize closes an open menu: let it land before opening this one
     await page.evaluate(() => { const row = document.querySelector('[data-room-id=rm_gen] > .room-item'); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 895, clientY: 495, button: 2 })); });
     const box = await page.$eval('.context-menu', node => { const rect = node.getBoundingClientRect(); return [rect.left, rect.top, rect.right, rect.bottom]; });
     assert.ok(box[0] >= 8 && box[1] >= 8 && box[2] <= 892 && box[3] <= 492, `the menu is clamped into the viewport: ${box}`);
     for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       await settleColour(page, ['.context-menu', '.context-menu-item']); // the menu's and the item's colours fade over --duration (base.css button, tokens.css --duration)
+      assert.ok(await page.evaluate(() => !!document.querySelector('.context-menu .context-menu-item')), `the context menu is no longer open before the focus in theme ${theme} (a resize or window blur closes it, see context-menu.js)`);
       await page.evaluate(() => document.querySelector('.context-menu-item').focus());
       await settleColour(page, ['.context-menu-item']); // the focus colours fade over the same --duration (base.css button, tokens.css --duration)
       const got = await page.evaluate(() => {
@@ -2390,7 +2392,7 @@ async function main() {
     await setCase('Wrapping Project', 480);
     await hoverGeometry('focus-fit-wide', 'light', false, true);
     await setCase('Alpha', 220);
-    await page.setViewport({ width: 720, height: 800 });
+    await settleViewport(page, { width: 720, height: 800 }); // the resize hides an open status tooltip: let it land before hovering
     await page.evaluate(() => {
       const sidebar = document.querySelector('.sidebar'), row = document.querySelector('[data-room-id=rm_ah] > .room-item');
       sidebar.style.position = 'relative'; sidebar.style.zIndex = '20'; sidebar.style.overflow = 'visible';

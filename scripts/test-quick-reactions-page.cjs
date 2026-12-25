@@ -2,6 +2,7 @@
 // tooltip and name), Settings -> Chat choosing them with the picker (kept on the server), the picker's section order (Frequently used is hidden while empty, then
 // Getting work done in its fixed order, then the categories, the two new tabs with an SVG icon) and the phone menu. Part of `make test-ui`.
 const { gotoPage } = require('./page-goto.cjs');
+const { settleViewport } = require('./settle-viewport.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -116,7 +117,7 @@ async function main() {
     assert.deepEqual(await page.$$eval('.message-quick', nodes => nodes.map(node => node.dataset.emoji)), ['🚀', '🆗', '👍'], 'after a reload the toolbar shows the stored choice');
 
     // On a phone the toolbar hides them and the message's menu has them first.
-    await page.setViewport({ width: 400, height: 800 });
+    await settleViewport(page, { width: 400, height: 800 }); // the resize closes an open menu: let it land before opening the message menu
     assert.equal(await page.$eval('.message-quick', node => getComputedStyle(node).display), 'none', 'the toolbar does not carry them on a phone');
     await page.hover(MSG);
     await page.click(`${MSG} .message-more`);
