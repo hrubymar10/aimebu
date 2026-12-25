@@ -679,7 +679,13 @@ ends; the adapter feeds the turns. Both use the same warm window (`Keep agents w
   the CLI does not always end on its own (with CLI 2.1.330 an `is_error` result for an API
   refusal was followed by `idle`, and the process stayed up until its input was closed), so
   the kill is what ends it. A live session takes one
-  turn at a time (`ErrWarmBusy`).
+  turn at a time (`ErrWarmBusy`). An error result that names a rejected or expired login
+  (`Failed to authenticate: OAuth token revoked`, `OAuth access token has expired`) ends
+  the turn the same way; the supervisor, not the adapter, decides what becomes of it: it
+  re-delivers the turn once on the same session when a newer login reached the credentials
+  file the process reads (see `docs/supervisor.md`, the login bullet), so the warm
+  fingerprint's login stamp and the session handle are all the adapter is asked about
+  again.
 - **Which container.** With `TurnSpec.LauncherReportsContainer` (the launcher has
   `turn_activity`), a warm Claude or Codex process in a container is started with
   `HARNESS_DOCKER_REPORT_EXEC_ID=1`, outside the fingerprint, and its session is an

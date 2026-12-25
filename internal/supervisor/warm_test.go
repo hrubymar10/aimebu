@@ -91,6 +91,8 @@ type warmFake struct {
 	// failStderr is what a failing turn's process wrote; coldFailures makes that many cold starts fail before one answers.
 	failStderr   string
 	coldFailures int
+	// warmErrorSummary is the error summary a failing warm turn ends with (an error result's sentence, like claude's).
+	warmErrorSummary string
 	// container is the container ID the next warm sessions say their launcher started them in; neverStartedNext makes the next one's
 	// launcher end without having started anything in a container.
 	container        string
@@ -293,6 +295,7 @@ func (s *warmFakeSession) Run(adapter.TurnSpec) (adapter.Turn, error) {
 		s.end()
 		turn := newFakeTurn(false, s.f.cumulativeUsage)
 		turn.exit.StderrTail = s.f.failStderr
+		turn.exit.ErrorSummary = s.f.warmErrorSummary
 		return turn, nil
 	}
 	if s.f.runHold {
@@ -438,10 +441,14 @@ func (h *warmHarness) spawn(agent string) {
 
 // run runs one turn of an agent the way a delivery does after admission: journal start, start the turn, run it to its end.
 func (h *warmHarness) run(agent string, mutate func(*adapter.TurnSpec)) adapter.Turn {
+	return h.runCtx(context.Background(), agent, mutate)
+}
+
+// runCtx is run under a context the test controls, for tests that cancel the turn's context.
+func (h *warmHarness) runCtx(ctx context.Context, agent string, mutate func(*adapter.TurnSpec)) adapter.Turn {
 	h.t.Helper()
 	h.turn++
 	id := "turn_" + string(rune('a'+h.turn))
-	ctx := context.Background()
 	spec := adapter.TurnSpec{TurnID: id, Agent: adapter.AgentSpec{ID: agent, Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal, NotesJSON: json.RawMessage(`[]`), ContextJSON: json.RawMessage(`{}`)}
 	if mutate != nil {
 		mutate(&spec)
@@ -468,7 +475,11 @@ func (h *warmHarness) run(agent string, mutate func(*adapter.TurnSpec)) adapter.
 		restart = func() (adapter.Turn, error) { return h.c.startTurn(ctx, spec, nil, h.cred) }
 	}
 	coldRestart := func() (adapter.Turn, error) { return h.c.startColdTurn(ctx, spec) }
-	h.c.runTurnRestartable(ctx, protocol.Delivery{AgentID: agent, TurnID: id, Generation: 1, DesiredRev: 1, Mode: spec.Mode, Agent: spec.Agent, CheckoutPath: spec.CheckoutPath}, turn, restart, coldRestart, adapter.OffersAnswerTool(spec.Agent.Tool, spec))
+	authRestart := func() (adapter.Turn, error) {
+		spec.NotesJSON = notesWithRetryNotice(spec.NotesJSON)
+		return h.c.startColdTurn(ctx, spec)
+	}
+	h.c.runTurnRestartable(ctx, protocol.Delivery{AgentID: agent, TurnID: id, Generation: 1, DesiredRev: 1, Mode: spec.Mode, Agent: spec.Agent, CheckoutPath: spec.CheckoutPath}, spec, turn, turnRestarts{restart: restart, cold: coldRestart, auth: authRestart, cred: h.cred}, adapter.OffersAnswerTool(spec.Agent.Tool, spec))
 	return turn
 }
 

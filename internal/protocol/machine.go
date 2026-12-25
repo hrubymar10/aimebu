@@ -935,6 +935,11 @@ type DeliveryNote struct {
 	OutputSource *OutputSource `json:"-"`
 }
 
+// RetryNoticeInterrupted is the retry_notice a re-delivered note carries when the turn that first took it was cut off before it finished: the
+// server sets it when it queues the notes again (a provider limit, a lost session), and a supervisor that re-delivers a turn on its own (a
+// Claude login that was rotated under the turn) sets it on the notes it re-delivers. One sentence, so a recipient reads one meaning.
+const RetryNoticeInterrupted = "The previous attempt was interrupted before it finished (for example by a provider limit or a lost session); you may have already done part of it. Check the state before acting."
+
 // WorkerOutput is the end of one turn of a worker's conversation log, as a notice to its lead carries it: at most a few KiB, with keys and
 // tokens masked, and every turn the recipient may not read left out.
 type WorkerOutput struct {

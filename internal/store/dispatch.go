@@ -472,7 +472,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			originalBodies[note.MessageID] = note.Body
 			note.Body = deliveredNoteBody(note.Body, note.No, planJSON, pagesJSON)
 			if retryCaution {
-				note.RetryNotice = "The previous attempt was interrupted before it finished (for example by a provider limit or a lost session); you may have already done part of it. Check the state before acting."
+				note.RetryNotice = protocol.RetryNoticeInterrupted
 			}
 			if authorKind == "agent" {
 				agentTriggered = true

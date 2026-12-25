@@ -969,6 +969,13 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 					payload["start_failure"] = "1"
 				}
 			}
+			// A claude turn that ended on a rejected login is the person's account state, not a defect: the owner's credential_alert feed
+			// is told, once per agent and hour whatever the retry chain does, beside the recovery card the agent's room gets.
+			if tool == "claude" && mode == "normal" && !cancel && adapter.ClaudeAuthRejected(errorEvent, info.ErrorSummary, stderr) {
+				if err := tx.recordClaudeLoginAlert(agentID, info.ErrorSummary); err != nil {
+					return err
+				}
+			}
 		}
 		kind := "turn_process_exit"
 		if info.ProcessAlive && terminal && !cancel {

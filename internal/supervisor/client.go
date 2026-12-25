@@ -1734,7 +1734,12 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			restart = func() (adapter.Turn, error) { return c.startTurn(ctx, spec, sinkWriter, cred) }
 		}
 		coldRestart := func() (adapter.Turn, error) { return c.startColdTurn(ctx, spec) }
-		c.runTurnRestartable(ctx, delivery, turn, restart, coldRestart, answerTool)
+		// The one auth re-delivery: the same turn on the same session, its notes marked so the model knows the previous attempt was cut off.
+		authRestart := func() (adapter.Turn, error) {
+			spec.NotesJSON = notesWithRetryNotice(spec.NotesJSON)
+			return c.startColdTurn(ctx, spec)
+		}
+		c.runTurnRestartable(ctx, delivery, spec, turn, turnRestarts{restart: restart, cold: coldRestart, auth: authRestart, cred: cred}, answerTool)
 		if sink != nil {
 			// The adapter closes its event stream only after it has read the harness's stderr to the end, so nothing is written after this.
 			_ = sink.Close()
@@ -2048,14 +2053,30 @@ func turnEventFrame(agentID string, generation int, turnID string, event adapter
 
 func (c *Client) runTurn(ctx context.Context, delivery protocol.Delivery, turn adapter.Turn) {
 	// No turn spec rides this entry (tests use it), so no harness version is known and the answer frame reports no tool.
-	c.runTurnRestartable(ctx, delivery, turn, nil, nil, false)
+	c.runTurnRestartable(ctx, delivery, adapter.TurnSpec{}, turn, turnRestarts{}, false)
 }
 
-// runTurnRestartable runs a turn to its end like runTurn. restart, when it is not nil, starts the turn's process again: it is used for a
-// turn whose launcher found its container being replaced and started nothing (see containerRestart). coldRestart, when it is not nil,
-// starts the same turn in a process of its own after a warm harness never acknowledged its prompt. answerTool is what the turn's adapter
-// decided about the submit_answer tool (adapter.OffersAnswerTool on the delivered spec); it rides the turn's answer frame.
-func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Delivery, turn adapter.Turn, restart func() (adapter.Turn, error), coldRestart func() (adapter.Turn, error), answerTool bool) {
+// turnRestarts carries the ways one running turn may be started again, and the credentials stamp the turn started under. Each restart is nil
+// (and cred unreadable) when it does not apply to the turn's delivery; runTurn's direct callers pass the zero value and get a turn that is
+// never restarted.
+type turnRestarts struct {
+	// restart starts the same turn again after the launcher found its container being replaced (containerRestart).
+	restart func() (adapter.Turn, error)
+	// cold starts the same turn in a process of its own after a warm harness never acknowledged its prompt.
+	cold func() (adapter.Turn, error)
+	// auth re-delivers the same turn once on the same session after its Claude login was rotated under it, the notes marked with the
+	// interrupted-attempt notice (authRetryTurn).
+	auth func() (adapter.Turn, error)
+	// cred is the credentials stamp the turn started under, and how to read it again.
+	cred credentials
+}
+
+// runTurnRestartable runs a turn to its end like runTurn. restarts.restart, when it is not nil, starts the turn's process again: it is used
+// for a turn whose launcher found its container being replaced and started nothing (see containerRestart). restarts.cold, when it is not
+// nil, starts the same turn in a process of its own after a warm harness never acknowledged its prompt. restarts.auth, when it is not nil,
+// re-delivers the same turn once on the same session when its Claude login was rotated under it (authRetryTurn). answerTool is what the
+// turn's adapter decided about the submit_answer tool (adapter.OffersAnswerTool on the delivered spec); it rides the turn's answer frame.
+func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Delivery, spec adapter.TurnSpec, turn adapter.Turn, restarts turnRestarts, answerTool bool) {
 	defer c.turns.Done()
 	// Counted from before release() to after the process frame (deferred, so every return is covered): until then the turn is retire-
 	// blocking work although its agent's admission is already free.
@@ -2146,6 +2167,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	var held *adapter.Event
 	eventPrefix := ""
 	attempt := 0
+	authRetried := false // the one re-delivery a rejected Claude login earns per turn
 	warmSettled := false
 	forward := func(event adapter.Event) {
 		if eventPrefix != "" && event.SourceEventID != "" {
@@ -2395,7 +2417,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			// deadline left, and the answered turn settles as it always does, never in a second cold process.
 			stall = ""
 		}
-		if stall == turnStallAck && coldRestart != nil && journalErr == nil && held == nil {
+		if stall == turnStallAck && restarts.cold != nil && journalErr == nil && held == nil {
 			// The warm CLI never repeated this turn's prompt: settle its process and run the same turn cold once it
 			// is confirmed gone. A second process must never start on its session (see errWarmUnconfirmed).
 			exit.ProcessAlive = c.warmTurnEnded(turn, exit)
@@ -2415,7 +2437,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				exit = adapter.ExitInfo{ExitCode: 1, ErrorEvent: reason, StderrTail: reason}
 				break
 			}
-			next, startErr := coldRestart()
+			next, startErr := restarts.cold()
 			if startErr != nil {
 				reason := adapter.SanitizeStderr(fmt.Sprintf("%s: the warm harness did not acknowledge its prompt and the turn could not be started cold: %v", turnLabel(delivery), startErr))
 				stall = ""
@@ -2442,10 +2464,39 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			rearm()
 			continue
 		}
-		if restart == nil || worked || held != nil || stall != "" || journalErr != nil || !containerBeingReplaced(exit) {
+		if restarts.auth != nil && restarts.cred.ok && restarts.cred.stamp != "" && claudeAuthRetryWanted(delivery, spec, exit, authRetried) &&
+			stall == "" && journalErr == nil && held == nil {
+			next, retryExit := c.authRetryTurn(ctx, delivery, spec, turn, exit, restarts, &warmSettled, now, after)
+			if next == nil {
+				exit = retryExit
+				break
+			}
+			exit = retryExit
+			authRetried = true
+			attempt++
+			eventPrefix = fmt.Sprintf("retry%d:", attempt)
+			turn = next
+			warmSettled = false
+			c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
+			c.mu.Lock()
+			c.running[delivery.AgentID] = turn
+			stopNow := c.stopping || c.desired[delivery.AgentID].Desired == "stopped"
+			c.mu.Unlock()
+			if stopNow {
+				_ = turn.Cancel()
+			} else {
+				c.signalTurnInterrupt(delivery.AgentID, delivery.TurnID, turn)
+			}
+			c.degraded("a claude turn's login was rotated under it; the turn is re-delivered once", fmt.Errorf("%s ended on a rejected Claude login; a newer login reached the credentials file, so the same turn is re-delivered once on the same session", turnLabel(delivery)))
+			watch = newTurnWatch(limits, now())
+			watch.expectPromptAck(turn, now())
+			rearm()
+			continue
+		}
+		if restarts.restart == nil || worked || held != nil || stall != "" || journalErr != nil || !containerBeingReplaced(exit) {
 			break
 		}
-		next, again := c.containerRestart(ctx, delivery, turn, exit, restart, &retryUntil)
+		next, again := c.containerRestart(ctx, delivery, turn, exit, restarts.restart, &retryUntil)
 		if next == nil {
 			break
 		}

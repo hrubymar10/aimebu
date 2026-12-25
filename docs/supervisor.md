@@ -1689,7 +1689,15 @@ processes are never on one session.
   account (a `claude /login` in a terminal during the turn), or one that cannot be told, ends the process with the turn ("the login it works under
   changed"), so a login that was never checked is not kept running; an agent whose account file names nobody therefore runs cold after each renewal. When it cannot be told reliably the turn
   runs cold and no process is kept: no credentials file (a login in the macOS keychain, or none),
-  or a Docker launcher that does not report `claude_home_shared`.
+  or a Docker launcher that does not report `claude_home_shared`. A turn whose stamp cannot be read at its start is never re-delivered for a
+  rejected login either: the re-delivery needs to compare the stamp the turn started under with a newer one on disk. A Claude turn that ends on
+  a rejected login (`Failed to authenticate: OAuth token revoked`, an expired access token) is re-delivered once on the same session when a
+  newer login reaches the credentials file within 30 s of the failure — the server's token refresh revokes the access token it replaced, and
+  its commit and fan-out land moments after the turn is already over. The re-delivered turn's notes carry the interrupted-attempt notice, so
+  the model checks what the cut-off attempt already did. A second rejected login in the same turn fails fast, and so does the first when no
+  newer token reaches the file within the wait: the exit then names the file and says to log in again or check Settings → Server → Accounts,
+  and the server records a `credential_alert` (`login_revoked`) for the owner. This is the Claude side of the 401 handling Codex has in its
+  warm app-server (which re-reads the live token-only target on a 401); the exit evidence a turn reports is unchanged by it.
 - **Ended at once** (and reaped before the stop is acknowledged and before the key is dropped):
   stop/pause/archive, a new spawn of the agent, a dropped key, a native launcher refused by
   docker-only, shutdown, and `RetireAllWarm` (for a switch of account). A turn that does not end
