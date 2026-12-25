@@ -7081,6 +7081,8 @@ async function main() {
     await roomRacePage.waitForSelector(`[data-room-id="${uploadRoomB}"] .room-item-name`);
     await roomRacePage.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), uploadRoomB);
     await roomRacePage.waitForFunction(() => typeof window.__releaseHeldAgentList === 'function');
+    // The imperative close runs inside the async room-change path, after an awaited sidebar refresh round trip; wait for it instead of racing the next evaluate.
+    await roomRacePage.waitForFunction(() => !document.querySelector('#switch-dialog').open);
     assert.equal(await roomRacePage.$eval('#switch-dialog', dialog => dialog.open), false, 'room change left old Switch dialog open');
     assert.equal(await roomRacePage.$eval('#agents-list', list => list.querySelectorAll('.agent-card[data-agent-id]').length), 0, 'room change kept old agent controls while the new list was held');
     await roomRacePage.evaluate(() => window.__releaseHeldAgentList());
