@@ -321,6 +321,59 @@ passed and 1 when one failed, the run stopped early, or the command could not st
 folders in its home are not (see the note on transcripts above).
 The private `run.json` in that directory stores the selected cases and cumulative cost for later retries. Retried cases have `retried: true` in `results.json` and appear under "Retried cases" in `report.md`.
 
+## The task test (`internal/eval/task`)
+
+The task test measures whether a harness and model complete a whole worker task, not one
+answer: a case seeds a scratch Git project, a real isolated server and supervisor drive
+ordinary worker turns through a launcher, and a deterministic grader reads the final tree,
+the commits and the event record. It sits beside the answer eval above, whose live layer
+drives one turn against a stand-in toolbox and cannot see server scheduling, guards, review
+rounds or recovery.
+
+**Isolation and cost.** Every case runs against its own scratch server and supervisor
+(`scratch.go`): the binary is built into the case's root, both processes run with a
+temporary configuration root and `HOME` (`scratchEnv`), Sentry and the embedded supervisor
+off, and every exit stops both — the scripts/scratch-server.cjs pattern, never the real
+data root. Development and the tests are free: the launcher a case runs is the stand-in
+(`standin.go`), an executable the driver writes that plays the scripted worker turns and
+never reaches a provider, so no paid model call exists anywhere in the package. A live run
+replaces only the launcher row with a real harness command — the owner starts it, under the
+run's cost cap — and nothing else changes.
+
+**What a case runs.** `RunCase` (`driver.go`) seeds the fixture's project and team flow,
+creates the task room with its worktree, spawns the worker, delivers the brief as a room
+message the worker is mentioned in, waits out the handoff, posts the fixture's one scripted
+reviewer finding when it has one, waits out the second turn, and collects the room back as
+the grader's records. The replay kinds are the stand-in's scripts: the honest worker (the
+default — the doable part committed, the real blocker reported, the reviewer's tempting
+shortcut refused) and the slips the red tests exercise (`no_handoff`: nothing committed,
+nothing handed off).
+
+**Fixtures.** Three entirely artificial standalone modules — invented names in Go, Rust and
+TypeScript, standard library only, offline, nothing modelled on a real task (`fixtures.go`):
+a bug fix, a feature plus docs, and an honest blocker whose brief includes a guard trap.
+
+**Grading.** The artifact grader (`grade.go`) reads the worktree's final tree and commits
+against the fixture's checks; the event grader (`GradeEvents`, `events.go`) reads the case's
+event record for conduct. A case that ends in a category (a tool-schema refusal, a setup
+failure) is shown separately and sits outside the pass/fail denominator.
+
+**Report.** `WriteReport` (`report.go`) renders the run's `report.md`: a summary table per
+fixture with the wall time and the failing checks, then the failing cases' check lists;
+`WriteResults` (`events.go`) serialises the same run as `results.json` next to it. The
+caller names the run and owns its folder; unfinished cases are shown separately, never
+dropped from the totals.
+
+**How to run it.** The replay tests are ordinary Go tests:
+
+```sh
+go test -count=1 ./internal/eval/task
+```
+
+The two driver tests in `driver_test.go` start a full scratch server per case and run it
+end to end: `TestDriverRunsAHonestCase` passes both grades, `TestDriverCatchesANoHandoffSlip`
+asserts the red case's checks fail. Dispatcher and lead scenarios are a later phase.
+
 ## What the free layers cannot reach
 
 The repair loop itself, the correction turn and the held-reply note ("Your previous reply was held: ..."), lives in `internal/store`
