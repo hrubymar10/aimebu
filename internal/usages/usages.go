@@ -759,10 +759,8 @@ func (r *Reader) refreshLocalOneWithOptions(ctx context.Context, i int, force bo
 		}
 	} else if rejectedLogin(p) {
 		// The provider answered, and rejected the login: a failed poll that
-		// carries no error, so it must not clear the rate-limit window.
+		// carries no error, so it logs like any other failure.
 		r.logPollFailureLocked(key, "local", p)
-	} else {
-		delete(r.pollLog, key+"\x00local")
 	}
 	r.response.Providers[i].Profiles[0] = p
 	r.recordHistoryLocked(key, p, historySeries(key, p, names))

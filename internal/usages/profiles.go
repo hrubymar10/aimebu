@@ -158,7 +158,8 @@ const (
 // backoffState throttles one stored profile after transient failures
 // (rate limiting, 5xx, timeouts), so many profiles cannot hammer an endpoint
 // that is already unhappy. The delay doubles per consecutive failure up to
-// backoffMax and resets on any answer the endpoint gave on purpose.
+// backoffMax, a longer valid Retry-After extends it beyond that, and the state
+// resets on any answer the endpoint gave on purpose.
 type backoffState struct {
 	fails int
 	until time.Time
@@ -184,15 +185,13 @@ func retryAfterOf(p Profile) time.Duration {
 }
 
 // backoffUntil is the one deadline a failed poll uses for its snapshot and its
-// back-off state: the exponential delay, extended by a longer valid
-// Retry-After, capped at backoffMax.
+// back-off state: the exponential delay (capped at backoffMax by backoffDelay),
+// extended by a longer valid Retry-After, which therefore wins even past
+// backoffMax.
 func backoffUntil(now time.Time, fails int, retryAfter time.Duration) time.Time {
 	delay := backoffDelay(fails)
 	if retryAfter > delay {
 		delay = retryAfter
-	}
-	if delay > backoffMax {
-		delay = backoffMax
 	}
 	return now.Add(delay)
 }
@@ -504,10 +503,8 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 		r.logPollFailureLocked(key, sp.Name, profile)
 	} else if rejectedLogin(profile) {
 		// The provider answered and rejected the stored login: a failed poll
-		// that carries no error, so it must not clear the rate-limit window.
+		// that carries no error, so it logs like any other failure.
 		r.logPollFailureLocked(key, sp.Name, profile)
-	} else {
-		delete(r.pollLog, storeKey)
 	}
 	r.setStoredLocked(i, profile)
 }
@@ -522,6 +519,9 @@ func rejectedLogin(p Profile) bool {
 // pollFailureLogInterval is the least time between two log lines about one
 // profile's failed usage polls, so a long outage cannot flood the log while
 // every failure stays visible on the next line after the interval passes.
+// A successful poll does not clear the throttle, so an endpoint that alternates
+// failures and successes still logs at most once per interval; only
+// ForgetProfile clears it when the profile is removed.
 const pollFailureLogInterval = 5 * time.Minute
 
 // logPollFailureLocked logs one rate-limited line per failed usage poll, with

@@ -160,9 +160,12 @@ exposed as a raw header. The live account and every stored profile back off on
 a transient failure (HTTP 429, 5xx, timeout): the snapshot keeps its previous
 windows, plan, credits and last refresh, marked stale with status `backing_off`,
 `error_kind` and `retry_at`. The delay doubles per consecutive failure from 2
-minutes up to 30, is extended by a longer valid `Retry-After`, and is capped
-at 30 minutes; a zero, past, malformed or shorter `Retry-After` leaves the
-exponential delay. The deadline is checked before any fingerprint or network
+minutes up to 30 minutes, and a longer valid `Retry-After` extends it beyond
+that: the 30-minute cap applies only to the exponential delay, so a longer
+Retry-After wins; a zero, past, malformed or shorter `Retry-After` leaves the
+exponential delay. Each failed poll logs at most one line per profile every 5
+minutes, naming the login and the failure class; a successful poll does not
+reset that log throttle, and only removing the profile clears it. The deadline is checked before any fingerprint or network
 work, automatic polls and credential rotation respect it, concurrent fetches
 are guarded, and success or a definitive login answer clears the wait. An
 access token that has already expired is never sent: the previous snapshot

@@ -88,9 +88,10 @@ func TestPollFailureCauseNamesOnlyANumericHTTPStatus(t *testing.T) {
 	}
 }
 
-// A successful poll ends the rate-limit window, so a later failure is logged
-// at once; the live account's failed poll logs under its own name.
-func TestFailedLivePollLogsAndSuccessEndsTheWindow(t *testing.T) {
+// The failure-log throttle survives a successful poll, so a failure a minute
+// after a success is still inside the first failure's window; the live
+// account's failed poll logs under its own name.
+func TestFailedLivePollLogsAndSuccessKeepsTheWindow(t *testing.T) {
 	g := newProfileRig(t)
 	now := time.Now()
 	g.r.now = func() time.Time { return now }
@@ -108,8 +109,9 @@ func TestFailedLivePollLogsAndSuccessEndsTheWindow(t *testing.T) {
 	if len(lines) != 0 {
 		t.Fatalf("a second failure inside the window logged %d lines: %q", len(lines), lines)
 	}
-	// A success clears the window; the next failure is logged at once. Wait
-	// out the first failure's backoff so the success is actually polled.
+	// A success does not clear the throttle; a failure a minute later stays
+	// inside the same window. Wait out the first failure's backoff so the
+	// success is actually polled.
 	now = now.Add(2 * time.Minute)
 	g.mu.Lock()
 	g.fail, g.failLive = 0, false
@@ -123,8 +125,48 @@ func TestFailedLivePollLogsAndSuccessEndsTheWindow(t *testing.T) {
 	g.fail, g.failLive = http.StatusInternalServerError, true
 	g.mu.Unlock()
 	lines = captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
+	if len(lines) != 0 {
+		t.Fatalf("a failure a minute after a success logged %d lines: %q", len(lines), lines)
+	}
+	// Past the interval the next failure is visible again.
+	now = now.Add(2 * time.Minute)
+	lines = captureLog(t, func() { g.r.refreshLocalOne(context.Background(), 1) })
 	if len(lines) != 1 {
-		t.Fatalf("a failure after a success logged %d lines: %q", len(lines), lines)
+		t.Fatalf("a failure past the interval logged %d lines: %q", len(lines), lines)
+	}
+}
+
+// The failure-log throttle survives a successful stored-profile poll: fail,
+// succeed, then fail a minute later still logs one line, not two.
+func TestStoredPollLogThrottleSurvivesASuccessfulPoll(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now()
+	g.r.now = func() time.Time { return now }
+	g.r.Refresh(context.Background())
+	g.mu.Lock()
+	g.fail = http.StatusTooManyRequests
+	g.mu.Unlock()
+
+	var lines []string
+	lines = append(lines, captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })...)
+	// Wait out the first failure's backoff, then let the poll succeed.
+	now = now.Add(backoffBase)
+	g.mu.Lock()
+	g.fail = 0
+	g.mu.Unlock()
+	lines = append(lines, captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })...)
+	work, ok := g.r.StoredProfile("claude-code", "work")
+	if !ok || work.Status != "ok" {
+		t.Fatalf("stored profile after the success = %+v ok=%v", work, ok)
+	}
+	// A failure a minute later is still inside the first failure's window.
+	now = now.Add(time.Minute)
+	g.mu.Lock()
+	g.fail = http.StatusTooManyRequests
+	g.mu.Unlock()
+	lines = append(lines, captureLog(t, func() { g.r.refreshStored(context.Background(), 1) })...)
+	if len(lines) != 1 {
+		t.Fatalf("fail, succeed, fail logged %d lines: %q", len(lines), lines)
 	}
 }
 

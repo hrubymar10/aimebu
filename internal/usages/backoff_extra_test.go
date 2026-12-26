@@ -20,7 +20,8 @@ func TestStoredProfileBackoffHonorsRetryAfterAndCarriesSameDeadline(t *testing.T
 		{"short header keeps exponential", func(time.Time) string { return "30" }, backoffBase},
 		{"long header extends", func(time.Time) string { return "300" }, 5 * time.Minute},
 		{"future HTTP date uses reader clock", func(now time.Time) string { return now.Add(5 * time.Minute).Format(http.TimeFormat) }, 5 * time.Minute},
-		{"huge header caps", func(time.Time) string { return "999999999999" }, backoffMax},
+		{"two hour header extends past the cap", func(time.Time) string { return "7200" }, 2 * time.Hour},
+		{"far HTTP date extends past the cap", func(now time.Time) string { return now.Add(2 * time.Hour).Format(http.TimeFormat) }, 2 * time.Hour},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,6 +118,43 @@ func TestLiveClaudeBackoffRespectsDeadlineAndPollsDue(t *testing.T) {
 	live = g.r.Snapshot().Providers[1].Profiles[0]
 	if live.RetryAt == nil || !live.RetryAt.Equal(now.Add(4*backoffBase)) {
 		t.Fatalf("third retry_at = %v, want %v", live.RetryAt, now.Add(4*backoffBase))
+	}
+}
+
+func TestLiveClaudeBackoffHonorsRetryAfterPastCap(t *testing.T) {
+	g := newProfileRig(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	g.r.now = func() time.Time { return now }
+	far := time.Now().Add(48 * time.Hour)
+	g.write(g.live, claudeCreds("live-token", far))
+	ctx := context.Background()
+	g.r.refreshLocalOne(ctx, 1)
+
+	now = now.Add(5 * time.Second)
+	g.mu.Lock()
+	g.fail = http.StatusTooManyRequests
+	g.failLive = true
+	g.retryAfter = "7200"
+	g.mu.Unlock()
+	g.r.refreshLocalOne(ctx, 1)
+	live := g.r.Snapshot().Providers[1].Profiles[0]
+	if live.Status != "backing_off" || live.RetryAt == nil {
+		t.Fatalf("first failure = %+v", live)
+	}
+	until := *live.RetryAt
+	if !until.Equal(now.Add(2 * time.Hour)) {
+		t.Fatalf("retry_at = %v, want %v", until, now.Add(2*time.Hour))
+	}
+	count := g.requestsFor("live-token")
+	now = until.Add(-time.Second)
+	g.r.pollLiveChanges(ctx)
+	if got := g.requestsFor("live-token"); got != count {
+		t.Fatalf("requests inside the wait = %d, want %d", got, count)
+	}
+	now = until
+	g.r.pollLiveChanges(ctx)
+	if got := g.requestsFor("live-token"); got != count+1 {
+		t.Fatalf("requests at the deadline = %d, want %d", got, count+1)
 	}
 }
 

@@ -297,8 +297,8 @@ login is not polled again (`not_selected`, "Same login as the active
 profile"). A stored profile whose request fails transiently (rate limit, 5xx, timeout)
 backs off on its own: its snapshot keeps the last numbers, marked stale with
 status `backing_off` and the next try time, the delay doubles per consecutive
-failure from 2 minutes up to 30, a longer valid `Retry-After` extends it up to
-the 30-minute cap, and any answer the endpoint gives on purpose resets it. The
+failure from 2 minutes up to 30 minutes, a longer valid `Retry-After` extends
+it beyond that cap, and any answer the endpoint gives on purpose resets it. The
 live account backs off the same way: its deadline is respected before any
 fingerprint or network work in automatic polling, credential rotation stays
 pending until the deadline, concurrent fetches are guarded, and success or a
