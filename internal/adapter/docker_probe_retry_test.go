@@ -24,13 +24,15 @@ func probeRetryTiming(t *testing.T, attempt, backoff, backoffMax, budget time.Du
 	})
 }
 
-// probeLauncher writes a fake Docker launcher. Asked for features it counts its runs in count and, while flag exists,
-// hangs instead of answering; otherwise it answers forward_env.
+// probeLauncher writes a fake Docker launcher. Asked for features it takes 300 ms to reach its counter (longer
+// than the old 100 ms attempt deadline, like a slow fork on a loaded host), counts its runs in count and, while
+// flag exists, hangs instead of answering; otherwise it answers forward_env.
 func probeLauncher(t *testing.T, dir, name, count, flag string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	script := "#!/bin/sh\n" +
 		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then` + "\n" +
+		"  sleep 0.3\n" +
 		"  n=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n" +
 		"  if [ -e " + flag + " ]; then sleep 30; fi\n" +
 		"  echo forward_env; exit 0\n" +
@@ -75,6 +77,7 @@ func TestProbedDockerFeaturesRetriesAnUnansweredAttempt(t *testing.T) {
 	launcher := filepath.Join(root, "slow-then-answering")
 	script := "#!/bin/sh\n" +
 		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then` + "\n" +
+		"  sleep 0.3\n" +
 		"  n=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n" +
 		"  if [ \"$n\" = 1 ]; then sleep 30; fi\n" +
 		"  echo forward_env; exit 0\n" +
@@ -83,7 +86,7 @@ func TestProbedDockerFeaturesRetriesAnUnansweredAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	resetProbeState(t)
-	probeRetryTiming(t, 300*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
+	probeRetryTiming(t, 2*time.Second, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
 	features, err := ProbedDockerFeatures(t.Context(), launcher, nil, root, os.Environ())
 	if err != nil || !features[FeatureForwardEnv] {
 		t.Fatalf("features=%v err=%v", features, err)
@@ -110,7 +113,7 @@ func TestProbedDockerFeaturesFailsWithTheSentinelWhenTheLauncherNeverAnswers(t *
 	}
 	launcher := probeLauncher(t, root, "always-hanging", count, flag)
 	resetProbeState(t)
-	probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
+	probeRetryTiming(t, 2*time.Second, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
 	start := time.Now()
 	_, err := ProbedDockerFeatures(t.Context(), launcher, nil, root, os.Environ())
 	if err == nil || !errors.Is(err, ErrLauncherProbeTimeout) {
@@ -122,7 +125,10 @@ func TestProbedDockerFeaturesFailsWithTheSentinelWhenTheLauncherNeverAnswers(t *
 	if got := probeCount(t, count); got != 2 {
 		t.Fatalf("the probe ran %d times, want 2", got)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
+	// Two attempts of 2 s each plus the 10 ms pause between them and the 1 s grace a killed fake launcher's
+	// sleeper child can hold the output pipe for: 2*(2+1)+0.01 = 6.01 s. Twenty seconds leaves slow-host slack
+	// and still proves the one-minute budget was not waited out.
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Fatalf("the budget was not honoured: %s", elapsed)
 	}
 }
@@ -135,13 +141,14 @@ func TestProbedDockerFeaturesFailsAtOnceForALauncherThatAnswersAnError(t *testin
 		t.Fatal(err)
 	}
 	resetProbeState(t)
-	probeRetryTiming(t, 5*time.Second, time.Second, 2*time.Second, time.Minute, 4)
+	probeRetryTiming(t, 10*time.Second, time.Second, 2*time.Second, time.Minute, 4)
 	start := time.Now()
 	_, err := ProbedDockerFeatures(t.Context(), launcher, nil, root, os.Environ())
 	if err == nil || errors.Is(err, ErrLauncherProbeTimeout) || !strings.Contains(err.Error(), "Docker is not running") {
 		t.Fatalf("err=%v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	// One answered error, not a hung attempt's 10 s deadline, with room for a slow process start.
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("a launcher error must fail at once, took %s", elapsed)
 	}
 }
@@ -153,7 +160,7 @@ func TestProbedDockerFeaturesFallsBackToTheLastKnownGoodOfTheSameBinaryOnly(t *t
 	count, flag := filepath.Join(root, "count"), filepath.Join(root, "flag")
 	launcher := probeLauncher(t, root, "flaky", count, flag)
 	resetProbeState(t)
-	probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
+	probeRetryTiming(t, 2*time.Second, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
 
 	features, err := ProbedDockerFeatures(t.Context(), launcher, nil, root, os.Environ())
 	if err != nil || !features[FeatureForwardEnv] {
@@ -176,7 +183,7 @@ func TestProbedDockerFeaturesFallsBackToTheLastKnownGoodOfTheSameBinaryOnly(t *t
 	}
 
 	// A replaced launcher is a different binary: its identity differs, so the old answer is not used.
-	probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 1)
+	probeRetryTiming(t, 2*time.Second, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 1)
 	if err := testenv.WriteExecutable(launcher, []byte("#!/bin/sh\nif [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then sleep 30; fi\necho 1.0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +205,7 @@ func TestSeedLauncherProbeLastGoodCoversAProbeThatNeverAnswers(t *testing.T) {
 	launcher := probeLauncher(t, root, "seeded", count, flag)
 	other := probeLauncher(t, root, "other", filepath.Join(root, "other-count"), flag)
 	resetProbeState(t)
-	probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 1)
+	probeRetryTiming(t, 2*time.Second, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 1)
 
 	SeedLauncherProbeLastGood(launcher, nil, map[string]bool{FeatureForwardEnv: true, "something_else": true})
 	features, err := ProbedDockerFeatures(t.Context(), launcher, nil, root, os.Environ())
@@ -243,7 +250,7 @@ func alwaysHangLauncher(t *testing.T, dir, name, count string) string {
 // A caller context that ends during the attempt that also ends the budget (the last one, here) ends the probe wait
 // with that error: never with a probe timeout of ours — the supervisor's start-retry window must not spend a
 // recovery on a turn whose context is already over — and never with a last-known-good answer, which would answer
-// an expired turn context as success. The first attempt ends near its 200 ms deadline, the second spans the 350 ms
+// an expired turn context as success. The first attempt ends near its 2 s deadline, the second spans the 3.5 s
 // deadline of the parent context, so the budget runs out with the parent already over.
 func TestExpiredCallerContextEndsWithThatErrorNotTheSentinelOrTheSeed(t *testing.T) {
 	for _, seeded := range []struct {
@@ -255,11 +262,11 @@ func TestExpiredCallerContextEndsWithThatErrorNotTheSentinelOrTheSeed(t *testing
 			count := filepath.Join(root, "count")
 			launcher := alwaysHangLauncher(t, root, "over", count)
 			resetProbeState(t)
-			probeRetryTiming(t, 200*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 2)
+			probeRetryTiming(t, 2*time.Second, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 2)
 			if seeded.seed {
 				SeedLauncherProbeLastGood(launcher, nil, map[string]bool{FeatureForwardEnv: true})
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 350*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 3500*time.Millisecond)
 			defer cancel()
 			_, err := ProbedDockerFeatures(ctx, launcher, nil, root, os.Environ())
 			if err == nil {
@@ -330,7 +337,7 @@ func TestASuccessfulProbeCachedOrFreshRefreshesTheLastKnownGood(t *testing.T) {
 			if err := os.WriteFile(flag, []byte("hang"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 1)
+			probeRetryTiming(t, 2*time.Second, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 1)
 			features, err := ProbedDockerFeatures(t.Context(), launcher, nil, root, os.Environ())
 			if err != nil || !features[FeatureForwardEnv] || features["stale_feature"] {
 				t.Fatalf("the fallback must carry the launcher's latest answer, not the stale one: %v %v", features, err)

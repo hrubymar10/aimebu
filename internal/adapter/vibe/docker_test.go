@@ -247,6 +247,7 @@ func TestDockerTurnStartSurvivesAProbeThatAnswersAfterItsFirstDeadline(t *testin
 	path := filepath.Join(root, "vibe-docker")
 	script := "#!/bin/sh\n" +
 		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then` + "\n" +
+		"  sleep 0.3\n" +
 		"  n=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n" +
 		"  if [ \"$n\" = 1 ]; then sleep 30; fi\n" +
 		"  echo forward_env; exit 0\n" +
@@ -255,7 +256,7 @@ func TestDockerTurnStartSurvivesAProbeThatAnswersAfterItsFirstDeadline(t *testin
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	probeRetryTiming(t, 300*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
+	probeRetryTiming(t, 2*time.Second, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
 	a, _ := dockerAdapter(t, root, path)
 	turn, err := a.Start(context.Background(), dockerSpec(t, t.TempDir()))
 	if err != nil {

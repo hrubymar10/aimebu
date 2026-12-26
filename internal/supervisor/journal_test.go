@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -245,10 +246,14 @@ func TestJournalOpenWaitsForShortStatusProbe(t *testing.T) {
 	if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
+	var released sync.WaitGroup
+	released.Add(1)
 	go func() {
+		defer released.Done()
 		time.Sleep(20 * time.Millisecond)
 		_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
 	}()
+	defer released.Wait()
 	journal, err := OpenJournal(t.Context(), path)
 	if err != nil {
 		t.Fatalf("probe briefly held the lock: %v", err)

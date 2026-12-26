@@ -29,6 +29,7 @@ func TestLauncherRowFeaturesSeedTheProbeLastKnownGood(t *testing.T) {
 		}
 	}
 	write(`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then
+  sleep 0.3
   n=$(cat ` + count + ` 2>/dev/null || echo 0); n=$((n+1)); echo $n > ` + count + `
   if [ "$n" -ge 2 ]; then sleep 30; fi
   printf 'forward_env\nrun_command\n'; exit 0
@@ -46,7 +47,7 @@ echo 2.0`)
 
 	// A turn start now: the probe hangs past the shrunk budget, and the row's answer is used.
 	oldAttempt, oldBackoff, oldBackoffMax, oldBudget, oldMaxAttempts := adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts
-	adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = 200*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, 500*time.Millisecond, 2
+	adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = 2*time.Second, 20*time.Millisecond, 40*time.Millisecond, 500*time.Millisecond, 2
 	t.Cleanup(func() {
 		adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = oldAttempt, oldBackoff, oldBackoffMax, oldBudget, oldMaxAttempts
 	})

@@ -123,7 +123,7 @@ func alwaysHangLauncher(t *testing.T, dir, name, count string) string {
 }
 
 func TestLauncherProbeTimeoutStartsAreBoundedByTheWindowPlusOneBudget(t *testing.T) {
-	probeRetryTiming(t, 100*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, 600*time.Millisecond, 2)
+	probeRetryTiming(t, 2*time.Second, 20*time.Millisecond, 40*time.Millisecond, 600*time.Millisecond, 2)
 	startRetryTiming(t, 2*time.Second, 50*time.Millisecond, 200*time.Millisecond, 20*time.Millisecond)
 	const agentID = "agt_probe_bound"
 	root := t.TempDir()
@@ -144,9 +144,9 @@ func TestLauncherProbeTimeoutStartsAreBoundedByTheWindowPlusOneBudget(t *testing
 	}
 	// The stated bound (start_retry.go) with this test's numbers, asserted with no slack beyond it. The wait is
 	// the first start's own probe wait (the budget the adapter waits out, one attempt past it, and the grace the
-	// killed launcher's leftover child holds the probe's output pipe for: 0.6 + 0.1 + 1 = 1.7 s) + the window
+	// killed launcher's leftover child holds the probe's output pipe for: 0.6 + 2 + 1 = 3.6 s) + the window
 	// (startRetryLimit 2 s, with at most startRetryMax 0.2 s of pause before a start admitted inside it runs past
-	// the window's end) + the same start cost for that one in-flight start: 1.7 + 2.2 + 1.7 = 5.6 s.
+	// the window's end) + the same start cost for that one in-flight start: 3.6 + 2.2 + 3.6 = 9.4 s.
 	startCost := adapter.LauncherProbeBudget + adapter.LauncherProbeAttempt + cmdprobe.Grace
 	if took > startCost+startRetryLimit+startRetryMax+startCost {
 		t.Fatalf("the two layers waited %s, past the stated bound %s", took, startCost+startRetryLimit+startRetryMax+startCost)

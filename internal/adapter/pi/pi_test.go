@@ -856,6 +856,7 @@ func TestDockerTurnStartSurvivesAProbeThatAnswersAfterItsFirstDeadline(t *testin
 	}
 	script := "#!/bin/sh\n" +
 		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then` + "\n" +
+		"  sleep 0.3\n" +
 		"  n=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n" +
 		"  if [ \"$n\" = 1 ]; then sleep 30; fi\n" +
 		"  echo forward_env; echo run_command; exit 0\n" +
@@ -880,7 +881,7 @@ func TestDockerTurnStartSurvivesAProbeThatAnswersAfterItsFirstDeadline(t *testin
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	probeRetryTiming(t, 300*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
+	probeRetryTiming(t, 2*time.Second, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
 	a := &Adapter{Command: path, Variant: "docker"}
 	turn, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "slow-probe", Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"},
 		CheckoutPath: t.TempDir(), AgentTools: testToolsConfig(t, "agt_test"), NativeSessionHandle: testSession, Mode: adapter.ModeNormal})
@@ -912,7 +913,7 @@ func TestDockerTurnStartFailsWithTheProbeSentinelWhenTheProbeNeverAnswers(t *tes
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
+	probeRetryTiming(t, 2*time.Second, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
 	a := &Adapter{Command: path, Variant: "docker"}
 	_, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "hanging-probe", Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"},
 		CheckoutPath: t.TempDir(), AgentTools: testToolsConfig(t, "agt_test"), NativeSessionHandle: testSession, Mode: adapter.ModeNormal})
