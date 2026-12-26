@@ -225,3 +225,95 @@ func TestHandoverNeverSignalsAReusedPid(t *testing.T) {
 		})
 	}
 }
+
+// unreadableUntil returns a StartOf that answers "" until the handover's clock has come wait past the moment the exit was requested, and
+// answer from then on: the fake clock only moves while the handover waits, so the threshold puts the failing reads where the test wants
+// them, in the phase the test is about, whatever the polling between.
+func unreadableUntil(clock *fakeClock, began time.Time, wait time.Duration, answer func() string) func(int) string {
+	return func(int) string {
+		if clock.Now().Sub(began) < wait {
+			return ""
+		}
+		return answer()
+	}
+}
+
+// A start time that cannot be read once is retried within the phase's remaining wait: when a read inside the SIGTERM phase returns the
+// start time the exit was requested of, SIGTERM is sent after all and the stuck supervisor is still killed.
+func TestHandoverRetriesAnUnreadableStartTimeWithinThePhase(t *testing.T) {
+	t.Parallel()
+	child := startStubbornChild(t, `trap "" TERM; exec sleep 600`)
+	pid := child.cmd.Process.Pid
+	start := testProcessStart(pid)
+	if start == "" {
+		t.Fatal("the child's start time cannot be read")
+	}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	began := clock.Now()
+	var logs handoverLog
+	termSent, killed := false, false
+	h := SupervisorHandover{Clock: clock, Holds: child.holds, Logf: logs.logf, Poll: time.Second,
+		StartOf: unreadableUntil(clock, began, 31*time.Second, func() string { return start }),
+		Signal: func(p int, sig syscall.Signal) error {
+			if sig == syscall.SIGTERM {
+				termSent = true
+			}
+			return syscall.Kill(p, sig)
+		},
+		Kill: func(int) error { killed = true; return syscall.Kill(child.cmd.Process.Pid, syscall.SIGKILL) }}
+	if outcome := h.Run(t.Context(), pid, start); outcome != HandoverKilled || !termSent || !killed {
+		t.Fatalf("outcome %q termSent %t killed %t; log:\n%s", outcome, termSent, killed, logs.text())
+	}
+	if text := logs.text(); !strings.Contains(text, fmt.Sprintf("supervisor swap: supervisor pid %d did not exit within 30s; sent SIGTERM", pid)) {
+		t.Fatalf("SIGTERM is not logged:\n%s", text)
+	}
+	select {
+	case cmd := <-child.state:
+		child.state <- cmd
+	case <-time.After(10 * time.Second):
+		t.Fatal("the killed child did not exit")
+	}
+}
+
+// A start time that stays unreadable to the end of the phase keeps every signal off: the swap gives it up as unverified, and says how
+// many reads it tried.
+func TestHandoverGivesUpWhenTheStartTimeStaysUnreadable(t *testing.T) {
+	t.Parallel()
+	child := startStubbornChild(t, `trap "" TERM; exec sleep 600`)
+	pid := child.cmd.Process.Pid
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	began := clock.Now()
+	var logs handoverLog
+	h := SupervisorHandover{Clock: clock, Holds: child.holds, Logf: logs.logf, Poll: time.Second,
+		StartOf: unreadableUntil(clock, began, time.Hour, func() string { return "" }),
+		Signal:  func(p int, sig syscall.Signal) error { t.Errorf("pid %d sent %s", p, sig); return nil },
+		Kill:    func(p int) error { t.Errorf("pid %d killed", p); return nil }}
+	if outcome := h.Run(t.Context(), pid, "Thu Jan  1 00:00:00 2026"); outcome != HandoverUnverified {
+		t.Fatalf("outcome %q; log:\n%s", outcome, logs.text())
+	}
+	if text := logs.text(); !strings.Contains(text, fmt.Sprintf("the start time of supervisor pid %d cannot be read; not sending SIGTERM (", pid)) ||
+		!strings.Contains(text, " attempts)") {
+		t.Fatalf("the give-up does not say the attempts:\n%s", text)
+	}
+}
+
+// A start time that comes back readable but names another process stops the swap at once, mid-retry: the pid is not signalled and the
+// process that holds it now survives.
+func TestHandoverStopsMidRetryWhenTheStartTimeNamesAnotherProcess(t *testing.T) {
+	t.Parallel()
+	child := startStubbornChild(t, `exec sleep 600`)
+	pid := child.cmd.Process.Pid
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	began := clock.Now()
+	var logs handoverLog
+	h := SupervisorHandover{Clock: clock, Holds: child.holds, Logf: logs.logf, Poll: time.Second,
+		StartOf: unreadableUntil(clock, began, 31*time.Second, func() string { return "Thu Jan  1 00:00:00 2026" }),
+		Signal:  func(p int, sig syscall.Signal) error { t.Errorf("pid %d sent %s", p, sig); return nil },
+		Kill:    func(p int) error { t.Errorf("pid %d killed", p); return nil }}
+	if outcome := h.Run(context.Background(), pid, "Sat Jun  1 12:00:00 2026"); outcome != HandoverPidReused {
+		t.Fatalf("outcome %q; log:\n%s", outcome, logs.text())
+	}
+	if held, _ := child.holds(pid); !held || syscall.Kill(pid, 0) != nil {
+		t.Fatal("the other process does not run any more")
+	}
+}

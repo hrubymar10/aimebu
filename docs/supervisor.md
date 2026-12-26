@@ -328,7 +328,12 @@ to the one that matches its build and environment (see above). The local manager
   manager writes the instance off, and what it still owned is lost with the usual
   recovery, so the connected instance can carry the agent again. A holder that
   cannot be inspected (EPERM or any read error) is left alone, because nothing is
-  proved. When two instances of a machine are recorded active and one has had no
+  proved. A process start time that cannot be read when a handover decides on a
+  signal is retried for up to the phase's own wait (the term wait, polled at
+  the handover's own pace) before the handover gives up: a read that fails once
+  under load proves nothing, and the handover only stops short when the start
+  time is still unreadable at the window's end, or names another process. When
+  two instances of a machine are recorded active and one has had no
   server connection for about ten minutes, the server emits one
   `supervisor_multiple_active` event per machine and instance until only one is
   active again; `aimebu doctor --live` warns about the same condition. The

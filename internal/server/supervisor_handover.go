@@ -11,7 +11,8 @@ import (
 // found it overdue), the server does not wait for it without limit, whatever build it is: it gives it HandoverExitWait to go by itself,
 // then sends SIGTERM, and after HandoverTermWait more it kills it (with what it started, see the manager's kill). Every signal goes to the
 // process the request went to and to no other: the pid must still hold the journal and still have the start time it had when the exit was
-// requested, so a pid the system has given to another process since is never signalled.
+// requested, so a pid the system has given to another process since is never signalled. A start time that cannot be read proves nothing,
+// not that the pid was reused: verify retries the read for the rest of the current phase's wait before it gives the swap up as unverified.
 const (
 	HandoverExitWait = 30 * time.Second
 	HandoverTermWait = 15 * time.Second
@@ -83,7 +84,7 @@ func (h SupervisorHandover) Run(ctx context.Context, pid int, start string) Hand
 	if outcome, done := h.waitGone(ctx, pid, start, h.ExitWait, began); done {
 		return outcome
 	}
-	if outcome, ok := h.verify(pid, start, "SIGTERM"); !ok {
+	if outcome, ok := h.verify(ctx, pid, start, "SIGTERM", began.Add(h.ExitWait+h.TermWait)); !ok {
 		return outcome
 	}
 	if err := h.Signal(pid, syscall.SIGTERM); err != nil {
@@ -94,7 +95,7 @@ func (h SupervisorHandover) Run(ctx context.Context, pid int, start string) Hand
 	if outcome, done := h.waitGone(ctx, pid, start, h.TermWait, began); done {
 		return outcome
 	}
-	if outcome, ok := h.verify(pid, start, "SIGKILL"); !ok {
+	if outcome, ok := h.verify(ctx, pid, start, "SIGKILL", began.Add(h.ExitWait+2*h.TermWait)); !ok {
 		return outcome
 	}
 	h.logf("supervisor swap: supervisor pid %d did not exit %s after SIGTERM; sending SIGKILL to it and its child processes", pid, h.TermWait)
@@ -137,8 +138,10 @@ func (h SupervisorHandover) waitGone(ctx context.Context, pid int, start string,
 	}
 }
 
-// verify says whether pid may be sent sig: it still holds the journal and is the very process the exit was requested of.
-func (h SupervisorHandover) verify(pid int, start, sig string) (HandoverOutcome, bool) {
+// verify says whether pid may be sent sig: it still holds the journal and is the very process the exit was requested of. The deadline is
+// the end of the phase the signal opens, so a start time that cannot be read is retried, at Poll, for the rest of that phase's wait before
+// the swap gives up: a read that fails once under load proves nothing, and it is never taken as a changed identity.
+func (h SupervisorHandover) verify(ctx context.Context, pid int, start, sig string, deadline time.Time) (HandoverOutcome, bool) {
 	held, err := h.Holds(pid)
 	if err != nil {
 		h.logf("supervisor swap: cannot tell whether supervisor pid %d still holds the journal (%v); not sending %s", pid, err, sig)
@@ -152,13 +155,35 @@ func (h SupervisorHandover) verify(pid int, start, sig string) (HandoverOutcome,
 		h.logf("supervisor swap: the start time of supervisor pid %d was not known when its exit was requested; not sending %s", pid, sig)
 		return HandoverUnverified, false
 	}
-	if now := h.StartOf(pid); now != start {
-		if now == "" {
-			h.logf("supervisor swap: the start time of supervisor pid %d cannot be read; not sending %s", pid, sig)
+	attempts := 0
+	for {
+		now := h.StartOf(pid)
+		attempts++
+		if now != "" {
+			if now != start {
+				h.logf("supervisor swap: pid %d now belongs to another process (its start time changed); not sending %s", pid, sig)
+				return HandoverPidReused, false
+			}
+			return "", true
+		}
+		left := deadline.Sub(h.Clock.Now())
+		if left <= 0 {
+			h.logf("supervisor swap: the start time of supervisor pid %d cannot be read; not sending %s (%d attempts)", pid, sig, attempts)
 			return HandoverUnverified, false
 		}
-		h.logf("supervisor swap: pid %d now belongs to another process (its start time changed); not sending %s", pid, sig)
-		return HandoverPidReused, false
+		select {
+		case <-ctx.Done():
+			return HandoverCancelled, false
+		case <-h.Clock.After(min(h.Poll, left)):
+		}
+		held, err := h.Holds(pid)
+		if err != nil {
+			h.logf("supervisor swap: cannot tell whether supervisor pid %d still holds the journal (%v); not sending %s", pid, err, sig)
+			return HandoverUnverified, false
+		}
+		if !held {
+			h.logf("supervisor swap: old supervisor pid %d exited", pid)
+			return HandoverExited, false
+		}
 	}
-	return "", true
 }
