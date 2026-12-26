@@ -510,6 +510,9 @@ func (tx *Tx) advanceSchedule(id string, now time.Time) error {
 		if outcome == "delivered" {
 			msg.Body = body + s.Body
 			msg.OnlyTargets = []string{target}
+			// Scheduled notes wake the target as a scheduled turn: the distinct internal wake reason lets the store name
+			// the source kind of a stopped turn (normal or scheduled), without changing the public delivery protocol.
+			msg.WakeReason = "scheduled"
 		} else {
 			msg.Body = body + "Skipped: " + reason
 		}

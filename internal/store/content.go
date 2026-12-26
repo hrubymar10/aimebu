@@ -840,8 +840,11 @@ type Message struct {
 	ApprovalRevokedAt        string `json:"approval_revoked_at,omitempty"`
 	Handoff                  bool   `json:"-"`
 	// Routine is set only by server-written system notices that stay in history without counting as unread.
-	Routine           bool         `json:"-"`
-	OnlyTargets       []string     `json:"-"`
+	Routine     bool     `json:"-"`
+	OnlyTargets []string `json:"-"`
+	// WakeReason, when set, names why OnlyTargets are woken: an internal note wake reason (scheduled) instead of the
+	// default inbox_answer. It never changes the stored message, only the wake_note rows InsertMessage queues.
+	WakeReason        string       `json:"-"`
 	AttachmentIDs     []string     `json:"-"`
 	Attachments       []Attachment `json:"attachments,omitempty"`
 	AuthorHarness     string       `json:"author_harness,omitempty"`

@@ -4225,7 +4225,7 @@ CLI takes that same lock before opening the database to snapshot it.
   (`tip <git log -1 --oneline>, tree clean` or `, N dirty files`; absent when
   the folder is not a git checkout or git did not answer within 5 s). The
   server puts it in the automatic continuation's note and in the
-  `turn_limit_continuation` event's payload (`work_tree`). For a `limit_stall` exit, a recognized idle or wall-clock deadline in `error_event` supplies the limit and duration shown in the continuation note and room system event (`limit_message`). Unrecognized evidence keeps the generic wording. `interrupted` marks a turn whose process was
+  `turn_limit_continuation` event's payload (`work_tree`). For a `limit_stall` exit, a recognized idle or wall-clock deadline in `error_event` supplies the limit and duration shown in the continuation note and room system event (`limit_message`). The continuation note and room system event also name the stopped turn's id and kind (`normal` or `scheduled`, from the turn's notes and internal scheduled-note wake reason) and a short summary of the source note or message it was answering; a stopped keep-alive (empty-answer) turn produces no note and no continuation. Unrecognized evidence, including an older supervisor's exit without a deadline descriptor, keeps the preceding generic wording. `interrupted` marks a turn whose process was
   cut off without an answer and without the agent being stopped: by itself (a
   signal, a restarted session, a stopped container), by the owner's restart of
   the local supervisor, or by a `turn_interrupt` frame.

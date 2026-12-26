@@ -672,12 +672,24 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		}
 		stoppedByStop := cancel && desired == "stopped" && !interruptRequested
 		limitContinued := false
+		keepAliveStopped := false
 		if limitStall {
-			continued, err := tx.createLimitContinuation(turnID, errorEvent, workTree)
+			// The stopped turn is classified from its authoritative turn row and notes before any recovery or
+			// continuation: a keep-alive (empty-answer / non-work) turn is dropped silently, with neither notice
+			// nor continuation, while an ordinary or scheduled turn gets the descriptor-named stop notice.
+			stopped, err := tx.classifyStoppedTurn(turnID)
 			if err != nil {
 				return err
 			}
-			limitContinued = continued
+			if stopped.Kind == stoppedTurnKeepAlive {
+				keepAliveStopped = true
+			} else {
+				continued, err := tx.createLimitContinuation(turnID, errorEvent, workTree, stopped)
+				if err != nil {
+					return err
+				}
+				limitContinued = continued
+			}
 		}
 		if providerLimited {
 			var hasReceipt bool
@@ -903,6 +915,14 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			if _, err := tx.Exec(`UPDATE turn SET outcome='unknown' WHERE id=?`, turnID); err != nil {
 				return err
 			}
+		} else if keepAliveStopped {
+			// A stopped keep-alive/non-work turn completes silently: no notice, no continuation, no recovery card.
+			if err := tx.finishCompletedTurn(turnID, agentID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE turn SET settle='settled' WHERE id=? AND settle='pending'`, turnID); err != nil {
+				return err
+			}
 		} else if stoppedByStop {
 			if err := TurnOutcomeTransitions.Transition("none", "cancelled"); err != nil {
 				return err
@@ -993,8 +1013,8 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		}
-		if limitContinued || requeued || overflowContinued || uncachedContinued || keptFallbackContinued {
-			// The continuation turn carries the notes (or they are queued again) and the recovery path is not taken: there is no card to resolve.
+		if limitContinued || requeued || overflowContinued || uncachedContinued || keptFallbackContinued || keepAliveStopped {
+			// The continuation turn carries the notes (or they are queued again) and the recovery path is not taken: there is no card to resolve; a stopped keep-alive turn is dropped silently.
 		} else if stoppedByStop {
 			// The deliberate stop cancelled the turn: no recovery item, no Inbox card, no lead note.
 		} else if !terminal && !providerLimited && !threadMissing {

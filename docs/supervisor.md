@@ -1960,15 +1960,24 @@ as `tip ab31772 <subject>, tree clean` or `…, 3 dirty files`, in the
 evidence (`work tree at the kill: …`) and in the exit's `work_tree`, which
 the journal keeps for a replay. It is left out when the folder is not a git
 checkout or git does not answer.
-The server then continues the turn once on its own: the turn's notes are
-re-queued on a continuation turn with a note that names the deadline and its
-value, for example `your previous turn was stopped by the 1h30m turn cap`
-or `your previous turn was stopped after 30m without output`. The note keeps
-the work tree at the kill when there is one, followed by `check state and
-continue; keep commands short`. The room's system event names the same
+Before recovery or continuation the server classifies the stopped turn from
+its authoritative turn row, notes and committed receipt. A stopped keep-alive
+(an empty-answer or non-work turn with no notes) is dropped silently: no
+notice, no continuation and no recovery card. An ordinary or scheduled turn is
+continued once on its own: the turn's notes are re-queued on a continuation
+turn with a note that names the exact stopped turn id, its kind (`normal` or
+`scheduled`) and a short summary of the source note or message it was
+answering, for example `Turn <turn-id> (normal) was stopped by the 1h30m turn
+cap while answering: <short source summary>. Check state and continue; keep
+commands short.` The deadline wording stays accurate for each limit (the wall
+clock cap, an idle stop without output, or a warm harness that did not
+acknowledge its prompt). The note keeps the work tree at the kill when there
+is one, inside the same sentence. The room's system event names the same
 deadline and value; its payload carries `limit_message` and `work_tree` when
-available. An older supervisor with no recognizable deadline evidence keeps
-the previous generic wording. This means a
+available. A scheduled note is identified by its internal `scheduled` wake
+reason, not by a new public protocol mode. An older supervisor with no
+recognizable deadline evidence, or a turn without a source summary, keeps the
+previous generic wording. This means a
 long but legitimate turn does not wait for a person. Only when that
 continuation turn is limit-killed too does the agent fall back to the
 ordinary failure path: the turn's notes become `unknown`, the agent is

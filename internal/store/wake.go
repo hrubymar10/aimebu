@@ -320,10 +320,14 @@ func (tx *Tx) resolveMessageTargets(meta *answerMeta, message Message) ([]string
 		}
 	}
 	if message.OnlyTargets != nil {
+		reason := message.WakeReason
+		if reason == "" {
+			reason = "inbox_answer"
+		}
 		targets = map[string]string{}
 		for _, id := range message.OnlyTargets {
 			if member, ok := byID[id]; ok {
-				add(member, "inbox_answer")
+				add(member, reason)
 			}
 		}
 	}

@@ -267,6 +267,8 @@ func noteWhy(reason string, parent *protocol.NoteParent) string {
 		return "work handed to you"
 	case "inbox_answer":
 		return "an answer to your question"
+	case "scheduled":
+		return "a scheduled note"
 	case "missed_mention":
 		return "a private delivery notice: a message you wrote named an agent who received nothing"
 	case "human_message":

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
@@ -130,11 +131,142 @@ func turnLimitMessage(reason string) string {
 	}
 }
 
-// turnLimitNote includes the deadline and what the supervisor saw of the checkout, when either was available.
-func turnLimitNote(reason, workTree string) string {
+// stoppedTurnKind names what a stopped turn was doing: an ordinary turn, a scheduled note's turn, or a
+// keep-alive/empty-answer non-work turn that a limit stop drops silently before recovery.
+type stoppedTurnKind string
+
+const (
+	stoppedTurnNormal    stoppedTurnKind = "normal"
+	stoppedTurnScheduled stoppedTurnKind = "scheduled"
+	stoppedTurnKeepAlive stoppedTurnKind = "keep-alive"
+)
+
+// stoppedTurnDescriptor is the authoritative description of a stopped turn, built from its turn row and notes:
+// the exact turn id, its kind and a short summary of the source note it was answering. No wire field is needed:
+// the turn id on the exit already reaches the store, where its notes and committed receipt are durable.
+type stoppedTurnDescriptor struct {
+	TurnID string
+	Kind   stoppedTurnKind
+	Source string
+}
+
+// classifyStoppedTurn builds the stopped-turn descriptor before store recovery. A turn that committed an empty answer,
+// or that was given no notes at all (a non-work turn), is KeepAlive: it is dropped silently rather than continued or
+// turned into a recovery card. A scheduled note gives the turn kind scheduled; every other source is normal.
+func (tx *Tx) classifyStoppedTurn(turnID string) (stoppedTurnDescriptor, error) {
+	desc := stoppedTurnDescriptor{TurnID: turnID}
+	empty, err := tx.turnCommittedEmptyAnswer(turnID)
+	if err != nil {
+		return desc, err
+	}
+	if empty {
+		desc.Kind = stoppedTurnKeepAlive
+		return desc, nil
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT n.wake_reason,m.body,COALESCE((
+		SELECT s.body FROM schedule_run sr JOIN schedule s ON s.id=sr.schedule_id
+		WHERE sr.message_id=m.id AND sr.outcome='delivered' ORDER BY sr.processed_at DESC LIMIT 1),'')
+		FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
+		WHERE tn.turn_id=? ORDER BY m.seq,m.id`, turnID)
+	if err != nil {
+		return desc, err
+	}
+	type noteSource struct{ wakeReason, body, scheduledBody string }
+	var notes []noteSource
+	for rows.Next() {
+		var note noteSource
+		if err := rows.Scan(&note.wakeReason, &note.body, &note.scheduledBody); err != nil {
+			rows.Close()
+			return desc, err
+		}
+		notes = append(notes, note)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return desc, err
+	}
+	if len(notes) == 0 {
+		desc.Kind = stoppedTurnKeepAlive
+		return desc, nil
+	}
+	allScheduled := true
+	for _, note := range notes {
+		if note.wakeReason != "scheduled" && note.scheduledBody == "" {
+			allScheduled = false
+			break
+		}
+	}
+	source := notes[0].body
+	if allScheduled {
+		desc.Kind = stoppedTurnScheduled
+		source = notes[0].scheduledBody
+		for _, note := range notes {
+			if note.scheduledBody != "" {
+				source = note.scheduledBody
+				break
+			}
+		}
+		if source == "" {
+			source = notes[0].body
+		}
+	} else {
+		desc.Kind = stoppedTurnNormal
+	}
+	desc.Source = shortStoppedSource(source)
+	return desc, nil
+}
+
+// turnCommittedEmptyAnswer says whether the turn's answer receipt committed an empty answer (an answer with no
+// messages), the empty-answer non-work turn that a limit stop drops silently. A trimmed raw candidate is not empty:
+// the cleanup trimmed a real answer, only its raw bytes.
+func (tx *Tx) turnCommittedEmptyAnswer(turnID string) (bool, error) {
+	var result, raw string
+	var trimmed bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(result_json,'$.result'),''),
+		COALESCE(json_extract(result_json,'$.candidate_raw'),''),COALESCE(json_extract(result_json,'$.candidate_raw_trimmed'),0)
+		FROM receipt WHERE turn_id=? AND answer_rev=0`, turnID).Scan(&result, &raw, &trimmed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if result != "committed" || trimmed {
+		return false, nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return true, nil
+	}
+	parsed, err := answer.Parse([]byte(raw), false)
+	if err != nil {
+		return false, nil
+	}
+	return len(parsed.Messages) == 0, nil
+}
+
+// shortStoppedSource is the short one-line summary of a stopped turn's source note or message.
+func shortStoppedSource(body string) string {
+	text := strings.Join(strings.Fields(body), " ")
+	if text == "" {
+		return ""
+	}
+	return excerptRunes(text, 120)
+}
+
+// turnLimitNote includes the stopped turn (its exact id, kind and short source summary), the deadline and what the
+// supervisor saw of the checkout, when available. An older supervisor with unrecognized evidence, or a turn without a
+// source summary, keeps the previous wording.
+func turnLimitNote(reason, workTree string, stopped stoppedTurnDescriptor) string {
 	message := turnLimitMessage(reason)
 	if message == "" {
 		message = "stopped by the turn limit"
+	} else if stopped.TurnID != "" && (stopped.Kind == stoppedTurnNormal || stopped.Kind == stoppedTurnScheduled) && stopped.Source != "" {
+		note := "Turn " + stopped.TurnID + " (" + string(stopped.Kind) + ") was " + message
+		if workTree != "" {
+			note += " (work tree at the kill: " + workTree + ")"
+		}
+		return note + " while answering: " + stopped.Source + ". Check state and continue; keep commands short."
 	}
 	note := "your previous turn was " + message
 	if workTree != "" {
@@ -232,8 +364,9 @@ func (tx *Tx) createResourceContinuation(originID, detail string, exitCode int) 
 // continuation, one that already has a child, or an agent that is not active, falls back to the ordinary recovery path.
 //
 // workTree is the supervisor's description of the checkout at the kill (see adapter.ExitInfo.WorkTree), "" when it had none: it goes into
-// the note and the event's payload (work_tree).
-func (tx *Tx) createLimitContinuation(originID, reason, workTree string) (bool, error) {
+// the note and the event's payload (work_tree). stopped is the authoritative descriptor classified before recovery;
+// its kind normal or scheduled selects the new stop notice, and KeepAlive is dropped by the caller without reaching here.
+func (tx *Tx) createLimitContinuation(originID, reason, workTree string, stopped stoppedTurnDescriptor) (bool, error) {
 	payload := map[string]string{"reason": reason}
 	if message := turnLimitMessage(reason); message != "" {
 		payload["limit_message"] = strings.ToUpper(message[:1]) + message[1:]
@@ -241,7 +374,7 @@ func (tx *Tx) createLimitContinuation(originID, reason, workTree string) (bool, 
 	if workTree != "" {
 		payload["work_tree"] = workTree
 	}
-	return tx.createAutoContinuation(originID, eventLimitContinuation, "turn_limit", turnLimitNote(reason, workTree), payload, false)
+	return tx.createAutoContinuation(originID, eventLimitContinuation, "turn_limit", turnLimitNote(reason, workTree, stopped), payload, false)
 }
 
 // createInterruptedContinuation is the same for a turn the supervisor marked interrupted: reason is how the process ended, and the

@@ -50,8 +50,9 @@ func TestLimitStallContinuesOnceOnItsOwn(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT n.state,m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&noteState, &messageBody); err != nil {
 		t.Fatalf("no continuation note: %v", err)
 	}
-	if noteState != "queued" || !strings.Contains(messageBody, "your previous turn was stopped by the 30m turn cap") {
-		t.Fatalf("continuation note=%s body=%q", noteState, messageBody)
+	want := "Turn " + f.turn.ID + " (normal) was stopped by the 30m turn cap while answering: hello. Check state and continue; keep commands short."
+	if noteState != "queued" || messageBody != want {
+		t.Fatalf("continuation note=%s body=%q, want %q", noteState, messageBody, want)
 	}
 	// The original note was re-queued on the child, not left unknown.
 	if err := s.db.QueryRow(`SELECT n.state FROM note n JOIN turn_note tn ON tn.note_id=n.id WHERE tn.turn_id=? AND n.id=?`, childID, f.note.ID).Scan(&noteState); err != nil || noteState != "queued" {
@@ -173,7 +174,7 @@ func TestLimitStallContinuationCarriesTheWorkTree(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "work tree at the kill: tip ab31772") || !strings.Contains(body, "tree clean") || !strings.Contains(body, "check state and continue") {
+	if !strings.Contains(body, "work tree at the kill: tip ab31772") || !strings.Contains(body, "tree clean") || !strings.Contains(body, "Check state and continue") {
 		t.Fatalf("note body=%q", body)
 	}
 }
@@ -196,22 +197,36 @@ func TestLimitStallContinuationWithoutAWorkTree(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body != "your previous turn was stopped by the 30m turn cap; check state and continue; keep commands short" {
-		t.Fatalf("note body=%q", body)
+	want := "Turn " + f.turn.ID + " (normal) was stopped by the 30m turn cap while answering: hello. Check state and continue; keep commands short."
+	if body != want {
+		t.Fatalf("note body=%q, want %q", body, want)
 	}
 }
 
 func TestLimitContinuationNamesDeadlineAndKeepsLegacyWording(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason, want, event string
+		name, reason, event string
+		want                func(turnID string) string
 	}{
-		{"wall clock", protocol.MaxTurnLimitReason(90 * time.Minute), "your previous turn was stopped by the 1h30m turn cap; check state and continue; keep commands short", "Stopped by the 1h30m turn cap"},
-		{"idle", protocol.IdleTurnLimitReason(30 * time.Minute), "your previous turn was stopped after 30m without output; check state and continue; keep commands short", "Stopped after 30m without output"},
-		{"ten seconds", protocol.IdleTurnLimitReason(10 * time.Second), "your previous turn was stopped after 10s without output; check state and continue; keep commands short", "Stopped after 10s without output"},
-		{"minutes and seconds", protocol.IdleTurnLimitReason(time.Minute + 50*time.Second), "your previous turn was stopped after 1m50s without output; check state and continue; keep commands short", "Stopped after 1m50s without output"},
-		{"hours and seconds", protocol.IdleTurnLimitReason(2*time.Hour + 10*time.Second), "your previous turn was stopped after 2h0m10s without output; check state and continue; keep commands short", "Stopped after 2h0m10s without output"},
-		{"prompt ack", protocol.PromptAckLimitReason(90 * time.Second), "your previous turn was stopped after 1m30s because the warm harness did not acknowledge its prompt; check state and continue; keep commands short", "Stopped after 1m30s because the warm harness did not acknowledge its prompt"},
-		{"old supervisor", "stalled", turnLimitContinuationNote, ""},
+		{"wall clock", protocol.MaxTurnLimitReason(90 * time.Minute), "Stopped by the 1h30m turn cap", func(id string) string {
+			return "Turn " + id + " (normal) was stopped by the 1h30m turn cap while answering: hello. Check state and continue; keep commands short."
+		}},
+		{"idle", protocol.IdleTurnLimitReason(30 * time.Minute), "Stopped after 30m without output", func(id string) string {
+			return "Turn " + id + " (normal) was stopped after 30m without output while answering: hello. Check state and continue; keep commands short."
+		}},
+		{"ten seconds", protocol.IdleTurnLimitReason(10 * time.Second), "Stopped after 10s without output", func(id string) string {
+			return "Turn " + id + " (normal) was stopped after 10s without output while answering: hello. Check state and continue; keep commands short."
+		}},
+		{"minutes and seconds", protocol.IdleTurnLimitReason(time.Minute + 50*time.Second), "Stopped after 1m50s without output", func(id string) string {
+			return "Turn " + id + " (normal) was stopped after 1m50s without output while answering: hello. Check state and continue; keep commands short."
+		}},
+		{"hours and seconds", protocol.IdleTurnLimitReason(2*time.Hour + 10*time.Second), "Stopped after 2h0m10s without output", func(id string) string {
+			return "Turn " + id + " (normal) was stopped after 2h0m10s without output while answering: hello. Check state and continue; keep commands short."
+		}},
+		{"prompt ack", protocol.PromptAckLimitReason(90 * time.Second), "Stopped after 1m30s because the warm harness did not acknowledge its prompt", func(id string) string {
+			return "Turn " + id + " (normal) was stopped after 1m30s because the warm harness did not acknowledge its prompt while answering: hello. Check state and continue; keep commands short."
+		}},
+		{"old supervisor", "stalled", "", func(string) string { return turnLimitContinuationNote }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, _ := recoveryFixture(t, false)
@@ -231,9 +246,150 @@ func TestLimitContinuationNamesDeadlineAndKeepsLegacyWording(t *testing.T) {
 			if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 				t.Fatal(err)
 			}
-			if body != tc.want || fields["limit_message"] != tc.event || fields["reason"] != tc.reason {
-				t.Fatalf("body=%q payload=%s", body, payload)
+			if want := tc.want(f.turn.ID); body != want || fields["limit_message"] != tc.event || fields["reason"] != tc.reason {
+				t.Fatalf("body=%q payload=%s, want body %q", body, payload, want)
 			}
 		})
+	}
+}
+
+// A stopped keep-alive or empty-answer non-work turn is dropped silently: no turn-limit notice, no continuation turn,
+// and no recovery card. Both an empty committed answer and a turn that was given no notes classify as KeepAlive before
+// recovery.
+func TestStoppedKeepAliveTurnIsDroppedSilently(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		empty bool
+	}{
+		{"empty answer", true},
+		{"no notes", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, owner := recoveryFixture(t, false)
+			ctx := context.Background()
+			if tc.empty {
+				receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, `{"messages":[]}`)
+				if err != nil || receipt.Result != "committed" {
+					t.Fatalf("empty answer receipt=%+v err=%v", receipt, err)
+				}
+			} else if _, err := s.db.Exec(`DELETE FROM turn_note WHERE turn_id=?`, f.turn.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 124, ErrorEvent: protocol.IdleTurnLimitReason(30 * time.Minute), LimitStall: true}); err != nil {
+				t.Fatal(err)
+			}
+			var children, limitEvents, limitNotes, recoveryItems int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM turn WHERE parent_turn_id=?`, f.turn.ID).Scan(&children); err != nil || children != 0 {
+				t.Fatalf("children=%d err=%v, want none", children, err)
+			}
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE turn_id=? AND kind='turn_limit_continuation'`, f.turn.ID).Scan(&limitEvents); err != nil || limitEvents != 0 {
+				t.Fatalf("limit events=%d err=%v, want none", limitEvents, err)
+			}
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='turn_limit'`, f.agent.ID).Scan(&limitNotes); err != nil || limitNotes != 0 {
+				t.Fatalf("limit notes=%d err=%v, want none", limitNotes, err)
+			}
+			items, err := s.InboxForUser(ctx, owner)
+			if err != nil || len(items) != 0 {
+				t.Fatalf("inbox items=%+v err=%v, want none", items, err)
+			}
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM inbox_item WHERE turn_id=? AND kind='recovery'`, f.turn.ID).Scan(&recoveryItems); err != nil || recoveryItems != 0 {
+				t.Fatalf("recovery items=%d err=%v, want none", recoveryItems, err)
+			}
+			var outcome, settle string
+			if err := s.db.QueryRow(`SELECT outcome,settle FROM turn WHERE id=?`, f.turn.ID).Scan(&outcome, &settle); err != nil || outcome != "completed" || settle != "settled" {
+				t.Fatalf("turn outcome/settle=%s/%s err=%v, want completed/settled", outcome, settle, err)
+			}
+		})
+	}
+}
+
+// A stopped normal turn's continuation notice names the exact origin turn id, the kind normal, and the source note.
+func TestStoppedNormalTurnNoticeNamesTurnKindAndSource(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE message SET body=? WHERE id=?`, "first line\nsecond line", f.note.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 124, ErrorEvent: protocol.IdleTurnLimitReason(30 * time.Minute), LimitStall: true}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	want := "Turn " + f.turn.ID + " (normal) was stopped after 30m without output while answering: first line second line. Check state and continue; keep commands short."
+	if body != want {
+		t.Fatalf("notice=%q, want %q", body, want)
+	}
+}
+
+// A scheduled note's stopped turn names the exact turn id, the kind scheduled, and the schedule's source body.
+func TestStoppedScheduledTurnNoticeNamesTurnKindAndSource(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	now := time.Now().UTC().Add(-time.Minute)
+	var item Schedule
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		item, err = tx.CreateSchedule(Schedule{RoomID: f.room.ID, ProjectID: f.project.ID, CreatorKind: "user", CreatorID: "usr_recovery", TargetAgentID: f.agent.ID, Body: "check the queue", Kind: "interval", Timezone: "UTC", IntervalSeconds: 300}, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AdvanceSchedules(ctx, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var scheduledMessageID, scheduledNoteID, wakeReason string
+	if err := s.db.QueryRow(`SELECT message_id FROM schedule_run WHERE schedule_id=? AND outcome='delivered'`, item.ID).Scan(&scheduledMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT id,wake_reason FROM note WHERE agent_id=? AND message_id=?`, f.agent.ID, scheduledMessageID).Scan(&scheduledNoteID, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if wakeReason != "scheduled" {
+		t.Fatalf("scheduled note wake reason=%q, want scheduled", wakeReason)
+	}
+	if _, err := s.db.Exec(`DELETE FROM turn_note WHERE turn_id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, f.turn.ID, scheduledNoteID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE note SET state='in_turn' WHERE id=?`, scheduledNoteID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, limitStallExit); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	want := "Turn " + f.turn.ID + " (scheduled) was stopped by the 30m turn cap while answering: check the queue. Check state and continue; keep commands short."
+	if body != want {
+		t.Fatalf("notice=%q, want %q", body, want)
+	}
+}
+
+// An old supervisor with no recognizable deadline evidence keeps the previous generic fallback wording.
+func TestOldSupervisorStopNoticeKeepsFallbackWording(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	exit := limitStallExit
+	exit.ErrorEvent = "stalled"
+	if err := s.RecordProcessInfo(context.Background(), f.turn.ID, f.agent.ID, 0, exit); err != nil {
+		t.Fatal(err)
+	}
+	var body, payload string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='turn_limit_continuation'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if body != turnLimitContinuationNote || strings.Contains(payload, "limit_message") || strings.Contains(payload, f.turn.ID+" (normal)") {
+		t.Fatalf("fallback body=%q payload=%s", body, payload)
 	}
 }
