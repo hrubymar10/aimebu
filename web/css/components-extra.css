@@ -285,6 +285,15 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .room-item .room-project::before, .room-item .room-project::after { content: ''; display: inline-block; width: 6px; }
 .room-item .add-room { display: inline-flex; padding: var(--space-2); border: 0; color: var(--text-primary); background: transparent; opacity: 1; align-items: center; justify-content: center; }
 .room-item .add-room[hidden] { display: none; }
+/* An expanded project's New room row, last under the rooms: quieter than a room, smaller and in the secondary text colour, with a small + in front of the words. */
+.new-room-row { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 22px; margin-bottom: var(--space-1); padding: 1px var(--space-5); border: 0; background: transparent; color: var(--text-secondary); font-size: var(--font-sm); font-weight: 500; text-align: left; }
+.new-room-row .branch-spacer { display: inline-flex; flex: 0 0 18px; width: 18px; min-height: 18px; }
+.new-room-row .new-room-plus { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 20px; width: 20px; }
+.new-room-row .new-room-plus .icon-mask { width: 12px; height: 12px; }
+.new-room-row:focus-visible { color: var(--text-primary); }
+@media (hover: hover) {
+.new-room-row:hover { color: var(--text-primary); }}
+[data-theme^="high-contrast"] .new-room-row { border: 0; background: transparent; color: var(--text-primary); }
 .room-item .project-move { display: inline-flex; align-items: center; justify-content: center; padding: var(--space-2); color: var(--text-muted); background: transparent; border: 0; }
 .room-item .project-move:disabled { opacity: .3; }
 .room-item .project-grip { cursor: grab; }
@@ -449,8 +458,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 @media (max-width: 700px) { .room-item .room-project:not(.room-project-needed) { display: none; } }
 /* The row's small controls (new room, move, the fold chevron) are 22 to 25px; a finger needs more, and a miss selects the room. The look is unchanged. */
 @media (pointer: coarse) {
-  .room-item :is(.add-room, .project-move, .branch.room-collapse, .project-status) { position: relative; }
-  .room-item :is(.add-room, .project-move, .branch.room-collapse)::after { content: ""; position: absolute; inset: -9px -7px; }
+  .room-item :is(.add-room, .project-move, .branch.room-collapse, .project-status), .new-room-row { position: relative; }
+  .room-item :is(.add-room, .project-move, .branch.room-collapse)::after, .new-room-row::after { content: ""; position: absolute; inset: -9px -7px; }
   .room-item .project-status::after { content: ""; position: absolute; inset: -10px -7px; }
 }
 

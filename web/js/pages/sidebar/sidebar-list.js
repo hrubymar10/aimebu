@@ -104,6 +104,17 @@ export function ProjectMenu({ project, room, controls, manual, store, onAdd, dis
     </div>`}</span>`;
 }
 
+// The narrow row an expanded project offers for a new room: its + and its words open the same dialog the project menu's New room does. It is text
+// plus icon on purpose (the owner's wish for the room list), unlike the icon-only + of a task room row.
+function NewRoomRow({ project, room, store }) {
+  const label = `New room in ${project?.name || room.title}`;
+  return html`<button type="button" class="row-btn new-room-row" title=${label} aria-label=${label} onClick=${() => newRoomDialog(store, room)}>
+    <span class="branch-spacer" aria-hidden="true"></span>
+    <span class="new-room-plus" aria-hidden="true"><span class="icon-mask icon-mask-plus"></span></span>
+    <span class="new-room-label">New room</span>
+  </button>`;
+}
+
 // New task room under a room: the row's + button and its context menu ask the same questions and make the room the same way.
 export async function newRoomDialog(store, room) {
   const generation = store.generation; // the answer belongs to the list the dialog was opened in
@@ -143,7 +154,7 @@ function Row({ view, store, ctx, preview, onToggle }) {
     <div class="room-item-info"><div class="room-item-top"><span class="room-name-line">
     <button type="button" class="row-btn room-item-name" aria-current=${isActive ? 'true' : undefined} title=${`${room.title} · ${members} ${members === 1 ? 'member' : 'members'}`} onClick=${select}>${room.title}</button>
     <span class="room-item-actions-slot"><span class="room-item-actions">${controls && manual && html`<${ProjectMenu} project=${project} room=${room} controls=${controls} manual=${manual} store=${store} onAdd=${add} disabled=${archivedProject || (!!room.lifecycle && room.lifecycle !== 'open')} />`}
-    <${GlyphButton} name="plus" label=${`New task room under ${room.title}`} className="row-btn add-room" disabled=${(!!room.lifecycle && room.lifecycle !== 'open') || archivedProject} hidden=${room.kind === 'dm' || room.lifecycle === 'closed' || archivedProject} onClick=${add} /></span></span>
+    ${room.kind !== 'home' && html`<${GlyphButton} name="plus" label=${`New task room under ${room.title}`} className="row-btn add-room" disabled=${(!!room.lifecycle && room.lifecycle !== 'open') || archivedProject} hidden=${room.kind === 'dm' || room.lifecycle === 'closed' || archivedProject} onClick=${add} />`}</span></span>
     ${view.chip && projectName && !(room.kind === 'home' && room.title.trim().toLowerCase() === projectName.trim().toLowerCase()) && html`<span class=${ctx.filtering ? 'room-project room-project-needed' : 'room-project'} title=${`Project ${projectName}`}>${projectName}</span>`}
     ${!hasProjectStatus && memberBadge}
     </span>
@@ -164,7 +175,14 @@ function Group({ view, store, ctx, className = '', onToggle }) {
   const preview = room.id === ctx.active || ctx.previewAll;
   const rooms = view.children.map(child => html`<${Group} key=${child.room.id} view=${child} store=${store} ctx=${ctx} />`);
   if (view.divider > 0) rooms.splice(view.divider, 0, html`<div key="system-divider" class="room-divider" role="separator"></div>`);
-  const kids = [...rooms, ...view.tail.map(node => html`<${Tail} key=${`${node.kind}:${node.project.id}`} node=${node} store=${store} ctx=${ctx} />`)];
+  // An expanded project offers the narrow New room row last, after the rooms and before the Archived and Hidden rows; a collapsed project shows
+  // none. It is only offered to someone who may create a room there, as the server asks (owner or operator), and the project row itself has no +.
+  const project = store.projects.get(room.project_id);
+  const mayCreate = project && (project.role === 'owner' || project.role === 'operator');
+  const addRow = view.nest && room.kind === 'home' && !view.folded && !project?.archived_at && (!room.lifecycle || room.lifecycle === 'open') && mayCreate
+    ? html`<${NewRoomRow} key="new-room" project=${project} room=${room} store=${store} />` : null;
+  const tails = view.tail.map(node => html`<${Tail} key=${`${node.kind}:${node.project.id}`} node=${node} store=${store} ctx=${ctx} />`);
+  const kids = [...rooms, ...(addRow ? [addRow] : []), ...tails];
   return html`<div class=${`room-group${view.folded ? ' collapsed' : ''}${className ? ` ${className}` : ''}`} data-room-id=${room.id}><${Row} view=${view} store=${store} ctx=${ctx} preview=${preview} onToggle=${onToggle} />${kids.length > 0 && html`<div class="room-children">${kids}</div>`}</div>`;
 }
 

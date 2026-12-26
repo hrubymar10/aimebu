@@ -609,8 +609,12 @@ func TestAcceptsGzip(t *testing.T) {
 // master 703a0414b, which measured 659,445 and 1,400,733. The entry delta of
 // 28 bytes goes to the next 64 above the measure (659,520 = 659,456 + 64) and
 // the all-scripts ceiling stands.
-const entryCeiling = 659_520
-const allScriptsCeiling = 1_400_832
+// The sidebar's New room row under an expanded project (the NewRoomRow component in web/js/pages/sidebar/sidebar-list.js, the .new-room-row rules
+// in web/css/components-extra.css and the row's test cases in scripts/test-sidebar-page.cjs) measures 660,186 entry bytes and 1,401,474 across
+// scripts on base master fd3e6921c, which measured 659,473 and 1,400,761. The entry delta of 713 bytes goes to the next 64 above the measure
+// (660,224 = 660,160 + 64) and the all-scripts delta of 713 bytes goes to the next 64 above the measure (1,401,536 = 1,401,472 + 64).
+const entryCeiling = 660_224
+const allScriptsCeiling = 1_401_536
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

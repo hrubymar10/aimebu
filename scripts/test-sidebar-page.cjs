@@ -520,13 +520,13 @@ async function main() {
     assert.equal(await page.$('[data-room-id=rm_ah] > .room-item .room-item-count'), null, 'a home row without task status omits its member count');
     assert.ok(await page.$('[data-room-id=rm_gen] .room-item-count'), 'a general task-kind row keeps its member count');
     assert.ok(await page.$('[data-room-id=rm_dm] .room-item-count'), 'a direct-message row keeps its member count');
-    assert.deepEqual([idle.menu, idle.add, idle.extra, idle.overlay], [true, true, 0, ['absolute', '0', 'none']], 'a project row has the ☰ and + buttons and no arrows, in an overlay that is not seen and takes no room before hover');
+    assert.deepEqual([idle.menu, idle.add, idle.extra, idle.overlay], [true, false, 0, ['absolute', '0', 'none']], 'a project row has the ☰ button, no + and no arrows, in an overlay that is not seen and takes no room before hover');
     assert.ok(idle.textWidth <= idle.nameWidth, 'the name fits without an ellipsis');
     assert.ok(idle.rowRight - idle.nameRight < 12, `the name column (v1's .room-item-info) reaches the row end, less the row's padding, when controls are hidden: ${JSON.stringify(idle)}`);
     const overlayShown = () => page.waitForFunction(() => getComputedStyle(document.querySelector('[data-room-id=rm_ah] > .room-item .room-item-actions')).opacity === '1'); // past v1's 120ms fade
     await page.hover('[data-room-id=rm_ah] > .room-item'); await overlayShown();
     const hovered = await measure();
-    assert.deepEqual([hovered.menu, hovered.add, hovered.extra, hovered.overlay], [true, true, 0, ['absolute', '1', 'auto']]);
+    assert.deepEqual([hovered.menu, hovered.add, hovered.extra, hovered.overlay], [true, false, 0, ['absolute', '1', 'auto']]);
     assert.deepEqual(idle.badges, [], 'the home row has no member count or other badges in this fixture');
     // Project controls stay at the right edge of the top line and leave the visible name and preview clear.
     const overlap = () => page.$eval('[data-room-id=rm_ah] > .room-item', row => {
@@ -545,7 +545,7 @@ async function main() {
     await page.mouse.move(1100, 700);
     await page.focus('[data-room-id=rm_ah] .room-item-name'); await overlayShown();
     const focused = await measure();
-    assert.deepEqual([focused.menu, focused.add, focused.extra, focused.overlay], [true, true, 0, ['absolute', '1', 'auto']], 'keyboard focus reveals the controls');
+    assert.deepEqual([focused.menu, focused.add, focused.extra, focused.overlay], [true, false, 0, ['absolute', '1', 'auto']], 'keyboard focus reveals the controls');
     assert.deepEqual([focused.rowHeight, focused.info, focused.badges], [idle.rowHeight, idle.info, idle.badges], 'focus keeps the row and its columns stable too');
     await page.evaluate(() => { document.activeElement.blur(); document.documentElement.dataset.theme = 'high-contrast-dark'; });
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-room-id=rm_ah] > .room-item .room-item-actions')).opacity === '0'); // the fade out
@@ -554,7 +554,7 @@ async function main() {
     await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
     assert.equal(await page.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches), true);
     const touch = await measure();
-    assert.deepEqual([touch.menu, touch.add, touch.extra, touch.overlay], [true, true, 0, ['static', '1', 'auto']], 'touch keeps controls in the row, reachable without hover');
+    assert.deepEqual([touch.menu, touch.add, touch.extra, touch.overlay], [true, false, 0, ['static', '1', 'auto']], 'touch keeps controls in the row, reachable without hover');
     await page.close();
   }
 
@@ -1132,8 +1132,10 @@ async function main() {
     await page.close();
     // create
     page = await mount();
-    // The + of a project's row makes a room, as the ☰ menu's New room does (the second case below).
-    await page.$eval('[data-room-id=rm_ah] > .room-item .add-room', node => node.click());
+    // The New room row under an expanded project makes a room, as the ☰ menu's New room does (the second case below).
+    await page.evaluate(() => { window.__sidebar.store.collapsedRooms.delete('rm_ah'); window.__sidebar.store.touch(); });
+    await page.waitForSelector('[data-room-id=rm_ah] .new-room-row');
+    await page.$eval('[data-room-id=rm_ah] .new-room-row', node => node.click());
     await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
     await fill(page, 'fresh-room');
     held = await waitRequest(page, 'POST', '/api/projects/prj_a/rooms');
@@ -1164,6 +1166,69 @@ async function main() {
     await settle(page);
     assert.deepEqual([await count(page, 'POST', '/api/projects/'), await calls(page)], [0, []], 'a name given after a reset creates nothing');
     await page.close();
+  }
+
+  // The New room row under an expanded project: it follows the rooms and stays before the Archived and Hidden rows, it goes away while the project
+  // is collapsed, a task room keeps its own +, and the owner/operator rule holds.
+  {
+    const page = await mount();
+    const expand = () => page.evaluate(() => { window.__sidebar.store.collapsedRooms.delete('rm_ah'); window.__sidebar.store.touch(); });
+    const place = () => page.$eval('[data-room-id=rm_ah] .room-children', node => {
+      const kids = [...node.children], at = kids.indexOf(node.querySelector('.new-room-row'));
+      return { last: at > 0 && kids.slice(at + 1).every(child => child.matches('details')) };
+    });
+    const shape = () => page.$eval('[data-room-id=rm_ah] .new-room-row', node => ({ tag: node.tagName, text: node.textContent.trim(), label: node.getAttribute('aria-label'), title: node.getAttribute('title'), icon: !!node.querySelector('.icon-mask-plus'), words: !!node.querySelector('.new-room-label'), height: node.getBoundingClientRect().height, color: getComputedStyle(node).color }));
+    const collapse = async () => {
+      await page.$eval('[data-room-id=rm_ah] > .room-item .room-collapse', node => node.click());
+      await page.waitForFunction(() => !document.querySelector('[data-room-id=rm_ah] .new-room-row'));
+      await page.$eval('[data-room-id=rm_ah] > .room-item .room-collapse', node => node.click());
+      await page.waitForSelector('[data-room-id=rm_ah] .new-room-row');
+    };
+    await expand(); await page.waitForSelector('[data-room-id=rm_ah] .new-room-row');
+    const room = await page.$eval('[data-room-id=rm_ah] .room-children .room-item', node => ({ height: node.getBoundingClientRect().height, color: getComputedStyle(node.querySelector('.room-item-name')).color }));
+    const a = await shape();
+    assert.deepEqual([a.tag, a.text, a.label, a.title, a.icon, a.words], ['BUTTON', 'New room', 'New room in Alpha', 'New room in Alpha', true, true], 'a button with a small + and the words');
+    assert.deepEqual(await place(), { last: true }, 'the row follows the rooms and stays before the Archived and Hidden rows');
+    assert.ok(a.height < room.height, `the row is shorter than a room row: ${JSON.stringify({ a, room })}`);
+    assert.notEqual(a.color, room.color, 'the row uses the secondary text colour');
+    // Touch: the row's 22px height gets an invisible hit area on a coarse pointer, like a task row's +; the height the touch block measures is the
+    // visible one, so the touch page measures the hit box itself.
+    {
+      const touchPage = await mount({ touch: [390, 844] });
+      await touchPage.evaluate(() => { window.__sidebar.store.collapsedRooms.delete('rm_ah'); window.__sidebar.store.touch(); });
+      await settle(touchPage);
+      assert.equal(await touchPage.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches), true, 'the touch page emulates a coarse pointer');
+      const hit = await touchPage.$eval('[data-room-id=rm_ah] .new-room-row', node => {
+        const rect = node.getBoundingClientRect(), after = getComputedStyle(node, '::after');
+        return { height: rect.height, content: after.content, top: parseFloat(after.top), bottom: parseFloat(after.bottom) };
+      });
+      assert.notEqual(hit.content, 'none', 'the New room row has a touch hit area');
+      assert.ok(hit.height - hit.top - hit.bottom >= 40, `the New room row's touch target is at least 40px tall: ${JSON.stringify(hit)}`);
+      await touchPage.close();
+    }
+    assert.equal(await page.$('[data-room-id=rm_ah] > .room-item .add-room'), null, 'the project row has no +');
+    assert.ok(await page.$('[data-room-id=rm_api] > .room-item .add-room'), 'a task room row keeps its +');
+    await page.focus('[data-room-id=rm_mute] .add-room'); await page.keyboard.press('Tab');
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.classList.contains('new-room-row'), document.activeElement.getAttribute('aria-label')]), [true, 'New room in Alpha'], 'Tab reaches the row after the last room');
+    await collapse();
+    // High contrast keeps the row legible.
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'high-contrast-dark'; });
+    assert.equal(await page.$eval('.new-room-row .new-room-label', node => node.getClientRects().length > 0 && getComputedStyle(node).color !== 'rgba(0, 0, 0, 0)'), true, 'high contrast keeps the row legible');
+    await page.evaluate(() => { document.documentElement.dataset.theme = ''; });
+    // The row opens the same dialog the ☰ menu's New room does.
+    await page.$eval('[data-room-id=rm_ah] .new-room-row', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+    assert.equal(await page.$eval('#app-dialog', node => node.open && node.textContent.includes('New task room under Alpha')), true, 'the row opens the New room dialog');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#app-dialog')?.open);
+    await page.close();
+    // A viewer is offered neither the row nor the + (as the server refuses the creation).
+    const viewer = await mount({ auto: answerAll({ 'GET /api/projects': projects.map(item => item.id === 'prj_a' ? { ...item, role: 'viewer' } : item) }) });
+    await viewer.evaluate(() => { window.__sidebar.store.collapsedRooms.delete('rm_ah'); window.__sidebar.store.touch(); });
+    await settle(viewer);
+    assert.equal(await viewer.$('[data-room-id=rm_ah] .new-room-row'), null, 'a viewer is offered no New room row');
+    assert.equal(await viewer.$('[data-room-id=rm_ah] > .room-item .add-room'), null, 'a viewer is offered no project-row +');
+    await viewer.close();
   }
 
   // Read marks: one request per room at a time, the furthest mark asked for meanwhile follows it, and the count that comes back is the room's; a
@@ -1305,10 +1370,8 @@ async function main() {
     assert.deepEqual(await projectsInOrder(), ['rm_ah', 'rm_bh'], 'by latest activity the project with the newer room leads');
     assert.deepEqual(await page.evaluate(() => ['rm_ah', 'rm_bh'].map(id => {
       const row = document.querySelector(`[data-room-id=${id}] > .room-item`);
-      return [!!row.querySelector('.project-menu-btn'), !!row.querySelector('.add-room:not([hidden])')];
-    })), [[false, true], [false, true]], 'recent sort shows only the new-room action on project rows');
-    await page.focus('[data-room-id=rm_ah] .room-item-name'); await page.keyboard.press('Tab');
-    assert.deepEqual(await page.evaluate(() => [document.activeElement.classList.contains('add-room'), document.activeElement.getAttribute('aria-label')]), [true, 'New task room under Alpha'], 'keyboard focus reaches the new-room action without a menu button');
+      return [!!row.querySelector('.project-menu-btn'), !!row.querySelector('.add-room')];
+    })), [[false, false], [false, false]], 'recent sort leaves project rows without a menu or a +');
     await page.close();
   }
 
