@@ -1466,7 +1466,19 @@ adapter passes `--auto` itself, after `run`, for normal turns.
 A launcher that predates the feature would start the harness with none of this. The checkout preflight
 and every turn therefore run the launcher with `HARNESS_DOCKER_PRINT_FEATURES=1 … --version`: a launcher
 that has the feature prints `forward_env` and exits before it touches Docker, and one that does not
-prints a version. The latter is refused with a message to update harness-docker. The supervisor also runs the probe once
+prints a version. The latter is refused with a message to update harness-docker. A turn start bounds one probe
+with a 10-second deadline and, when the launcher does not answer within it, asks again with a back-off (2 s
+doubling up to 8 s) for up to 24 s and two attempts: a host whose disk I/O a heavy run saturates delays the
+launcher's own `docker exec`, and a turn that would start must not fail for it. Only an unanswered attempt is
+retried; a launcher that answers with an error fails at once. When the budget runs out and the same launcher file
+answered an earlier probe, that last-known-good answer is used, with a logged warning; otherwise the start fails
+with the reason that the host was too slow to answer the probe, with the elapsed time and the attempt count.
+The supervisor retries such a start inside its own transient-start window: the wait from the first transient
+failure stays under `startRetryLimit + startRetryMax + LauncherProbeBudget + LauncherProbeAttempt +
+cmdprobe.Grace` (125 s at the defaults; the grace is what a launcher the attempt killed can hold the probe's
+output pipe for), and from the turn's start the first start's own probe wait comes on top, so the worst case
+before the definite start failure is about 160 s; see `docs/supervisor.md`. The
+supervisor also runs the probe once
 when it inspects such a launcher in a project folder of the machine and reports the answer with the launcher row
 (`features`, and `feature_problem` when the probe failed or the launcher is too old). For Docker Codex, a missing
 `codex_home=` also appears as `feature_problem` while a warm window is set; it may mean a stopped container or an old

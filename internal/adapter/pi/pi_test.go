@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -827,6 +828,99 @@ func TestDockerLayeringRefusedByAnOldImageNamesTheRebuild(t *testing.T) {
 		CheckoutPath: t.TempDir(), AgentTools: testToolsConfig(t, "agt_test"), NativeSessionHandle: testSession, Mode: adapter.ModeNormal})
 	if err == nil || !strings.Contains(err.Error(), "rebuild the harness image") {
 		t.Fatalf("an old image must be refused with the rebuild hint: %v", err)
+	}
+}
+
+// probeRetryTiming shrinks the turn-start feature probe's budget for one test (internal/adapter, ProbedDockerFeatures).
+func probeRetryTiming(t *testing.T, attempt, backoff, backoffMax, budget time.Duration, maxAttempts int) {
+	t.Helper()
+	oldAttempt, oldBackoff, oldBackoffMax, oldBudget, oldMaxAttempts := adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts
+	adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = attempt, backoff, backoffMax, budget, maxAttempts
+	t.Cleanup(func() {
+		adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = oldAttempt, oldBackoff, oldBackoffMax, oldBudget, oldMaxAttempts
+	})
+}
+
+// A host whose disk I/O a heavy run saturates delays the launcher's feature probe past the first attempt's deadline:
+// the turn start retries the probe within its budget instead of failing, and the turn starts.
+func TestDockerTurnStartSurvivesAProbeThatAnswersAfterItsFirstDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi-docker")
+	count := filepath.Join(root, "count")
+	fixture, err := filepath.Abs(filepath.Join("testdata", "print.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then` + "\n" +
+		"  n=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n" +
+		"  if [ \"$n\" = 1 ]; then sleep 30; fi\n" +
+		"  echo forward_env; echo run_command; exit 0\n" +
+		"fi\n" +
+		`if [ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ]; then exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"; fi` + "\n" +
+		"cat " + fixture + "\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The layer's command mode runs inside the "container": it needs the container's own Pi agent directory.
+	realDir := filepath.Join(root, "real-agent")
+	for name, content := range map[string]string{"models.json": `{"providers":{"mine":{}}}`, "settings.json": `{}`} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(realDir, name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(realDir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", realDir)
+	script = strings.Replace(script, `exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`, "PI_CODING_AGENT_DIR="+realDir+` exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`, 1)
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	probeRetryTiming(t, 300*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
+	a := &Adapter{Command: path, Variant: "docker"}
+	turn, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "slow-probe", Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"},
+		CheckoutPath: t.TempDir(), AgentTools: testToolsConfig(t, "agt_test"), NativeSessionHandle: testSession, Mode: adapter.ModeNormal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range turn.Events() {
+	}
+	if exit, err := turn.Wait(); err != nil || !exit.TerminalEvent {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+	data, err := os.ReadFile(count)
+	if err != nil || strings.TrimSpace(string(data)) != "2" {
+		t.Fatalf("the probe ran %q times, want 2: %v", data, err)
+	}
+}
+
+// A launcher that never answers its probe: the budget runs out, the turn start fails once with the sentinel whose
+// text names the slow host and the elapsed time, and the harness is never started.
+func TestDockerTurnStartFailsWithTheProbeSentinelWhenTheProbeNeverAnswers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "pi-docker")
+	script := "#!/bin/sh\n" +
+		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then sleep 30; fi` + "\n" +
+		"echo started-the-harness\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	probeRetryTiming(t, 100*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, time.Minute, 2)
+	a := &Adapter{Command: path, Variant: "docker"}
+	_, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "hanging-probe", Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"},
+		CheckoutPath: t.TempDir(), AgentTools: testToolsConfig(t, "agt_test"), NativeSessionHandle: testSession, Mode: adapter.ModeNormal})
+	if err == nil || !errors.Is(err, adapter.ErrLauncherProbeTimeout) {
+		t.Fatalf("err=%v", err)
+	}
+	if !strings.Contains(err.Error(), "too slow") || !strings.Contains(err.Error(), "attempts") {
+		t.Fatalf("the failure does not say why: %v", err)
 	}
 }
 

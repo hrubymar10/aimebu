@@ -188,10 +188,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				return nil, aerr
 			}
 			// The launcher must hand the configuration and the key to the harness by name;
-			// an older one would start Pi without either.
-			probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-			features, probeErr := adapter.DockerFeatures(probe, command, spec.LauncherArgs, spec.CheckoutPath, adapter.DockerBaseEnv())
-			cancel()
+			// an older one would start Pi without either. A slow host delays the probe,
+			// within its retry budget, instead of failing the turn (ProbedDockerFeatures).
+			features, probeErr := adapter.ProbedDockerFeatures(ctx, command, spec.LauncherArgs, spec.CheckoutPath, adapter.DockerBaseEnv())
 			if probeErr == nil {
 				probeErr = adapter.CheckDockerFeature(features, "Pi", command, adapter.FeatureForwardEnv)
 			}

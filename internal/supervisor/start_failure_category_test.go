@@ -28,7 +28,7 @@ func TestStartFailureCategoryIsClosedAndTyped(t *testing.T) {
 		StartFailureDockerUnavailable, StartFailureDockerContainerTimeout, StartFailureDockerHarnessNotStarted,
 		StartFailureDockerWorktreeNotMounted, StartFailureHarnessImageOutdated, StartFailureLauncherKilled,
 		StartFailureResourceExhausted, StartFailureDiskFull, StartFailureWarmProcessUnconfirmed,
-		StartFailureKeepaliveScopeUnconfirmed, StartFailureLegacySessionCopyRejected,
+		StartFailureKeepaliveScopeUnconfirmed, StartFailureLegacySessionCopyRejected, StartFailureLauncherDeadline,
 		StartFailureContextOverflowCompactionFailed, StartFailureInvalidTurnSpec, StartFailureHarnessBinaryMissing,
 		StartFailureUnknown,
 	}
@@ -65,6 +65,7 @@ func TestStartFailureCategoryIsClosedAndTyped(t *testing.T) {
 		{"keepalive unconfirmed", fmt.Errorf("the scope could not be lifted: %w", errUnconfirmed), adapter.ExitInfo{}, StartFailureKeepaliveScopeUnconfirmed, false},
 		{"keepalive scope not here", fmt.Errorf("refused: %w", errScopeNotHere), adapter.ExitInfo{}, StartFailureKeepaliveScopeUnconfirmed, false},
 		{"legacy copy rejected", legacy, adapter.ExitInfo{}, StartFailureLegacySessionCopyRejected, false},
+		{"launcher probe timeout", fmt.Errorf("%w after 22s and 2 attempts: Docker launcher feature probe: context deadline exceeded", adapter.ErrLauncherProbeTimeout), adapter.ExitInfo{}, StartFailureLauncherDeadline, false},
 		{"oversize compaction failed", overflow, adapter.ExitInfo{}, StartFailureContextOverflowCompactionFailed, false},
 		{"resource never started", resourceErr, resourceExit, StartFailureResourceExhausted, false},
 		{"preflight resource excluded", resourceErr, preflightResourceExit, StartFailureUnknown, false},

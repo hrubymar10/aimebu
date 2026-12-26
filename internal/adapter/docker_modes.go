@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -88,35 +89,195 @@ var dockerFeatureCache = struct {
 	entries map[string]dockerFeatureEntry
 }{entries: map[string]dockerFeatureEntry{}}
 
-// CachedDockerFeatures is DockerFeatures asked once per launcher and binary: the answer is kept per command and arguments, for as long as
-// the launcher file is the same one (device, inode, size and modification time) and at most dockerFeatureTTL. A failed probe is not kept.
-func CachedDockerFeatures(ctx context.Context, command string, args []string, dir string, env []string) (map[string]bool, error) {
-	path := command
+// launcherProbeKey resolves the launcher's path, its file identity and the cache key its probe answers are kept
+// under: an empty identity disables the keyed state (the cache and the last-known-good fallback) for the launcher.
+func launcherProbeKey(command string, args []string) (path, identity, key string) {
+	path = command
 	if !filepath.IsAbs(path) {
 		if found, err := exec.LookPath(command); err == nil {
 			path = found
 		}
 	}
-	identity := launcherIdentity(path)
-	key := path + "\x00" + strings.Join(args, "\x00")
-	if identity != "" {
-		dockerFeatureCache.Lock()
-		entry, found := dockerFeatureCache.entries[key]
-		dockerFeatureCache.Unlock()
-		if found && entry.identity == identity && time.Since(entry.at) < dockerFeatureTTL {
-			return maps.Clone(entry.features), nil
-		}
+	identity = launcherIdentity(path)
+	return path, identity, path + "\x00" + strings.Join(args, "\x00")
+}
+
+// cachedDockerFeaturesLookup returns the cached feature answer of one launcher when it is still fresh.
+func cachedDockerFeaturesLookup(identity, key string) (map[string]bool, bool) {
+	if identity == "" {
+		return nil, false
+	}
+	dockerFeatureCache.Lock()
+	defer dockerFeatureCache.Unlock()
+	entry, found := dockerFeatureCache.entries[key]
+	if found && entry.identity == identity && time.Since(entry.at) < dockerFeatureTTL {
+		return maps.Clone(entry.features), true
+	}
+	return nil, false
+}
+
+// storeDockerFeatureCache records a fresh feature answer in the TTL cache.
+func storeDockerFeatureCache(identity, key string, features map[string]bool) {
+	if identity == "" {
+		return
+	}
+	dockerFeatureCache.Lock()
+	dockerFeatureCache.entries[key] = dockerFeatureEntry{identity: identity, features: maps.Clone(features), at: time.Now()}
+	dockerFeatureCache.Unlock()
+}
+
+// CachedDockerFeatures is DockerFeatures asked once per launcher and binary: the answer is kept per command and arguments, for as long as
+// the launcher file is the same one (device, inode, size and modification time) and at most dockerFeatureTTL. A failed probe is not kept.
+func CachedDockerFeatures(ctx context.Context, command string, args []string, dir string, env []string) (map[string]bool, error) {
+	_, identity, key := launcherProbeKey(command, args)
+	if features, ok := cachedDockerFeaturesLookup(identity, key); ok {
+		launcherProbeRemember(identity, key, features) // a successful probe, cached or fresh, refreshes the last-known-good
+		return features, nil
 	}
 	features, err := DockerFeatures(ctx, command, args, dir, env)
 	if err != nil {
 		return nil, err
 	}
-	if identity != "" {
-		dockerFeatureCache.Lock()
-		dockerFeatureCache.entries[key] = dockerFeatureEntry{identity: identity, features: maps.Clone(features), at: time.Now()}
-		dockerFeatureCache.Unlock()
-	}
+	launcherProbeRemember(identity, key, features)
+	storeDockerFeatureCache(identity, key, features)
 	return features, nil
+}
+
+// The feature probe a Docker turn's start runs (the pi, vibe and opencode adapters) bounds one attempt with
+// LauncherProbeAttempt and, when the launcher does not answer within it, asks again with a back-off until
+// LauncherProbeBudget has passed: a host whose disk I/O a heavy run saturates delays the launcher's own
+// `docker exec` by seconds, and a turn that would start must not fail for it. The numbers are variables beside
+// dockerFeatureTTL so a test can shrink them. The budget is deliberately under half of the supervisor's own
+// start-retry window (internal/supervisor, startRetryLimit, 60 s): the probe-timeout sentinel is a transient
+// state there, so a failed start is started again within that window, and the wait from the first transient
+// failure stays under startRetryLimit + startRetryMax + LauncherProbeBudget + LauncherProbeAttempt +
+// cmdprobe.Grace (see start_retry.go for the two layers, the grace and the worst case from the turn's start).
+// The whole stays far inside the two minutes a person would take to notice, and an answer the launcher row
+// reported at inspect time covers the first turn without any probe wait at all (SeedLauncherProbeLastGood).
+var (
+	// LauncherProbeAttempt bounds one probe attempt at a turn's start.
+	LauncherProbeAttempt = 10 * time.Second
+	// LauncherProbeBackoff is the pause after the first unanswered attempt; it doubles up to LauncherProbeBackoffMax.
+	LauncherProbeBackoff = 2 * time.Second
+	// LauncherProbeBackoffMax caps the doubling of the back-off.
+	LauncherProbeBackoffMax = 8 * time.Second
+	// LauncherProbeBudget is the whole wait for the launcher's answer, attempts and pauses together: two 10 s
+	// attempts with a 2 s pause between them, and at most LauncherProbeBudget+LauncherProbeAttempt for one start.
+	LauncherProbeBudget = 24 * time.Second
+	// LauncherProbeMaxAttempts caps how often the probe is asked within the budget.
+	LauncherProbeMaxAttempts = 4
+)
+
+// launcherProbeLastGood keeps the last answer each launcher gave the probe, keyed like dockerFeatureCache and valid
+// only while the launcher file is the same one (launcherIdentity), with no TTL: it is the fallback for a turn whose
+// probe budget ran out, not a cache. A successful probe refreshes it, the launcher row's answer seeds it at inspect
+// time (SeedLauncherProbeLastGood), and a failed one never removes it.
+var launcherProbeLastGood = struct {
+	sync.Mutex
+	entries map[string]lastGoodFeatureEntry
+}{entries: map[string]lastGoodFeatureEntry{}}
+
+type lastGoodFeatureEntry struct {
+	identity string
+	features map[string]bool
+}
+
+// SeedLauncherProbeLastGood records a launcher row's feature answer as the probe's last-known-good, so a turn whose
+// probe budget runs out before the launcher has ever answered a probe of ours can still start (the supervisor seeds
+// it when it inspects the launcher, launcher.go probeLauncherFeatures). The probe's answer does not depend on the
+// environment it was asked with — the launcher answers from its own script before it touches Docker — so the key,
+// the launcher's resolved path and the row's arguments, is the same one a turn's probe uses (ApplyLauncher puts the
+// row's command and args in the turn spec). It feeds the fallback only, never the TTL cache.
+func SeedLauncherProbeLastGood(command string, args []string, features map[string]bool) {
+	_, identity, key := launcherProbeKey(command, args)
+	if features == nil {
+		features = map[string]bool{}
+	}
+	launcherProbeRemember(identity, key, features)
+}
+
+// ProbedDockerFeatures is the feature probe of a Docker turn's start, on the shared cached path: a fresh answer
+// within dockerFeatureTTL is returned without asking (as CachedDockerFeatures does for the supervisor's own probes),
+// and a stale or missing one is probed for. Each attempt is bounded by LauncherProbeAttempt; only an attempt that
+// ran out of its own time (a context deadline) is retried, with a back-off, until LauncherProbeBudget has passed or
+// LauncherProbeMaxAttempts attempts have been made — a launcher that answers with an error, or whose parent context
+// is already over, fails at once. When the budget is exhausted and the same launcher file answered an earlier probe
+// (or its row reported the answer at inspect time), that last-known-good answer is used, with a logged warning;
+// otherwise the failure wraps ErrLauncherProbeTimeout with the elapsed time, whose text the start-failure report
+// carries as the reason. A caller context that ends with the last attempt ends the wait with that error instead:
+// no probe timeout of ours and no last-known-good answer for a turn that is already over.
+func ProbedDockerFeatures(ctx context.Context, command string, args []string, dir string, env []string) (map[string]bool, error) {
+	_, identity, key := launcherProbeKey(command, args)
+	if features, ok := cachedDockerFeaturesLookup(identity, key); ok {
+		launcherProbeRemember(identity, key, features) // a successful probe, cached or fresh, refreshes the last-known-good
+		return features, nil
+	}
+	start := time.Now()
+	attempts := 0
+	var lastErr error
+	for {
+		if ctx.Err() != nil && attempts > 0 {
+			return nil, lastErr // the turn itself is ending: a retry is moot
+		}
+		attempt, cancel := context.WithTimeout(ctx, LauncherProbeAttempt)
+		features, err := DockerFeatures(attempt, command, args, dir, env)
+		cancel()
+		attempts++
+		if err == nil {
+			launcherProbeRemember(identity, key, features)
+			storeDockerFeatureCache(identity, key, features)
+			return features, nil
+		}
+		lastErr = err
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		pause := LauncherProbeBackoff
+		for i := 1; i < attempts; i++ {
+			if pause *= 2; pause > LauncherProbeBackoffMax {
+				pause = LauncherProbeBackoffMax
+				break
+			}
+		}
+		if attempts >= LauncherProbeMaxAttempts || time.Since(start)+pause >= LauncherProbeBudget {
+			break
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, lastErr
+		case <-timer.C:
+		}
+	}
+	if ctx.Err() != nil {
+		// The caller's own context ended with the last attempt: the wait ends with that error, never with a probe
+		// timeout of ours and never with a last-known-good answer (a cancelled or expired turn context must not
+		// become a probe-timeout recovery, or be answered at all).
+		return nil, lastErr
+	}
+	if identity != "" {
+		launcherProbeLastGood.Lock()
+		entry, found := launcherProbeLastGood.entries[key]
+		launcherProbeLastGood.Unlock()
+		if found && entry.identity == identity {
+			log.Printf("adapter: the Docker launcher %s did not answer its feature probe within %s (%d attempts); using its last-known-good answer",
+				command, time.Since(start).Round(time.Second), attempts)
+			return maps.Clone(entry.features), nil
+		}
+	}
+	return nil, fmt.Errorf("%w after %s and %d attempts: %w", ErrLauncherProbeTimeout,
+		time.Since(start).Round(time.Millisecond), attempts, lastErr)
+}
+
+// launcherProbeRemember refreshes the last-known-good answer of one launcher after a successful probe.
+func launcherProbeRemember(identity, key string, features map[string]bool) {
+	if identity == "" {
+		return
+	}
+	launcherProbeLastGood.Lock()
+	launcherProbeLastGood.entries[key] = lastGoodFeatureEntry{identity: identity, features: maps.Clone(features)}
+	launcherProbeLastGood.Unlock()
 }
 
 // launcherIdentity names one version of a launcher file; empty when it cannot be read, which disables the cache for it.

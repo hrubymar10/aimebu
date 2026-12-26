@@ -203,6 +203,47 @@ func TestDockerTurnForwardsItsConfigurationByNameAndKeepsItOutOfArgv(t *testing.
 	}
 }
 
+// probeRetryTiming shrinks the turn-start feature probe's budget for one test (internal/adapter, ProbedDockerFeatures).
+func probeRetryTiming(t *testing.T, attempt, backoff, backoffMax, budget time.Duration, maxAttempts int) {
+	t.Helper()
+	oldAttempt, oldBackoff, oldBackoffMax, oldBudget, oldMaxAttempts := adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts
+	adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = attempt, backoff, backoffMax, budget, maxAttempts
+	t.Cleanup(func() {
+		adapter.LauncherProbeAttempt, adapter.LauncherProbeBackoff, adapter.LauncherProbeBackoffMax, adapter.LauncherProbeBudget, adapter.LauncherProbeMaxAttempts = oldAttempt, oldBackoff, oldBackoffMax, oldBudget, oldMaxAttempts
+	})
+}
+
+// A host whose disk I/O a heavy run saturates delays the launcher's feature probe past the first attempt's deadline:
+// the turn start retries the probe within its budget instead of failing, and the turn starts.
+func TestDockerTurnStartSurvivesAProbeThatAnswersAfterItsFirstDeadline(t *testing.T) {
+	root := t.TempDir()
+	count := filepath.Join(root, "count")
+	path := filepath.Join(root, "opencode-docker")
+	script := "#!/bin/sh\n" +
+		`if [ "$HARNESS_DOCKER_PRINT_FEATURES" = 1 ]; then` + "\n" +
+		"  n=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n" +
+		"  if [ \"$n\" = 1 ]; then sleep 30; fi\n" +
+		"  echo forward_env; exit 0\n" +
+		"fi\n" +
+		"cat " + fixture(t, "ok.jsonl") + "\n"
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	probeRetryTiming(t, 300*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond, time.Minute, 4)
+	a := &Adapter{Command: path, Variant: "docker"}
+	turn, err := a.Start(context.Background(), dockerSpec(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exit, err := drain(t, turn); err != nil || !exit.TerminalEvent {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+	data, err := os.ReadFile(count)
+	if err != nil || strings.TrimSpace(string(data)) != "2" {
+		t.Fatalf("the probe ran %q times, want 2: %v", data, err)
+	}
+}
+
 // A launcher that predates the feature probe would start the harness without its configuration or toolbox: the turn is refused before
 // anything runs, with the way out in the message.
 func TestDockerTurnRefusesALauncherThatCannotForwardTheEnvironment(t *testing.T) {

@@ -32,19 +32,33 @@ var (
 	startRetryTick = 250 * time.Millisecond
 )
 
+// The start-failure wait of a probe-timeout start is bounded by two layers whose waits must not multiply: the
+// adapter's probe budget (adapter.LauncherProbeBudget of attempts and pauses inside one start, with one attempt
+// of adapter.LauncherProbeAttempt past it) and this loop, which retries a transient failure while startRetryLimit
+// (60 s) from the first such failure has not passed, with a pause of at most startRetryMax (30 s) before the next
+// one. The wait from the first transient failure stays under startRetryLimit + startRetryMax + LauncherProbeBudget
+// + LauncherProbeAttempt + cmdprobe.Grace (60 + 30 + 24 + 10 + 1 = 125 s): a start the loop admitted before the
+// window's end runs its own probe budget out past it, and the launcher the attempt killed can hold the probe's
+// output pipe for cmdprobe.Grace (1 s) while the deadline is already spent, so the grace is part of that one
+// start's cost. Measured from the turn's start, the first start's own probe wait comes on top (another
+// LauncherProbeBudget + LauncherProbeAttempt + cmdprobe.Grace), so the worst case a turn waits before its
+// definite start failure is about 160 s. The recovery is one.
+
 // startRetryText matches what a launcher prints while its transient environment is not ready yet. Matching here,
 // at the detection, is what makes the retry; a report call must never match message text.
 var startRetryText = regexp.MustCompile(`(?i)(docker is not running|harness is not started)`)
 
 // startFailureTransient says a failed start's error is one of the transient launcher states: the Docker daemon
 // down (the error markDockerDownStart wraps, which exists only for a containerized delivery), the typed container
-// timeout (adapter.ErrHarnessContainerTimeout, retried at most once), or the launcher's own transient message in
-// the error's text.
+// timeout (adapter.ErrHarnessContainerTimeout, retried at most once), the launcher's own transient message in
+// the error's text, or an exhausted launcher-probe budget (adapter.ErrLauncherProbeTimeout: the adapter waited out
+// its own probe budget inside that start, and the window that is left of this one covers the next start's probe).
 func startFailureTransient(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, adapter.ErrDockerUnavailable) || errors.Is(err, adapter.ErrHarnessContainerTimeout) {
+	if errors.Is(err, adapter.ErrDockerUnavailable) || errors.Is(err, adapter.ErrHarnessContainerTimeout) ||
+		errors.Is(err, adapter.ErrLauncherProbeTimeout) {
 		return true
 	}
 	return startRetryText.MatchString(err.Error())

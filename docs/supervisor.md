@@ -1193,7 +1193,20 @@ ends the wait at once, and the turn is reported as the stop's cancel. After the
 window the last error is reported as the definite start failure, and recovery
 shows it and offers Retry or Abandon without a diagnostic or a warning that
 work may have run, as before. A missing tools access error tells the owner to
-start the agent again before retrying.
+start the agent again before retrying. A Docker launcher feature probe that
+does not answer is retried inside the adapter before the start ever fails
+(docs/adapter.md, the probe's own budget); when that budget runs out the start
+fails with the reason that the host was too slow to answer the probe, with the
+elapsed time, and that reason is a transient state of its own: the start is
+retried inside the same window as a daemon-down start, so the wait from the
+first transient failure stays under `startRetryLimit + startRetryMax +
+LauncherProbeBudget + LauncherProbeAttempt + cmdprobe.Grace` (125 s at the
+defaults; the grace is what a launcher the attempt killed can hold the probe's
+output pipe for), from the turn's start about 160 s with the first start's own
+probe wait on top, and the recovery is one. A start whose launcher row was
+inspected before carries the
+row's feature answer as the probe's last-known-good, so the first start after a
+restart does not wait the budget out on a host that answers slowly.
 The stored session's nothing-left-to-compact refusal (Pi's exact `Nothing to
 compact (session too small)`, typed `adapter.ErrSessionUncompactable`) is not
 a failed start: the adapter treats the automatic pre-turn refusal as a no-op

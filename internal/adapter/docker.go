@@ -150,6 +150,12 @@ var ErrDockerUnavailable = errors.New("Docker daemon unavailable")
 // (internal/adapter/pi/layer.go, layerAgentDir) and matched by error kind.
 var ErrHarnessContainerTimeout = errors.New("harness container timed out")
 
+// ErrLauncherProbeTimeout means a Docker turn's feature probe did not answer within its retry budget
+// (ProbedDockerFeatures): the host was too slow to answer, not the launcher broken. The start-failure report carries
+// the error's text as the reason, so the recovery names the cause and the elapsed time; classification and any retry
+// decision match the sentinel with errors.Is, never the message text.
+var ErrLauncherProbeTimeout = errors.New("the host was too slow to answer the Docker launcher feature probe")
+
 // ErrLauncherKilled means the harness launcher command ended on a signal rather than exiting on its own. The
 // supervisor records it as its own start-failure category, by error kind; a parent cancellation or deadline is
 // never classified as this (the layer checks the parent context first).

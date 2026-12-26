@@ -375,6 +375,11 @@ func probeLauncherFeaturesWithTimeout(row *protocol.LauncherRow, def protocol.La
 		row.Features = append(row.Features, feature)
 	}
 	sort.Strings(row.Features)
+	// The row's answer is also the probe's last-known-good (in memory only): a turn whose own probe budget runs
+	// out before this launcher has ever answered one of ours starts on it (adapter.SeedLauncherProbeLastGood).
+	// The probe's args are the row's, which ApplyLauncher puts in every turn spec, and the answer does not depend
+	// on the environment it was asked with, so the key a turn's probe computes is this launcher's.
+	adapter.SeedLauncherProbeLastGood(path, def.Args, report.Features)
 	// A tool that is handed a variable by name (the agent's key, or its configuration) needs forward_env; Claude asks for the features as well to know
 	// whether its sessions are shared with the host.
 	if adapter.DockerNeedsForwardEnv(def.Tool) && !report.Features[adapter.FeatureForwardEnv] {

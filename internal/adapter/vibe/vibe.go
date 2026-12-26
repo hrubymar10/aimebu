@@ -248,9 +248,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 		protected = append(protected, "HARNESS_DOCKER_FORWARD_ENV="+strings.Join(forwarded, ","), "VIBE_LAUNCH_FLAGS=")
 		// An older launcher would run the harness without any of this: refuse it here, before the turn starts.
-		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-		features, err := adapter.DockerFeatures(probe, command, spec.LauncherArgs, spec.CheckoutPath, env)
-		cancel()
+		// A slow host delays the probe, within its retry budget, instead of failing the turn (ProbedDockerFeatures).
+		features, err := adapter.ProbedDockerFeatures(ctx, command, spec.LauncherArgs, spec.CheckoutPath, env)
 		if err == nil {
 			err = adapter.CheckDockerFeature(features, "Vibe", command, adapter.FeatureForwardEnv)
 		}

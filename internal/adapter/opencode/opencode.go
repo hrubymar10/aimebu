@@ -227,9 +227,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if docker {
 		env, forwarded := dockerEnv(filepath.Join(visibleRuntime, "config"), filepath.Join(visibleRuntime, "opencode.db"), string(configJSON), append(providerKeys[:len(providerKeys):len(providerKeys)], ownEnv...), spec.LauncherEnvRefs)
 		// An older launcher would run the harness without any of this: refuse it here, before the turn starts, not after a spawn that looked fine.
-		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-		features, err := adapter.DockerFeatures(probe, command, spec.LauncherArgs, spec.CheckoutPath, env)
-		cancel()
+		// A slow host delays the probe, within its retry budget, instead of failing the turn (ProbedDockerFeatures).
+		features, err := adapter.ProbedDockerFeatures(ctx, command, spec.LauncherArgs, spec.CheckoutPath, env)
 		if err == nil {
 			err = adapter.CheckDockerFeature(features, "OpenCode", command, adapter.FeatureForwardEnv)
 		}

@@ -15,17 +15,21 @@ import (
 type StartFailureCategory string
 
 const (
-	StartFailureDockerUnavailable               StartFailureCategory = "docker_unavailable"
-	StartFailureDockerContainerTimeout          StartFailureCategory = "docker_container_timeout"
-	StartFailureDockerHarnessNotStarted         StartFailureCategory = "docker_harness_not_started"
-	StartFailureDockerWorktreeNotMounted        StartFailureCategory = "docker_worktree_not_mounted"
-	StartFailureHarnessImageOutdated            StartFailureCategory = "harness_image_outdated"
-	StartFailureLauncherKilled                  StartFailureCategory = "launcher_killed"
-	StartFailureResourceExhausted               StartFailureCategory = "resource_exhausted"
-	StartFailureDiskFull                        StartFailureCategory = "disk_full"
-	StartFailureWarmProcessUnconfirmed          StartFailureCategory = "warm_process_unconfirmed"
-	StartFailureKeepaliveScopeUnconfirmed       StartFailureCategory = "keepalive_scope_unconfirmed"
-	StartFailureLegacySessionCopyRejected       StartFailureCategory = "legacy_session_copy_rejected"
+	StartFailureDockerUnavailable         StartFailureCategory = "docker_unavailable"
+	StartFailureDockerContainerTimeout    StartFailureCategory = "docker_container_timeout"
+	StartFailureDockerHarnessNotStarted   StartFailureCategory = "docker_harness_not_started"
+	StartFailureDockerWorktreeNotMounted  StartFailureCategory = "docker_worktree_not_mounted"
+	StartFailureHarnessImageOutdated      StartFailureCategory = "harness_image_outdated"
+	StartFailureLauncherKilled            StartFailureCategory = "launcher_killed"
+	StartFailureResourceExhausted         StartFailureCategory = "resource_exhausted"
+	StartFailureDiskFull                  StartFailureCategory = "disk_full"
+	StartFailureWarmProcessUnconfirmed    StartFailureCategory = "warm_process_unconfirmed"
+	StartFailureKeepaliveScopeUnconfirmed StartFailureCategory = "keepalive_scope_unconfirmed"
+	StartFailureLegacySessionCopyRejected StartFailureCategory = "legacy_session_copy_rejected"
+	// StartFailureLauncherDeadline names what happened, not the one wait that causes it today: a start-time deadline
+	// the launcher owed us an answer within ran out. Today that is the Docker launcher's feature probe budget
+	// (adapter.ErrLauncherProbeTimeout); another launcher answer deadline can map to it without a new category.
+	StartFailureLauncherDeadline                StartFailureCategory = "launcher_deadline"
 	StartFailureContextOverflowCompactionFailed StartFailureCategory = "context_overflow_compaction_failed"
 	StartFailureInvalidTurnSpec                 StartFailureCategory = "invalid_turn_spec"
 	StartFailureHarnessBinaryMissing            StartFailureCategory = "harness_binary_missing"
@@ -39,7 +43,7 @@ func (c StartFailureCategory) Valid() bool {
 	case StartFailureDockerUnavailable, StartFailureDockerContainerTimeout, StartFailureDockerHarnessNotStarted,
 		StartFailureDockerWorktreeNotMounted, StartFailureHarnessImageOutdated, StartFailureLauncherKilled,
 		StartFailureResourceExhausted, StartFailureDiskFull, StartFailureWarmProcessUnconfirmed,
-		StartFailureKeepaliveScopeUnconfirmed, StartFailureLegacySessionCopyRejected,
+		StartFailureKeepaliveScopeUnconfirmed, StartFailureLegacySessionCopyRejected, StartFailureLauncherDeadline,
 		StartFailureContextOverflowCompactionFailed, StartFailureInvalidTurnSpec, StartFailureHarnessBinaryMissing,
 		StartFailureUnknown:
 		return true
@@ -52,7 +56,7 @@ func (c StartFailureCategory) Valid() bool {
 func (c StartFailureCategory) warning() bool {
 	switch c {
 	case StartFailureResourceExhausted, StartFailureWarmProcessUnconfirmed, StartFailureDockerHarnessNotStarted,
-		StartFailureDockerContainerTimeout, StartFailureContextOverflowCompactionFailed:
+		StartFailureDockerContainerTimeout, StartFailureContextOverflowCompactionFailed, StartFailureLauncherDeadline:
 		return true
 	}
 	return false
@@ -84,6 +88,11 @@ func startFailureCategory(startErr error, exit adapter.ExitInfo) StartFailureCat
 		return StartFailureKeepaliveScopeUnconfirmed
 	case errors.Is(startErr, errLegacySessionCopyRejected):
 		return StartFailureLegacySessionCopyRejected
+	case errors.Is(startErr, adapter.ErrLauncherProbeTimeout):
+		// The adapter's own probe deadline ran out: the host was too slow to answer the launcher's feature probe. A
+		// machine condition, reported as a warning like the other recoverable degradations; another launcher answer
+		// deadline belongs here too (StartFailureLauncherDeadline names what happened, not this one probe).
+		return StartFailureLauncherDeadline
 	case errors.Is(startErr, adapter.ErrContextOverflowCompactionFailed):
 		return StartFailureContextOverflowCompactionFailed
 	case exit.ResourceNeverStarted:
