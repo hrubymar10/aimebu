@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/processid"
@@ -87,7 +88,7 @@ func beginOperation(root, op, target string) (*operationMarker, error) {
 		}
 		temp, err := createOperationTemp(opsRoot, operationTempPrefix+nonce+"-*")
 		if err != nil {
-			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+			if retry && operationDirectoryRetryable(opsRoot, opsInfo, err) {
 				continue
 			}
 			removeEmptyOperationDirectory(opsRoot, opsInfo)
@@ -114,7 +115,7 @@ func beginOperation(root, op, target string) (*operationMarker, error) {
 		finalPath := filepath.Join(opsRoot, nonce+operationMarkerSuffix)
 		if err := renameOperationTemp(tempPath, finalPath); err != nil {
 			_ = os.Remove(tempPath)
-			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+			if retry && operationDirectoryRetryable(opsRoot, opsInfo, err) {
 				continue
 			}
 			removeEmptyOperationDirectory(opsRoot, opsInfo)
@@ -133,8 +134,10 @@ func (m *operationMarker) remove() {
 	}
 }
 
-// removeEmptyOperationDirectory removes opsRoot only while it is still the directory the marker was written into, so
-// cleanup after a failed write or remove cannot delete a fresh .ops another operation just recreated at the same path.
+// removeEmptyOperationDirectory tries to remove opsRoot when the path still names the directory the marker was written
+// into, so cleanup after a failed write or remove does not normally delete a fresh .ops another operation recreated at
+// the same path. It compares os.SameFile alone, so a reused inode can defeat that check, but os.Remove only removes an
+// empty directory.
 func removeEmptyOperationDirectory(opsRoot string, expected os.FileInfo) {
 	if expected == nil {
 		return
@@ -146,9 +149,9 @@ func removeEmptyOperationDirectory(opsRoot string, expected os.FileInfo) {
 	_ = os.Remove(opsRoot)
 }
 
-// operationDirectoryGoneOrReplaced decides the retry after a failed CreateTemp or rename by rechecking the directory,
-// not by matching a platform errno alone: on macOS (APFS) creating or renaming an entry in a directory another goroutine
-// is removing at that moment can fail with EINVAL, where Linux returns ENOENT.
+// operationDirectoryGoneOrReplaced decides the retry after a failed CreateTemp, rename or directory read by rechecking
+// the directory: on macOS (APFS) creating, renaming or reading an entry in a directory another goroutine is removing at
+// that moment can fail with EINVAL, where Linux returns ENOENT.
 func operationDirectoryGoneOrReplaced(opsRoot string, expected os.FileInfo) bool {
 	current, err := os.Lstat(opsRoot)
 	if errors.Is(err, os.ErrNotExist) {
@@ -158,6 +161,16 @@ func operationDirectoryGoneOrReplaced(opsRoot string, expected os.FileInfo) bool
 		return false
 	}
 	return expected == nil || !os.SameFile(expected, current)
+}
+
+// operationDirectoryRetryable reports whether a failed .ops directory operation is the removal race that a bounded
+// retry heals. It does not rely on os.SameFile alone: a removed and recreated directory may be assigned the freed inode
+// number, making the identity check see one directory, and an EINVAL or ENOENT from the race still needs a retry.
+func operationDirectoryRetryable(opsRoot string, expected os.FileInfo, err error) bool {
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return operationDirectoryGoneOrReplaced(opsRoot, expected)
 }
 
 // ensureOperationDirectory creates .aimebu/worktrees/.ops without following a symlinked .aimebu or worktrees parent.
@@ -220,8 +233,9 @@ func checkActiveOperations(opsRoot string, own *operationMarker) error {
 		if err != nil {
 			// The same directory-removal race beginOperation handles: a concurrent operation can remove or replace .ops
 			// between the marker write and this read, and on macOS read then fails with EINVAL rather than ENOENT. Recheck
-			// the directory identity before deciding; a replaced .ops is read again so its new markers are seen.
-			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+			// the directory identity and the transient errno before deciding; a replaced .ops is read again so its new
+			// markers are seen.
+			if retry && operationDirectoryRetryable(opsRoot, opsInfo, err) {
 				continue
 			}
 			if errors.Is(err, os.ErrNotExist) {
@@ -278,7 +292,7 @@ func checkActiveOperations(opsRoot string, own *operationMarker) error {
 // liveOperationTargets returns the targets named by live operation markers under opsRoot, for the leftover-trash sweep: a trash
 // directory that overlaps one of them is left alone. An unreadable, incomplete or unknown-owner marker keeps the caller from
 // sweeping anything (the error is returned; when unsure, keep). A gone .ops is no markers, and a read race is retried with the
-// same directory-identity check as checkActiveOperations.
+// same errno-and-directory-identity retry as checkActiveOperations.
 func liveOperationTargets(opsRoot string) ([]string, error) {
 	for attempt := 0; ; attempt++ {
 		retry := attempt < operationMarkerDirectoryRetryLimit
@@ -291,7 +305,7 @@ func liveOperationTargets(opsRoot string) ([]string, error) {
 		}
 		entries, err := readOperationDir(opsRoot)
 		if err != nil {
-			if retry && operationDirectoryGoneOrReplaced(opsRoot, opsInfo) {
+			if retry && operationDirectoryRetryable(opsRoot, opsInfo, err) {
 				continue
 			}
 			if errors.Is(err, os.ErrNotExist) {

@@ -682,3 +682,129 @@ func TestCheckActiveOperationsRetriesAndReadsReplacedOpsDirectory(t *testing.T) 
 		t.Fatalf("read seam calls=%d, want 1", calls)
 	}
 }
+
+func TestCheckActiveOperationsRetriesTransientReadErrorOnUnreplacedOpsDirectory(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_check_einval")
+	opsRoot := markerFolder(t, root)
+	marker, err := beginOperation(root, "test", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.remove()
+	writeTestOperationMarker(t, root, "ensure", target, os.Getpid(), currentProcessStartString(t), "live-einval-read")
+	orig := readOperationDir
+	reads := 0
+	injected := false
+	readOperationDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == opsRoot {
+			reads++
+			if !injected {
+				injected = true
+				return nil, &os.PathError{Op: "readdir", Path: opsRoot, Err: syscall.EINVAL}
+			}
+		}
+		return orig(dir)
+	}
+	t.Cleanup(func() { readOperationDir = orig })
+	err = checkActiveOperations(opsRoot, marker)
+	if code := testWorktreeErrorCode(err); code != "worktree_operation_active" {
+		t.Fatalf("checkActiveOperations error=%v code=%q, want worktree_operation_active after a retried transient read error", err, code)
+	}
+	if reads != 2 {
+		t.Fatalf("read seam calls=%d, want 2", reads)
+	}
+}
+
+func TestLiveOperationTargetsRetriesTransientReadErrorOnUnreplacedOpsDirectory(t *testing.T) {
+	root := repoFixture(t)
+	target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_targets_einval")
+	opsRoot := markerFolder(t, root)
+	writeTestOperationMarker(t, root, "ensure", target, os.Getpid(), currentProcessStartString(t), "live-einval-targets")
+	orig := readOperationDir
+	reads := 0
+	injected := false
+	readOperationDir = func(dir string) ([]os.DirEntry, error) {
+		if dir == opsRoot {
+			reads++
+			if !injected {
+				injected = true
+				return nil, &os.PathError{Op: "readdir", Path: opsRoot, Err: syscall.EINVAL}
+			}
+		}
+		return orig(dir)
+	}
+	t.Cleanup(func() { readOperationDir = orig })
+	targets, err := liveOperationTargets(opsRoot)
+	if err != nil {
+		t.Fatalf("liveOperationTargets failed after a retried transient read error: %v", err)
+	}
+	if len(targets) != 1 || targets[0] != target {
+		t.Fatalf("liveOperationTargets targets=%v, want [%s]", targets, target)
+	}
+	if reads != 2 {
+		t.Fatalf("read seam calls=%d, want 2", reads)
+	}
+}
+
+func TestOperationDirectoryReadBoundsPersistentEINVAL(t *testing.T) {
+	t.Run("checkActiveOperations", func(t *testing.T) {
+		root := repoFixture(t)
+		target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_check_einval_bound")
+		opsRoot := markerFolder(t, root)
+		marker, err := beginOperation(root, "test", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer marker.remove()
+		orig := readOperationDir
+		calls := 0
+		readOperationDir = func(dir string) ([]os.DirEntry, error) {
+			if dir == opsRoot {
+				calls++
+				return nil, &os.PathError{Op: "readdir", Path: opsRoot, Err: syscall.EINVAL}
+			}
+			return orig(dir)
+		}
+		t.Cleanup(func() { readOperationDir = orig })
+		err = checkActiveOperations(opsRoot, marker)
+		if !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("checkActiveOperations error=%v, want the persistent EINVAL", err)
+		}
+		if code := testWorktreeErrorCode(err); code != "" {
+			t.Fatalf("checkActiveOperations error=%v code=%q, want the raw unwrapped error", err, code)
+		}
+		if calls != operationMarkerDirectoryRetryLimit+1 {
+			t.Fatalf("read seam calls=%d, want %d", calls, operationMarkerDirectoryRetryLimit+1)
+		}
+	})
+	t.Run("liveOperationTargets", func(t *testing.T) {
+		root := repoFixture(t)
+		target := filepath.Join(root, ".aimebu", "worktrees", "room_marker_targets_einval_bound")
+		opsRoot := markerFolder(t, root)
+		writeTestOperationMarker(t, root, "ensure", target, os.Getpid(), currentProcessStartString(t), "live-einval-bound")
+		orig := readOperationDir
+		calls := 0
+		readOperationDir = func(dir string) ([]os.DirEntry, error) {
+			if dir == opsRoot {
+				calls++
+				return nil, &os.PathError{Op: "readdir", Path: opsRoot, Err: syscall.EINVAL}
+			}
+			return orig(dir)
+		}
+		t.Cleanup(func() { readOperationDir = orig })
+		targets, err := liveOperationTargets(opsRoot)
+		if len(targets) != 0 {
+			t.Fatalf("liveOperationTargets targets=%v, want none", targets)
+		}
+		if !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("liveOperationTargets error=%v, want the persistent EINVAL", err)
+		}
+		if code := testWorktreeErrorCode(err); code != "" {
+			t.Fatalf("liveOperationTargets error=%v code=%q, want the raw unwrapped error", err, code)
+		}
+		if calls != operationMarkerDirectoryRetryLimit+1 {
+			t.Fatalf("read seam calls=%d, want %d", calls, operationMarkerDirectoryRetryLimit+1)
+		}
+	})
+}

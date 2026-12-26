@@ -842,8 +842,13 @@ those markers: an overlapping marker whose owner is live (the recorded start
 matches the pid) or whose process state cannot be determined refuses with
 typed `worktree_operation_active`; markers whose owner is gone or whose pid
 now belongs to a process with a different start are ignored and cleaned, and
-the operation's own marker is excluded. The marker folder is reserved and is
-never listed or removed as an orphan worktree.
+the operation's own marker is excluded. A directory read, temp-marker create
+or rename that races another operation removing or replacing `.ops` (on macOS
+APFS `EINVAL`, on Linux `ENOENT`) is retried within a bounded limit, and a
+replaced `.ops` is read again so its markers are seen; the retry does not rely
+on directory identity alone, since a removed and recreated folder can reuse the
+freed inode number. The marker folder is reserved and is never listed or
+removed as an orphan worktree.
 
 Once a manual, closed-room or orphan removal passes its safety checks, it
 moves the worktree folder to a hidden `.aimebu/worktrees/.trash-<id>` entry and
