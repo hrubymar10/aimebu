@@ -1,10 +1,11 @@
 package task
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/goccy/go-json"
 )
 
 // The stand-in launcher is the harness the replay cases drive: an executable
