@@ -322,6 +322,17 @@ func TestStoppedNormalTurnNoticeNamesTurnKindAndSource(t *testing.T) {
 	if body != want {
 		t.Fatalf("notice=%q, want %q", body, want)
 	}
+	var payload string
+	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='turn_limit_continuation'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["origin_turn_id"] != f.turn.ID || fields["turn_kind"] != "normal" || fields["source_summary"] != "first line second line" {
+		t.Fatalf("payload=%s, want origin_turn_id, turn_kind normal and source_summary", payload)
+	}
 }
 
 // A scheduled note's stopped turn names the exact turn id, the kind scheduled, and the schedule's source body.
@@ -371,6 +382,17 @@ func TestStoppedScheduledTurnNoticeNamesTurnKindAndSource(t *testing.T) {
 	if body != want {
 		t.Fatalf("notice=%q, want %q", body, want)
 	}
+	var payload string
+	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='turn_limit_continuation'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["origin_turn_id"] != f.turn.ID || fields["turn_kind"] != "scheduled" || fields["source_summary"] != "check the queue" {
+		t.Fatalf("payload=%s, want origin_turn_id, turn_kind scheduled and source_summary", payload)
+	}
 }
 
 // An old supervisor with no recognizable deadline evidence keeps the previous generic fallback wording.
@@ -389,7 +411,42 @@ func TestOldSupervisorStopNoticeKeepsFallbackWording(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='turn_limit_continuation'`).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if body != turnLimitContinuationNote || strings.Contains(payload, "limit_message") || strings.Contains(payload, f.turn.ID+" (normal)") {
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if body != turnLimitContinuationNote || len(fields) != 2 || fields["reason"] != "stalled" || fields["origin_turn_id"] != f.turn.ID || strings.Contains(payload, "limit_message") || strings.Contains(payload, f.turn.ID+" (normal)") {
 		t.Fatalf("fallback body=%q payload=%s", body, payload)
+	}
+}
+
+// A source summary that already ends in a stop keeps one stop in the notice.
+func TestStoppedTurnSourceEndingInPeriodKeepsOneStop(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE message SET body=? WHERE id=?`, "Already done.", f.note.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 124, ErrorEvent: protocol.IdleTurnLimitReason(30 * time.Minute), LimitStall: true}); err != nil {
+		t.Fatal(err)
+	}
+	var body, payload string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='turn_limit_continuation'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	want := "Turn " + f.turn.ID + " (normal) was stopped after 30m without output while answering: Already done. Check state and continue; keep commands short."
+	if body != want {
+		t.Fatalf("notice=%q, want %q", body, want)
+	}
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["source_summary"] != "Already done." {
+		t.Fatalf("payload=%s, want source_summary Already done.", payload)
 	}
 }

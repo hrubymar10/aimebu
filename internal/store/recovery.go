@@ -150,6 +150,12 @@ type stoppedTurnDescriptor struct {
 	Source string
 }
 
+// recognized reports whether the descriptor names a stopped ordinary or scheduled turn with a source summary, the shape
+// the new stop notice and its room event carry. An older supervisor's fallback and a keep-alive carry no descriptor.
+func (s stoppedTurnDescriptor) recognized() bool {
+	return s.TurnID != "" && (s.Kind == stoppedTurnNormal || s.Kind == stoppedTurnScheduled) && s.Source != ""
+}
+
 // classifyStoppedTurn builds the stopped-turn descriptor before store recovery. A turn that committed an empty answer,
 // or that was given no notes at all (a non-work turn), is KeepAlive: it is dropped silently rather than continued or
 // turned into a recovery card. A scheduled note gives the turn kind scheduled; every other source is normal.
@@ -261,12 +267,12 @@ func turnLimitNote(reason, workTree string, stopped stoppedTurnDescriptor) strin
 	message := turnLimitMessage(reason)
 	if message == "" {
 		message = "stopped by the turn limit"
-	} else if stopped.TurnID != "" && (stopped.Kind == stoppedTurnNormal || stopped.Kind == stoppedTurnScheduled) && stopped.Source != "" {
+	} else if stopped.recognized() {
 		note := "Turn " + stopped.TurnID + " (" + string(stopped.Kind) + ") was " + message
 		if workTree != "" {
 			note += " (work tree at the kill: " + workTree + ")"
 		}
-		return note + " while answering: " + stopped.Source + ". Check state and continue; keep commands short."
+		return note + " while answering: " + sentenceEnd(stopped.Source) + " Check state and continue; keep commands short."
 	}
 	note := "your previous turn was " + message
 	if workTree != "" {
@@ -365,11 +371,16 @@ func (tx *Tx) createResourceContinuation(originID, detail string, exitCode int) 
 //
 // workTree is the supervisor's description of the checkout at the kill (see adapter.ExitInfo.WorkTree), "" when it had none: it goes into
 // the note and the event's payload (work_tree). stopped is the authoritative descriptor classified before recovery;
-// its kind normal or scheduled selects the new stop notice, and KeepAlive is dropped by the caller without reaching here.
+// its kind normal or scheduled selects the new stop notice and adds turn_kind and source_summary to the event payload
+// (origin_turn_id names the stopped turn), and KeepAlive is dropped by the caller without reaching here.
 func (tx *Tx) createLimitContinuation(originID, reason, workTree string, stopped stoppedTurnDescriptor) (bool, error) {
 	payload := map[string]string{"reason": reason}
 	if message := turnLimitMessage(reason); message != "" {
 		payload["limit_message"] = strings.ToUpper(message[:1]) + message[1:]
+		if stopped.recognized() {
+			payload["turn_kind"] = string(stopped.Kind)
+			payload["source_summary"] = stopped.Source
+		}
 	}
 	if workTree != "" {
 		payload["work_tree"] = workTree

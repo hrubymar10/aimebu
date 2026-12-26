@@ -53,7 +53,12 @@ export function describeEvent(event, names = {}) {
   const agent = event.agent_id && (event.names?.[event.agent_id] || names.agentName?.(event.agent_id) || event.agent_id);
   const room = event.room_id && names.roomTitle?.(event.room_id);
   const where = [agent, room].filter(Boolean).join(' · ');
-  if (event.kind === 'turn_limit_continuation' && payload.limit_message) return { text: `${payload.limit_message}: continuing on its own`, where, details: payload.work_tree || '' };
+  if (event.kind === 'turn_limit_continuation' && payload.limit_message) {
+    // Newer events name the stopped turn (origin_turn_id, turn_kind, source_summary) beside the deadline; an older payload keeps the old row.
+    const known = payload.origin_turn_id && (payload.turn_kind === 'normal' || payload.turn_kind === 'scheduled') && payload.source_summary;
+    const stopped = known ? ` · Turn ${payload.origin_turn_id} (${payload.turn_kind}) while answering: ${payload.source_summary}` : '';
+    return { text: `${payload.limit_message}: continuing on its own${stopped}`, where, details: payload.work_tree || '' };
+  }
   if (event.kind.startsWith('turn_resource_')) return { text: parts[0], where, details: `${payload.detail} · next ${absoluteTime(payload.next_attempt_at)}` };
   const person = id => (id && event.names?.[id]) || '';
   if (event.kind.startsWith('user_')) {

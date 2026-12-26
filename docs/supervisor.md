@@ -1973,11 +1973,13 @@ commands short.` The deadline wording stays accurate for each limit (the wall
 clock cap, an idle stop without output, or a warm harness that did not
 acknowledge its prompt). The note keeps the work tree at the kill when there
 is one, inside the same sentence. The room's system event names the same
-deadline and value; its payload carries `limit_message` and `work_tree` when
-available. A scheduled note is identified by its internal `scheduled` wake
-reason, not by a new public protocol mode. An older supervisor with no
-recognizable deadline evidence, or a turn without a source summary, keeps the
-previous generic wording. This means a
+stopped turn id, kind and source summary beside the deadline and value; its
+payload carries `limit_message`, `work_tree`, `turn_kind` and `source_summary`
+when available, with `origin_turn_id` naming the stopped turn. A scheduled
+note is identified by its internal `scheduled` wake reason, not by a new
+public protocol mode. An older supervisor with no recognizable deadline
+evidence, or a turn without a source summary, keeps the previous generic
+wording, payload and event rendering. This means a
 long but legitimate turn does not wait for a person. Only when that
 continuation turn is limit-killed too does the agent fall back to the
 ordinary failure path: the turn's notes become `unknown`, the agent is

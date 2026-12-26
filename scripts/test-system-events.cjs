@@ -40,6 +40,17 @@ assert.equal(limit({ reason: 'turn exceeded the 1h30m0s turn limit', limit_messa
 assert.equal(limit({ reason: 'turn produced no output for 30m0s (AIMEBU_TURN_IDLE)', limit_message: 'Stopped after 30m without output' }).text, 'Stopped after 30m without output: continuing on its own');
 assert.equal(limit({ reason: 'stalled' }).text, 'Turn limit reached: continuing on its own');
 assert.equal(limit({ limit_message: 'Stopped by the 1h30m turn cap', work_tree: 'tip abc, tree clean' }).details, 'tip abc, tree clean');
+// A recognized stopped turn is named with its id, kind and source summary; old payloads keep the fallback wording above.
+let limitView = limit({ reason: 'turn produced no output for 30m0s (AIMEBU_TURN_IDLE)', limit_message: 'Stopped after 30m without output', origin_turn_id: 'turn_123', turn_kind: 'normal', source_summary: 'first line second line', work_tree: 'tip abc, tree clean' });
+assert.equal(limitView.text, 'Stopped after 30m without output: continuing on its own · Turn turn_123 (normal) while answering: first line second line');
+assert.equal(limitView.details, 'tip abc, tree clean');
+limitView = limit({ limit_message: 'Stopped by the 1h30m turn cap', origin_turn_id: 'turn_456', turn_kind: 'scheduled', source_summary: 'check the queue' });
+assert.equal(limitView.text, 'Stopped by the 1h30m turn cap: continuing on its own · Turn turn_456 (scheduled) while answering: check the queue');
+assert.equal(limitView.details, '');
+assert.equal(limit({ limit_message: 'Stopped after 30m without output', origin_turn_id: 'turn_1', turn_kind: 'normal' }).text, 'Stopped after 30m without output: continuing on its own', 'a partial descriptor keeps the fallback wording');
+limitView = limit({ limit_message: 'Stopped after 30m without output', origin_turn_id: 'turn_9', turn_kind: 'normal', source_summary: '<img src=x onerror=alert(1)> & "quoted"' });
+assert.equal(limitView.text, 'Stopped after 30m without output: continuing on its own · Turn turn_9 (normal) while answering: <img src=x onerror=alert(1)> & "quoted"', 'markup in the summary stays text');
+assert.doesNotMatch(source, /innerHTML/, 'the feed renders event text as Preact text, never with innerHTML');
 
 // The label and the payload's own kind + detail are shown.
 let view = describe(alert({ kind: 'reauth_required', detail: 'claude/main: the provider rejected the refresh token' }));
