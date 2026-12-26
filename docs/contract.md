@@ -3851,6 +3851,22 @@ CLI takes that same lock before opening the database to snapshot it.
   sends the frame only when the `command_run` that started the job carried a
   `stall_seconds` above 0 (an older server never does), so a server that does
   not know the frame never receives one.
+- M→S `tool_stalled{v, agent_id, generation, turn_id, tool_stall:{
+  agent_id, generation, turn_id, tool?, command?, stalled_seconds}}` — one
+  report of a turn whose tool call has stayed open with no adapter events for
+  the hung-tool watchdog's threshold (15 minutes; docs/supervisor.md, "The
+  hung-tool report"). It changes no turn state and is never acknowledged: the
+  turn keeps running and its own limits still bound it, an ack level an older
+  server does not know would end the supervisor's connection, and the
+  supervisor's own once-per-episode rule bounds the reports. `tool` and
+  `command` are truncated and redacted before they are sent, and are empty
+  when the harness announces no tool (the watchdog then watched a tool
+  process). The server posts the notice (reason `tool_stalled`) to the manager
+  resolved as for the idle-worker notice (the fresh assigner of that turn, else
+  its durable owner, else an active lead) for each report of a turn it still
+  holds as `pending` or `running`, and records nothing for a turn that has
+  already ended. The frame is applied in the agent's own inbound queue, and a
+  rejected or failed frame is never answered with an `error` frame.
 - M→S `background_job_ended{v, agent_id, generation}` — the agent's live
   (warm) harness process answered, between turns, a query it ran on its own
   because a background job the agent had started ended (Claude Code's
@@ -3942,7 +3958,8 @@ CLI takes that same lock before opening the database to snapshot it.
   its waiter without mutating the snapshot), so results stay ordered with
   `harness_status` and `launcher_status`. Agent-scoped frames (`spawn_result`,
   `ack`, `activity`, `usage`, `compaction`, `native_session_started`, `answer`,
-  `process`, `warm_process_ended`, `background_job_ended`, `keep_alive`, whose
+  `process`, `warm_process_ended`, `background_job_ended`, `tool_stalled`,
+  `keep_alive`, whose
   agent is carried in `keep_alive.agent_id`) form one bounded FIFO per agent,
   applied one at a time in arrival order. Any other type takes the existing
   authorisation and unknown-agent-frame error path on the agent lane named by
@@ -4657,6 +4674,19 @@ Computed in the message-insert transaction; every decision → note or
   hands the note to its manager (its durable owner while active and healthy,
   else an active project lead) in a seat that reaches them; a closed room, or a manager with
   no seat, gets no note: the event records `not_woken`;
+- a turn whose tool call has stayed open with no events for the hung-tool
+  watchdog's threshold (`tool_stalled`, default 15 minutes) → its agent's
+  manager, reason `tool_stalled`, with the system message the report writes
+  (the agent, the tool, its command line and how long it has been silent) in
+  the worker's room when the manager is seated there, else in a seat of its
+  own. The manager is resolved as for the idle-worker notice (the fresh
+  assigner of that turn, else its durable owner, else an active lead). The
+  report changes no turn state and the turn's own limits still bound
+  it; one note per episode, the supervisor reports a tool only once and again
+  only after a new event or a new tool call, and each report it sends posts
+  one note. A report that crosses the turn's end on the wire notes nothing. A
+  manager that is gone or has no seat falls through to an active project lead
+  that has one; with none, the event records `not_woken`;
 - a background job's answer between turns (`background_job_ended`, §4.1) →
   its agent, reason `background_job`, with the system message "a background
   job of yours ended; check and report" in the room of the agent's last ended

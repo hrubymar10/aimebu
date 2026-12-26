@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
@@ -998,6 +999,111 @@ func commandStalled(tx *Tx, jobID string, stalledSeconds int, tail string) (Comm
 		return CommandJob{}, err
 	}
 	return job, nil
+}
+
+// toolStalledWakeReason wakes the agent's manager with a hung-tool note.
+const toolStalledWakeReason = "tool_stalled"
+
+// ToolStalled writes the system message and the wake note for one hung-tool report of a running turn: the agent's manager learns that a
+// tool call has stayed open with no events. It changes no turn state — the turn keeps running — and the once-per-episode rule is the
+// supervisor's, so each accepted report posts its note. A turn that already ended gets nothing. The manager is resolved as for the
+// idle-worker notice (workerIdleManager: the fresh assigner of that turn, else the durable owner, else an active lead); the note lands
+// in the worker's room when the manager is seated there, else in one of the manager's own open rooms (idleNoticeRoom), and with no seat
+// at all the report writes an event only.
+func (s *Store) ToolStalled(ctx context.Context, agentID, turnID, tool, command string, stalledSeconds int) (Turn, error) {
+	var turn Turn
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		turn, err = toolStalled(tx, agentID, turnID, tool, command, stalledSeconds)
+		return err
+	})
+	return turn, err
+}
+
+func toolStalled(tx *Tx, agentID, turnID, tool, command string, stalledSeconds int) (Turn, error) {
+	var turn Turn
+	var projectID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT t.id,t.agent_id,t.generation,t.room_id,t.exec,a.project_id
+		FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.id=?`, turnID).
+		Scan(&turn.ID, &turn.AgentID, &turn.Generation, &turn.RoomID, &turn.Exec, &projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Turn{}, nil // the turn ended and was swept: a report that crossed it on the wire notes nothing
+	}
+	if err != nil {
+		return Turn{}, err
+	}
+	if turn.AgentID != agentID {
+		return Turn{}, ErrForbidden
+	}
+	if turn.Exec != "pending" && turn.Exec != "running" {
+		return turn, nil // the turn ended before the report arrived
+	}
+	managerID, err := tx.workerIdleManager(agentID, projectID, turnID)
+	if err != nil {
+		return Turn{}, err
+	}
+	room := ""
+	if managerID != "" {
+		room, err = tx.idleNoticeRoom(projectID, turn.RoomID, managerID)
+		if err != nil {
+			return Turn{}, err
+		}
+	}
+	if managerID == "" || room == "" {
+		// The manager is gone or seated nowhere the notice could reach: fall through to an active lead a seat can reach, as the idle
+		// notice does.
+		managerID, room, err = tx.idleNoticeLead(projectID, agentID)
+		if err != nil {
+			return Turn{}, err
+		}
+	}
+	tool = adapter.RedactSecrets(tool)
+	command = adapter.RedactSecrets(command)
+	payload := map[string]string{"agent_id": agentID, "turn_id": turnID, "tool": tool, "command": command,
+		"stalled_seconds": fmt.Sprint(stalledSeconds)}
+	if managerID == "" || room == "" {
+		payload["not_woken"] = "no_manager_seat"
+		if _, err := tx.AppendEvent(Event{Kind: "tool_stalled", ProjectID: projectID, RoomID: turn.RoomID, AgentID: agentID,
+			TurnID: turnID, PayloadJSON: payloadJSON(payload)}); err != nil {
+			return Turn{}, err
+		}
+		return turn, nil
+	}
+	message, err := tx.InsertMessage(Message{RoomID: room, AuthorKind: "system", AuthorID: "system",
+		Body: toolStallNoteBody(agentID, tool, command, stalledSeconds)})
+	if err != nil {
+		return Turn{}, err
+	}
+	if _, err := tx.InsertNote(Note{AgentID: managerID, MessageID: message.ID, RoomID: room, WakeReason: toolStalledWakeReason}); err != nil {
+		return Turn{}, err
+	}
+	payload["manager_id"] = managerID
+	payload["message_no"] = fmt.Sprint(message.No)
+	if _, err := tx.AppendEvent(Event{Kind: "tool_stalled", ProjectID: projectID, RoomID: room, AgentID: agentID,
+		TurnID: turnID, PayloadJSON: payloadJSON(payload)}); err != nil {
+		return Turn{}, err
+	}
+	return turn, nil
+}
+
+// toolStallNoteBody is the hung-tool note: whose turn, the tool and its command line, how long it has been silent, and that the turn is
+// still running. It names no action that would kill the turn, because the report is a notice and the turn's own limits still bound it.
+func toolStallNoteBody(agentID, tool, command string, stalledSeconds int) string {
+	minutes := stalledSeconds / 60
+	if minutes < 1 {
+		minutes = 1
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "The turn of @%s has had a tool call open with no events for %d min; it may be hung.\n", agentID, minutes)
+	if tool != "" {
+		fmt.Fprintf(&b, "tool: %s\n", tool)
+	}
+	if command != "" {
+		// One line, so a command that carries newlines cannot forge more of the notice.
+		fmt.Fprintf(&b, "command: %s\n", strings.Join(strings.Fields(command), " "))
+	}
+	b.WriteString("The turn keeps running: this is a notice only, and its limit still bounds it.")
+	return b.String()
 }
 
 // commandTailFence is the code fence for a note's output tail: one backtick longer than the longest run of backticks in the tail, and at

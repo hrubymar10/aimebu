@@ -533,7 +533,7 @@ func TestToolUseAndResultMarkToolEvents(t *testing.T) {
 	path := filepath.Join(root, "claude")
 	script := `#!/bin/sh
 cat >/dev/null
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"toolu_a"},{"type":"tool_use","id":"toolu_b"}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a"}]}}' '{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search"},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1"}]}}' '{"type":"user","message":{"content":"plain text"}}' '{"type":"result","result":"{\"messages\":[]}"}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"timeout 300 cargo test | tail -8 aak_secret"}},{"type":"tool_use","id":"toolu_b","name":"Read","input":{"file_path":"/tmp/x"}}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a"}]}}' '{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search"},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1"}]}}' '{"type":"user","message":{"content":"plain text"}}' '{"type":"result","result":"{\"messages\":[]}"}'
 `
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -555,7 +555,12 @@ printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"
 	if lo, ok := turn.(interface{ LastOutput() time.Time }); !ok || time.Since(lo.LastOutput()) > time.Minute {
 		t.Fatalf("turn must report raw output liveness, got %v", turn)
 	}
-	want := [][]adapter.ToolEvent{{{ID: "toolu_a"}, {ID: "toolu_b"}}, {{ID: "toolu_a", Done: true}}, {{ID: "srvtoolu_1"}, {ID: "srvtoolu_1", Done: true}}, nil}
+	want := [][]adapter.ToolEvent{
+		{{ID: "toolu_a", Name: "Bash", Command: "timeout 300 cargo test | tail -8 [redacted]"}, {ID: "toolu_b", Name: "Read", Command: `{"file_path":"/tmp/x"}`}},
+		{{ID: "toolu_a", Done: true}},
+		{{ID: "srvtoolu_1", Name: "web_search"}, {ID: "srvtoolu_1", Done: true}},
+		nil,
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tool events = %+v, want %+v", got, want)
 	}

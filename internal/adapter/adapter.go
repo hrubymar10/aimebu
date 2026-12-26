@@ -284,11 +284,17 @@ type ExitInfo struct {
 
 // ToolEvent marks a tool execution (shell command, MCP call, ...) beginning
 // or ending inside a turn. The supervisor uses it to tell a silent but busy
-// harness from a hung one; ID pairs a start with its end when the harness
-// provides one.
+// harness from a hung one, and to say what is in flight when a tool stays open
+// too long; ID pairs a start with its end when the harness provides one. Name
+// and Command describe the call on its start event: Name is the harness's tool
+// name, and Command is the shell command line or, for another tool, a short
+// summary of its arguments. Both are already truncated and redacted, so a
+// report can carry them without leaking a credential.
 type ToolEvent struct {
-	ID   string `json:"id,omitempty"`
-	Done bool   `json:"done,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Done    bool   `json:"done,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 type Event struct {

@@ -682,7 +682,7 @@ func TestLiveCanary(t *testing.T) {
 func TestToolExecutionEventsCarryToolIDs(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "pi")
-	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"turn_start\"}' '{\"type\":\"tool_execution_start\",\"toolCallId\":\"call-1\"}' '{\"type\":\"tool_execution_end\",\"toolCallId\":\"call-1\"}'\n"
+	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"turn_start\"}' '{\"type\":\"tool_execution_start\",\"toolCallId\":\"call-1\",\"toolName\":\"bash\",\"args\":{\"command\":\"timeout 300 cargo test | tail -8 aak_secret\"}}' '{\"type\":\"tool_execution_end\",\"toolCallId\":\"call-1\"}'\n"
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -700,7 +700,7 @@ func TestToolExecutionEventsCarryToolIDs(t *testing.T) {
 	if lo, ok := turn.(interface{ LastOutput() time.Time }); !ok || time.Since(lo.LastOutput()) > time.Minute {
 		t.Fatalf("turn must report raw output liveness, got %v", turn)
 	}
-	want := [][]adapter.ToolEvent{nil, {{ID: "call-1"}}, {{ID: "call-1", Done: true}}}
+	want := [][]adapter.ToolEvent{nil, {{ID: "call-1", Name: "bash", Command: "timeout 300 cargo test | tail -8 [redacted]"}}, {{ID: "call-1", Done: true}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tool events = %+v, want %+v", got, want)
 	}

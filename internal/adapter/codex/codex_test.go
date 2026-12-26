@@ -514,7 +514,7 @@ func TestCommandItemsMarkToolEvents(t *testing.T) {
 	path := filepath.Join(root, "codex")
 	script := `#!/bin/sh
 cat >/dev/null
-printf '%s\n' '{"type":"thread.started","thread_id":"th"}' '{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"sleep 900"}}' '{"type":"item.started","item":{"id":"i2","type":"reasoning"}}' '{"type":"item.updated","item":{"id":"i1","type":"command_execution"}}' '{"type":"item.completed","item":{"id":"i1","type":"command_execution"}}' '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"done"}}' '{"type":"turn.completed","usage":{}}'
+printf '%s\n' '{"type":"thread.started","thread_id":"th"}' '{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"sleep 900 aak_secret"}}' '{"type":"item.started","item":{"id":"i2","type":"reasoning"}}' '{"type":"item.updated","item":{"id":"i1","type":"command_execution"}}' '{"type":"item.completed","item":{"id":"i1","type":"command_execution"}}' '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"done"}}' '{"type":"turn.completed","usage":{}}'
 `
 	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -537,7 +537,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"th"}' '{"type":"item.starte
 	if lo, ok := turn.(interface{ LastOutput() time.Time }); !ok || time.Since(lo.LastOutput()) > time.Minute {
 		t.Fatalf("turn must report raw output liveness, got %v", turn)
 	}
-	want := [][]adapter.ToolEvent{{{ID: "i1"}}, nil, nil, {{ID: "i1", Done: true}}}
+	want := [][]adapter.ToolEvent{{{ID: "i1", Name: "shell", Command: "sleep 900 [redacted]"}}, nil, nil, {{ID: "i1", Done: true}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tool events = %+v, want %+v", got, want)
 	}

@@ -654,6 +654,28 @@ func (s *Server) handleCommandStalled(ctx context.Context, conn *machineConn, fr
 	return nil
 }
 
+// handleToolStalled applies one hung-tool report for a running turn: the notice that tells the agent's manager a tool call has stayed
+// open with no events. It changes no turn state — the turn keeps running, bounded by its own limits — and the frame is never
+// acknowledged. A turn that already ended records nothing.
+func (s *Server) handleToolStalled(ctx context.Context, conn *machineConn, frame protocol.Frame) error {
+	s.maintenanceMu.RLock()
+	defer s.maintenanceMu.RUnlock()
+	if frame.ToolStall == nil {
+		return errors.New("missing tool stall")
+	}
+	stall := *frame.ToolStall
+	if frame.AgentID != "" && frame.AgentID != stall.AgentID {
+		return store.ErrForbidden
+	}
+	if stall.TurnID == "" {
+		return errors.New("missing tool stall turn")
+	}
+	if _, err := s.Store.ToolStalled(ctx, stall.AgentID, stall.TurnID, adapter.RedactSecrets(stall.Tool), adapter.RedactSecrets(stall.Command), stall.StalledSeconds); err != nil {
+		return err
+	}
+	return nil
+}
+
 // commandInContainer says whether a command belongs in the agent's container: a docker variant, or a launcher the machine reports as
 // containerized or does not report at all.
 func (c *machineConn) commandInContainer(spec protocol.CommandSpec) bool {

@@ -26,6 +26,9 @@ const (
 	defaultTurnMax        = 90 * time.Minute
 	defaultTurnAck        = 90 * time.Second
 	defaultTurnFirstEvent = 3 * time.Minute
+	// defaultTurnToolStall is how long an open tool call may go with no events before the hung-tool watchdog reports it. It shares
+	// CommandStallDefault's 15 minutes: long enough that no ordinary build or test is mistaken for a hung tool.
+	defaultTurnToolStall = time.Duration(protocol.ToolStallDefault) * time.Second
 
 	// defaultAnswerStopGrace bounds how long a turn keeps its harness process
 	// after the turn's final answer is in. The answer is the turn's work; a
@@ -53,15 +56,22 @@ type TurnLimits struct {
 	// launcher probe). A cold turn that misses it is a failed start, never an
 	// idle stall.
 	FirstEvent time.Duration
+	// ToolStall bounds a tool call that stays open with no adapter events for
+	// this long. Unlike Idle and Max it never kills the turn: it only reports
+	// the hung tool to the server once per episode. A zero value disables the
+	// report.
+	ToolStall time.Duration
 }
 
 // DefaultTurnLimits returns the defaults every harness shares: 30 minutes of
-// silence with no tool running, 90 minutes wall-clock. A limit kill is no
-// longer a dead end (the server continues the turn once on its own), so a
-// bound that catches a hung harness costs less than the unbounded turns it
-// prevents; the idle deadline stays suspended while a tool call is in flight.
+// silence with no tool running, 90 minutes wall-clock, and a hung-tool report
+// at 15 minutes. A limit kill is no longer a dead end (the server continues the
+// turn once on its own), so a bound that catches a hung harness costs less than
+// the unbounded turns it prevents; the idle deadline stays suspended while a
+// tool call is in flight, and only the wall-clock cap ends a tool that never
+// reports its end.
 func DefaultTurnLimits(_ string) TurnLimits {
-	return TurnLimits{Idle: defaultTurnIdle, Max: defaultTurnMax, Ack: defaultTurnAck, FirstEvent: defaultTurnFirstEvent}
+	return TurnLimits{Idle: defaultTurnIdle, Max: defaultTurnMax, Ack: defaultTurnAck, FirstEvent: defaultTurnFirstEvent, ToolStall: defaultTurnToolStall}
 }
 
 // TurnLimitOverrides are the owner's AIMEBU_TURN_* settings. A nil field
@@ -144,6 +154,11 @@ type turnWatch struct {
 	started time.Time
 	last    time.Time
 	tools   map[string]int
+	// details remembers the last announced details of each open tool, so a hung-tool report can name the tool and its command.
+	details map[string]adapter.ToolEvent
+	// toolReported says this episode's hung-tool report already went out. A new adapter event or a new tool call starts the next episode;
+	// partial raw output (touch) only slides the deadline and does not start one.
+	toolReported bool
 	// busy says a tool process is running that the harness has not announced (see toolProber): like an announced tool it suspends the
 	// idle deadline, and it is cleared by the harness's next output or by the process ending.
 	busy bool
@@ -164,7 +179,7 @@ type turnWatch struct {
 }
 
 func newTurnWatch(limits TurnLimits, now time.Time) *turnWatch {
-	w := &turnWatch{limits: limits, started: now, last: now, tools: map[string]int{}}
+	w := &turnWatch{limits: limits, started: now, last: now, tools: map[string]int{}, details: map[string]adapter.ToolEvent{}}
 	w.probeAt = now.Add(w.probeDelay(toolProbeSilentPoll))
 	return w
 }
@@ -232,17 +247,59 @@ func (w *turnWatch) observe(tools []adapter.ToolEvent, now time.Time) {
 	w.deferAck(now)
 	w.busy = false
 	w.probeAt = now.Add(w.probeDelay(toolProbeSilentPoll))
+	// A new adapter event starts the next hung-tool episode, whether or not it names a tool.
+	w.toolReported = false
 	for _, tool := range tools {
 		if !tool.Done {
 			w.tools[tool.ID]++
+			if tool.Name != "" || tool.Command != "" || w.tools[tool.ID] == 1 {
+				w.details[tool.ID] = tool
+			}
 		} else if w.tools[tool.ID] > 0 {
 			w.tools[tool.ID]--
 			if w.tools[tool.ID] == 0 {
 				delete(w.tools, tool.ID)
+				delete(w.details, tool.ID)
 			}
 		}
 	}
 }
+
+// openTool names the tool call a hung-tool report is about: the details of one open tool, if the harness announced any. With several
+// concurrent tools the named one is whichever the map iteration reaches first — the report is a notice, not a kill, and any one of the
+// open calls still names the silence. ok is false when the watch runs on a tool process instead (OpenCode, Vibe), so the report can
+// name neither the tool nor its command.
+func (w *turnWatch) openTool() (name, command string, ok bool) {
+	for _, tool := range w.details {
+		return tool.Name, tool.Command, true
+	}
+	return "", "", false
+}
+
+// toolStallDue says an open tool call (or an unannounced tool process) has gone ToolStall with no adapter event.
+func (w *turnWatch) toolStallDue(now time.Time) bool {
+	if w.limits.ToolStall <= 0 || w.toolReported || len(w.tools) == 0 && !w.busy {
+		return false
+	}
+	return !now.Before(w.toolStallDeadline())
+}
+
+// toolStallNext is when the hung-tool report falls due this episode; ok is false when it cannot fire (no tool open, the threshold is
+// disabled, or this episode's report already went out).
+func (w *turnWatch) toolStallNext() (deadline time.Time, ok bool) {
+	if w.limits.ToolStall <= 0 || w.toolReported || len(w.tools) == 0 && !w.busy {
+		return time.Time{}, false
+	}
+	return w.toolStallDeadline(), true
+}
+
+// toolStallDeadline is when the hung-tool report falls due, even when it is already in the past.
+func (w *turnWatch) toolStallDeadline() time.Time {
+	return w.last.Add(w.limits.ToolStall)
+}
+
+// markToolReported records that this episode's hung-tool report went out.
+func (w *turnWatch) markToolReported() { w.toolReported = true }
 
 // expectColdFirstEvent arms the cold first-event start deadline for an attempt that has not emitted an event yet.
 // started is when the attempt began (before the adapter's Start call), so the deadline counts the start's own time too.

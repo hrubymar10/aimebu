@@ -786,7 +786,8 @@ func (t *turn) scanLine(s *piScan, line []byte) {
 		if answerToolName(event.ToolName) {
 			s.toolArgs[event.ToolCallID] = append(json.RawMessage(nil), event.Args...)
 		}
-		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID}}})
+		name, command := adapter.ToolOverview(event.ToolName, adapter.ToolArgsSummary(event.Args))
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID, Name: name, Command: command}}})
 	case "tool_execution_end":
 		if args, ok := s.toolArgs[event.ToolCallID]; ok {
 			if !event.IsError && len(args) > 0 && validAnswer(args) {

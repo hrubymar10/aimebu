@@ -1032,7 +1032,7 @@ func classifyInboundFrame(frame protocol.Frame) inboundClass {
 		return inboundClassMachine
 	case protocol.SpawnResult, protocol.Ack, protocol.Activity, protocol.Usage, protocol.Compaction,
 		protocol.NativeSessionStarted, protocol.Answer, protocol.Process, protocol.WarmEndedFrame,
-		protocol.BackgroundJobEndedFrame, protocol.KeepAliveFrame:
+		protocol.BackgroundJobEndedFrame, protocol.ToolStalled, protocol.KeepAliveFrame:
 		return inboundClassAgent
 	default:
 		return inboundClassFallback
@@ -1481,6 +1481,21 @@ func (s *Server) runMachineFrame(ctx context.Context, c *machineConn, frame prot
 				telemetry.ReportError(ctx, "machine", fmt.Errorf("command stall failed: %w", err))
 			}
 			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
+		}
+		return
+	case protocol.ToolStalled:
+		// A hung-tool report changes no turn state and is never acknowledged: the supervisor's own once-per-episode rule bounds it, and
+		// an ack level an older server does not know would end the supervisor's connection. A rejected or failed report is only logged
+		// or reported, never answered with an error frame.
+		if code, expected := s.authorizeAgentFrame(ctx, c, frame); code != "" {
+			log.Printf("machine %s: agent frame rejected: type=%s agent_id=%s code=%s", c.id, frame.Type, frame.AgentID, code)
+			if !expected {
+				telemetry.ReportWarning(ctx, "machine", fmt.Errorf("tool stall rejected: code=%s", code))
+			}
+			return
+		}
+		if err := s.handleToolStalled(ctx, c, frame); err != nil {
+			telemetry.ReportError(ctx, "machine", fmt.Errorf("tool stall failed: %w", err))
 		}
 		return
 	case protocol.Ping:

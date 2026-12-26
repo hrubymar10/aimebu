@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -255,6 +256,12 @@ func TestCodexWarmHelper(t *testing.T) {
 				return
 			case "approval":
 				_ = writer.Encode(map[string]any{"id": 900, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "echo hello"}})
+			case "tools":
+				_ = writer.Encode(map[string]any{"method": "item/started", "params": map[string]any{"item": map[string]any{"id": "c1", "type": "commandExecution", "command": "sleep 900 aak_secret"}}})
+				_ = writer.Encode(map[string]any{"method": "item/started", "params": map[string]any{"item": map[string]any{"id": "p1", "type": "planUpdate", "text": "step one"}}})
+				_ = writer.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]any{"id": "c1", "type": "commandExecution"}}})
+				_ = writer.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]any{"id": "p1", "type": "planUpdate"}}})
+				sendSuccess()
 			case "context":
 				sendAnswer()
 				sendTokenUsage(map[string]any{"inputTokens": 1000, "outputTokens": 100, "cachedInputTokens": 800}, map[string]any{"inputTokens": 1000, "outputTokens": 100, "cachedInputTokens": 800}, int64(258400))
@@ -385,6 +392,45 @@ func TestWarmAppServerReusesThreeTurns(t *testing.T) {
 	}
 	if err := w.Close(2 * time.Second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A warm turn's tool item names the call on its start and only the id on its end, and an app-server item kind that is not a tool
+// (planUpdate here) opens no tool: the warm allowlist, not toolDetail's denylist, decides what counts as a tool, so an item kind
+// the adapter cannot name never suspends the idle deadline.
+func TestWarmToolItemsCarryNameAndCommandAndNonToolsOpenNone(t *testing.T) {
+	a, spec := warmSpec(t, warmHelperScript(t, "tools"))
+	fp, err := a.WarmFingerprint(spec)
+	if err != nil || fp == "" {
+		t.Fatalf("fingerprint %q %v", fp, err)
+	}
+	w, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close(2 * time.Second)
+	turn, err := w.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][]adapter.ToolEvent
+	for event := range turn.Events() {
+		if event.Kind == adapter.EventActivity && strings.HasPrefix(event.Summary, "item.") {
+			got = append(got, event.Tools)
+		}
+	}
+	exit, err := turn.Wait()
+	if err != nil || !exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+	want := [][]adapter.ToolEvent{
+		{{ID: "c1", Name: "shell", Command: "sleep 900 [redacted]"}},
+		nil,
+		{{ID: "c1", Done: true}},
+		nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tool events = %+v, want %+v", got, want)
 	}
 }
 

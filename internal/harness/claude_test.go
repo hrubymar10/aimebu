@@ -29,8 +29,11 @@ func TestParseClaudeCompaction(t *testing.T) {
 func TestClaudeToolUsesIncludesServerTools(t *testing.T) {
 	event, _ := ParseClaude([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"searching"},{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]},{"type":"server_tool_use","id":"srvtoolu_2","name":"web_fetch","input":{"url":"https://example.test"}}]}}`))
 	started, finished := ClaudeToolUses(event)
-	if len(started) != 2 || started[0] != "srvtoolu_1" || started[1] != "srvtoolu_2" || len(finished) != 1 || finished[0] != "srvtoolu_1" {
+	if len(started) != 2 || started[0].ID != "srvtoolu_1" || started[1].ID != "srvtoolu_2" || len(finished) != 1 || finished[0] != "srvtoolu_1" {
 		t.Fatalf("started=%v finished=%v", started, finished)
+	}
+	if started[0].Name != "web_search" || string(started[0].Input) != `{"query":"x"}` {
+		t.Fatalf("server tool call details: %+v", started[0])
 	}
 	user, _ := ParseClaude([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}`))
 	if started, finished := ClaudeToolUses(user); len(started) != 0 || len(finished) != 1 || finished[0] != "toolu_1" {

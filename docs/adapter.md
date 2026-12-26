@@ -16,7 +16,10 @@ default whatever preference the agent or its role pool stores. An adapter
 always passes the effort a delivery carries and never reads the switch.
 `Turn.Events()` reports activity, usage, compaction, final-answer,
 native-session-started, and process-exit events. Every event has a stable
-`source_event_id`. The first native-session-started event records a native
+`source_event_id`. An activity event that begins a tool call carries its
+`Name` and `Command` (the shell command line, or a short summary of the
+arguments), already truncated and redacted, so a hung-tool report can name the
+call in flight. The first native-session-started event records a native
 session handle in the supervisor journal and server session. Later deliveries
 carry that handle and `native_session_started=true` so the adapter can resume.
 The final-answer event carries the tool's raw candidate text; the server later

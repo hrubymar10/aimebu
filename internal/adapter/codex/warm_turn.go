@@ -300,9 +300,17 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 			return
 		}
 		event := adapter.Event{Kind: adapter.EventActivity, Summary: strings.ReplaceAll(method, "/", ".")}
+		// The warm allowlist decides what counts as a tool (a denylist here would count app-server item kinds such as userMessage or
+		// planUpdate as open tools and suspend the idle deadline for the whole turn); toolDetail only names the call.
 		switch value.Item.Type {
 		case "commandExecution", "mcpToolCall", "fileChange", "webSearch", "dynamicToolCall":
-			event.Tools = []adapter.ToolEvent{{ID: value.Item.ID, Done: method == "item/completed"}}
+			entry := adapter.ToolEvent{ID: value.Item.ID, Done: method == "item/completed"}
+			if !entry.Done {
+				if _, name, input, ok := toolDetail(itemOf(raw)); ok {
+					entry.Name, entry.Command = adapter.ToolOverview(name, adapter.ToolArgsSummary(input))
+				}
+			}
+			event.Tools = []adapter.ToolEvent{entry}
 		}
 		t.emit(event)
 	default:

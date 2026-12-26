@@ -747,8 +747,9 @@ func (t *turn) handleLine(s *runState, line []byte) {
 		if len(started) > 0 {
 			s.toolStarted = true
 		}
-		for _, id := range started {
-			activity.Tools = append(activity.Tools, adapter.ToolEvent{ID: id})
+		for _, call := range started {
+			name, command := adapter.ToolOverview(call.Name, adapter.ToolArgsSummary(call.Input))
+			activity.Tools = append(activity.Tools, adapter.ToolEvent{ID: call.ID, Name: name, Command: command})
 		}
 		for _, id := range finished {
 			activity.Tools = append(activity.Tools, adapter.ToolEvent{ID: id, Done: true})

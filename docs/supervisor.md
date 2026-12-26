@@ -2016,12 +2016,32 @@ the supervisor's local journal (`turn_start` with an `answer` row and no
 exit), with no new columns. The settle of an answered turn sends its exit to
 the server's live connection at once instead of leaving it for the next
 hello. A tool that never reports
-its end keeps the idle deadline suspended, so only `AIMEBU_TURN_MAX` bounds
-a hung tool. On expiry the supervisor logs `stalled` for an idle timeout or
+its end keeps the idle deadline suspended, so only `AIMEBU_TURN_MAX` ends a
+hung tool; the hung-tool report below watches it in the meantime. On expiry the supervisor logs `stalled` for an idle timeout or
 `turn exceeded the <duration> turn limit` for a wall-clock cap. An idle
 timeout is a telemetry warning (`a turn stalled; killing harness`); a
 wall-clock kill is normal operation the supervisor recovers from by design,
-so it is only logged. The prompt-ack timeout ends only the warm process. Its
+so it is only logged.
+
+**The hung-tool report.** A turn's hung tool is reported, not killed. When a
+tool call has stayed open for 15 minutes with no adapter event — read from the
+harnesses that announce a tool's start (Claude, Codex, Pi) and from the process
+probe above for OpenCode and Vibe — the supervisor sends one `tool_stalled`
+frame. The server posts a system notice that wakes the agent's manager: the
+agent, the tool's name, its command line (the command or a short summary of the
+arguments, truncated and redacted) and how long it has been silent. The turn
+keeps running: the idle deadline is still suspended while a tool is in flight,
+and `AIMEBU_TURN_MAX` still bounds it. There is one report per episode; a new
+adapter event or a new tool call starts the next one. A report on a turn the
+server has already ended notes nothing. The report is no part of the
+first-event, prompt-ack or probe flows: it arms beside them on its own
+threshold, never kills, and the probe's busy state is what it watches, not
+something it drives. This is what turns a harness that went
+quiet inside one long inline command into a manager seeing which command hung
+while it is still stuck, instead of waiting for the 90-minute cap without a
+clue.
+
+The prompt-ack timeout ends only the warm process. Its
 telemetry warning is the one named above; when the process is confirmed gone
 and no answer is already in hand it reruns the turn cold and never reaches the
 server as a limit-stall exit. When the old process cannot be confirmed ended it

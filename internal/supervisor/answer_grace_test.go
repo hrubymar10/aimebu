@@ -221,3 +221,79 @@ func TestSettleDeadTurnsEndsAnAnsweredTurnAsAnswered(t *testing.T) {
 		t.Fatalf("an answered turn must not be settled as supervisor_lost: %+v", exit)
 	}
 }
+
+// The turn's answer disarms the hung-tool watch: once the final answer is journaled the answer-stop grace is the only deadline left, and
+// no tool_stalled report is sent after it, even when the tool call was still open when the answer arrived.
+func TestRunTurnAnswerDisarmsTheHungToolReport(t *testing.T) {
+	ctx := context.Background()
+	journal := openTestJournal(t)
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-grace-tool", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeTurnClock()
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	// A long idle deadline that would outlive the whole test: only the hung-tool report and the answer-stop grace may act on this turn.
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(time.Hour), Max: durationPtr(0)}
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	reports := make(chan protocol.ToolStall, 4)
+	client.toolStallSink = func(stall protocol.ToolStall) { reports <- stall }
+	oldGrace := answerStopGrace
+	answerStopGrace = time.Hour // the grace must not outrun the advance that proves the report timer is gone
+	t.Cleanup(func() { answerStopGrace = oldGrace })
+
+	turn := &answeredHangTurn{events: make(chan adapter.Event, 4), done: make(chan struct{})}
+	client.active["agent"] = "turn-grace-tool"
+	client.running["agent"] = turn
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-grace-tool", Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{Tool: "opencode"}}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+
+	// A tool call opens and stays open with no events.
+	if !clock.waitArmed(5 * time.Second) {
+		t.Fatal("the turn's watchdog never armed its first deadline")
+	}
+	turn.events <- adapter.Event{Kind: adapter.EventActivity, SourceEventID: "start", Summary: "tool_execution_start",
+		Tools: []adapter.ToolEvent{{ID: "cmd", Name: "bash", Command: "cargo test"}}}
+	waitJournalEvent(t, journal, "tool_execution_start")
+
+	// The harness answers while the tool is still open: the answer is journaled, the watch is swapped for an empty one, and the
+	// answer-stop grace becomes the only deadline left — the hung-tool timer with it.
+	turn.events <- adapter.Event{Kind: adapter.EventFinalAnswer, Answer: []byte(`{"messages":[{"role":"assistant","content":"done"}]}`)}
+	waitJournaledAnswer(t, journal)
+
+	// Past the hung-tool threshold nothing is reported: the swap disarmed the report timer, and the stale timer the clock still fires
+	// reaches a channel the turn no longer reads.
+	clock.advance(15 * time.Minute)
+	select {
+	case stall := <-reports:
+		t.Fatalf("a tool_stalled report after the answer: %+v", stall)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// The grace still ends the turn as answered, and no report arrives for that either.
+	clock.advance(time.Hour)
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the answered turn was never ended")
+	}
+	exits, err := journal.PendingExits(ctx)
+	if err != nil || len(exits) != 1 {
+		t.Fatalf("exits=%+v %v", exits, err)
+	}
+	exit := exits[0].Exit
+	if !exit.TerminalEvent || exit.ExitCode != 0 || exit.CancelIntent {
+		t.Fatalf("the turn must end answered: %+v", exit)
+	}
+	answers, err := journal.PendingAnswers(ctx)
+	if err != nil || len(answers) != 1 {
+		t.Fatalf("answers=%+v %v", answers, err)
+	}
+	select {
+	case stall := <-reports:
+		t.Fatalf("a tool_stalled report after the answer: %+v", stall)
+	default:
+	}
+}

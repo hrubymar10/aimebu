@@ -74,6 +74,10 @@ const (
 	CommandStalled      = "command_stalled"
 	CommandCancel       = "command_cancel"
 	CommandCancelResult = "command_cancel_result"
+	// ToolStalled is one report of a turn whose tool call has stayed open with no adapter events for the hung-tool watchdog's threshold
+	// (Frame.ToolStall). It changes no turn state and is never acknowledged: the turn keeps running, bounded by its own limits, and only a
+	// notice reaches the agent's manager.
+	ToolStalled = "tool_stalled"
 	// CommandReport is the supervisor's periodic list of the commands it runs (Frame.CommandOpen) and still owes an end for (Frame.CommandExits, ids
 	// only); it is sent only when the hello said SupportsCommandReport.
 	CommandReport     = "command_report"
@@ -549,6 +553,9 @@ type Frame struct {
 	Command      *CommandSpec  `json:"command,omitempty"`
 	CommandExit  *CommandExit  `json:"command_exit,omitempty"`
 	CommandStall *CommandStall `json:"command_stall,omitempty"`
+	// ToolStall is one report of a turn whose tool call has stayed open with no adapter events for the hung-tool watchdog's threshold (a
+	// ToolStalled frame): the server posts a notice to the agent's manager and changes no turn state.
+	ToolStall *ToolStall `json:"tool_stall,omitempty"`
 	// JobID names the command a CommandCancel or CommandLogRead frame is about.
 	JobID string `json:"job_id,omitempty"`
 	// AttachmentID names the attachment an attachment_save frame asks for.
@@ -635,6 +642,20 @@ type CommandStall struct {
 	Tail string `json:"tail,omitempty"`
 }
 
+// ToolStall is one report of a still-running turn whose tool call has stayed open with no adapter events for the hung-tool watchdog's
+// threshold. It carries no state change: the turn keeps running and only the agent's manager is woken with a notice.
+type ToolStall struct {
+	AgentID    string `json:"agent_id"`
+	Generation int    `json:"generation"`
+	TurnID     string `json:"turn_id"`
+	// Tool is the harness's name for the tool call (a shell tool, an MCP call, ...), and Command its command line for a shell tool or a
+	// short summary of its arguments otherwise. Both are already truncated and redacted before they are sent, and may be empty when the
+	// harness announces no tool (the watchdog then watched a tool process instead).
+	Tool           string `json:"tool,omitempty"`
+	Command        string `json:"command,omitempty"`
+	StalledSeconds int    `json:"stalled_seconds"`
+}
+
 // CommandStallDefault is the stall threshold a run_command call that names none gets, CommandStallMin and CommandStallMax the bounds
 // of one it may name (0 asks for no stall note at all; the maximum equals the longest command timeout, so multiplying it by time.Second
 // cannot overflow). The server enforces them, and the supervisor clamps a frame from an older server.
@@ -643,6 +664,10 @@ const (
 	CommandStallMin     = 60
 	CommandStallMax     = 6 * 3600
 )
+
+// ToolStallDefault is how long a turn's tool call may stay open with no adapter events before the hung-tool watchdog posts its one
+// notice. It matches CommandStallDefault: 15 minutes is long enough that no ordinary build or test run is mistaken for a hung tool.
+const ToolStallDefault = CommandStallDefault
 
 // CommandCancelNotRunning is the Result of a CommandCancelResult when the supervisor runs no such command (it ended, or this supervisor never
 // ran it). A supervisor that predates it answers "error" with a message instead, and the server then keeps the job as it is.

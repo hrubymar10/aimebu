@@ -25,8 +25,8 @@ func TestTurnLimitsFromEnvAndPerHarnessDefaults(t *testing.T) {
 		t.Fatalf("unset: %+v %v", none, err)
 	}
 	// Every harness shares the defaults now: 30 minutes idle, 90 minutes overall, 90 seconds prompt acknowledgement,
-	// and 3 minutes for a cold turn's first event.
-	defaults := TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second, FirstEvent: 3 * time.Minute}
+	// 3 minutes for a cold turn's first event, and a 15-minute hung-tool report.
+	defaults := TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second, FirstEvent: 3 * time.Minute, ToolStall: 15 * time.Minute}
 	if got := none.For("pi"); got != defaults {
 		t.Fatalf("pi defaults: %+v", got)
 	}
@@ -40,13 +40,14 @@ func TestTurnLimitsFromEnvAndPerHarnessDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"pi", "codex"} {
-		if limits := got.For(tool); limits != (TurnLimits{Idle: 90 * time.Second, Max: 2 * time.Hour, Ack: 45 * time.Second, FirstEvent: 4 * time.Minute}) {
+		if limits := got.For(tool); limits != (TurnLimits{Idle: 90 * time.Second, Max: 2 * time.Hour, Ack: 45 * time.Second, FirstEvent: 4 * time.Minute, ToolStall: 15 * time.Minute}) {
 			t.Fatalf("%s override: %+v", tool, limits)
 		}
 	}
-	// "0" disables a deadline everywhere, including the default cap and the cold first-event deadline.
+	// "0" disables a deadline everywhere, including the default cap and the cold first-event deadline. The hung-tool report has no
+	// override: it is always the 15-minute default.
 	got, err = TurnLimitsFromEnv(env(map[string]string{TurnMaxEnv: "0", TurnFirstEventEnv: "0"}))
-	if err != nil || got.For("pi") != (TurnLimits{Idle: 30 * time.Minute, Ack: 90 * time.Second}) {
+	if err != nil || got.For("pi") != (TurnLimits{Idle: 30 * time.Minute, Ack: 90 * time.Second, ToolStall: 15 * time.Minute}) {
 		t.Fatalf("max=0: %+v %v", got, err)
 	}
 	for _, bad := range []string{"soon", "-5s"} {
@@ -782,5 +783,387 @@ func TestTurnWatchProbeSchedule(t *testing.T) {
 	w.setBusy(false, base.Add(70*time.Second))
 	if want := base.Add(130 * time.Second); !w.probeAt.Equal(want) || !w.last.Equal(base.Add(70*time.Second)) {
 		t.Fatalf("idle probe at %v last=%v", w.probeAt, w.last)
+	}
+}
+
+func TestTurnWatchHungToolReport(t *testing.T) {
+	base := time.Unix(2000, 0)
+	w := newTurnWatch(TurnLimits{ToolStall: 10 * time.Second}, base)
+	if _, ok := w.toolStallNext(); ok {
+		t.Fatal("no tool open: nothing to report")
+	}
+	w.observe([]adapter.ToolEvent{{ID: "cmd", Name: "bash", Command: "go test ./..."}}, base.Add(time.Second))
+	deadline, ok := w.toolStallNext()
+	if !ok || !deadline.Equal(base.Add(11*time.Second)) {
+		t.Fatalf("deadline %v %v", deadline, ok)
+	}
+	if w.toolStallDue(base.Add(10 * time.Second)) {
+		t.Fatal("a tool reported before its threshold")
+	}
+	if !w.toolStallDue(base.Add(11 * time.Second)) {
+		t.Fatal("a silent open tool was not due at its threshold")
+	}
+	if name, command, ok := w.openTool(); !ok || name != "bash" || command != "go test ./..." {
+		t.Fatalf("open tool %q %q %v", name, command, ok)
+	}
+	w.markToolReported()
+	if _, ok := w.toolStallNext(); ok {
+		t.Fatal("the same episode reported twice")
+	}
+	// A new event (even with no tool) starts the next episode at its own time.
+	w.observe(nil, base.Add(20*time.Second))
+	if deadline, ok := w.toolStallNext(); !ok || !deadline.Equal(base.Add(30*time.Second)) {
+		t.Fatalf("new episode %v %v", deadline, ok)
+	}
+	// A tool that ends leaves nothing to report.
+	w.observe([]adapter.ToolEvent{{ID: "cmd", Done: true}}, base.Add(21*time.Second))
+	if _, ok := w.toolStallNext(); ok {
+		t.Fatal("an ended tool still armed the report")
+	}
+	// A tool process the harness does not announce (OpenCode, Vibe) arms it too.
+	w.setBusy(true, base.Add(22*time.Second))
+	if deadline, ok := w.toolStallNext(); !ok || !deadline.Equal(base.Add(31*time.Second)) {
+		t.Fatalf("busy tool process %v %v", deadline, ok)
+	}
+	if _, _, ok := w.openTool(); ok {
+		t.Fatal("an unannounced tool process has no details to name")
+	}
+	if _, ok := newTurnWatch(TurnLimits{}, base).toolStallNext(); ok {
+		t.Fatal("a zero threshold disables the report")
+	}
+	// The hung-tool deadline sits beside the limit deadlines: ToolStall never changes what next() arms. A tool in flight suspends the
+	// idle deadline and the wall-clock cap is untouched, so the report can neither move a kill earlier nor hold one back, and the
+	// watch's idle and max behaviour is the same with the threshold on and off.
+	quiet := newTurnWatch(TurnLimits{Idle: time.Minute, Max: 10 * time.Minute}, base)
+	watched := newTurnWatch(TurnLimits{Idle: time.Minute, Max: 10 * time.Minute, ToolStall: 15 * time.Minute}, base)
+	tool := []adapter.ToolEvent{{ID: "cmd", Name: "bash", Command: "cargo test"}}
+	for _, stage := range []struct {
+		name    string
+		observe []adapter.ToolEvent
+	}{{"before any tool", nil}, {"with a tool open", tool}} {
+		quiet.observe(stage.observe, base.Add(time.Second))
+		watched.observe(stage.observe, base.Add(time.Second))
+		dQuiet, rQuiet, okQuiet := quiet.next()
+		dWatched, rWatched, okWatched := watched.next()
+		if okQuiet != okWatched || dQuiet != dWatched || rQuiet != rWatched {
+			t.Fatalf("%s: ToolStall changed the limit deadlines: quiet %v %v %v, watched %v %v %v",
+				stage.name, dQuiet, rQuiet, okQuiet, dWatched, rWatched, okWatched)
+		}
+	}
+}
+
+// eventTurn is a turn whose events the test feeds by hand: it can hold a tool open and stay silent (the hung-tool case), then produce
+// another event, without depending on real timing.
+type eventTurn struct {
+	events chan adapter.Event
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (t *eventTurn) Events() <-chan adapter.Event { return t.events }
+func (t *eventTurn) LastOutput() time.Time        { return time.Time{} }
+func (t *eventTurn) Cancel() error {
+	t.once.Do(func() { close(t.events); close(t.done) })
+	return nil
+}
+func (t *eventTurn) Wait() (adapter.ExitInfo, error) {
+	<-t.done
+	return adapter.ExitInfo{ExitCode: 137}, nil
+}
+
+// A tool call that stays open with no events produces one report per episode, the turn keeps running, and the report names the tool and
+// its command line. A new tool call (a new tool ID) starts a new episode; the default 15-minute threshold is the report's.
+func TestRunTurnReportsAHungToolOncePerEpisode(t *testing.T) {
+	ctx := context.Background()
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-tool", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeTurnClock()
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(0), Max: durationPtr(0)}
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	reports := make(chan protocol.ToolStall, 4)
+	client.toolStallSink = func(stall protocol.ToolStall) { reports <- stall }
+	turn := &eventTurn{events: make(chan adapter.Event, 8), done: make(chan struct{})}
+	client.active["agent"] = "turn-tool"
+	client.running["agent"] = turn
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-tool", Mode: adapter.ModeNormal}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+	turn.events <- adapter.Event{Kind: adapter.EventActivity, SourceEventID: "start", Summary: "tool_execution_start",
+		Tools: []adapter.ToolEvent{{ID: "cmd", Name: "bash", Command: "timeout 300 cargo test | tail -8"}}}
+	stall := waitToolStallReport(t, clock, reports)
+	if stall.AgentID != "agent" || stall.TurnID != "turn-tool" || stall.Tool != "bash" || !strings.Contains(stall.Command, "cargo test") {
+		t.Fatalf("report %+v", stall)
+	}
+	if stall.StalledSeconds < 900 {
+		t.Fatalf("stalled seconds %d", stall.StalledSeconds)
+	}
+	select {
+	case <-finished:
+		t.Fatal("the hung-tool report must not kill the turn")
+	default:
+	}
+	// The same episode reports once.
+	clock.advance(15 * time.Minute)
+	select {
+	case stall := <-reports:
+		t.Fatalf("a second report in one episode: %+v", stall)
+	case <-time.After(100 * time.Millisecond):
+	}
+	// A new tool call — a new tool ID, the first one ended — starts the next episode, and the report names the call that hangs now.
+	turn.events <- adapter.Event{Kind: adapter.EventActivity, SourceEventID: "end", Summary: "tool_execution_end",
+		Tools: []adapter.ToolEvent{{ID: "cmd", Done: true}}}
+	turn.events <- adapter.Event{Kind: adapter.EventActivity, SourceEventID: "start-2", Summary: "tool_execution_start",
+		Tools: []adapter.ToolEvent{{ID: "cmd2", Name: "cargo", Command: "cargo build --all targets"}}}
+	stall = waitToolStallReport(t, clock, reports)
+	if stall.Tool != "cargo" || !strings.Contains(stall.Command, "cargo build") {
+		t.Fatalf("the second episode must name the new tool call: %+v", stall)
+	}
+	if err := turn.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not end")
+	}
+}
+
+// The tool-start activity the supervisor journals and stores keeps the tool's name and a command overview at the overview cap only: the
+// full command line stays in the watch and goes out solely in the tool_stalled report.
+func TestRunTurnStoredToolActivityStaysAtTheOverviewCap(t *testing.T) {
+	ctx := context.Background()
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-cap", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeTurnClock()
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(0), Max: durationPtr(0)}
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	reports := make(chan protocol.ToolStall, 4)
+	client.toolStallSink = func(stall protocol.ToolStall) { reports <- stall }
+	turn := &eventTurn{events: make(chan adapter.Event, 8), done: make(chan struct{})}
+	client.active["agent"] = "turn-cap"
+	client.running["agent"] = turn
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-cap", Mode: adapter.ModeNormal}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+	long := "go test ./internal/... -run TestSomethingVeryLong"
+	for len(long) < 400 {
+		long += " ./internal/more/packages/..."
+	}
+	longName := strings.Repeat("bash-tool-with-a-very-long-name-", 8) // far past ToolNameLimit
+	turn.events <- adapter.Event{Kind: adapter.EventActivity, SourceEventID: "start", Summary: "tool_execution_start",
+		Tools: []adapter.ToolEvent{{ID: "cmd", Name: longName, Command: long}}}
+	stall := waitToolStallReport(t, clock, reports)
+	var stored struct {
+		Tools []adapter.ToolEvent `json:"tools"`
+	}
+	if err := journal.db.QueryRow(`SELECT payload_json FROM journal_event WHERE source_event_id='start'`).Scan(new([]byte)); err != nil {
+		t.Fatalf("no stored tool-start activity: %v", err)
+	}
+	var raw []byte
+	if err := journal.db.QueryRow(`SELECT payload_json FROM journal_event WHERE source_event_id='start'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Tools) != 1 {
+		t.Fatalf("stored tools %+v", stored.Tools)
+	}
+	// What stands before the cut marker is what the store kept: it must be within the overview cap itself, so a field longer than the
+	// cap cannot pass by hiding behind the marker.
+	capped := func(field string) {
+		t.Helper()
+		head, tail, cut := strings.Cut(field, "\n... ")
+		if !cut {
+			if len(field) > adapter.ToolNameLimit {
+				t.Fatalf("a stored field exceeds the overview cap with no cut marker: %d bytes", len(field))
+			}
+			return
+		}
+		if len(head) > adapter.ToolNameLimit {
+			t.Fatalf("the stored field keeps %d bytes before the cut marker, past the overview cap", len(head))
+		}
+		if !strings.HasSuffix(tail, "bytes cut") {
+			t.Fatalf("the cut marker is not a byte count: %q", tail)
+		}
+	}
+	capped(stored.Tools[0].Name)
+	capped(stored.Tools[0].Command)
+	if !strings.Contains(stored.Tools[0].Name, "bytes cut") || !strings.Contains(stored.Tools[0].Command, "bytes cut") {
+		t.Fatalf("an over-cap field must be cut, name %q command %q", stored.Tools[0].Name, stored.Tools[0].Command)
+	}
+	if stall.Command != long {
+		t.Fatalf("the report must carry the full command: %q", stall.Command)
+	}
+	if stall.Tool != longName {
+		t.Fatalf("the report must carry the full name: %q", stall.Tool)
+	}
+	if err := turn.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not end")
+	}
+}
+
+// waitToolStallReport advances the fake clock until the turn's hung-tool report arrives. One advance covers the ordinary order —
+// the turn loop observed the tool and armed the timer before the advance — and a repeat covers the other one: the turn goroutine
+// may still be draining the buffered event channel when the clock first moves, and its timer then counts from the moved clock, so
+// only a further advance fires it. Every advance keeps the watch past its threshold, so a late arming is caught either way.
+func waitToolStallReport(t *testing.T, clock *fakeTurnClock, reports <-chan protocol.ToolStall) protocol.ToolStall {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case stall := <-reports:
+			return stall
+		case <-time.After(50 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no hung-tool report")
+		}
+		clock.advance(15 * time.Minute)
+	}
+}
+
+// waitProbeEvent polls the journal for the synthetic probe:<turn> activity the tool-process probe forwards, until one whose done flag
+// matches want shows up.
+func waitProbeEvent(t *testing.T, journal *Journal, want bool) adapter.Event {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rows, err := journal.db.Query(`SELECT payload_json FROM journal_event WHERE summary='tool probe' ORDER BY created_at, source_event_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var last adapter.Event
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var event adapter.Event
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			last = event
+		}
+		rows.Close()
+		if len(last.Tools) == 1 && last.Tools[0].Done == want {
+			return last
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no probe event with done=%v: %+v", want, last)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// proberTurn is a turn the harness's process probe watches: ToolProcessSince answers a flag the test flips, and the test counts the
+// calls, so the hung-tool report must never drive the probe (a report that called setBusy would desynchronise probeOpen and Health's
+// tools-running flag).
+type proberTurn struct {
+	eventTurn
+	active    atomic.Bool
+	probes    atomic.Int64
+	answerend chan struct{}
+}
+
+func (t *proberTurn) ToolProcessSince(since time.Time) bool {
+	t.probes.Add(1)
+	return t.active.Load()
+}
+
+// The hung-tool report on a probe-watched turn leaves the probe's state alone: one report, no extra ToolProcessSince call, and when the
+// tool process ends the synthetic probe finish still closes Health's tools-running.
+func TestRunTurnToolStallKeepsTheProbeInSync(t *testing.T) {
+	ctx := context.Background()
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-probe", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeTurnClock()
+	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(0), Max: durationPtr(0)}
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
+	reports := make(chan protocol.ToolStall, 4)
+	client.toolStallSink = func(stall protocol.ToolStall) { reports <- stall }
+	turn := &proberTurn{eventTurn: eventTurn{events: make(chan adapter.Event, 8), done: make(chan struct{})}}
+	turn.active.Store(true)
+	client.active["agent"] = "turn-probe"
+	client.running["agent"] = turn
+	client.turns.Add(1)
+	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-probe", Mode: adapter.ModeNormal}, turn)
+	finished := make(chan struct{})
+	go func() { client.turns.Wait(); close(finished) }()
+	// The probe fires 30 s after the last output: it finds the tool process and emits its synthetic start (it is forwarded, so the
+	// journal holds it).
+	if !clock.waitArmed(5 * time.Second) {
+		t.Fatal("the watchdog never armed")
+	}
+	clock.advance(31 * time.Second)
+	probeStart := waitProbeEvent(t, journal, false)
+	if probeStart.Summary != "tool probe" || len(probeStart.Tools) != 1 || probeStart.Tools[0].Done {
+		t.Fatalf("probe start %+v", probeStart)
+	}
+	if turn.probes.Load() != 1 {
+		t.Fatalf("probe calls %d", turn.probes.Load())
+	}
+	// The hung-tool report fires with no tool announced: it names nothing and never touches the probe.
+	clock.advance(15 * time.Minute)
+	select {
+	case stall := <-reports:
+		if stall.Tool != "" || stall.Command != "" {
+			t.Fatalf("an unannounced tool process must not be named: %+v", stall)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no hung-tool report")
+	}
+	if turn.probes.Load() != 2 {
+		// Two calls so far: the first probe and the 30 s poll the 15-minute advance crossed. The report itself added none.
+		t.Fatalf("the hung-tool report drove the probe: %d calls", turn.probes.Load())
+	}
+	// The tool process ends: the deadline path's probe closes it, so Health's tools_running goes false again.
+	turn.active.Store(false)
+	clock.advance(61 * time.Second)
+	probeDone := waitProbeEvent(t, journal, true)
+	if probeDone.Summary != "tool probe" || len(probeDone.Tools) != 1 || !probeDone.Tools[0].Done {
+		t.Fatalf("probe finish %+v", probeDone)
+	}
+	if turn.probes.Load() != 3 {
+		t.Fatalf("probe calls %d", turn.probes.Load())
+	}
+	if err := turn.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not end")
 	}
 }

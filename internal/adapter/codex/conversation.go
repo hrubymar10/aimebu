@@ -104,6 +104,50 @@ func transcribeItem(conv *adapter.Conversation, event string, raw json.RawMessag
 	conv.ToolResult(id, name, output, failed)
 }
 
+// toolDetail names one Codex tool item and its input for a ToolEvent: the shell command, an MCP call's arguments, a file change's list,
+// and so on. Both spellings Codex uses for its item types are accepted. ok is false for an item that is not a tool (model text,
+// reasoning, a todo list or an error), or for an item this adapter cannot read.
+func toolDetail(raw json.RawMessage) (id, name string, input json.RawMessage, ok bool) {
+	var item map[string]json.RawMessage
+	if json.Unmarshal(raw, &item) != nil || item == nil {
+		return "", "", nil, false
+	}
+	text := func(keys ...string) string {
+		for _, key := range keys {
+			if value := adapter.ConversationJSON(item[key]); value != "" {
+				return value
+			}
+		}
+		return ""
+	}
+	id = text("id")
+	kind := strings.ToLower(strings.ReplaceAll(text("type"), "_", ""))
+	switch kind {
+	case "", "agentmessage", "reasoning", "todolist", "error":
+		return "", "", nil, false
+	case "commandexecution":
+		return id, "shell", item["command"], true
+	case "mcptoolcall":
+		return id, text("server") + "." + text("tool"), item["arguments"], true
+	case "filechange":
+		return id, "file_change", item["changes"], true
+	case "collabtoolcall", "collabagenttoolcall":
+		return id, "collab", item["prompt"], true
+	case "websearch":
+		return id, "web_search", item["query"], true
+	}
+	rest := map[string]json.RawMessage{}
+	for key, value := range item {
+		if key != "id" && key != "type" && key != "status" {
+			rest[key] = value
+		}
+	}
+	if encoded, err := json.Marshal(rest); err == nil {
+		input = encoded
+	}
+	return id, text("type"), input, true
+}
+
 // messageOf is the text of an MCP tool's error: the message of an error object (`{"message": ...}`, what Codex reports), the string of a
 // plain one, or the value as JSON.
 func messageOf(raw json.RawMessage) string {

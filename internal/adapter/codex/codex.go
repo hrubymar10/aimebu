@@ -794,7 +794,13 @@ func (t *turn) scanLine(s *codexScan, line []byte) {
 		} else {
 			activity := adapter.Event{Kind: adapter.EventActivity, Summary: event.Type}
 			if id, tool := harness.CodexToolItem(event); tool && event.Type != "item.updated" {
-				activity.Tools = []adapter.ToolEvent{{ID: id, Done: event.Type == "item.completed"}}
+				entry := adapter.ToolEvent{ID: id, Done: event.Type == "item.completed"}
+				if !entry.Done {
+					if _, name, input, ok := toolDetail(itemOf(event.Raw)); ok {
+						entry.Name, entry.Command = adapter.ToolOverview(name, adapter.ToolArgsSummary(input))
+					}
+				}
+				activity.Tools = []adapter.ToolEvent{entry}
 			}
 			t.emit(activity)
 		}

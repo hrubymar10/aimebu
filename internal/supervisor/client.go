@@ -251,6 +251,7 @@ type Client struct {
 	commandSink          func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server
 	endWriteWaitOverride time.Duration                                          // tests shorten commandEndWriteWait here; zero is the default
 	stallSink            func(protocol.CommandStall)                            // tests see each command's stall report as it is sent to the server
+	toolStallSink        func(protocol.ToolStall)                               // tests see each turn's hung-tool report as it is sent to the server
 	CommandStallInterval time.Duration                                          // tests shorten the stall watchdog's poll here; zero is the default
 	kaRenewEvery         time.Duration                                          // tests shorten protocol.KeepAliveScopeRenewEvery here; zero is the default
 	kaWaitTerminate      time.Duration                                          // tests shorten keepAliveWaitTerminate here; zero is the default
@@ -2147,8 +2148,12 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	// The wake channel of the pending deadline. rearm replaces it, so a deadline that fell due while the loop was busy elsewhere is
 	// dropped with its channel and the next one is armed from the watch's own state; with no deadline the nil channel never wakes.
 	var deadlineC <-chan time.Time
+	// toolStallC is the hung-tool watchdog's own wake channel: it reports an open tool call that stays silent for TurnLimits.ToolStall
+	// and never kills the turn, so it is separate from the limit deadline above.
+	var toolStallC <-chan time.Time
 	rearm := func() {
 		deadlineC = nil
+		toolStallC = nil
 		if stall != "" {
 			return
 		}
@@ -2158,6 +2163,12 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			}
 			deadlineC = after(graceDeadline.Sub(now()))
 			return
+		}
+		// The hung-tool report arms beside the limit deadline: a watch swap (an answer, a retry, a restart) rebuilds it from the new
+		// watch's own state, so no swap can leave a stale timer behind. A zero ToolStall (the answer-stop grace's empty watch, an
+		// owner's 0) arms nothing.
+		if deadline, ok := watch.toolStallNext(); ok {
+			toolStallC = after(deadline.Sub(now()))
 		}
 		watch.clearAcknowledgedPrompt(turn)
 		deadline, _, ok := watch.next()
@@ -2199,6 +2210,11 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	forward := func(event adapter.Event) {
 		if eventPrefix != "" && event.SourceEventID != "" {
 			event.SourceEventID = eventPrefix + event.SourceEventID
+		}
+		if event.Kind == adapter.EventActivity {
+			// Activity rows are journaled and stored for every tool start, so they carry the name and the command overview at the
+			// overview cap only: the full command line stays in the watch and goes out only in a tool_stalled report.
+			event.Tools = trimToolOverview(event.Tools)
 		}
 		if event.Kind == adapter.EventUsage && event.Usage != nil && event.Usage.CostCumulative && event.Usage.CostEstimate != nil {
 			c.keepAliveNoteCost(delivery.AgentID, *event.Usage.CostEstimate)
@@ -2349,6 +2365,24 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				watch = newTurnWatch(TurnLimits{}, now())
 				answerAccepted = nil
 				rearm()
+			case <-toolStallC:
+				// A tool call has been open with no events for TurnLimits.ToolStall. It only reports: the turn keeps running, and the idle
+				// deadline and the wall-clock cap still bound it. Partial raw output proves life and slides the deadline without starting a
+				// new episode; watch.busy stays the probe's (the deadline path above keeps it current), so the report never desynchronises
+				// probeOpen and Health's tools-running flag.
+				if lo, ok := turn.(interface{ LastOutput() time.Time }); ok {
+					wasBusy := watch.busy
+					watch.touch(lo.LastOutput())
+					if wasBusy && !watch.busy {
+						finishProbe()
+					}
+				}
+				if watch.toolStallDue(now()) {
+					watch.markToolReported()
+					c.reportToolStall(ctx, delivery, watch, now().Sub(watch.last))
+				}
+				rearm()
+				continue
 			case <-deadlineC:
 				if graceArmed && !graceFired {
 					if now().Before(graceDeadline) {

@@ -1213,8 +1213,8 @@ func TestInboundClassificationMatchesProtocolAndContract(t *testing.T) {
 			}
 		}
 	}
-	if countConsts != 76 {
-		t.Fatalf("frame-type constant count = %d, want 76", countConsts)
+	if countConsts != 77 {
+		t.Fatalf("frame-type constant count = %d, want 77", countConsts)
 	}
 
 	// Parse classifyInboundFrame's switch cases from machine.go.
@@ -1280,7 +1280,7 @@ func TestInboundClassificationMatchesProtocolAndContract(t *testing.T) {
 	if !foundClassify {
 		t.Fatal("classifyInboundFrame not found")
 	}
-	wantCounts := map[string]int{"inline": 15, "control": 2, "machine": 12, "agent": 11}
+	wantCounts := map[string]int{"inline": 15, "control": 2, "machine": 12, "agent": 12}
 	for class, want := range wantCounts {
 		if len(static[class]) != want {
 			t.Fatalf("class %s has %d entries, want %d: %v", class, len(static[class]), want, static[class])

@@ -1042,7 +1042,8 @@ func (t *turn) scanLine(s *stdoutScanner, line []byte) {
 				t.stop()
 			}
 		}
-		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.Part.CallID}, {ID: event.Part.CallID, Done: true}}})
+		name, command := adapter.ToolOverview(event.Part.Tool, adapter.ToolArgsSummary(event.Part.State.Input))
+		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.Part.CallID, Name: name, Command: command}, {ID: event.Part.CallID, Done: true}}})
 	case "step_finish":
 		state.usage.add(event)
 		state.stopped = event.Part.Reason == "stop"
