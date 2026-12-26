@@ -600,7 +600,16 @@ func TestAcceptsGzip(t *testing.T) {
 // entry bytes and 1,400,544 across scripts (+779 over the base), so the
 // all-scripts ceiling goes to the next 1024 above the measure (1,400,832 =
 // 1,368 x 1024) and the entry ceiling stands.
-const entryCeiling = 659_456
+// The G9 collapsed agent card drops the raw `Process: sleeping`/`Process:
+// warm` line (the warmWords ternary in web/js/pages/agents/agents-list.js:
+// the collapsed card carries no warm-process line — the status dot's tooltip
+// already says the warm state — and the expanded card spells it in plain
+// words beside the regular Cache line; `na` and `unknown` say nothing, as
+// before) measures 659,473 entry bytes and 1,400,761 across scripts on base
+// master 703a0414b, which measured 659,445 and 1,400,733. The entry delta of
+// 28 bytes goes to the next 64 above the measure (659,520 = 659,456 + 64) and
+// the all-scripts ceiling stands.
+const entryCeiling = 659_520
 const allScriptsCeiling = 1_400_832
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what

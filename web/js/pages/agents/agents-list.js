@@ -132,9 +132,11 @@ export class AgentCard extends Component {
   render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, stale, api }) {
     const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage), live = liveOf(agent);
     const actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
-    // The collapsed card shows the short warning until it is dismissed for this ping; the expanded card shows the regular Cache line either way.
+    // The collapsed card shows the short warning until it is dismissed for this ping and carries no warm-process line (the dot already says it);
+    // the expanded card shows the warm state in plain words beside the regular Cache line, either way. An unknown warm state says nothing:
+    // the supervisor did not tell, and the dot's tooltip already carries that.
     const keepWarning = !expanded && !!keep?.warning && readKeepAliveDismissed()[agent.id] !== keep.at;
-    const warmLine = agent.warm?.state === 'sleeping' ? 'Process: sleeping' : agent.warm?.state === 'warm' ? 'Process: warm' : '';
+    const warmWords = expanded && agent.warm?.state === 'warm' ? 'Warm process: kept alive' : expanded && agent.warm?.state === 'sleeping' ? 'Warm process: none, next turn starts cold' : '';
     const keepLine = keepWarning ? keep.warning : expanded && keep ? `Cache: ${keep.text.replace(/^Cache /, '')}` : '';
     const { src, label } = harnessIcon(agent.tool || '');
     const name = agentLabel(agent) || agent.id, dm = `Message ${agent.name || agent.slug || 'agent'} privately`;
@@ -158,7 +160,7 @@ export class AgentCard extends Component {
           ${quick.includes('stop') && html`<${QuickButton} className="agent-stop icon-btn-danger" label="Stop" icon="stop" disabled=${reason('act-stop').disabled} title=${reason('act-stop').title} onClick=${() => api.store.control(agent.id, 'stop')} />`}
           ${!expanded && html`<${IconButton} name="chevron-right" label="Open agent profile" className="agent-expand" aria-expanded="false" onClick=${toggle} />`}</div></div>
       <small class="agent-meta">${`${harnessName(agent.tool) || 'unknown'} · ${agent.model || 'unknown'}`}</small>
-      <small class="agent-keepalive" hidden=${(!keep && !agent.warm) || (!expanded && !keepLine && !warmLine)} title=${(keepWarning || expanded) && keep?.detail ? keep.detail : ''}><span class="agent-keepalive-text">${[warmLine, keepLine].filter(Boolean).join(' · ')}</span>${keepWarning && html`<${IconButton} name="close" label="Hide this keep-alive warning" className="agent-keepalive-dismiss" onClick=${() => { const dismissed = readKeepAliveDismissed(); dismissed[agent.id] = keep.at; writeKeepAliveDismissed(dismissed); this.forceUpdate(); }} />`}</small>
+      <small class="agent-keepalive" hidden=${!(warmWords || keepWarning || keepLine)} title=${(keepWarning || expanded) && keep?.detail ? keep.detail : ''}><span class="agent-keepalive-text">${[warmWords, keepLine].filter(Boolean).join(' · ')}</span>${keepWarning && html`<${IconButton} name="close" label="Hide this keep-alive warning" className="agent-keepalive-dismiss" onClick=${() => { const dismissed = readKeepAliveDismissed(); dismissed[agent.id] = keep.at; writeKeepAliveDismissed(dismissed); this.forceUpdate(); }} />`}</small>
       <small class="agent-role-update">${agent.role_updated ? 'Role updated · respawn to apply' : ''}</small>
       <div class="agent-health">${(agent.health_flags || []).map((flag, index) => html`<span key=${`${flag.code}${index}`} class=${`health-flag health-${flag.code}`} title=${healthLabel(flag)}>${healthLabel(flag)}</span>`)}</div>
       <p class="agent-activity" data-time-tip=${absoluteTimes(activity.last && `Last agent event: ${absoluteTime(activity.last)}`, activity.seen && `Supervisor seen: ${absoluteTime(activity.seen)}`) || 'No activity time recorded'}>${activity.text}</p>
