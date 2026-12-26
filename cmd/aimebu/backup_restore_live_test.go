@@ -152,7 +152,9 @@ func compareBackupSeed(t *testing.T, want, got backupSeed) {
 
 func waitForServerAnswer(t *testing.T, base string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	// Generous like the other waits on a detached start (waitGenerouslyForADetachedStart): the limit is a ceiling a healthy start
+	// never reaches, and under the whole race suite one has taken about 40 s.
+	deadline := time.Now().Add(detachedStartTestLimit)
 	for {
 		resp, err := testHTTP.Get(base + "/")
 		if err == nil {
@@ -196,6 +198,7 @@ func TestRestoreFromLiveServerBackupEndToEnd(t *testing.T) {
 	t.Setenv("AIMEBU_CONFIG_DIR", root)
 	want := seedBackupDatabase(t, root)
 
+	waitGenerouslyForADetachedStart(t)
 	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("first start: %d %q %q", code, out, errOut)
 	}

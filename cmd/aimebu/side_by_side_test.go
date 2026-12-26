@@ -100,9 +100,7 @@ func startSideBySide(t *testing.T) *sideBySide {
 	root, port := daemonFixture(t)
 	s.root, s.port = root, port
 	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
-	previousStartLimit := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	waitGenerouslyForADetachedStart(t)
 	t.Setenv("AIMEBU_ALLOW", "192.0.2.0/24")
 	scratch := t.TempDir()
 	s.turnGate, s.jobGate, s.newGate = filepath.Join(scratch, "turn-gate"), filepath.Join(scratch, "job-gate"), filepath.Join(scratch, "new-gate")

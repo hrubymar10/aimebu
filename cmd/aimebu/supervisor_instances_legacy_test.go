@@ -26,9 +26,7 @@ func TestIDLessOldBuildNextToTheCurrentBuildIsWaitedForThenHandedOver(t *testing
 	t.Cleanup(func() { retireEmptyLimit = previousEmptyLimit })
 	root, _ := daemonFixture(t)
 	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
-	previousStartLimit := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	waitGenerouslyForADetachedStart(t)
 	t.Setenv("AIMEBU_ALLOW", "192.0.2.0/24")
 	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start without a supervisor: %d %q %q", code, out, errOut)

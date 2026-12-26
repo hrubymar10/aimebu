@@ -408,9 +408,7 @@ func TestDetachedSupervisorRespawnsAfterCrash(t *testing.T) {
 	// budget (the sibling restart test below documents the same for the web
 	// bundle): the limit is a ceiling a healthy start never reaches, so the
 	// test allows more instead of failing a healthy start.
-	previousStartLimit := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	waitGenerouslyForADetachedStart(t)
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "1")
 	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start: %d %q %q", code, out, errOut)
@@ -538,9 +536,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 	// past the default 30 s (alpha.6 CI). Serve the modules instead, and allow 90 s anyway: the limit is a ceiling that a healthy start
 	// never reaches, so a longer one costs nothing when the server comes up.
 	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
-	previousStartLimit := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	waitGenerouslyForADetachedStart(t)
 	// A replacement cannot start until the spawned process has taken its journal lock or instanceSpawnGuard (15 s) has passed
 	// since the last spawn, and the gate runs this package in shards beside Chromium and the other Go binaries; a phase ceiling
 	// as generous as the start limit keeps a loaded gate from failing a healthy swap. A healthy swap never reaches it, so a longer

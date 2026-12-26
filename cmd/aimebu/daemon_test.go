@@ -200,6 +200,24 @@ func runServerStart(t *testing.T) (int, string, string) {
 	panic("unreachable")
 }
 
+// detachedStartTestLimit is the wait a test that starts a detached server allows it. Generous on purpose: the limit is a ceiling a
+// healthy start never reaches, so a longer one costs nothing when the server comes up, and a shorter one fails a healthy server on a
+// slow machine.
+const detachedStartTestLimit = 90 * time.Second
+
+// waitGenerouslyForADetachedStart gives a test that drives a detached server start the generous wait every such test uses, in place of
+// the production 30 s limit. The production limit is what an unloaded machine needs many times over (a fresh-DB start answers in well
+// under a second without the race detector, and in about 11 s with it, measured at GOMAXPROCS=1), but under the whole race suite a
+// start has taken about 40 s (testwait_test.go) and a loaded runner more: on a 2-core CI runner, with the rest of the suite competing
+// for the CPU, starts that waited only the production limit have failed healthy servers (alpha.6 and rc.8 CI, where the store's
+// migrations, the web bundle's esbuild build and the static assets' gzip all slowed down together).
+func waitGenerouslyForADetachedStart(t *testing.T) {
+	t.Helper()
+	previousStartLimit := daemonStartLimit
+	daemonStartLimit = detachedStartTestLimit
+	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+}
+
 func TestDaemonRetriesAStolenFixturePort(t *testing.T) {
 	_, port := daemonFixture(t)
 	holder, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -207,9 +225,7 @@ func TestDaemonRetriesAStolenFixturePort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Close()
-	previous := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previous })
+	waitGenerouslyForADetachedStart(t)
 	code, out, errOut := runServerStart(t)
 	if code != 0 || daemonPort(t) == port || !strings.Contains(out, fmt.Sprintf("http://127.0.0.1:%d", daemonPort(t))) {
 		t.Fatalf("start after the fixture port was taken: %d %q %q", code, out, errOut)
@@ -221,13 +237,7 @@ func TestDaemonRetriesAStolenFixturePort(t *testing.T) {
 
 func TestServerDaemonStartStatusStop(t *testing.T) {
 	root, port := daemonFixture(t)
-	// The production 30 s limit is what an unloaded machine needs many times over (a fresh-DB start answers in well under a second
-	// without the race detector, and in about 8 s with it, measured at GOMAXPROCS=2), but under the whole race suite a start has
-	// taken about 40 s (testwait_test.go) and a loaded runner more, so the test waits like the other daemon tests do: generously,
-	// and only here.
-	previousStartLimit := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	waitGenerouslyForADetachedStart(t)
 
 	if code, out, _ := runServerAction("status"); code != 1 || !strings.Contains(out, "not running") {
 		t.Fatalf("status of nothing: %d %q", code, out)
@@ -514,9 +524,7 @@ func TestServerConcurrentStartsRunOneServer(t *testing.T) {
 	root, _ := daemonFixture(t)
 	// Same generous test-only wait as the other daemon tests: two starts race for one port and one lock while the whole race
 	// suite grinds on the same cores, so the winner's start can take far longer than an unloaded machine needs.
-	previousStartLimit := daemonStartLimit
-	daemonStartLimit = 90 * time.Second
-	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
+	waitGenerouslyForADetachedStart(t)
 	type result struct {
 		code        int
 		out, errOut string
@@ -799,6 +807,10 @@ func TestDaemonStartDoesNotPassOnAnInheritedDescriptor(t *testing.T) {
 		t.Skip("needs /proc to look at the server's descriptors")
 	}
 	root, _ := daemonFixture(t)
+	// The test looks at the server's descriptors, not at its web page, and each start would otherwise bundle the web UI with esbuild
+	// before it listens: on a loaded 2-core CI runner that bundling alone pushed a start past the default 30 s (rc.8 CI).
+	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
+	waitGenerouslyForADetachedStart(t)
 	leaked := leakFD(t)
 	target, err := os.Readlink(filepath.Join("/proc/self/fd", strconv.Itoa(int(leaked.Fd()))))
 	if err != nil {

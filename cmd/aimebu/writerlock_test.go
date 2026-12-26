@@ -236,6 +236,10 @@ func testHostname() string {
 // stops, end to end through the daemon commands.
 func TestServerWritesWriterLockRecord(t *testing.T) {
 	root, _ := daemonFixture(t)
+	// The test looks at the server's lock record, not at its web page, and each start would otherwise bundle the web UI with esbuild
+	// before it listens: on a loaded 2-core CI runner that bundling alone pushed a start past the default 30 s (rc.8 CI).
+	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
+	waitGenerouslyForADetachedStart(t)
 	code, _, startStderr := runServerStart(t)
 	if code != 0 {
 		t.Fatalf("server start: exit %d, stderr %q", code, startStderr)
