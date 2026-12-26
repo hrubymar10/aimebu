@@ -43,6 +43,38 @@ const CompactionTriggerTokens = 730000
 // requests. The recorded incident above supplied the 80% safety margin.
 const compactionWindowPercent = 80
 
+// CompactionSetting is the raw setting selected for a turn. A zero window can
+// only resolve a token count; percentage settings need a declared window.
+type CompactionSetting struct {
+	Percent   int    `json:"percent,omitempty"`
+	Tokens    int64  `json:"tokens,omitempty"`
+	CapTokens int64  `json:"cap_tokens"`
+	Source    string `json:"source"`
+}
+
+// IsDefaultCompactionSetting identifies the unchanged instance default. A
+// harness with its own native compaction behavior keeps that behavior until
+// the person edits the setting.
+func IsDefaultCompactionSetting(setting *CompactionSetting) bool {
+	return setting != nil && setting.Source == "global" && setting.Percent == 80 && setting.Tokens == 0 && setting.CapTokens == CompactionTriggerTokens
+}
+
+// ResolveCompactionSetting returns the effective ceiling, or zero when a
+// percentage has no window to apply to. The cap applies to every layer.
+func ResolveCompactionSetting(setting *CompactionSetting, window int64) int64 {
+	if setting == nil {
+		return CompactionTriggerFor(window)
+	}
+	trigger := setting.Tokens
+	if trigger <= 0 && window > 0 && setting.Percent > 0 {
+		trigger = window/100*int64(setting.Percent) + window%100*int64(setting.Percent)/100
+	}
+	if setting.CapTokens > 0 && trigger > setting.CapTokens {
+		trigger = setting.CapTokens
+	}
+	return trigger
+}
+
 // CompactionTriggerFor uses the lower of 80% of a declared window and the
 // incident-based ceiling. A provider can refuse requests before its declared
 // window fills. Splitting the division avoids overflow for large windows.

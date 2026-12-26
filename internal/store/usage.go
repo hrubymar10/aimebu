@@ -26,12 +26,17 @@ type AgentUsage struct {
 	CostEstimated    bool     `json:"cost_estimated,omitempty"`
 	// CompactionThreshold is what the memory bar divides the context in use by, with CompactionThresholdSource naming where it
 	// came from: "compaction_threshold" (the harness's own configuration named the size it compacts at, carried on the latest
-	// usage report), "learned" (the pre-compaction context of the agent's last automatic compaction), or "model_window" (the
-	// model's context window, which is not when a compaction happens). An empty source names no denominator at all.
+	// usage report), a layered setting the supervisor applied ("setting_global", "setting_model", "setting_role" or
+	// "setting_agent"), "learned" (the pre-compaction context of the agent's last automatic compaction), or "model_window"
+	// (the model's context window, which is not when a compaction happens). The server may mark an older supervisor's
+	// report "needs_newer_supervisor" on the card, without changing the stored record. An empty source names no denominator
+	// at all.
 	CompactionThreshold       *int64 `json:"compaction_threshold,omitempty"`
 	CompactionThresholdSource string `json:"compaction_threshold_source,omitempty"`
-	// compactionConfigured is the threshold the latest usage record carries, before the fallbacks are applied.
+	// compactionConfigured is the threshold the latest usage record carries, before the fallbacks are applied, and
+	// configuredSource is the source the supervisor reported with it (empty for older supervisors: "compaction_threshold").
 	compactionConfigured *int64
+	configuredSource     string
 	// The effort snapshot of the turn the record belongs to, as the dispatch recorded it while the turn was pending (effort.go). The
 	// source is never empty: turns from before the effort wiring record `unknown`. A non-null level is what the supervisor asked the
 	// harness for, never proof of what the provider used.
@@ -44,7 +49,7 @@ type AgentUsage struct {
 // latestUsageSQL reads the newest record (by timestamp, the later insert on a tie) of the agent's current process generation. A partial record
 // (a turn that ended with no report) carries no context, so it is skipped: the card shows the last complete report. The generation comes from a subquery, not a join, so the
 // agent+time index also gives the order and no sort is needed (the agent's history can be long).
-const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.tokens_cache_write,u.context_used,u.context_window,u.compaction_threshold,
+const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.tokens_cache_write,u.context_used,u.context_window,u.compaction_threshold,u.compaction_threshold_source,
 	t.effort_requested,t.effort_effective,t.effort_source,t.effort_provider_value
 	FROM usage_record u JOIN turn t ON t.id=u.turn_id
 	WHERE u.agent_id=? AND u.partial=0 AND t.generation=(SELECT generation FROM agent WHERE id=?) ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`
@@ -140,13 +145,19 @@ const learnedCompactionSQL = `SELECT json_extract(e.payload_json,'$.pre_tokens')
 	ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1`
 
 // resolveCompactionThreshold fills the card's compaction threshold from the first source that names one: the threshold the
-// latest usage record carries (the harness's configuration), else the most recent automatic compaction of the agent's
-// harness and model in the project, else the model window.
+// latest usage record carries (the harness's configuration or the layered setting the supervisor applied), else the most
+// recent automatic compaction of the agent's harness and model in the project, else the model window. A layered setting
+// never invents a threshold here: the latest record has to carry the value the supervisor applied, so a harness or older
+// supervisor that applied none keeps the learned and model-window fallbacks, and a setting never masks or resets the
+// compaction-loop guard's evidence (progress.go reads the automatic compaction events themselves, not this bar).
 func resolveCompactionThreshold(usage *AgentUsage, learned *int64) {
 	usage.CompactionThreshold, usage.CompactionThresholdSource = nil, ""
 	switch {
 	case usage.compactionConfigured != nil:
-		usage.CompactionThreshold, usage.CompactionThresholdSource = usage.compactionConfigured, "compaction_threshold"
+		usage.CompactionThreshold, usage.CompactionThresholdSource = usage.compactionConfigured, usage.configuredSource
+		if usage.CompactionThresholdSource == "" {
+			usage.CompactionThresholdSource = "compaction_threshold"
+		}
 	case learned != nil && *learned > 0:
 		usage.CompactionThreshold, usage.CompactionThresholdSource = learned, "learned"
 	case usage.ContextWindow != nil:
@@ -177,10 +188,10 @@ func (s *Store) AgentUsage(ctx context.Context, agentID string) (*AgentUsage, er
 		return nil, err
 	}
 	var input, output, read, write, used, window, configured sql.NullInt64
-	var effortRequested, effortEffective, effortProvider sql.NullString
+	var effortRequested, effortEffective, effortProvider, configuredSource sql.NullString
 	var effortSource sql.NullString
 	err := s.db.QueryRowContext(ctx, latestUsageSQL, agentID, agentID).
-		Scan(&input, &output, &read, &write, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider)
+		Scan(&input, &output, &read, &write, &used, &window, &configured, &configuredSource, &effortRequested, &effortEffective, &effortSource, &effortProvider)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
@@ -206,6 +217,7 @@ func (s *Store) AgentUsage(ctx context.Context, agentID string) (*AgentUsage, er
 	if configured.Valid {
 		usage.compactionConfigured = &configured.Int64
 	}
+	usage.configuredSource = configuredSource.String
 	if effortRequested.Valid {
 		usage.EffortRequested = &effortRequested.String
 	}
@@ -246,19 +258,20 @@ func (s *Store) AgentUsage(ctx context.Context, agentID string) (*AgentUsage, er
 func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind string, payload []byte, progressEpoch int64, guard *CompactionGuardOutcome) error {
 	var frame struct {
 		Usage *struct {
-			TokensIn            *int64   `json:"tokens_in"`
-			TokensOut           *int64   `json:"tokens_out"`
-			TokensCacheRead     *int64   `json:"tokens_cache_read"`
-			TokensCacheWrite    *int64   `json:"tokens_cache_write"`
-			ContextUsed         *int64   `json:"context_used"`
-			ContextWindow       *int64   `json:"context_window"`
-			CompactionThreshold *int64   `json:"compaction_threshold"`
-			CostEstimate        *float64 `json:"cost_estimate"`
-			CostSource          string   `json:"cost_source"`
-			CostCumulative      bool     `json:"cost_cumulative"`
-			TokensCumulative    bool     `json:"tokens_cumulative"`
-			Model               string   `json:"model"`
-			Partial             bool     `json:"partial"`
+			TokensIn                  *int64   `json:"tokens_in"`
+			TokensOut                 *int64   `json:"tokens_out"`
+			TokensCacheRead           *int64   `json:"tokens_cache_read"`
+			TokensCacheWrite          *int64   `json:"tokens_cache_write"`
+			ContextUsed               *int64   `json:"context_used"`
+			ContextWindow             *int64   `json:"context_window"`
+			CompactionThreshold       *int64   `json:"compaction_threshold"`
+			CompactionThresholdSource string   `json:"compaction_threshold_source"`
+			CostEstimate              *float64 `json:"cost_estimate"`
+			CostSource                string   `json:"cost_source"`
+			CostCumulative            bool     `json:"cost_cumulative"`
+			TokensCumulative          bool     `json:"tokens_cumulative"`
+			Model                     string   `json:"model"`
+			Partial                   bool     `json:"partial"`
 		} `json:"usage"`
 		Compaction *struct {
 			PreTokens  *int64 `json:"pre_tokens"`
@@ -346,9 +359,9 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 			// recorded as the session's whole lifetime.
 			source = "estimated"
 		}
-		result, err := tx.Exec(`INSERT INTO usage_record(id,source_event_id,turn_id,agent_id,room_id,project_id,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,context_used,context_window,compaction_threshold,cost_est,cost_total,tokens_in_total,tokens_out_total,tokens_cache_read_total,tokens_cache_write_total,model,partial,source,created_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_event_id) DO NOTHING`, id, sourceID, turnID, agentID, roomID, projectID,
-			tokensIn, tokensOut, cacheRead, cacheWrite, u.ContextUsed, u.ContextWindow, u.CompactionThreshold, cost, total, totalsIn, totalsOut, totalsRead, totalsWrite, model, partial, source, timestamp())
+		result, err := tx.Exec(`INSERT INTO usage_record(id,source_event_id,turn_id,agent_id,room_id,project_id,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,context_used,context_window,compaction_threshold,compaction_threshold_source,cost_est,cost_total,tokens_in_total,tokens_out_total,tokens_cache_read_total,tokens_cache_write_total,model,partial,source,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_event_id) DO NOTHING`, id, sourceID, turnID, agentID, roomID, projectID,
+			tokensIn, tokensOut, cacheRead, cacheWrite, u.ContextUsed, u.ContextWindow, u.CompactionThreshold, u.CompactionThresholdSource, cost, total, totalsIn, totalsOut, totalsRead, totalsWrite, model, partial, source, timestamp())
 		if err != nil {
 			return err
 		}

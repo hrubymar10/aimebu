@@ -46,3 +46,20 @@ func TestCompactionTriggerFor(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveCompactionSetting(t *testing.T) {
+	for _, test := range []struct {
+		setting      CompactionSetting
+		window, want int64
+	}{
+		{CompactionSetting{Percent: 60, CapTokens: 730000}, 1000000, 600000},
+		{CompactionSetting{Percent: 90, CapTokens: 730000}, 1000000, 730000},
+		{CompactionSetting{Percent: 40, Tokens: 250000, CapTokens: 730000}, 1000000, 250000},
+		{CompactionSetting{Tokens: 900000, CapTokens: 730000}, 0, 730000},
+		{CompactionSetting{Percent: 50, CapTokens: 730000}, 0, 0},
+	} {
+		if got := ResolveCompactionSetting(&test.setting, test.window); got != test.want {
+			t.Errorf("resolved=%d want %d", got, test.want)
+		}
+	}
+}

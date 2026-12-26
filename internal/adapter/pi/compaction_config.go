@@ -72,13 +72,20 @@ func declaredModel(modelsJSON []byte, model string) (window int64, key string, o
 // turn's model's reserveTokens override merged in. It reports ok=false when there is nothing to write: no models.json, no matching model,
 // no declared window, or a window whose derived reserve would fall below Pi's own default (piDefaultReserveTokens).
 func compactionOverride(modelsJSON, base []byte, model string) (settings []byte, ok bool) {
+	settings, ok, _ = compactionOverrideWithSetting(modelsJSON, base, model, nil)
+	return
+}
+
+// compactionOverrideWithSetting derives the model override from the layered compaction setting (nil keeps the instance
+// default) and reports the threshold it applied, so the turn can report the threshold the process actually uses.
+func compactionOverrideWithSetting(modelsJSON, base []byte, model string, setting *adapter.CompactionSetting) (settings []byte, ok bool, applied int64) {
 	window, key, found := declaredModel(modelsJSON, model)
 	if !found || window <= 0 {
-		return nil, false
+		return nil, false, 0
 	}
-	trigger := adapter.CompactionTriggerFor(window)
-	if window-trigger < piDefaultReserveTokens {
-		return nil, false
+	trigger := adapter.ResolveCompactionSetting(setting, window)
+	if trigger <= 0 || window-trigger < piDefaultReserveTokens {
+		return nil, false, 0
 	}
 	var doc map[string]any
 	if len(base) > 0 {
@@ -101,21 +108,21 @@ func compactionOverride(modelsJSON, base []byte, model string) (settings []byte,
 	overrides[key] = map[string]any{"reserveTokens": window - trigger}
 	out, err := json.Marshal(doc)
 	if err != nil {
-		return nil, false
+		return nil, false, 0
 	}
-	return out, true
+	return out, true, trigger
 }
 
 // applyCompactionConfig writes the compaction override into a native turn's private agent directory. The person's settings are never
 // copied in (their settings, extensions and packages stay out of a native turn): a real settings.json already in the private directory is
 // merged in place, otherwise a fresh one holding only the compaction override is written. It reports the model's declared context window
 // (0 when the catalog names none), which the turn's oversized-session check reads even when no override is written.
-func applyCompactionConfig(agentDir, userDir, model string) (window int64) {
+func applyCompactionConfig(agentDir, userDir, model string, setting ...*adapter.CompactionSetting) (window, applied int64) {
 	models, err := os.ReadFile(filepath.Join(userDir, "models.json"))
 	if err != nil {
 		models, err = os.ReadFile(filepath.Join(agentDir, "models.json"))
 		if err != nil {
-			return 0
+			return 0, 0
 		}
 	}
 	window, _, _ = declaredModel(models, model)
@@ -123,35 +130,48 @@ func applyCompactionConfig(agentDir, userDir, model string) (window int64) {
 	if info, err := os.Lstat(filepath.Join(agentDir, "settings.json")); err == nil && info.Mode().IsRegular() {
 		base, _ = os.ReadFile(filepath.Join(agentDir, "settings.json"))
 	}
-	settings, ok := compactionOverride(models, base, model)
-	if !ok {
-		return window
+	var selected *adapter.CompactionSetting
+	if len(setting) > 0 {
+		selected = setting[0]
 	}
-	_ = writePrivate(filepath.Join(agentDir, "settings.json"), settings)
-	return window
+	settings, ok, trigger := compactionOverrideWithSetting(models, base, model, selected)
+	if !ok {
+		return window, 0
+	}
+	if writePrivate(filepath.Join(agentDir, "settings.json"), settings) != nil {
+		return window, 0
+	}
+	return window, trigger
 }
 
 // applyCompactionConfigFromProbe does the same for a Docker turn from the copy the layer script made of the container's own settings.json
 // and models.json (a container path cannot be read from the host): the merged file replaces the container's linked-in settings.json for
-// the turn, so the person's own settings ride along in the copy. It reports the model's declared context window like applyCompactionConfig.
-func applyCompactionConfigFromProbe(agentDir, model string) (window int64) {
+// the turn, so the person's own settings ride along in the copy. It reports the model's declared context window like applyCompactionConfig,
+// and the threshold it applied.
+func applyCompactionConfigFromProbe(agentDir, model string, setting ...*adapter.CompactionSetting) (window, applied int64) {
 	probe := filepath.Join(agentDir, ".aimebu-probe")
 	defer os.RemoveAll(probe)
 	models, err := os.ReadFile(filepath.Join(probe, "models.json"))
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	window, _, _ = declaredModel(models, model)
 	base, _ := os.ReadFile(filepath.Join(probe, "settings.json"))
-	settings, ok := compactionOverride(models, base, model)
+	var selected *adapter.CompactionSetting
+	if len(setting) > 0 {
+		selected = setting[0]
+	}
+	settings, ok, trigger := compactionOverrideWithSetting(models, base, model, selected)
 	if !ok {
-		return window
+		return window, 0
 	}
 	// The layer linked the container's own settings.json in; the merged copy replaces the link for this turn, and the next turn's layer
 	// links (and merges) afresh.
 	if info, err := os.Lstat(filepath.Join(agentDir, "settings.json")); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		_ = os.Remove(filepath.Join(agentDir, "settings.json"))
 	}
-	_ = writePrivate(filepath.Join(agentDir, "settings.json"), settings)
-	return window
+	if writePrivate(filepath.Join(agentDir, "settings.json"), settings) != nil {
+		return window, 0
+	}
+	return window, trigger
 }

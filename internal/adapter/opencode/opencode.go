@@ -265,6 +265,25 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted,
 		recreated: recreated,
 		docker:    docker, activity: activity, identity: identity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+	if spec.Compaction != nil {
+		reserved := opencodeReservedTokens(spec.Providers)
+		for _, provider := range spec.Providers {
+			for _, model := range provider.Models {
+				if spec.Agent.Model != provider.ID+"/"+model.ID {
+					continue
+				}
+				window := modelWindow(provider, model)
+				if adapter.IsDefaultCompactionSetting(spec.Compaction) {
+					t.compactionThreshold = inputLimit(window, reserved) - reserved
+				} else {
+					t.compactionThreshold = adapter.ResolveCompactionSetting(spec.Compaction, int64(window))
+					if t.compactionThreshold > 0 {
+						t.compactionSource = "setting_" + spec.Compaction.Source
+					}
+				}
+			}
+		}
+	}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -492,7 +511,7 @@ func addCustomProviders(config map[string]any, spec adapter.TurnSpec) ([]string,
 	if len(spec.Providers) == 0 {
 		return nil, nil
 	}
-	document, keys, err := ProviderDocument(spec.Providers)
+	document, keys, err := providerDocumentForTurn(spec.Providers, spec.Agent.Model, spec.Compaction)
 	if err != nil {
 		return nil, err
 	}
@@ -564,6 +583,13 @@ func inputLimit(contextTokens int, reserved int64) int64 {
 // only the reference {env:NAME}. Anything a config built from a delivery must not trust is refused: the server checks it when it saves a
 // provider, and this checks again because the providers arrive over the wire.
 func ProviderDocument(providers []adapter.CustomProvider) (document map[string]any, keys []string, err error) {
+	return providerDocumentForTurn(providers, "", nil)
+}
+
+// providerDocumentForTurn builds the provider section for a turn, changing the selected model's limits when a layered
+// compaction setting applies to it: limit.input is set to the resolved trigger plus the shared buffer OpenCode subtracts,
+// so the harness auto-compacts at the resolved threshold. The unchanged instance default leaves the limits as they are.
+func providerDocumentForTurn(providers []adapter.CustomProvider, selected string, setting *adapter.CompactionSetting) (document map[string]any, keys []string, err error) {
 	document = map[string]any{}
 	reserved := opencodeReservedTokens(providers)
 	for _, p := range providers {
@@ -588,6 +614,11 @@ func ProviderDocument(providers []adapter.CustomProvider) (document map[string]a
 		for _, m := range p.Models {
 			model := map[string]any{"name": m.Name}
 			window := inputLimit(modelWindow(p, m), reserved)
+			if setting != nil && !adapter.IsDefaultCompactionSetting(setting) && selected == p.ID+"/"+m.ID {
+				if trigger := adapter.ResolveCompactionSetting(setting, int64(modelWindow(p, m))); trigger > 0 {
+					window = trigger + reserved
+				}
+			}
 			output := int64(modelOutput(p, m))
 			if output <= 0 {
 				output = opencodeDefaultOutputTokens
@@ -620,6 +651,8 @@ func passThrough(allowed map[string]bool) []string {
 }
 
 type turn struct {
+	compactionThreshold int64
+	compactionSource    string
 	lastOutput          atomic.Int64 // unix nanos of the last stdout line
 	id, expectedSession string
 	started             bool
@@ -1121,6 +1154,10 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 		in, out := scanner.state.usage.in, scanner.state.usage.out
 		total := scanner.state.usage.contextNow
 		spent := &adapter.Usage{TokensIn: &in, TokensOut: &out, ContextUsed: &total, Partial: !terminal}
+		if t.compactionThreshold > 0 {
+			spent.CompactionThreshold = &t.compactionThreshold
+			spent.CompactionThresholdSource = t.compactionSource
+		}
 		if scanner.state.usage.haveCost {
 			cost := scanner.state.usage.cost
 			spent.CostEstimate = &cost

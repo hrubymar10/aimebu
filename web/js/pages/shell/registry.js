@@ -36,7 +36,7 @@ export const CATEGORIES = [
   { id: 'macros', section: 'agents', title: 'Macros', icon: 'zap', page: 'macros', description: 'Short keys that expand into longer messages' },
   { id: 'harnesses', section: 'agents', title: 'Harnesses & models', icon: 'terminal', page: 'harnesses', description: 'The tools each machine runs, their providers and models' },
   { id: 'machines', section: 'agents', title: 'Machines', icon: 'server', page: 'machines', description: 'The computers agents run on, and pairing a new one' },
-  { id: 'isolation', section: 'agents', title: 'Agent runtime', icon: 'shield', page: 'general', rights: 'general', blocks: ['agent-isolation'], description: 'Reviewer agents, Docker-only runs and keeping agents warm' },
+  { id: 'isolation', section: 'agents', title: 'Agent runtime', icon: 'shield', page: 'general', rights: 'general', blocks: ['agent-isolation'], description: 'Reviewer agents, compaction, and agent processes' },
 ];
 
 // anchor: the id of the row (or control) in the page, template: the same id as the page's source writes it when it is built from a variable (a quota row is
@@ -97,8 +97,12 @@ export const SETTINGS = [
   { anchor: 'settings-backup-file', category: 'backup', group: 'Settings backup', name: 'Import settings', description: 'Choose a backup file, review what it changes, and apply it.', keywords: ['upload', 'restore', 'json', 'migrate'] },
   { anchor: 'agent-reviewer-enabled', category: 'isolation', group: 'Agents', name: 'Reviewer agents', description: 'Allow new reviewer agents by default.', keywords: ['review', 'default'] },
   { anchor: 'agent-docker-only', category: 'isolation', group: 'Agents', name: 'Only run agents in Docker', description: 'Refuse agents that would run directly on a machine.', keywords: ['container', 'sandbox', 'security', 'isolate'] },
+  { anchor: 'compaction-global-percent', category: 'isolation', group: 'Compaction ceiling', name: 'Default window percentage', description: 'Compaction percentage for agents without an override.', keywords: ['context', 'memory', 'tokens'] },
+  { anchor: 'compaction-global-cap', category: 'isolation', group: 'Compaction ceiling', name: 'Absolute token cap', description: 'The maximum compaction point for every override.', keywords: ['context', 'memory', 'tokens'] },
+  { anchor: 'compaction-model', category: 'isolation', group: 'Compaction ceiling', name: 'Model override', description: 'Compaction for an exact or bare model key.', keywords: ['context', 'memory', 'tokens'] },
   { anchor: 'agent-warm-idle', category: 'isolation', group: 'Agents', name: 'Keep agents warm (minutes)', description: 'How long an idle agent stays running.', keywords: ['idle', 'timeout', 'warm'] },
   { anchor: 'roles-list', category: 'roles', group: 'Roles', name: 'Roles', description: 'Add, edit or remove the roles an agent can hold.', keywords: ['role', 'leader', 'worker', 'reviewer', 'cardinality', 'extends', 'emoji', 'instructions'] },
+  { anchor: 'compaction-role', category: 'roles', group: 'Role definition', name: 'Compaction override', description: 'Set a compaction point for a role.', keywords: ['context', 'memory', 'tokens'] },
   { anchor: 'prompt-scope', category: 'prompts', group: 'Prompt scope', name: 'Scope', description: 'Whose prompts you are looking at: global or a project.', keywords: ['global', 'project', 'override'] },
   { anchor: 'prompt-inline-plan', category: 'prompts', group: 'Inline plans', name: 'Inline plans', description: 'Whether the lead always attaches the full plan under a visual plan.', keywords: ['plan', 'visual plan', 'lead'] },
   { anchor: 'prompt-identity', category: 'prompts', group: 'Prompts', name: 'Identity and roster', description: 'Where the agent finds its identity, role and team roster.', keywords: ['prompt', 'wording'] },

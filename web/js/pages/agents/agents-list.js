@@ -7,6 +7,7 @@ import { harnessIcon, agentLabel } from '../../sender-identity.js';
 import { relativeTime, absoluteTime, absoluteTimes, stateAge } from '../../time.js';
 import { harnessName } from '../../harness-version.js';
 import { healthLabel } from '../health/model.js';
+import { CompactionOverride } from '../../components/compaction-setting.js';
 import { recoveryKind } from '../../recovery-state.js';
 import { actionsOf, quickActionsOf, activityOf, keepAliveOf, contextOf, dotOf, grantsOf, liveOf, profileRows, recoveryReason, stateBadge, stateDot, stateOf, switchStatusOf } from './model.js';
 
@@ -130,7 +131,7 @@ export class AgentCard extends Component {
   }
 
   render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, stale, api }) {
-    const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage), live = liveOf(agent);
+    const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage, agent.tool), live = liveOf(agent);
     const actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
     // The collapsed card shows the short warning until it is dismissed for this ping and carries no warm-process line (the dot already says it);
     // the expanded card shows the warm state in plain words beside the regular Cache line, either way. An unknown warm state says nothing:
@@ -178,6 +179,7 @@ export class AgentCard extends Component {
       <${LiveChip} store=${api.store} live=${live} said=${state.name} />
       <${RecoveryAction} agent=${agent} api=${api} />
       <div class="agent-profile-facts">${expanded && html`<${Profile} agent=${agent} profile=${profile} output=${output} readOutput=${readOutput} store=${api.store} />`}</div>
+      ${expanded && api.canControl?.() && html`<${CompactionOverride} scope="agent" itemKey=${agent.id} />`}
       <div class="agent-actions">${expanded && readOutput && html`<${IconButton} name="scroll-text" label="Show agent's logs" className="agent-act agent-logs" onClick=${event => api.openLogs(agent, event.currentTarget)} />`}${actions.map(action => html`<button key=${action.name} type="button" class=${`btn-icon ${action.name === 'act-stop' || action.name === 'remove' ? 'icon-btn-danger ' : ''}agent-act agent-${action.name}`} disabled=${action.disabled} title=${action.title} aria-label=${action.disabled ? action.title : action.label}
         onClick=${() => ({ message: () => api.onPrivate(agent), 'act-pause': () => api.store.control(agent.id, 'pause'), 'act-stop': () => api.store.control(agent.id, 'stop'), switch: () => api.openSwitch(agent.id), reactivate: () => api.store.control(agent.id, 'reactivate'), 'start-fresh': () => api.store.control(agent.id, 'start-fresh'), 'clear-context': () => api.store.clearContext(agent), remove: () => api.store.remove(agent) })[action.name]()}><span class=${`icon-mask icon-mask-${{ message: 'message', 'act-pause': 'pause', 'act-stop': 'stop', switch: 'switch', reactivate: 'play', 'start-fresh': 'refresh', 'clear-context': 'clear-context', remove: 'trash' }[action.name]}`} aria-hidden="true"></span></button>`)}</div>
       </article>`;

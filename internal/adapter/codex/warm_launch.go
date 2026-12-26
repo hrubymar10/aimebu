@@ -27,6 +27,7 @@ type warmLaunch struct {
 	config                                           []byte
 	key                                              string
 	authPath                                         string
+	compactionConfig                                 string
 	containerized                                    bool
 	otel                                             bool // the launch carries the host [otel] telemetry settings
 }
@@ -120,6 +121,8 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 			l.key = adapter.AgentKeyEnv + "=" + spec.AgentTools.Key
 		}
 	}
+	l.compactionConfig = compactionConfigPath(a.variant(), spec, authPath)
+	l.args = append(l.args, compactionArgs(compactionLimitForTurn(spec, l.compactionConfig))...)
 	if _, ok := a.otelForTurn(spec); ok {
 		l.otel = true
 	}
@@ -292,6 +295,7 @@ func (a *Adapter) startWarmProcess(ctx context.Context, spec adapter.TurnSpec, l
 	}
 	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
 		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
+	w.compactionConfig = l.compactionConfig
 	w.container = container
 	go func() { w.waitDone <- cmd.Wait() }()
 	go w.read(stdout, stderr)

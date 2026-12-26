@@ -63,8 +63,10 @@ type codexWarmTurn struct {
 	contextUsed         *int64
 	contextWindow       *int64
 	conv                *adapter.Conversation // the turn's conversation log, nil when it has none
-	// autoCompact is the context size Codex auto-compacts at, from the person's config.toml (compaction.go); nil when it names none.
-	autoCompact *int64
+	// autoCompact is the context size Codex auto-compacts at, from the person's config.toml (compaction.go) or the layered setting
+	// applied on the command line for the turn; nil when it names none. autoCompactSource is "setting_<layer>" when the setting set it.
+	autoCompact       *int64
+	autoCompactSource string
 	// scanGate is the turn's stdout scan, taken from the session (adapter.StdoutScan): emit consults it, and the
 	// session's read seals it right before the exit record, so nothing queues behind that record.
 	scanGate atomic.Pointer[adapter.StdoutScan]
@@ -100,6 +102,10 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	}
 	t := &codexWarmTurn{id: spec.TurnID, model: spec.Agent.Model, warm: w, firstResumed: w.threadID == "" && spec.NativeSessionStarted,
 		events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), conv: adapter.ConversationFor(spec), autoCompact: w.autoCompactLimit()}
+	if limit := compactionLimitForTurn(spec, w.compactionConfig); limit > 0 {
+		t.autoCompact = &limit
+		t.autoCompactSource = "setting_" + spec.Compaction.Source
+	}
 	t.scanGate.Store(w.scanGate.Load())
 	w.cur = t
 	threadID := w.threadID
@@ -447,5 +453,6 @@ func (t *codexWarmTurn) reportUsage(partial bool) {
 	}
 	// The person's config.toml names the context Codex auto-compacts at (compaction.go); the card divides the bar by it.
 	usage.CompactionThreshold = t.autoCompact
+	usage.CompactionThresholdSource = t.autoCompactSource
 	t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: usage})
 }

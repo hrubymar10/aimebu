@@ -192,12 +192,14 @@ export function grantsOf(agent) {
 // When only the model window is known (a default-only install whose first compaction has not been observed yet), the bar says the compaction
 // point is not known yet instead of implying the window is where the harness compacts. The API sends that fallback as a positive
 // compaction_threshold (the window) with source "model_window", so the note follows the source, not the absence of a threshold.
-export function contextOf(usage) {
+export function contextOf(usage, tool = '') {
   const used = usage?.context_used, window = usage?.context_window;
   const threshold = usage?.compaction_threshold, source = usage?.compaction_threshold_source;
   const usedKnown = Number.isFinite(used) && used >= 0, windowKnown = Number.isFinite(window) && window > 0;
   const thresholdKnown = Number.isFinite(threshold) && threshold > 0, known = usedKnown && (thresholdKnown || windowKnown);
-  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last automatic compaction on this model' };
+  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last automatic compaction on this model',
+    setting_global: 'global setting', setting_model: 'model setting', setting_role: 'role setting', setting_agent: 'agent setting',
+    needs_newer_supervisor: 'compaction setting needs a newer supervisor' };
   const note = known && sourceWords[source] ? ` (${sourceWords[source]})` : known && (source === 'model_window' || !thresholdKnown) ? ' (compaction point not known yet)' : '';
   const number = amount => (Number.isFinite(amount) && amount >= 0 ? new Intl.NumberFormat().format(amount) : '—');
   const cost = Number.isFinite(usage?.cost_so_far) && usage.cost_so_far >= 0 ? `$${usage.cost_so_far.toFixed(usage.cost_so_far > 0 && usage.cost_so_far < 0.01 ? 4 : 2)}` : '—';
@@ -207,7 +209,7 @@ export function contextOf(usage) {
   if (Number.isFinite(usage?.tokens_in)) split.push(`${number(usage.tokens_in)} uncached`);
   if (Number.isFinite(usage?.tokens_cache_read)) split.push(`${number(usage.tokens_cache_read)} cache read`);
   if (Number.isFinite(usage?.tokens_cache_write)) split.push(`${number(usage.tokens_cache_write)} cache write`);
-  const title = `Context ${usedKnown ? number(used) : '—'} / ${thresholdKnown ? number(threshold) : windowKnown ? number(window) : '—'} tokens${note} · Input ${number(total)}${split.length ? ` (${split.join(', ')})` : ''} · Output ${number(usage?.tokens_out)} · Cost so far ${cost}${usage?.cost_estimated ? ' (includes estimates)' : ''}`;
+  const title = `Context ${usedKnown ? number(used) : '—'} / ${thresholdKnown ? number(threshold) : windowKnown ? number(window) : '—'} tokens${note}${tool === 'claude' ? ' (compaction setting does not apply to this harness)' : ''} · Input ${number(total)}${split.length ? ` (${split.join(', ')})` : ''} · Output ${number(usage?.tokens_out)} · Cost so far ${cost}${usage?.cost_estimated ? ' (includes estimates)' : ''}`;
   const denominator = thresholdKnown ? threshold : windowKnown ? window : 0;
   return { known, width: known ? `${Math.min(100, used / denominator * 100)}%` : '0%', value: known ? `${Math.round(Math.min(100, used / denominator * 100))}%` : '—', title };
 }

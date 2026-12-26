@@ -348,6 +348,9 @@ type Frame struct {
 	// SupportsToolCatalogRev says the supervisor reads Delivery.ToolCatalogRev and ends a warm harness process started under another tool
 	// catalogue revision at the next turn (docs/adapter.md, "Warm agents"). The server sends the field only to a supervisor that advertised it.
 	SupportsToolCatalogRev bool `json:"supports_tool_catalog_rev,omitempty"`
+	// SupportsCompactionSetting says the supervisor reads Delivery.Compaction and applies the resolved compaction ceiling to a
+	// harness that can be configured per turn. The server sends the field only to a supervisor that advertised it.
+	SupportsCompactionSetting bool `json:"supports_compaction_setting,omitempty"`
 	// SupportsToolProgress says the supervisor sends completed tool activity (Tools on an activity frame) and replays journaled
 	// completed-tool activity after a reconnect. A server uses it to open a progress-capability epoch for the compaction-loop guard;
 	// an older supervisor's activity and compaction rows are never treated as negative evidence.
@@ -497,12 +500,14 @@ type Frame struct {
 	Ref        string `json:"ref,omitempty"`
 	// ConversationStart, on an accepted ack, says whether the turn's conversation log start was written: written, failed (the log
 	// opened but the start write failed), or unavailable (logs disabled or the log could not be opened). Omitted when unknown.
-	ConversationStart string              `json:"conversation_start,omitempty"`
-	SourceEventID     string              `json:"source_event_id,omitempty"`
-	Kind              string              `json:"kind,omitempty"`
-	Summary           string              `json:"summary,omitempty"`
-	Usage             *adapter.Usage      `json:"usage,omitempty"`
-	Compaction        *adapter.Compaction `json:"compaction,omitempty"`
+	ConversationStart string         `json:"conversation_start,omitempty"`
+	SourceEventID     string         `json:"source_event_id,omitempty"`
+	Kind              string         `json:"kind,omitempty"`
+	Summary           string         `json:"summary,omitempty"`
+	Usage             *adapter.Usage `json:"usage,omitempty"`
+	// Compaction is a harness compaction event (adapter.Compaction) or, on a deliver frame, the resolved layered setting
+	// (adapter.CompactionSetting, docs/contract.md).
+	Compaction any `json:"compaction,omitempty"`
 	// Tools, on an activity frame, are the tool starts and completions inside the turn (adapter.ToolEvent). The server keeps only
 	// the count of completed tools as progress for the compaction-loop guard, never tool names or arguments.
 	Tools          []adapter.ToolEvent `json:"tools,omitempty"`
@@ -788,14 +793,33 @@ type CapabilityReport struct {
 
 func DeliverFrame(d Delivery) Frame {
 	agent := d.Agent
-	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
+	f := Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
+	if d.Compaction != nil {
+		f.Compaction = d.Compaction
+	}
+	return f
+}
+
+func frameCompactionSetting(value any) *adapter.CompactionSetting {
+	if value == nil {
+		return nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var setting adapter.CompactionSetting
+	if json.Unmarshal(raw, &setting) != nil {
+		return nil
+	}
+	return &setting
 }
 func (f Frame) Delivery() Delivery {
 	agent := adapter.AgentSpec{}
 	if f.Agent != nil {
 		agent = *f.Agent
 	}
-	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
+	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, Compaction: frameCompactionSetting(f.Compaction), DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
 }
 
 type HelloAgent struct {
@@ -831,16 +855,19 @@ type DesiredAgent struct {
 }
 
 type Delivery struct {
-	AgentID      string            `json:"agent_id"`
-	Generation   int               `json:"generation"`
-	DesiredRev   int64             `json:"desired_rev"`
-	TurnID       string            `json:"turn_id"`
-	Mode         adapter.Mode      `json:"mode"`
-	ParentTurnID string            `json:"parent_turn_id,omitempty"`
-	Notes        []DeliveryNote    `json:"notes"`
-	Context      json.RawMessage   `json:"context"`
-	AllowedTools []string          `json:"allowed_tools,omitempty"`
-	Agent        adapter.AgentSpec `json:"agent"`
+	AgentID string `json:"agent_id"`
+	// Compaction is the resolved layered compaction setting for the turn's agent (docs/contract.md). Only a supervisor whose
+	// hello advertised supports_compaction_setting gets it.
+	Compaction   *adapter.CompactionSetting `json:"compaction,omitempty"`
+	Generation   int                        `json:"generation"`
+	DesiredRev   int64                      `json:"desired_rev"`
+	TurnID       string                     `json:"turn_id"`
+	Mode         adapter.Mode               `json:"mode"`
+	ParentTurnID string                     `json:"parent_turn_id,omitempty"`
+	Notes        []DeliveryNote             `json:"notes"`
+	Context      json.RawMessage            `json:"context"`
+	AllowedTools []string                   `json:"allowed_tools,omitempty"`
+	Agent        adapter.AgentSpec          `json:"agent"`
 	// AgentIsLead says the agent holds the lead capability (its role's cap_is_lead), so the supervisor's checkout guard exempts it.
 	AgentIsLead bool `json:"agent_is_lead,omitempty"`
 	// AgentIsReviewer says the agent's role is the reviewer role or extends it (the role lineage the store reads), so the supervisor gives

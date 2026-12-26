@@ -625,8 +625,15 @@ func TestAcceptsGzip(t *testing.T) {
 // and 1,407,533 across scripts, +5,569 entry and +6,059 across scripts over
 // that base. Both ceilings go to the next 64 above the measure: entry
 // 665,792 = 665,728 + 64, all scripts 1,407,552 = 1,407,488 + 64.
-const entryCeiling = 665_792
-const allScriptsCeiling = 1_407_552
+// The layered compaction ceilings (the shared compaction-setting controls in
+// web/js/components/compaction-setting.js, mounted in the agent runtime,
+// role editor and expanded agent card, plus the setting_* labels in
+// web/js/pages/agents/model.js) on top of the quote-reply tree measure 666,110
+// entry bytes and 1,414,469 across scripts, +355 entry and +6,936 across
+// scripts over that base. Both ceilings go to the next 64 above the measure:
+// entry 666,112 = 666,048 + 64, all scripts 1,414,528 = 1,414,464 + 64.
+const entryCeiling = 666_112
+const allScriptsCeiling = 1_414_528
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

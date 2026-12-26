@@ -2,6 +2,7 @@ import { html } from '../../ui.js';
 import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { IconButton } from '../../components/icon-button.js';
 import { SpawnDefaults } from '../../components/spawn-defaults.js';
+import { CompactionOverride } from '../../components/compaction-setting.js';
 import { extendsOptions, editHeading, CAPS } from './model.js';
 
 const Toggle = ({ label, desc, id, name, form, set }) => html`
@@ -74,6 +75,7 @@ export function RoleForm({ hidden, roles, role, form, options, busy, dirty, reso
       <//>
       <${Toggle} label="Leader" desc="Holders are the target of handoffs and of scheduled tasks that name no agent." id="role-lead" name=${CAPS[0]} form=${form} set=${set} />
       <${Toggle} label="Can spawn" desc="Holders may start more agents, within the project's spawn limits." id="role-spawn" name=${CAPS[1]} form=${form} set=${set} />
+      <${CompactionOverride} scope="role" itemKey=${role?.id || ''} />
     <//>
     <${SpawnDefaults} items=${form.default_agents} mode=${form.pick_mode} options=${options} onChange=${onDefaults} />
     <div class="dialog-actions">

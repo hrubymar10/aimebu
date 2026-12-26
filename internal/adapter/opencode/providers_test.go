@@ -14,6 +14,20 @@ import (
 
 const providerSecret = "sk-corp-secret-value-123"
 
+func TestTurnCompactionSettingReachesModelLimits(t *testing.T) {
+	provider := adapter.CustomProvider{ID: "acme", Name: "Acme", NPM: adapter.CustomProviderNPM, BaseURL: "https://example.test", ContextTokens: 1000000,
+		Models: []adapter.CustomProviderModel{{ID: "model-a", Name: "Model A"}}}
+	setting := &adapter.CompactionSetting{Tokens: 220000, CapTokens: 730000, Source: "agent"}
+	doc, _, err := providerDocumentForTurn([]adapter.CustomProvider{provider}, "acme/model-a", setting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := doc["acme"].(map[string]any)["models"].(map[string]any)["model-a"].(map[string]any)["limit"].(map[string]any)
+	if limit["input"].(int64)-opencodeReservedTokens([]adapter.CustomProvider{provider}) != 220000 {
+		t.Fatalf("limit=%v", limit)
+	}
+}
+
 // providerRecorder writes a fake opencode (or opencode-docker, which answers the feature probe first) that records its arguments, the
 // forward list, the inline config and what it finds in the provider's key variables, then replays a finished turn.
 func providerRecorder(t *testing.T, root string, docker bool) (path, record string) {
@@ -135,6 +149,52 @@ func TestNativeTurnOnACustomProvider(t *testing.T) {
 	}
 	if config, _ := recordedConfig(t, record); config["provider"] != nil {
 		t.Fatalf("a turn without providers got a provider section: %+v", config["provider"])
+	}
+}
+
+// The unchanged instance default keeps the harness's own threshold source; only a layered setting that moved the
+// threshold names its layer.
+func TestOpenCodeCompactionSourceForDefaultAndLayeredSetting(t *testing.T) {
+	for name, c := range map[string]struct {
+		setting   *adapter.CompactionSetting
+		threshold int64
+		source    string
+		input     float64
+	}{
+		"default": {&adapter.CompactionSetting{Percent: 80, CapTokens: 730000, Source: "global"}, 82400, "", 102400},
+		"layered": {&adapter.CompactionSetting{Percent: 60, CapTokens: 730000, Source: "agent"}, 76800, "setting_agent", 96800},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path, record := providerRecorder(t, root, false)
+			t.Setenv("CORP_LLM_KEY", providerSecret)
+			s := spec(t, t.TempDir())
+			s.Agent.Model = "corp-llm/fast"
+			s.Providers = []adapter.CustomProvider{corpProvider()}
+			s.Compaction = c.setting
+			a := &Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}
+			turn, err := a.Start(context.Background(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var usage *adapter.Usage
+			for event := range turn.Events() {
+				if event.Kind == adapter.EventUsage {
+					usage = event.Usage
+				}
+			}
+			if exit, err := turn.Wait(); err != nil || !exit.TerminalEvent {
+				t.Fatalf("exit=%+v err=%v", exit, err)
+			}
+			if usage == nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != c.threshold || usage.CompactionThresholdSource != c.source {
+				t.Fatalf("usage=%+v, want threshold=%d source=%q", usage, c.threshold, c.source)
+			}
+			config, _ := recordedConfig(t, record)
+			limit := providerEntry(t, config, "corp-llm")["models"].(map[string]any)["fast"].(map[string]any)["limit"].(map[string]any)
+			if limit["input"] != c.input {
+				t.Fatalf("limit=%+v, want input=%v", limit, c.input)
+			}
+		})
 	}
 }
 

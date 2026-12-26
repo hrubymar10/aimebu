@@ -223,7 +223,50 @@ async function main() {
         const controls = [...section.querySelectorAll('input')].map(el => [el.disabled, getComputedStyle(el).cursor, Number(getComputedStyle(el).opacity) < 1]);
         return [section.firstElementChild.className, banner.textContent, banner.getAttribute('role'), document.querySelector('label[for="agent-docker-only"]').textContent, ...controls.flat()];
       }), ['settings-readonly', 'Only the owner or an admin can change this.', 'note', 'Only run agents in Docker',
-        [true, 'not-allowed', true], [true, 'not-allowed', true], [true, 'not-allowed', true]].flat(), 'the banner opens the page and the off controls say so in their look');
+        [true, 'not-allowed', true], [true, 'not-allowed', true], [true, 'not-allowed', true],
+        [true, 'not-allowed', true], [true, 'not-allowed', true], [true, 'not-allowed', true], [true, 'not-allowed', true]].flat(), 'the banner opens the page and the off controls say so in their look');
+      await rootedEvaluate(page, () => new Promise(resolve => setTimeout(resolve, 100))); // the blocked block decides at mount: give the effects a tick
+      assert.equal(await page.evaluate(() => window.__requests.some(request => request.path === '/api/compaction-settings')), false, 'a person without the admin gate makes no compaction-settings request the server would refuse');
+      await page.close();
+    }
+    // Saved model overrides are described rows; removing one deletes that model and refreshes the list. The model
+    // row's array children also carry its description, including through OverrideFields.
+    {
+      const global = { scope: 'global', key: '', percent: 80, cap_tokens: 730000 };
+      const model = { scope: 'model', key: 'corp-llm/fast', percent: 60, cap_tokens: 730000 };
+      const page = await mount({}, { auto: {
+        'GET /api/agent-isolation': { docker_only: false, can_edit: true, warm_idle_minutes: 5, warm_idle_saved: false, can_edit_warm: true },
+        'GET /api/compaction-settings': [global, model],
+      } });
+      await page.evaluate(() => window.__general.open());
+      await page.waitForFunction(() => [...document.querySelectorAll('#settings-general .settings-row')].some(row => row.querySelector('.settings-label')?.textContent.startsWith('corp-llm/fast:')));
+      const saved = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('#settings-general .settings-row')].find(row => row.querySelector('.settings-label')?.textContent.startsWith('corp-llm/fast:'));
+        const desc = row.querySelector('.settings-desc'), button = row.querySelector('button');
+        return { label: row.querySelector('.settings-label')?.textContent, desc: desc?.textContent, descID: desc?.id,
+          button: button?.textContent, describedBy: button?.getAttribute('aria-describedby'), disabled: button?.disabled };
+      });
+      assert.equal(saved.label, 'corp-llm/fast: 60%');
+      assert.match(saved.desc, /Saved model override.*Remove it to inherit/);
+      assert.ok(saved.descID);
+      assert.equal(saved.button, 'Remove');
+      assert.equal(saved.describedBy, saved.descID, 'the remove action is described by the saved override explanation');
+      assert.equal(saved.disabled, false);
+      assert.deepEqual(await page.evaluate(() => [
+        document.querySelector('#compaction-model').getAttribute('aria-describedby'),
+        document.querySelector('#compaction-model-value').getAttribute('aria-describedby'),
+        document.querySelector('#settings-general .compaction-choice select').getAttribute('aria-describedby'),
+      ]), ['compaction-model-desc', 'compaction-model-desc', 'compaction-model-desc'], 'the model override controls share the row description');
+      await page.evaluate(() => { window.__auto['GET /api/compaction-settings'] = [window.__auto['GET /api/compaction-settings'][0]]; });
+      await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].find(row => row.querySelector('.settings-label')?.textContent.startsWith('corp-llm/fast:')).querySelector('button').click());
+      await page.waitForFunction(() => window.__requests.some(request => request.method === 'DELETE' && request.path === '/api/compaction-settings' && !request.answered));
+      const remove = await page.evaluate(() => {
+        const index = window.__requests.findIndex(request => request.method === 'DELETE' && request.path === '/api/compaction-settings');
+        return { index, body: window.__requests[index].body };
+      });
+      assert.deepEqual(remove.body, { scope: 'model', key: 'corp-llm/fast' });
+      await page.evaluate(index => window.__answer(index, 200, {}), remove.index);
+      await page.waitForFunction(() => ![...document.querySelectorAll('#settings-general .settings-row')].some(row => row.querySelector('.settings-label')?.textContent.startsWith('corp-llm/fast:')));
       await page.close();
     }
     // One checkbox style: every checkbox of the page takes the theme accent (accent-color), whatever block draws it.
@@ -294,7 +337,7 @@ async function main() {
         ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'tls-settings:HTTPS', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup', 'full-backups:Full backups']);
       // The HTTPS block adds a row whose control is a download link, not a form control: rows without one are named by nothing and skipped here.
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => row.querySelector('input, select, button')).filter(Boolean).map(node => node.id)),
-        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'tls-redirect-other-machines', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
+        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'compaction-global-percent', 'compaction-global-cap', 'compaction-model', 'tls-redirect-other-machines', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
       await page.close();
     }
     // The chat switches show what this person has and change the page at once: the bell and the debug button follow them.

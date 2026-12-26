@@ -150,7 +150,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if spec.LauncherPath != "" {
 		command = spec.LauncherPath
 	}
-	var declaredWindow int64 // the model's declared context window, 0 when the catalog names none
+	var declaredWindow int64    // the model's declared context window, 0 when the catalog names none
+	var appliedCompaction int64 // the threshold written into Pi's override, 0 when Pi keeps its own
 	requestExecID := spec.LauncherReportsContainer
 	var identity *adapter.ContainerIdentity
 	var agentDir string
@@ -210,7 +211,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				return nil, err
 			}
 			// The compaction launch configuration, merged from the container's own settings and models (see the probe copy in the layer).
-			declaredWindow = applyCompactionConfigFromProbe(agentDir, spec.Agent.Model)
+			declaredWindow, appliedCompaction = applyCompactionConfigFromProbe(agentDir, spec.Agent.Model, spec.Compaction)
 		} else {
 			if a.RuntimeRoot == "" {
 				return nil, errors.New("Pi runtime root required")
@@ -228,7 +229,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				return nil, err
 			}
 			// The compaction launch configuration, from the person's models.json (linked above); their settings stay out.
-			declaredWindow = applyCompactionConfig(agentDir, userAgentDir(), spec.Agent.Model)
+			declaredWindow, appliedCompaction = applyCompactionConfig(agentDir, userAgentDir(), spec.Agent.Model, spec.Compaction)
 			var aerr error
 			endpoint, _, aerr = adapter.NativeMCP(spec.AgentTools, spec.Agent.ID)
 			if aerr != nil {
@@ -356,6 +357,10 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
 		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec), identity: identity}
+	if appliedCompaction > 0 && spec.Compaction != nil {
+		t.compactionThreshold = appliedCompaction
+		t.compactionSource = "setting_" + spec.Compaction.Source
+	}
 	if preCompaction != nil {
 		t.emit(adapter.Event{Kind: adapter.EventCompaction, SourceEventID: spec.TurnID + ":precompact", Compaction: preCompaction,
 			Summary: fmt.Sprintf("session compacted before the turn (%d → %d tokens); the stored session exceeded the model's declared window",
@@ -545,8 +550,10 @@ type turn struct {
 	// stderrCapture receives the harness's stderr as it is written (the per-agent output log); see adapter.TurnSpec.StderrSink.
 	stderrCapture io.Writer
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
-	conv     *adapter.Conversation
-	identity *adapter.ContainerIdentity
+	conv                *adapter.Conversation
+	identity            *adapter.ContainerIdentity
+	compactionThreshold int64
+	compactionSource    string
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
@@ -991,7 +998,7 @@ func (t *turn) emitUsage(usage piUsage) {
 		return
 	}
 	t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: &adapter.Usage{
-		TokensIn: usage.Input, TokensOut: usage.Output, TokensCacheRead: usage.CacheRead, TokensCacheWrite: usage.CacheWrite, CostEstimate: usage.Cost.Total}})
+		TokensIn: usage.Input, TokensOut: usage.Output, TokensCacheRead: usage.CacheRead, TokensCacheWrite: usage.CacheWrite, CostEstimate: usage.Cost.Total, CompactionThreshold: positiveThreshold(t.compactionThreshold), CompactionThresholdSource: t.compactionSource}})
 }
 
 // emit queues an event, unless the stdout scan has been sealed (adapter.StdoutScan.Seal): run seals the scan right
@@ -1026,4 +1033,11 @@ func (t *turn) enqueue(event adapter.Event) {
 func validAnswer(input []byte) bool {
 	_, err := answer.Parse(input, false)
 	return err == nil
+}
+
+func positiveThreshold(n int64) *int64 {
+	if n <= 0 {
+		return nil
+	}
+	return &n
 }

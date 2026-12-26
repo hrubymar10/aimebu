@@ -81,6 +81,8 @@ func init() {
 		"GET /api/recommended-models", "PUT /api/recommended-models")
 	allow("the empty-pool work: the gaps are the projects of the memberships the caller already sees (the handler filters by the caller's projects), and Auto-decide is an instance-wide owner action over the pools it can reach",
 		"GET /api/pool-gaps", "POST /api/pool-gaps/auto-decide")
+	allow("compaction settings are instance-wide; the handler checks global access or control of the named agent, and no setting takes a project id",
+		"GET /api/compaction-settings", "PUT /api/compaction-settings", "DELETE /api/compaction-settings")
 	allow("the doctor and backup routes: authorized by the instance's doctor key from the server's own host, never by a session, and they describe the instance (its database, its sessions, its launchers and models), not a project's objects",
 		"GET /api/doctor", "GET /api/doctor/sessions", "GET /api/doctor/closed-rooms", "GET /api/doctor/self-test", "GET /api/backup/database")
 	allow("the v1 import and its status: owner-only, one instance-wide job, no project or room id",

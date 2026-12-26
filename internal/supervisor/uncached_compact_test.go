@@ -62,8 +62,8 @@ func TestCompactSessionRunsBeforeTheTurnStarts(t *testing.T) {
 	if compaction == nil {
 		t.Fatal("no compaction frame for the turn marked compact_session")
 	}
-	if compaction.Compaction == nil || compaction.Compaction.PreTokens != 900000 || compaction.Compaction.PostTokens != 120000 {
-		t.Fatalf("compaction frame = %+v", compaction.Compaction)
+	if got := compactionFramePayload(t, compaction); got.PreTokens != 900000 || got.PostTokens != 120000 {
+		t.Fatalf("compaction frame = %+v", got)
 	}
 	if compaction.SourceEventID != "turn_c:compact" {
 		t.Fatalf("compaction source id = %q, want turn_c:compact", compaction.SourceEventID)

@@ -19,6 +19,22 @@ func itoa(v int64) string {
 	return string(b)
 }
 
+func TestTurnCompactionSettingWritesResolvedReserve(t *testing.T) {
+	setting := &adapter.CompactionSetting{Percent: 60, CapTokens: 730000, Source: "model"}
+	raw, ok, applied := compactionOverrideWithSetting(overrideTestCatalog(1000000), nil, "prov-a/big", setting)
+	if !ok || applied != 600000 {
+		t.Fatalf("applied=%d ok=%v", applied, ok)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	reserve := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["prov-a/big"].(map[string]any)["reserveTokens"]
+	if reserve != float64(400000) {
+		t.Fatalf("reserve=%v", reserve)
+	}
+}
+
 // The override is computed from the model's declared window: an exact provider/model match wins over a bare id match, and the base
 // settings survive the merge.
 func TestCompactionOverride(t *testing.T) {

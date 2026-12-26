@@ -46,7 +46,7 @@ func agentRoomStatesQuery() string {
 		CASE WHEN a.observed='in_turn' THEN COALESCE((SELECT CASE WHEN n.wake_reason='reply' AND wm.author_kind='agent' THEN 'reply' ELSE '' END
 			FROM turn t JOIN turn_note tn ON tn.turn_id=t.id JOIN note n ON n.id=tn.note_id JOIN message wm ON wm.id=n.message_id
 			WHERE t.agent_id=a.id AND t.exec IN ('pending','running') ORDER BY t.rowid DESC, n.created_at ASC, n.rowid ASC LIMIT 1),'') ELSE '' END,
-		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,
+		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,u.compaction_threshold_source,
 		teffort.effort_requested,teffort.effort_effective,teffort.effort_source,teffort.effort_provider_value,
 		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND ` + learnedCompactionPredicate + `
 			WHERE a2.project_id=a.project_id AND json_extract(e.payload_json,'$.tool')=a.tool AND json_extract(e.payload_json,'$.model')=a.model ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
@@ -104,7 +104,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		var sw AgentSwitch
 		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline, handoffCompleted string
 		var input, output, used, window, configured sql.NullInt64
-		var effortRequested, effortEffective, effortSource, effortProvider sql.NullString
+		var effortRequested, effortEffective, effortSource, effortProvider, configuredSource sql.NullString
 		var learnedRaw sql.NullString
 		var cost sql.NullFloat64
 		var estimated bool
@@ -115,7 +115,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.EffortPreference,
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error, &sw.ForceHandoff,
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &handoffCompleted, &turnOpen, &c.WokenBy,
-			&hasUsage, &input, &output, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
+			&hasUsage, &input, &output, &used, &window, &configured, &configuredSource, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
 			&hasRunning, &started, &lastEvent, &runningTools, &hasLimit, &reset, &detected,
 			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug, &heldCreatedAt,
 			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug, &recoveryCreatedAt,
@@ -183,8 +183,10 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 				if configured.Valid {
 					usage.compactionConfigured = &configured.Int64
 				}
-				// The card's memory bar divides by the first threshold that names one: the harness's configuration, the agent's
-				// last automatic compaction, or the model window (resolveCompactionThreshold).
+				usage.configuredSource = configuredSource.String
+				// The card's memory bar divides by the first threshold that names one: the harness's configuration or the
+				// layered setting the supervisor applied, the agent's last automatic compaction, or the model window
+				// (resolveCompactionThreshold).
 				resolveCompactionThreshold(usage, measuredTokenCount(learnedRaw.String))
 			}
 			st.Usage = usage

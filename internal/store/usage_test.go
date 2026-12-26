@@ -237,6 +237,58 @@ func TestAgentUsageCompactionThresholdSources(t *testing.T) {
 	}
 }
 
+// A layered setting reported by the supervisor wins over the learned threshold, but only when the latest usage record
+// carries the applied threshold and source: a harness that cannot apply it leaves the learned fallback in place, and a
+// setting record never masks or resets the compaction-loop guard's evidence (the automatic compactions themselves).
+func TestUsageCompactionSettingPrecedenceAndGuardInterplay(t *testing.T) {
+	t.Parallel()
+	s, f, epoch := compactionLoopFixture(t)
+	ctx := context.Background()
+	record := func(turnID, sourceID string, usage map[string]any, epoch int64) {
+		t.Helper()
+		frame, _ := json.Marshal(map[string]any{"type": "usage", "usage": usage})
+		if _, err := s.RecordTurnEventWithProgress(ctx, turnID, f.agent.ID, sourceID, "usage", "", frame, epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Measure one automatic compaction so the learned fallback exists.
+	record(f.turn.ID, "setting-usage-0", map[string]any{"context_used": 390000, "context_window": 1000000}, epoch)
+	if out := recordAutoCompaction(t, s, f, epoch, "setting-compact-1"); out.Tripped {
+		t.Fatalf("first compaction tripped: %+v", out)
+	}
+	usage, err := s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 9000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("learned threshold=%+v err=%v", usage, err)
+	}
+	// The supervisor applied the agent layer and reported its threshold: it wins over the learned value.
+	record(f.turn.ID, "setting-usage-1", map[string]any{"context_used": 100000, "context_window": 1000000, "compaction_threshold": 180000, "compaction_threshold_source": "setting_agent"}, epoch)
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 180000 || usage.CompactionThresholdSource != "setting_agent" {
+		t.Fatalf("setting threshold=%+v err=%v", usage, err)
+	}
+	// A harness that cannot apply the setting reports no threshold: the learned one still shows, so the setting does not
+	// mask it.
+	record(f.turn.ID, "setting-usage-2", map[string]any{"context_used": 100000, "context_window": 1000000}, epoch)
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 9000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("learned fallback after a record without a threshold=%+v err=%v", usage, err)
+	}
+	// Setting-sourced usage reports neither reset nor mask the loop guard: two more automatic compactions still trip on
+	// the third.
+	record(f.turn.ID, "setting-usage-3", map[string]any{"context_used": 100000, "context_window": 1000000, "compaction_threshold": 180000, "compaction_threshold_source": "setting_agent"}, epoch)
+	if out := recordAutoCompaction(t, s, f, epoch, "setting-compact-2"); out.Tripped {
+		t.Fatalf("second automatic compaction tripped early: %+v", out)
+	}
+	if out := recordAutoCompaction(t, s, f, epoch, "setting-compact-3"); !out.Tripped {
+		t.Fatalf("the layered setting masked the compaction-loop guard: %+v", out)
+	}
+	// The resolved card still reports the applied setting threshold for the agent.
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 180000 || usage.CompactionThresholdSource != "setting_agent" {
+		t.Fatalf("setting threshold after trip=%+v err=%v", usage, err)
+	}
+}
+
 // The learned threshold is taught only by an automatic compaction: a newer manual compaction request or a
 // forced pre-start compaction (`compact_session` or the adapter's oversized-session check) must not replace the
 // automatic one, and a compaction on a turn that settled a requested compaction must not teach even without a

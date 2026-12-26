@@ -167,6 +167,11 @@ assert.equal(threshold.title, 'Context 380,000 / 400,000 tokens (compaction thre
 const learned = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'learned' }));
 assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last automatic compaction on this model\)/);
 const modelWindow = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 1000000, compaction_threshold_source: 'model_window' }));
+assert.match(m.contextOf({ context_used: 200, context_window: 1000, compaction_threshold: 500, compaction_threshold_source: 'compaction_threshold' }, 'claude').title, /setting does not apply to this harness/);
+for (const [source,label] of [['setting_global','global setting'],['setting_model','model setting'],['setting_role','role setting'],['setting_agent','agent setting']]) {
+  assert.match(m.contextOf({ context_used: 200, context_window: 1000, compaction_threshold: 500, compaction_threshold_source: source }).title, new RegExp(label));
+}
+assert.match(m.contextOf({ context_used: 200, context_window: 1000, compaction_threshold: 500, compaction_threshold_source: 'needs_newer_supervisor' }).title, /needs a newer supervisor/);
 assert.deepEqual([modelWindow.width, modelWindow.value], ['38%', '38%']);
 assert.match(modelWindow.title, /Context 380,000 \/ 1,000,000 tokens \(compaction point not known yet\)/);
 assert.doesNotMatch(modelWindow.title, /model window/, 'the fallback never implies the model window is the compaction point');

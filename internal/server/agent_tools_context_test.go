@@ -125,3 +125,79 @@ func TestListAgentsCarriesTheContextOfTheLatestCompleteUsageReport(t *testing.T)
 		}
 	}
 }
+
+// The older-supervisor notice replaces a harness's own configured threshold source only where the layered setting
+// applies. Claude Code keeps its own threshold tooltip ("setting does not apply to this harness") on the same machine.
+func TestRoomAgentsOlderSupervisorKeepsClaudeThresholdSource(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	claude, _ := f.createToolAgentNamed(t, "role_worker_default", "old-claude")
+	codex, _ := f.createToolAgentNamed(t, "role_worker_default", "old-codex")
+	const at = "2026-01-01T00:00:00.000000000Z"
+	err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, agent := range []struct {
+			id, tool, variant, model string
+		}{
+			{claude.ID, "claude", "native", "haiku"},
+			{codex.ID, "codex", "native", "gpt-6-sol"},
+		} {
+			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=?,model=? WHERE id=?`, agent.tool, agent.variant, agent.model, agent.id); err != nil {
+				return err
+			}
+			session, turn := "ses_old_"+agent.tool, "trn_old_"+agent.tool
+			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`, session, agent.id, at); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,?,0,?,1,'normal','exited',?)`, turn, agent.id, session, f.room.ID, at); err != nil {
+				return err
+			}
+			record := "use_old_" + agent.tool
+			if _, err := tx.Exec(`INSERT INTO usage_record(id,source_event_id,turn_id,agent_id,room_id,project_id,context_used,context_window,compaction_threshold,source,partial,created_at)
+				VALUES (?,?,?,?,?,?,100000,1000000,400000,'measured',0,?)`, record, "evt_"+record, turn, agent.id, f.room.ID, f.project.ID, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.machineMu.Lock()
+	conn := &machineConn{id: f.machineID, supportsCompactionSetting: false}
+	f.srv.machines[f.machineID] = conn
+	f.srv.machineMu.Unlock()
+	sources := func() map[string]string {
+		t.Helper()
+		resp := f.request("GET", "/api/rooms/"+f.room.ID+"/agents", nil, false)
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("room agents: %d", resp.StatusCode)
+		}
+		var cards []struct {
+			ID          string            `json:"id"`
+			LatestUsage *store.AgentUsage `json:"latest_usage"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&cards); err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]string)
+		for _, card := range cards {
+			if card.LatestUsage != nil {
+				out[card.ID] = card.LatestUsage.CompactionThresholdSource
+			}
+		}
+		return out
+	}
+	older := sources()
+	if older[claude.ID] != "compaction_threshold" || older[codex.ID] != "needs_newer_supervisor" {
+		t.Fatalf("older supervisor sources: claude=%q codex=%q", older[claude.ID], older[codex.ID])
+	}
+	f.srv.machineMu.Lock()
+	conn.supportsCompactionSetting = true
+	f.srv.machineMu.Unlock()
+	newer := sources()
+	if newer[claude.ID] != "compaction_threshold" || newer[codex.ID] != "compaction_threshold" {
+		t.Fatalf("newer supervisor sources: claude=%q codex=%q", newer[claude.ID], newer[codex.ID])
+	}
+}

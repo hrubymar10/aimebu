@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
 func TestDeliveryCapabilitiesCrossTheWire(t *testing.T) {
@@ -36,5 +37,21 @@ func TestDeliveryCapabilitiesCrossTheWire(t *testing.T) {
 				t.Fatalf("delivery capabilities after wire: lead=%t reviewer=%t", got.AgentIsLead, got.AgentIsReviewer)
 			}
 		})
+	}
+}
+
+func TestCompactionSettingCrossesDeliveryFrame(t *testing.T) {
+	want := &adapter.CompactionSetting{Tokens: 180000, CapTokens: 730000, Source: "agent"}
+	raw, err := json.Marshal(DeliverFrame(Delivery{AgentID: "agt_a", TurnID: "turn_a", Compaction: want}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame Frame
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatal(err)
+	}
+	got := frame.Delivery().Compaction
+	if got == nil || got.Tokens != want.Tokens || got.CapTokens != want.CapTokens || got.Source != want.Source {
+		t.Fatalf("wire=%+v", got)
 	}
 }

@@ -14,6 +14,10 @@ import (
 
 // usageEvents runs a stand-in claude that prints the given stream-json lines and returns the usage events the adapter produced.
 func usageEvents(t *testing.T, lines ...string) []*adapter.Usage {
+	return usageEventsWithSetting(t, nil, lines...)
+}
+
+func usageEventsWithSetting(t *testing.T, setting *adapter.CompactionSetting, lines ...string) []*adapter.Usage {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")
@@ -28,7 +32,7 @@ func usageEvents(t *testing.T, lines ...string) []*adapter.Usage {
 		t.Fatal(err)
 	}
 	config := &adapter.AgentToolsAccess{AgentID: "agt_usage", ServerURL: "http://127.0.0.1:9897", Key: "aak_canary", Command: "/usr/bin/aimebu"}
-	turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "usage", Agent: adapter.AgentSpec{ID: "agt_usage", Model: "haiku"}, CheckoutPath: root, AgentTools: config, Mode: adapter.ModeNormal, NotesJSON: json.RawMessage(`[]`)})
+	turn, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "usage", Agent: adapter.AgentSpec{ID: "agt_usage", Model: "haiku"}, CheckoutPath: root, AgentTools: config, Mode: adapter.ModeNormal, NotesJSON: json.RawMessage(`[]`), Compaction: setting})
 	if err != nil {
 		t.Fatal(err)
 	}

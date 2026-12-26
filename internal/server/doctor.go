@@ -103,6 +103,7 @@ var doctorCapabilities = []struct {
 	{"supports_attachment_save", "an agent that reaches its toolbox over HTTP (Docker, Pi, OpenCode, Vibe) cannot get an attachment saved as a file in its workspace", func(c *machineConn) bool { return c.supportsAttachmentSave }},
 	{"supports_handoff_outcome", "its agents' prompts and response schemas have no handoff outcome: their handoffs are committed without one (shown as unknown)", func(c *machineConn) bool { return c.supportsHandoffOutcome }},
 	{"supports_tool_catalog_rev", "a warm harness process started under an older tool catalogue is not replaced when the catalogue changes: its agents hold an out-of-date tools list until the process ends for another reason", func(c *machineConn) bool { return c.supportsToolCatalogRev }},
+	{"supports_compaction_setting", "the supervisor does not receive layered compaction settings for turns", func(c *machineConn) bool { return c.supportsCompactionSetting }},
 }
 
 // sameHostPeer says whether a connection comes from the machine the server runs on: from a loopback address, or from the very address it

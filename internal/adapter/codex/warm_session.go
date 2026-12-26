@@ -27,6 +27,7 @@ type codexWarmSession struct {
 	cmd                           *exec.Cmd
 	stdin                         io.WriteCloser
 	fp, runtimeDir, cwd, authPath string
+	compactionConfig              string
 	initialAuth                   codexWarmAuth
 	containerized                 bool
 	otel                          bool                       // the launch carries the host [otel] telemetry settings: the close waits for the exporter's flush

@@ -844,6 +844,9 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 		keepConfig := keepAliveConfigFrom(settings)
 		for _, card := range cards {
 			state := byID[card.ID]
+			if machine, err := s.machineForID(card.MachineID); err == nil && !machine.supportsCompactionSetting && card.Tool != "claude" && state.Usage != nil && state.Usage.CompactionThresholdSource == "compaction_threshold" {
+				state.Usage.CompactionThresholdSource = "needs_newer_supervisor"
+			}
 			flags := state.Flags
 			if card.Desired != "stopped" {
 				if _, err := s.machineForID(card.MachineID); err != nil {

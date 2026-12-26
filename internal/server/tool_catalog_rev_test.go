@@ -29,7 +29,7 @@ func TestDeliveryCarriesTheToolCatalogRevisionOnlyToASupervisorThatAdvertisedIt(
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: "journal-rev", SupportsStopReplay: true,
-			SupportsToolCatalogRev: supports, Agents: []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}}})
+			SupportsToolCatalogRev: supports, SupportsCompactionSetting: supports, Agents: []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0}}})
 		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -61,6 +61,9 @@ func TestDeliveryCarriesTheToolCatalogRevisionOnlyToASupervisorThatAdvertisedIt(
 			}
 			if frame.ToolCatalogRev != want || strings.Contains(string(data), "tool_catalog_rev") != supports {
 				t.Fatalf("supports=%v: tool_catalog_rev=%q want %q in %s", supports, frame.ToolCatalogRev, want, data)
+			}
+			if (frame.Compaction != nil) != supports || strings.Contains(string(data), `"compaction"`) != supports {
+				t.Fatalf("supports=%v: compaction field in %s", supports, data)
 			}
 			break
 		}

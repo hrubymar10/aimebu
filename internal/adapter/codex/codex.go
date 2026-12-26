@@ -182,7 +182,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			}
 		}
 	}
+	configPath := compactionConfigPath(a.variant(), spec, a.AuthPath)
 	if spec.Mode == adapter.ModeNormal {
+		args = append(args, compactionArgs(compactionLimitForTurn(spec, configPath))...)
 		args = append(args, "-c", "compact_prompt="+strconv.Quote(prompt.CompactInstructions))
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	} else {
@@ -266,6 +268,10 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}
 	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), codexHome: rolloutHome, identity: identity}
+	if limit := compactionLimitForTurn(spec, configPath); limit > 0 {
+		t.compactionLimit = &limit
+		t.compactionSource = "setting_" + spec.Compaction.Source
+	}
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
 	go func() {
 		select {
@@ -580,6 +586,8 @@ func ensureSchema(path string, schema []byte) error {
 }
 
 type turn struct {
+	compactionLimit            *int64
+	compactionSource           string
 	lastOutput                 atomic.Int64 // unix nanos of the last stdout line
 	id, model, expectedSession string
 	started                    bool
@@ -840,6 +848,7 @@ func (t *turn) scanLine(s *codexScan, line []byte) {
 			input = &fresh
 		}
 		usage := &adapter.Usage{TokensIn: input, TokensOut: output, TokensCacheRead: cached, TokensCacheWrite: written}
+		usage.CompactionThreshold, usage.CompactionThresholdSource = t.compactionLimit, t.compactionSource
 		if consistent {
 			// The figures are the thread's running totals, not one request's own: whether that request crossed the model's
 			// long-prompt threshold is unknown, so the estimate prices them at the base rate and stays an estimate. The store

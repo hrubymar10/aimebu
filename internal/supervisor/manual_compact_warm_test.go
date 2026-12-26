@@ -57,8 +57,8 @@ func TestManualCompactRunsBeforeTheTurnOnAWarmProcess(t *testing.T) {
 	if compaction.SourceEventID != "manual-cmp_warm" {
 		t.Fatalf("compaction source id = %q, want manual-cmp_warm", compaction.SourceEventID)
 	}
-	if compaction.Compaction == nil || compaction.Compaction.PreTokens != 900000 || compaction.Compaction.PostTokens != 120000 {
-		t.Fatalf("compaction frame = %+v", compaction.Compaction)
+	if got := compactionFramePayload(t, compaction); got.PreTokens != 900000 || got.PostTokens != 120000 {
+		t.Fatalf("compaction frame = %+v", got)
 	}
 	h.f.mu.Lock()
 	specs := append([]adapter.TurnSpec(nil), h.f.compactSpecs...)
@@ -86,4 +86,17 @@ answered:
 			t.Fatal("no answer frame after the compacted turn started")
 		}
 	}
+}
+
+func compactionFramePayload(t *testing.T, frame *protocol.Frame) adapter.Compaction {
+	t.Helper()
+	raw, err := json.Marshal(frame.Compaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got adapter.Compaction
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
 }

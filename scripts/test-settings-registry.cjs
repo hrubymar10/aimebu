@@ -17,6 +17,7 @@ const { TABS, tabHidden, SECTIONS, CATEGORIES, SETTINGS, ALIASES, TRANSIENT_ID_P
 const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
 const sourceFiles = walk(pages).filter(file => file.endsWith('.js') && !file.includes(`${path.sep}shell${path.sep}`));
 sourceFiles.push(path.join(pages, '..', 'components', 'usage-summary.js'));
+sourceFiles.push(path.join(pages, '..', 'components', 'compaction-setting.js'));
 const sources = sourceFiles.map(file => fs.readFileSync(file, 'utf8'));
 const allSource = sources.join('\n');
 

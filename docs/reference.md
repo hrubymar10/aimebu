@@ -587,6 +587,18 @@ enables it without a reload, and the room's messages return when setup closes.
 If the flow list fails to load, the composer remains usable and the card offers Retry.
 Each card also says when its flow fits, and Custom, always last, follows the
 four flows.
+Settings → Agents → Agent runtime has a **Compaction ceiling** group. The
+global default is 80% of the model window with a 730,000-token cap; saving
+another percentage or cap changes future turns. A model override keyed by
+`provider/model` beats a bare model id. The role editor and an agent's profile
+each offer a percentage or token override; the agent wins over the role, the
+role over the model, and the model over the global default. The global cap
+still applies to every override. A supervisor must advertise
+`supports_compaction_setting` to use these settings; the memory tooltip says
+when it needs an update. Claude Code uses its own compaction behavior because
+its model window is known only after launch; its tooltip says the layered
+setting does not apply.
+
 Settings → Agents → Agent runtime has an instance-wide **Reviewer agents**
 switch, off by default on a new install (the bootstrap seeds it off; an
 install that already stored a value keeps it). Initial team setup asks about

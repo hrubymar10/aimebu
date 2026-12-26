@@ -1106,6 +1106,15 @@ agent directory's settings. A turn's private agent directory gets a
 `compaction.modelOverrides` entry for the turn's model that pulls that threshold
 down to the lower of 80% of the model's declared window in `models.json` and
 730,000 tokens. An exact `provider/model` entry wins over a bare model id.
+Settings → Agents → Agent runtime can change the global percentage and cap,
+and save a model override; the role editor and an agent's profile can save a
+more specific override. The server sends the winning raw percentage or token
+count and the global cap to a supervisor that advertises
+`supports_compaction_setting`; the supervisor resolves it against the model
+window it reads. A token count takes precedence over a percentage and every
+resolved value is capped. Pi writes the resulting reserve in the current
+turn's private `compaction.modelOverrides` entry. If the catalog lacks a
+window, Pi leaves its own compaction behavior in place.
 The margin follows the
 recorded provider incident: the last accepted request carried 915,714 tokens,
 and the next request was refused; the earlier fixed trigger was roughly 80% of
@@ -1377,6 +1386,24 @@ context overflow gets (OpenCode has no explicit compact operation), and a
 second refusal of the same agent within 15 minutes is recorded as a provider
 limit that resets when that window ends. See docs/contract.md, the deliver
 field `compact_session`.
+For a custom provider model with a saved compaction setting, the current
+turn's `limit.context` and `limit.input` are set so `limit.input` minus
+`compaction.reserved` equals the resolved threshold. The unchanged global
+default keeps the existing input limit and reserve. A model without a
+declared window can use a token count; a percentage needs a window.
+
+Codex accepts `model_auto_compact_token_limit` as a process configuration
+override. A token count is passed directly; a percentage is passed only when
+its configuration declares `model_context_window`: the launcher-reported Codex
+home's `config.toml` for Docker, the host config next to `auth.json` for
+native. A warm process is replaced when this configuration changes. The
+unchanged global default leaves Codex's own compaction limit in place.
+
+Claude Code keeps its own auto-compaction threshold. Its model window is
+reported only after the process runs, so a prelaunch percentage could exceed
+the global cap. The layered setting does not apply to Claude Code. Its usage
+continues to report its own configured threshold when available; the memory
+bar tooltip says the layered setting does not apply.
 When an imported v1 OpenCode session is continued natively, the supervisor
 snapshots the user's database read-only and keeps only the selected session,
 its project, and their related rows before placing the result at the agent's

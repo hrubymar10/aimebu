@@ -184,5 +184,21 @@ func TestResultCarriesTheConfiguredCompactionThreshold(t *testing.T) {
 	}
 }
 
+func TestTurnSettingLeavesNativeCompactionSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"autoCompactWindow":400000}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	setting := &adapter.CompactionSetting{Percent: 50, CapTokens: 730000, Source: "agent"}
+	got := usageEventsWithSetting(t, setting, `{"type":"result","result":"{\"messages\":[]}","usage":{"input_tokens":5,"output_tokens":7},"modelUsage":{"model-a":{"contextWindow":1000000,"costUSD":0.002172}}}`)
+	if len(got) != 1 || got[0].CompactionThreshold == nil || *got[0].CompactionThreshold != 400000 || got[0].CompactionThresholdSource != "" {
+		t.Fatalf("the harness retains its own threshold: %+v", got)
+	}
+}
+
 // ip is a positive int64 for the source fixtures.
 func ip(value int64) *int64 { return &value }

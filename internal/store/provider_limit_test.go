@@ -391,9 +391,12 @@ func TestMigration170AddsDurableLimitRetryAndNoticeKeys(t *testing.T) {
 		}
 	}
 	for table, count := range after {
-		if _, existed := before[table]; !existed && table != "provider_limit_auto_retry" && table != "provider_limit_notice" && table != "agent_context_compact" && table != "machine_disk_volume" && table != "machine_disk_notice" && table != "machine_disk_threshold" && table != "dispatcher_round" && table != "knowledge_revision" && table != "command_cancel" {
+		if _, existed := before[table]; !existed && table != "provider_limit_auto_retry" && table != "provider_limit_notice" && table != "agent_context_compact" && table != "machine_disk_volume" && table != "machine_disk_notice" && table != "machine_disk_threshold" && table != "dispatcher_round" && table != "knowledge_revision" && table != "command_cancel" && table != "compaction_setting" {
 			t.Errorf("unexpected new table %s with %d rows", table, count)
 		}
+	}
+	if after["compaction_setting"] != 1 {
+		t.Errorf("compaction default rows = %d, want 1", after["compaction_setting"])
 	}
 	for _, table := range []string{"provider_limit_auto_retry", "provider_limit_notice"} {
 		if after[table] != 0 {
