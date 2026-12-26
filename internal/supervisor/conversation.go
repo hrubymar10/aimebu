@@ -102,7 +102,11 @@ func turnEndText(exit adapter.ExitInfo) string {
 		parts = append(parts, "not started")
 	}
 	if exit.ProcessAlive {
-		parts = append(parts, "process kept warm")
+		if exit.StartFailure {
+			parts = append(parts, "process not confirmed ended")
+		} else {
+			parts = append(parts, "process kept warm")
+		}
 	} else {
 		parts = append(parts, fmt.Sprintf("exit %d", exit.ExitCode))
 	}

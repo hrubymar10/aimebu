@@ -151,6 +151,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		command = spec.LauncherPath
 	}
 	var declaredWindow int64 // the model's declared context window, 0 when the catalog names none
+	requestExecID := spec.LauncherReportsContainer
+	var identity *adapter.ContainerIdentity
 	var agentDir string
 	var visibleAgentDir string // what the launcher's container sees, for a Docker turn
 	var ownEnv []string        // variables the person's own MCP servers read, passed through to a native turn
@@ -199,6 +201,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			}
 			if probeErr != nil {
 				return nil, probeErr
+			}
+			if features[adapter.FeatureTurnActivity] {
+				requestExecID = true
 			}
 			// Pi's models, login and packages live in the agent directory, which this turn replaces: link the container's own entries in.
 			if err := layerAgentDir(ctx, command, spec.LauncherArgs, spec.CheckoutPath, visibleAgentDir, dockerLauncherRefs(spec.LauncherEnvRefs)); err != nil {
@@ -321,6 +326,10 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		env := childEnv("")
 		env = append(env, "PI_LAUNCH_FLAGS=", "PI_CODING_AGENT_DIR="+visibleAgentDir,
 			adapter.AgentKeyEnv+"="+spec.AgentTools.Key)
+		if requestExecID {
+			identity = &adapter.ContainerIdentity{}
+			env = append(env, adapter.DockerReportExecIDEnv+"=1")
+		}
 		// One list names everything the launcher hands over by name; the key's name merges into it.
 		env = adapter.AppendForwardEnv(env, "PI_CODING_AGENT_DIR", adapter.AgentKeyEnv)
 		cmd.Env = adapter.LauncherEnv(env, dockerLauncherRefs(spec.LauncherEnvRefs))
@@ -346,7 +355,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
-		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec), identity: identity}
 	if preCompaction != nil {
 		t.emit(adapter.Event{Kind: adapter.EventCompaction, SourceEventID: spec.TurnID + ":precompact", Compaction: preCompaction,
 			Summary: fmt.Sprintf("session compacted before the turn (%d → %d tokens); the stored session exceeded the model's declared window",
@@ -360,6 +369,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}()
 	go t.run(stdout, stderr)
+	if _, err := adapter.AwaitColdLauncherStart(ctx, t, identity); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -533,13 +545,21 @@ type turn struct {
 	// stderrCapture receives the harness's stderr as it is written (the per-agent output log); see adapter.TurnSpec.StderrSink.
 	stderrCapture io.Writer
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
-	conv *adapter.Conversation
+	conv     *adapter.Conversation
+	identity *adapter.ContainerIdentity
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
 // The supervisor's idle deadline counts it as liveness, so a long generation
 // that only streams partial output is not mistaken for a stall.
 func (t *turn) LastOutput() time.Time { return time.Unix(0, t.lastOutput.Load()) }
+
+func (t *turn) Container() (string, bool) {
+	if t.identity == nil {
+		return "", false
+	}
+	return t.identity.Container()
+}
 
 func (t *turn) Events() <-chan adapter.Event { return t.events }
 
@@ -579,6 +599,38 @@ func (t *turn) Cancel() error {
 	}
 	go adapter.KillAfter(t.cmd.Process.Pid, 5*time.Second, t.done, t.reap.Reaped)
 	return nil
+}
+
+// Terminate asks the turn's process group to end (SIGTERM) and waits up to grace for it to go on its own; only then is it
+// killed. A launcher in a container traps the signal, ends the session in the container and exits 143 once it is gone,
+// which is how a caller tells a confirmed end from a kill. It records the cancel intent like Cancel and returns whether
+// the process ended on the terminate.
+func (t *turn) Terminate(grace time.Duration) bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+	}
+	t.signalStop()
+	t.mu.Lock()
+	if t.reap.Reaped() {
+		t.mu.Unlock()
+		return true
+	}
+	t.cancel = true
+	t.mu.Unlock()
+	if t.cmd.Process != nil {
+		_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGTERM, t.reap.Reaped)
+	}
+	select {
+	case <-t.done:
+		return true
+	case <-time.After(grace):
+	}
+	if t.cmd.Process != nil {
+		_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGKILL, t.reap.Reaped)
+	}
+	return false
 }
 
 // signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the scan's wait inside Emit is
@@ -784,9 +836,11 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	}
 	stderrDone := make(chan struct{})
 	stderrProgress := make(chan struct{}, 1)
+	filtered := t.identity.Filter(output)
 	go func() {
 		defer close(stderrDone)
-		adapter.CopyStderr(output, stderr, stderrProgress)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
 	}()
 	// The scan runs beside the wait, not before it (adapter.ScanStdout): Pi may exit while a descendant that inherited stdout
 	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps

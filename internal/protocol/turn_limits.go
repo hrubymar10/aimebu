@@ -11,6 +11,9 @@ const TurnIdleEnv = "AIMEBU_TURN_IDLE"
 // TurnAckEnv names the supervisor setting recorded in prompt-acknowledgement deadline evidence.
 const TurnAckEnv = "AIMEBU_TURN_ACK"
 
+// TurnFirstEventEnv names the bounded wait for a cold harness's first event.
+const TurnFirstEventEnv = "AIMEBU_TURN_FIRST_EVENT"
+
 const (
 	turnLimitMaxPrefix  = "turn exceeded the "
 	turnLimitMaxSuffix  = " turn limit"

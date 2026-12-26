@@ -348,6 +348,9 @@ func (d *DockerActivity) Token() string {
 }
 
 func (d *DockerActivity) setToken(token string) {
+	if d == nil {
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.token == "" {
@@ -450,17 +453,9 @@ func (f *ExecIDFilter) Write(p []byte) (int, error) {
 			f.activity.setToken(token)
 			if f.identity != nil {
 				container, _, _ := strings.Cut(token, ":")
-				f.identity.mu.Lock()
-				f.identity.token = token
-				f.identity.confirmEndLocked()
-				if ValidDockerContainerID(container) {
-					f.identity.id = container
-				}
-				f.done = true
-				f.identity.mu.Unlock()
-			} else {
-				f.done = true
+				f.identity.markStart(token, container)
 			}
+			f.done = true
 		} else if kind == "end" && f.identity != nil {
 			// Stderr is shared with docker exec; only the private fd is proof.
 		} else {

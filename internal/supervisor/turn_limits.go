@@ -18,10 +18,14 @@ const (
 	// TurnAckEnv bounds how long a warm process may take to acknowledge that
 	// it read the turn's prompt (Claude echoes it with --replay-user-messages).
 	TurnAckEnv = protocol.TurnAckEnv
+	// TurnFirstEventEnv bounds how long a cold harness may take to emit its
+	// first event after its start attempt begins (before the adapter's Start).
+	TurnFirstEventEnv = protocol.TurnFirstEventEnv
 
-	defaultTurnIdle = 30 * time.Minute
-	defaultTurnMax  = 90 * time.Minute
-	defaultTurnAck  = 90 * time.Second
+	defaultTurnIdle       = 30 * time.Minute
+	defaultTurnMax        = 90 * time.Minute
+	defaultTurnAck        = 90 * time.Second
+	defaultTurnFirstEvent = 3 * time.Minute
 
 	// defaultAnswerStopGrace bounds how long a turn keeps its harness process
 	// after the turn's final answer is in. The answer is the turn's work; a
@@ -44,6 +48,11 @@ type TurnLimits struct {
 	// Ack bounds the wait for a warm harness's prompt acknowledgement. A
 	// non-prompt-acknowledging turn does not use it.
 	Ack time.Duration
+	// FirstEvent bounds the wait for a cold harness's first event from the
+	// start attempt's beginning (before the adapter's Start, including its
+	// launcher probe). A cold turn that misses it is a failed start, never an
+	// idle stall.
+	FirstEvent time.Duration
 }
 
 // DefaultTurnLimits returns the defaults every harness shares: 30 minutes of
@@ -52,15 +61,16 @@ type TurnLimits struct {
 // bound that catches a hung harness costs less than the unbounded turns it
 // prevents; the idle deadline stays suspended while a tool call is in flight.
 func DefaultTurnLimits(_ string) TurnLimits {
-	return TurnLimits{Idle: defaultTurnIdle, Max: defaultTurnMax, Ack: defaultTurnAck}
+	return TurnLimits{Idle: defaultTurnIdle, Max: defaultTurnMax, Ack: defaultTurnAck, FirstEvent: defaultTurnFirstEvent}
 }
 
 // TurnLimitOverrides are the owner's AIMEBU_TURN_* settings. A nil field
 // leaves that deadline at its per-harness default.
 type TurnLimitOverrides struct {
-	Idle *time.Duration
-	Max  *time.Duration
-	Ack  *time.Duration
+	Idle       *time.Duration
+	Max        *time.Duration
+	Ack        *time.Duration
+	FirstEvent *time.Duration
 }
 
 // For resolves the limits for one harness tool.
@@ -75,18 +85,21 @@ func (o TurnLimitOverrides) For(tool string) TurnLimits {
 	if o.Ack != nil {
 		limits.Ack = *o.Ack
 	}
+	if o.FirstEvent != nil {
+		limits.FirstEvent = *o.FirstEvent
+	}
 	return limits
 }
 
-// TurnLimitsFromEnv reads AIMEBU_TURN_IDLE / AIMEBU_TURN_MAX / AIMEBU_TURN_ACK.
-// Values are non-negative Go durations; "0" disables that deadline for every
-// harness.
+// TurnLimitsFromEnv reads AIMEBU_TURN_IDLE / AIMEBU_TURN_MAX / AIMEBU_TURN_ACK /
+// AIMEBU_TURN_FIRST_EVENT. Values are non-negative Go durations; "0" disables
+// that deadline for every harness.
 func TurnLimitsFromEnv(lookup func(string) string) (TurnLimitOverrides, error) {
 	var overrides TurnLimitOverrides
 	for _, item := range []struct {
 		name   string
 		target **time.Duration
-	}{{TurnIdleEnv, &overrides.Idle}, {TurnMaxEnv, &overrides.Max}, {TurnAckEnv, &overrides.Ack}} {
+	}{{TurnIdleEnv, &overrides.Idle}, {TurnMaxEnv, &overrides.Max}, {TurnAckEnv, &overrides.Ack}, {TurnFirstEventEnv, &overrides.FirstEvent}} {
 		raw := strings.TrimSpace(lookup(item.name))
 		if raw == "" {
 			continue
@@ -103,9 +116,10 @@ func TurnLimitsFromEnv(lookup func(string) string) (TurnLimitOverrides, error) {
 type turnStall string
 
 const (
-	turnStallIdle turnStall = "idle"
-	turnStallMax  turnStall = "max"
-	turnStallAck  turnStall = "ack"
+	turnStallIdle       turnStall = "idle"
+	turnStallMax        turnStall = "max"
+	turnStallAck        turnStall = "ack"
+	turnStallFirstEvent turnStall = "first_event"
 )
 
 func (s turnStall) describe(limits TurnLimits) string {
@@ -114,6 +128,8 @@ func (s turnStall) describe(limits TurnLimits) string {
 		return protocol.MaxTurnLimitReason(limits.Max)
 	case turnStallAck:
 		return protocol.PromptAckLimitReason(limits.Ack)
+	case turnStallFirstEvent:
+		return coldFirstEventError(limits.FirstEvent).Error()
 	default:
 		return protocol.IdleTurnLimitReason(limits.Idle)
 	}
@@ -140,6 +156,11 @@ type turnWatch struct {
 	// pushes it forward with the idle deadline, so a CLI busy with a query of
 	// its own before reading this turn's input is not killed.
 	ackDue time.Time
+	// firstEventDue is the bounded wait for a cold harness's first event
+	// (AIMEBU_TURN_FIRST_EVENT), zero when the attempt has no cold first-event
+	// deadline or has already emitted an event. Until it clears, it bounds the
+	// attempt before the idle and prompt-ack deadlines apply.
+	firstEventDue time.Time
 }
 
 func newTurnWatch(limits TurnLimits, now time.Time) *turnWatch {
@@ -223,11 +244,31 @@ func (w *turnWatch) observe(tools []adapter.ToolEvent, now time.Time) {
 	}
 }
 
+// expectColdFirstEvent arms the cold first-event start deadline for an attempt that has not emitted an event yet.
+// started is when the attempt began (before the adapter's Start call), so the deadline counts the start's own time too.
+func (w *turnWatch) expectColdFirstEvent(started time.Time) {
+	if w.limits.FirstEvent > 0 {
+		w.firstEventDue = started.Add(w.limits.FirstEvent)
+	}
+}
+
+// clearFirstEvent drops the cold first-event deadline once the attempt's first event has arrived.
+func (w *turnWatch) clearFirstEvent() {
+	w.firstEventDue = time.Time{}
+}
+
 // next returns the earliest pending deadline and its reason; ok is false when
 // no deadline applies.
 func (w *turnWatch) next() (deadline time.Time, reason turnStall, ok bool) {
 	if w.limits.Max > 0 {
 		deadline, reason, ok = w.started.Add(w.limits.Max), turnStallMax, true
+	}
+	if !w.firstEventDue.IsZero() {
+		// Before the first event, a cold turn's bounded start deadline governs; it must never become an idle stall.
+		if !ok || w.firstEventDue.Before(deadline) {
+			deadline, reason, ok = w.firstEventDue, turnStallFirstEvent, true
+		}
+		return deadline, reason, ok
 	}
 	if w.limits.Idle > 0 && len(w.tools) == 0 && !w.busy {
 		idle := w.last.Add(w.limits.Idle)

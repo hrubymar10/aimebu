@@ -1207,6 +1207,46 @@ probe wait on top, and the recovery is one. A start whose launcher row was
 inspected before carries the
 row's feature answer as the probe's last-known-good, so the first start after a
 restart does not wait the budget out on a host that answers slowly.
+
+A cold turn's first event is bounded by `AIMEBU_TURN_FIRST_EVENT` (default 3
+minutes; real cold starts in the supervisor logs answered in a median of 5–8 s,
+95 % within 22 s and at worst 124 s, while the failed cold turns that became
+`AIMEBU_TURN_IDLE` after 30 minutes emitted nothing). The deadline is measured
+from the start attempt's beginning (before the adapter's `Start` call, so the
+start's own launcher probe and start time count) to the harness's first
+non-exit event after the adapter has returned its `Turn`. On expiry the
+supervisor ends the harness and waits for its events to finish and for the
+process to be reaped. A non-containerized process is confirmed gone by that
+reap. A containerized process is ended through its launcher's `Terminate` with
+a grace when the launcher advertises `stop_on_signal` (otherwise it is killed);
+its end is confirmed only by a clean launcher exit 0, by the confirmed
+terminate's exit 143, by the launcher having never started its exec, or by
+Docker's state of the container ID seen before the end (removed, `removing`,
+`exited` or `dead`). Once the end is confirmed the supervisor reports a
+definite start failure with the reason `the cold harness emitted no first event
+within <limit> (AIMEBU_TURN_FIRST_EVENT)` — never an idle stall. If a
+container's end cannot be confirmed (for example Docker still reports it
+running after the kill, or cannot be asked), no second harness is started on
+the same session: the turn fails with the reason naming the unconfirmed end,
+its exit reports `ProcessAlive=true`, and the failure still maps to
+`launcher_deadline`. A cold first-event deadline with a confirmed end is
+transient for the existing start retry: an initial cold start that misses it
+is re-started within the start-retry window (the deadline's own wait comes
+before that window, so a cold start that never answers can wait its
+first-event bound and then the retry window before its definite failure), while
+the retry's own cold attempt is not retryable again and a cold restart after a
+missed warm prompt acknowledgement is already that turn's retry and fails at
+once. It maps to the existing launcher-deadline category (`launcher_deadline`,
+shared with the Docker launcher feature probe timeout); `0` disables the
+deadline. A launcher that was asked for its container and ended before its
+`docker exec` fails the start at once with `adapter.ErrLauncherNeverStarted`
+instead of returning a live-looking turn; the error keeps the launcher's
+sanitized stderr. The delivery path propagates a generic early end immediately
+as a `docker_harness_not_started` start failure, with no retry wait, except a
+launcher whose stderr says its harness container is being removed or does not
+exist: that early end is the transient container replacement and is retried
+under the container-restart window (see A container that is being replaced).
+A new attempt is logged on one structured line (see Turn limits below).
 The stored session's nothing-left-to-compact refusal (Pi's exact `Nothing to
 compact (session too small)`, typed `adapter.ErrSessionUncompactable`) is not
 a failed start: the adapter treats the automatic pre-turn refusal as a no-op
@@ -1839,6 +1879,14 @@ processes are never on one session.
   for its container and ended without naming one never reached its `docker exec`, so nothing of it ran in
   a container: that end is confirmed too, without asking Docker. A launcher without `turn_activity`, a
   line that names no ID, and a wrapper that is still alive all leave the quarantine as the only answer.
+A cold Docker turn is asked for the same exec ID line when its launcher has
+`turn_activity` (and for `turn_activity`-capable Pi, Claude and Codex when the
+launcher row reports it); it supplies the turn's container identity and lets
+the cold start reject a launcher that ended before its `docker exec` with
+`adapter.ErrLauncherNeverStarted`, carrying the launcher's stderr so a transient
+container replacement is recognized. The cold first-event deadline uses the
+same identity to look at the container's state before ending the turn and to
+confirm its end before any retry or `ProcessAlive=false` report.
   Keep-alive pings and interrupted one-process turns in a container keep their own 150-second hold.
 - **A container that is being replaced.** A Docker launcher that finds its harness container on the way
   out says `Harness container is removing` (or `does not exist`, when it vanished between the launcher's
@@ -1926,14 +1974,27 @@ reason naming the unconfirmed end. If the turn's final answer has already
 arrived (stdout or the answer-submit endpoint) when the kill takes effect, the
 answer-stop grace governs instead and the turn is never rerun cold. A turn
 that echoes its prompt and then stays silent while thinking is bound only by
-the idle and wall-clock deadlines, as before. Cold turns and Codex warm turns
-have no prompt-ack deadline: Codex's `Run` already waits for the `turn/start`
-response (60 seconds) and falls back cold when it fails, and no other adapter
-keeps a warm process. The defaults
-are the same for every harness: 30 minutes idle, a 90-minute cap and a
-90-second prompt acknowledgement. Setting any variable overrides it for every
-harness; all are Go durations, `0` disables a deadline, and an invalid value
-fails startup. The idle and wall-clock deadlines apply to the local and remote
+the idle and wall-clock deadlines, as before. Cold turns have no prompt-ack
+deadline: their start attempt is bounded instead by `AIMEBU_TURN_FIRST_EVENT`
+(the cold first-event start deadline above), which applies to every cold
+harness. Codex warm turns have no prompt-ack deadline either: Codex's `Run`
+already waits for the `turn/start` response (60 seconds) and falls back cold
+when it fails, and no other adapter keeps a warm process. The defaults
+are the same for every harness: 30 minutes idle, a 90-minute cap, a 90-second
+prompt acknowledgement and a 3-minute cold first-event deadline. Setting any
+variable overrides it for every harness; all are Go durations, `0` disables a
+deadline, and an invalid value fails startup.
+
+Every harness attempt writes one structured line to the supervisor log, so the
+log alone says what ran between two timestamps:
+`supervisor: turn attempt turn_id=<id> route=<cold|warm> warm=<true|false>
+harness=<tool>/<variant> start_duration=<duration> first_event_latency=<duration|none>
+failure_class=<class|none>`. The start duration is how long the adapter's
+start call took; the first-event latency is measured from the attempt's start
+to the first non-exit event (`none` when the attempt failed before one); the
+failure class is `launcher_deadline`, `docker_harness_not_started`,
+`warm_ack_timeout`, `stopped_while_waiting`, `context_canceled`, another
+start-failure category, or `none`. The idle and wall-clock deadlines apply to the local and remote
 supervisors alike and stop counting once the final answer has been received.
 Once that answer has
 arrived — from the harness's stdout, or from the answer-submit endpoint
@@ -2509,7 +2570,9 @@ directory as `stderr.log`, with rotated backups `conversation.log.1` to `.3`.
   tool's name, `(failed)` when it failed, and its output), `error` (a failure
   the harness or the supervisor reported), `event` (see below) and `turn_end`
   (`answered` or `no answer`, why when the supervisor ended it, and the exit
-  status, or `process kept warm`). OpenCode and Vibe report a tool only once it has finished, so
+  status, or `process kept warm` when a warm process was kept for the next
+  turn, or `process not confirmed ended` when a failed start's process could
+  not be confirmed gone). OpenCode and Vibe report a tool only once it has finished, so
   their call and result records are written together.
 - **Unknown events.** A harness can change its stream. An event of a type the
   adapter does not know, a line that is not an event, and an event of a known

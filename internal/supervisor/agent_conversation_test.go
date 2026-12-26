@@ -154,12 +154,13 @@ echo 'a warning on stderr' >&2
 
 func TestTurnEndText(t *testing.T) {
 	for want, exit := range map[string]adapter.ExitInfo{
-		"answered, exit 0":                             {TerminalEvent: true},
-		"answered, process kept warm":                  {TerminalEvent: true, ProcessAlive: true},
-		"no answer, exit 1":                            {ExitCode: 1},
-		"no answer, cancelled, exit 137":               {ExitCode: 137, CancelIntent: true},
-		"no answer, interrupted, exit 130":             {ExitCode: 130, Interrupted: true},
-		"no answer, ended by the turn limit, exit 124": {ExitCode: 124, LimitStall: true},
+		"answered, exit 0":                                    {TerminalEvent: true},
+		"answered, process kept warm":                         {TerminalEvent: true, ProcessAlive: true},
+		"no answer, exit 1":                                   {ExitCode: 1},
+		"no answer, cancelled, exit 137":                      {ExitCode: 137, CancelIntent: true},
+		"no answer, not started, process not confirmed ended": {StartFailure: true, ProcessAlive: true},
+		"no answer, interrupted, exit 130":                    {ExitCode: 130, Interrupted: true},
+		"no answer, ended by the turn limit, exit 124":        {ExitCode: 124, LimitStall: true},
 	} {
 		if got := turnEndText(exit); got != want {
 			t.Errorf("%+v: %q, want %q", exit, got, want)

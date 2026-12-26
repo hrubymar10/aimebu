@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -73,6 +74,30 @@ func TestContainerIdentityNeverGuesses(t *testing.T) {
 	_ = filter.Close()
 	if id, never := none.Container(); id != "" || never || plain.String() != "HARNESS_DOCKER_EXEC_ID=0123456789ab:1\n" {
 		t.Fatalf("a launcher that was not asked: id %q never started %t output %q", id, never, plain.String())
+	}
+}
+
+// A launcher that ended before its docker exec carries its sanitized stderr in ErrLauncherNeverStarted, so the
+// supervisor can recognize a transient container replacement without losing the generic never-started error.
+func TestContainerNeverStartedErrorPreservesLauncherStderr(t *testing.T) {
+	identity := &ContainerIdentity{}
+	var out strings.Builder
+	filter := identity.Filter(&out)
+	stream := "relay: starting\nError: Harness container is removing. Run: bin/harness-docker-ctrl start\n"
+	_, _ = filter.Write([]byte(stream))
+	_ = filter.Close()
+	if id, never := identity.Container(); id != "" || !never {
+		t.Fatalf("id %q never started %t, want never started", id, never)
+	}
+	err := identity.NeverStartedError()
+	if !errors.Is(err, ErrLauncherNeverStarted) {
+		t.Fatalf("err = %v, want ErrLauncherNeverStarted", err)
+	}
+	if !strings.Contains(err.Error(), "Harness container is removing") {
+		t.Fatalf("err = %v, want the launcher's stderr preserved", err)
+	}
+	if !strings.Contains(identity.Stderr(), "relay: starting") || strings.Contains(identity.Stderr(), DockerExecIDPrefix) {
+		t.Fatalf("identity.Stderr() = %q", identity.Stderr())
 	}
 }
 

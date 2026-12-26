@@ -224,6 +224,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	// stdin to the message and otherwise waits for it forever.
 	cmd.Stdin = bytes.NewReader(input)
 	var activity *adapter.DockerActivity
+	var identity *adapter.ContainerIdentity
 	if docker {
 		env, forwarded := dockerEnv(filepath.Join(visibleRuntime, "config"), filepath.Join(visibleRuntime, "opencode.db"), string(configJSON), append(providerKeys[:len(providerKeys):len(providerKeys)], ownEnv...), spec.LauncherEnvRefs)
 		// An older launcher would run the harness without any of this: refuse it here, before the turn starts, not after a spawn that looked fine.
@@ -242,6 +243,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			activity = &adapter.DockerActivity{Command: command, Args: append([]string(nil), spec.LauncherArgs...), Dir: spec.CheckoutPath,
 				Env: adapter.DockerControlEnv(spec.LauncherEnvRefs)}
 			activity.Bind(ctx)
+			identity = &adapter.ContainerIdentity{}
 			cmd.Env = append(cmd.Env, adapter.DockerReportExecIDEnv+"=1")
 		}
 	} else {
@@ -262,7 +264,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted,
 		recreated: recreated,
-		docker:    docker, activity: activity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+		docker:    docker, activity: activity, identity: identity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -271,6 +273,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}()
 	go t.run(stdout, stderr)
+	if _, err := adapter.AwaitColdLauncherStart(ctx, t, identity); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -624,6 +629,7 @@ type turn struct {
 	docker    bool
 	// activity answers ToolProcessSince for a Docker turn whose launcher has turn_activity; nil otherwise.
 	activity       *adapter.DockerActivity
+	identity       *adapter.ContainerIdentity
 	cmd            *exec.Cmd
 	events         chan adapter.Event
 	done           chan struct{}
@@ -651,6 +657,13 @@ type turn struct {
 // LastOutput is when the harness last wrote any stdout line, parsed or not,
 // which the supervisor's idle deadline counts as liveness.
 func (t *turn) LastOutput() time.Time { return time.Unix(0, t.lastOutput.Load()) }
+
+func (t *turn) Container() (string, bool) {
+	if t.identity == nil {
+		return "", false
+	}
+	return t.identity.Container()
+}
 
 // ToolProcessSince says whether a tool call is running: OpenCode reports a tool part only once it has finished (its JSON output has no
 // event for the start), so a long silent command is visible only as a process under the harness that began after its last output. A Docker
@@ -710,6 +723,40 @@ func (t *turn) Cancel() error {
 	}
 	go adapter.KillAfter(t.cmd.Process.Pid, 5*time.Second, t.done, t.reap.Reaped)
 	return nil
+}
+
+// Terminate asks the turn's process group to end (SIGTERM) and waits up to grace for it to go on its own; only then is it
+// killed. A launcher in a container traps the signal, ends the session in the container and exits 143 once it is gone,
+// which is how a caller tells a confirmed end from a kill. It records the cancel intent like Cancel and returns whether
+// the process ended on the terminate.
+func (t *turn) Terminate(grace time.Duration) bool {
+	t.activity.Stop()
+	select {
+	case <-t.done:
+		return true
+	default:
+	}
+	t.signalStop()
+	t.mu.Lock()
+	if t.reap.Reaped() {
+		t.mu.Unlock()
+		return true
+	}
+	t.cancel = true
+	if t.cmd.Process == nil {
+		t.mu.Unlock()
+		return false
+	}
+	t.cancelSignaled = true
+	t.mu.Unlock()
+	_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGTERM, t.reap.Reaped)
+	select {
+	case <-t.done:
+		return true
+	case <-time.After(grace):
+	}
+	_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGKILL, t.reap.Reaped)
+	return false
 }
 
 // signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the scan's wait inside Emit is
@@ -1033,7 +1080,7 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	}
 	stderrDone := make(chan struct{})
 	stderrProgress := make(chan struct{}, 1)
-	filtered := t.activity.Filter(output) // the launcher's exec ID line is the activity's, not the harness's output
+	filtered := t.identity.FilterWithActivity(output, t.activity) // the launcher's exec ID line is the activity's and the container identity's, not the harness's output
 	go func() {
 		defer close(stderrDone)
 		adapter.CopyStderr(filtered, stderr, stderrProgress)

@@ -121,10 +121,10 @@ telemetry. Child processes started by tests need local endpoint fixtures because
     phrase `harness failed to start: <category>` with the same validated constant (matching the closed `StartFailureCategory` set) as the
     `cause_category` tag; the exit is computed once, after the Docker-down mark and before reporting, so the classification, the journaled exit and
     the Process frame share the same evidence, flags and sanitized text. The categories are `docker_unavailable`,
-    `docker_container_timeout`, `docker_harness_not_started`, `docker_worktree_not_mounted`, `harness_image_outdated`, `launcher_killed`,
+    `docker_container_timeout`, `docker_harness_not_started`, `docker_worktree_not_mounted`, `harness_image_outdated`, `launcher_deadline`, `launcher_killed`,
     `resource_exhausted`, `disk_full`, `warm_process_unconfirmed`, `keepalive_scope_unconfirmed`, `legacy_session_copy_rejected`,
     `context_overflow_compaction_failed`, `invalid_turn_spec`, `harness_binary_missing` and `unknown`. Warnings are `resource_exhausted`,
-    `warm_process_unconfirmed`, `docker_harness_not_started`, `docker_container_timeout` and `context_overflow_compaction_failed`; every other
+    `warm_process_unconfirmed`, `docker_harness_not_started`, `docker_container_timeout`, `context_overflow_compaction_failed` and `launcher_deadline`; every other
     category (including `disk_full`, `keepalive_scope_unconfirmed` and `unknown`) is an error. A category is selected only by a typed error kind,
     existing exit evidence or the shared disk-full detector, never by matching message text: an ambiguous failure is `unknown`, a preflight
     failure is never `resource_exhausted`, and only a typed missing launcher lookup is `harness_binary_missing` (a plain not-found exit stays

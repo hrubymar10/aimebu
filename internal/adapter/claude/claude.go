@@ -214,6 +214,11 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err != nil {
 		return nil, err
 	}
+	var identity *adapter.ContainerIdentity
+	if a.variant() == "docker" && spec.LauncherReportsContainer {
+		identity = &adapter.ContainerIdentity{}
+		l.env = append(l.env[:len(l.env):len(l.env)], adapter.DockerReportExecIDEnv+"=1")
+	}
 	cmd := l.command(ctx)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -231,7 +236,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	input := l.input
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
-	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir, l.account)}
+	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir, l.account), identity: identity}
 	t.flushEnvNotes()
 	// The context is the turn's own: exec.CommandContext kills the process when it ends, and closing the turn's cancel
 	// channel then bounds the scan's wait inside Emit the same way a Cancel would, without recording a cancel intent
@@ -244,6 +249,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}()
 	go t.run(stdout, stderr)
+	if _, err := adapter.AwaitColdLauncherStart(ctx, t, identity); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -493,7 +501,8 @@ type turn struct {
 	// model is the model the turn was started with: the fallback key when a result's modelUsage names no single model.
 	model string
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
-	conv *adapter.Conversation
+	conv     *adapter.Conversation
+	identity *adapter.ContainerIdentity
 }
 
 // PromptAck reports when the CLI repeated this warm turn's input (with --replay-user-messages), the harness's acknowledgement that it
@@ -511,6 +520,13 @@ func (t *turn) PromptAck() (time.Time, bool) {
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
 // The supervisor's idle deadline counts it as liveness, so a long generation
 // that only streams partial output is not mistaken for a stall.
+func (t *turn) Container() (string, bool) {
+	if t.identity == nil {
+		return "", false
+	}
+	return t.identity.Container()
+}
+
 func (t *turn) LastOutput() time.Time {
 	if t.warm != nil {
 		return time.Unix(0, t.warm.lastOutput.Load())
@@ -603,7 +619,12 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	}
 	stderrDone := make(chan struct{})
 	stderrProgress := make(chan struct{}, 1)
-	go func() { defer close(stderrDone); adapter.CopyStderr(output, stderr, stderrProgress) }()
+	filtered := t.identity.Filter(output)
+	go func() {
+		defer close(stderrDone)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
+	}()
 	// The scan runs beside the wait, not before it (adapter.ScanStdout): the CLI may exit while a descendant that inherited stdout
 	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps
 	// the process first, then gives the scan a drain grace to finish the lines it can still read; on timeout the helper closes the

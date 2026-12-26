@@ -231,6 +231,11 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	cmd.Env = adapter.AppendForwardEnv(adapter.LauncherEnv(cmd.Env, spec.LauncherEnvRefs), forwardNames...)
 	cmd.Env = append(cmd.Env, agentKey...)
 	cmd.Env = append(cmd.Env, otelEnv...)
+	var identity *adapter.ContainerIdentity
+	if a.variant() == "docker" && spec.LauncherReportsContainer {
+		identity = &adapter.ContainerIdentity{}
+		cmd.Env = append(cmd.Env, adapter.DockerReportExecIDEnv+"=1")
+	}
 	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
 	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, a.variant() == "docker", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -260,7 +265,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			rolloutHome = spec.LauncherCodexHome
 		}
 	}
-	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), codexHome: rolloutHome}
+	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), codexHome: rolloutHome, identity: identity}
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
 	go func() {
 		select {
@@ -270,6 +275,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}()
 	go t.run(stdout, stderr)
+	if _, err := adapter.AwaitColdLauncherStart(ctx, t, identity); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -596,12 +604,20 @@ type turn struct {
 	stdoutCapture io.Writer
 	conv          *adapter.Conversation // the turn's conversation log, nil when it has none
 	codexHome     string                // private CODEX_HOME, or the Docker launcher's reported home
+	identity      *adapter.ContainerIdentity
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
 // The supervisor's idle deadline counts it as liveness, so a long generation
 // that only streams partial output is not mistaken for a stall.
 func (t *turn) LastOutput() time.Time { return time.Unix(0, t.lastOutput.Load()) }
+
+func (t *turn) Container() (string, bool) {
+	if t.identity == nil {
+		return "", false
+	}
+	return t.identity.Container()
+}
 
 func (t *turn) Events() <-chan adapter.Event { return t.events }
 
@@ -864,9 +880,11 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	}
 	stderrDone := make(chan struct{})
 	stderrProgress := make(chan struct{}, 1)
+	filtered := t.identity.Filter(output)
 	go func() {
 		defer close(stderrDone)
-		adapter.CopyStderr(output, stderr, stderrProgress)
+		adapter.CopyStderr(filtered, stderr, stderrProgress)
+		_ = filtered.Close()
 	}()
 	// The scan runs beside the wait, not before it (adapter.ScanStdout): Codex may exit while a descendant that inherited stdout
 	// still holds the pipe open, and waiting for EOF before cmd.Wait would hold the turn — and the agent — open with it. run reaps

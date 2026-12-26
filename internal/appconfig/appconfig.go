@@ -161,6 +161,8 @@ var registry = []Setting{
 		Doc: "The wall-clock cap for one turn, tools included (a Go duration such as 90m; 0 disables)"},
 	{Env: "AIMEBU_TURN_ACK", Table: "supervisor", Key: "turn_ack", Kind: KindDuration,
 		Doc: "How long a warm harness may take to acknowledge that it read the turn's prompt (default 90s; 0 disables)"},
+	{Env: "AIMEBU_TURN_FIRST_EVENT", Table: "supervisor", Key: "turn_first_event", Kind: KindDuration,
+		Doc: "How long a cold harness may take to emit its first event before the start fails (default 3m; 0 disables)"},
 	{Env: "AIMEBU_WARM_IDLE", Table: "supervisor", Key: "warm_idle", Kind: KindDuration,
 		Doc: "How long a warm agent's harness process stays up after a turn (a Go duration such as 10m; 0 is off)"},
 	{Env: "AIMEBU_WARM_MAX_LIFETIME", Table: "supervisor", Key: "warm_max_lifetime", Kind: KindDuration,

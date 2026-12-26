@@ -1731,7 +1731,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		var restart func() (adapter.Turn, error)
 		if containerized {
 			// A Docker launcher that found its container being replaced started nothing: the same turn is started again (see containerRestart).
-			restart = func() (adapter.Turn, error) { return c.startTurn(ctx, spec, sinkWriter, cred) }
+			restart = func() (adapter.Turn, error) { return c.startTurnRetried(ctx, delivery, spec, sinkWriter, cred) }
 		}
 		coldRestart := func() (adapter.Turn, error) { return c.startColdTurn(ctx, spec) }
 		// The one auth re-delivery: the same turn on the same session, its notes marked so the model knows the previous attempt was cut off.
@@ -2107,6 +2107,33 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	}
 	watch := newTurnWatch(limits, now())
 	watch.expectPromptAck(turn, now())
+	coldRetryable := func(t adapter.Turn) bool {
+		if spec.KeepAlive {
+			return false
+		}
+		ct := coldAttemptOf(t)
+		return ct != nil && ct.attempt != nil && ct.attempt.RetryFirstEvent
+	}
+	armColdFirstEvent := func(w *turnWatch, t adapter.Turn) {
+		if spec.KeepAlive || limits.FirstEvent <= 0 {
+			return
+		}
+		if ct := coldAttemptOf(t); ct != nil && ct.attempt != nil {
+			// Count the adapter's start time part of the attempt: the deadline is measured from the attempt's
+			// beginning, not only from the moment the run loop got the Turn back.
+			started := now()
+			if ct.attempt.StartDuration > 0 {
+				started = started.Add(-ct.attempt.StartDuration)
+			}
+			w.expectColdFirstEvent(started)
+		}
+	}
+	containerizedTurn := c.deliveryContainerized(delivery) || spec.LauncherContainerized
+	confirmsEnd := containerizedTurn && restarts.cred.containerOK
+	firstEventRetryable := coldRetryable(turn)
+	firstEventRetryUntil := time.Time{}
+	firstEventPause := startRetryEvery
+	armColdFirstEvent(watch, turn)
 	var stall turnStall
 	// The answer-stop grace: once the turn's final answer has been journaled,
 	// the grace is the only deadline left. A harness that will not end after
@@ -2276,8 +2303,13 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	}
 	var exit adapter.ExitInfo
 	var retryUntil time.Time // when the wait for a container that is being replaced is over; zero until the first such failure
+	coldProcessAlive := false
 	for {
 		worked := false // the process of this attempt said something: it is not a launcher that started nothing
+		coldTerminated := false
+		coldContainerID := ""
+		coldContainerSeen := false
+		coldContainerNeverStarted := false
 		events := turn.Events()
 	events:
 		for {
@@ -2288,6 +2320,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 					break events
 				}
 				event = e
+				c.logWarmFirstEvent(turn, event)
+				c.logColdFirstEvent(turn, event)
+				watch.clearFirstEvent()
 				worked = worked || event.Kind != adapter.EventProcessExit
 				wasBusy := watch.busy
 				watch.observe(event.Tools, now())
@@ -2368,6 +2403,37 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				// turn limit (the wall clock) is normal operation — the server continues the turn once on its own — so it is expected and
 				// nothing goes to Sentry; an idle stall is still a degraded state and goes out as a warning.
 				switch stall {
+				case turnStallFirstEvent:
+					// The cold harness emitted no first event within AIMEBU_TURN_FIRST_EVENT: end it, confirm its
+					// end (in a container by the launcher's confirmed terminate or by Docker state), and only then
+					// report the bounded start failure and possibly retry. A container whose end cannot be confirmed
+					// is never replaced by a second harness on the same session.
+					c.logColdFailure(turn, "launcher_deadline")
+					if containerizedTurn {
+						if cs, ok := turn.(interface{ Container() (string, bool) }); ok {
+							coldContainerID, coldContainerNeverStarted = cs.Container()
+						}
+						if !coldContainerNeverStarted && adapter.ValidDockerContainerID(coldContainerID) {
+							if state, err := c.containerState(coldContainerID); err == nil && state != "" {
+								coldContainerSeen = true
+							}
+						}
+					}
+					if containerizedTurn && confirmsEnd {
+						if terminator, ok := turn.(interface{ Terminate(time.Duration) bool }); ok {
+							coldTerminated = terminator.Terminate(coldTerminateGrace(spec))
+						} else if killer, ok := turn.(interface{ Kill() error }); ok {
+							_ = killer.Kill()
+						} else {
+							_ = turn.Cancel()
+						}
+					} else if killer, ok := turn.(interface{ Kill() error }); ok {
+						_ = killer.Kill()
+					} else {
+						_ = turn.Cancel()
+					}
+					rearm()
+					continue
 				case turnStallMax:
 					reason := stall.describe(limits)
 					c.expected(fmt.Errorf("%s %s; killing harness", turnLabel(delivery), reason))
@@ -2408,7 +2474,98 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 		var err error
 		exit, err = turn.Wait()
+		if stall != turnStallAck {
+			c.logWarmFailure(turn, "ended_before_event")
+			c.logColdFailure(turn, "ended_before_event")
+		}
 		finishProbe()
+		if stall == turnStallFirstEvent {
+			stall = ""
+			endConfirmed := true
+			if containerizedTurn {
+				endConfirmed = coldEndConfirmed(coldTerminated, exit, coldContainerID, coldContainerNeverStarted, coldContainerSeen, c.containerState)
+			}
+			if !endConfirmed {
+				startErr := fmt.Errorf("%w: its process could not be confirmed ended, so no second process was started on its session", coldFirstEventError(limits.FirstEvent))
+				reportErr := fmt.Errorf("%s: harness failed to start: %w", turnLabel(delivery), startErr)
+				exit = startFailureExit(startErr, true)
+				exit.ProcessAlive = true
+				coldProcessAlive = true
+				c.reportStartFailureCategory(startFailureCategory(startErr, exit), reportErr)
+			} else if c.stoppedWhileWaiting(delivery.AgentID) {
+				exit = adapter.ExitInfo{ExitCode: 130, CancelIntent: true, StderrTail: errStoppedWhileWaiting.Error()}
+			} else if !exit.TerminalEvent && journalErr == nil {
+				startErr := coldFirstEventError(limits.FirstEvent)
+				var next adapter.Turn
+				if firstEventRetryable && restarts.cold != nil && !worked {
+					if firstEventRetryUntil.IsZero() {
+						firstEventRetryUntil = time.Now().Add(startRetryLimit)
+						log.Printf("agent %s turn %s: the harness start failed with a transient state (%s); the start is retried for up to %v",
+							delivery.AgentID, delivery.TurnID, adapter.SanitizeStderr(startErr.Error()), startRetryLimit)
+					}
+					for time.Now().Before(firstEventRetryUntil) {
+						if c.startRetryBackoff != nil {
+							c.startRetryBackoff()
+						}
+						stopped, gone := c.startRetryWait(ctx, delivery.AgentID, firstEventPause)
+						if stopped {
+							exit = adapter.ExitInfo{ExitCode: 130, CancelIntent: true, StderrTail: errStoppedWhileWaiting.Error()}
+							startErr = nil
+							break
+						}
+						if gone || c.pendingTurnInterrupt(delivery.AgentID, delivery.TurnID) != nil {
+							break
+						}
+						if firstEventPause *= 2; firstEventPause > startRetryMax {
+							firstEventPause = startRetryMax
+						}
+						var startErrAgain error
+						next, startErrAgain = restarts.cold()
+						if startErrAgain == nil && next != nil {
+							break
+						}
+						if errors.Is(startErrAgain, errStoppedWhileWaiting) {
+							exit = adapter.ExitInfo{ExitCode: 130, CancelIntent: true, StderrTail: errStoppedWhileWaiting.Error()}
+							startErr = nil
+							break
+						}
+						if startErrAgain == nil {
+							startErrAgain = startErr
+						}
+						startErr = startErrAgain
+						if !startFailureTransient(startErrAgain) {
+							break
+						}
+					}
+				}
+				if startErr != nil && next == nil {
+					reportErr := fmt.Errorf("%s: harness failed to start: %w", turnLabel(delivery), startErr)
+					exit = startFailureExit(startErr, true)
+					c.reportStartFailureCategory(startFailureCategory(startErr, exit), reportErr)
+				}
+				if next != nil {
+					attempt++
+					eventPrefix = fmt.Sprintf("retry%d:", attempt)
+					turn = next
+					warmSettled = false
+					firstEventRetryable = coldRetryable(turn)
+					c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
+					c.mu.Lock()
+					c.running[delivery.AgentID] = turn
+					stopNow := c.stopping || c.desired[delivery.AgentID].Desired == "stopped"
+					c.mu.Unlock()
+					if stopNow {
+						_ = turn.Cancel()
+					} else {
+						c.signalTurnInterrupt(delivery.AgentID, delivery.TurnID, turn)
+					}
+					watch = newTurnWatch(limits, now())
+					armColdFirstEvent(watch, turn)
+					rearm()
+					continue
+				}
+			}
+		}
 		if err != nil {
 			c.report("waiting for a turn failed", fmt.Errorf("%s: %w", turnLabel(delivery), err))
 		}
@@ -2420,6 +2577,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		if stall == turnStallAck && restarts.cold != nil && journalErr == nil && held == nil {
 			// The warm CLI never repeated this turn's prompt: settle its process and run the same turn cold once it
 			// is confirmed gone. A second process must never start on its session (see errWarmUnconfirmed).
+			c.logWarmFailure(turn, "warm_ack_timeout")
 			exit.ProcessAlive = c.warmTurnEnded(turn, exit)
 			warmSettled = true
 			if c.stoppedWhileWaiting(delivery.AgentID) {
@@ -2439,9 +2597,16 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			}
 			next, startErr := restarts.cold()
 			if startErr != nil {
-				reason := adapter.SanitizeStderr(fmt.Sprintf("%s: the warm harness did not acknowledge its prompt and the turn could not be started cold: %v", turnLabel(delivery), startErr))
 				stall = ""
-				exit = adapter.ExitInfo{ExitCode: 1, ErrorEvent: reason, StderrTail: reason}
+				if errors.Is(startErr, errStoppedWhileWaiting) {
+					exit = adapter.ExitInfo{ExitCode: 130, CancelIntent: true, StderrTail: errStoppedWhileWaiting.Error()}
+					break
+				}
+				// The cold attempt failed inside its own start: report it as a classified start failure, never as
+				// an idle stall (a cold turn with no first event is bounded by AIMEBU_TURN_FIRST_EVENT).
+				reportErr := fmt.Errorf("%s: the warm harness did not acknowledge its prompt and the turn could not be started cold: %w", turnLabel(delivery), startErr)
+				exit = startFailureExit(reportErr, true)
+				c.reportStartFailureCategory(startFailureCategory(startErr, exit), reportErr)
 				break
 			}
 			attempt++
@@ -2449,6 +2614,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			turn = next
 			warmSettled = false
 			stall = ""
+			firstEventRetryable = coldRetryable(turn)
 			c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
 			c.mu.Lock()
 			c.running[delivery.AgentID] = turn
@@ -2461,6 +2627,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			}
 			watch = newTurnWatch(limits, now())
 			watch.expectPromptAck(turn, now())
+			armColdFirstEvent(watch, turn)
 			rearm()
 			continue
 		}
@@ -2477,6 +2644,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			eventPrefix = fmt.Sprintf("retry%d:", attempt)
 			turn = next
 			warmSettled = false
+			firstEventRetryable = coldRetryable(turn)
 			c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
 			c.mu.Lock()
 			c.running[delivery.AgentID] = turn
@@ -2490,6 +2658,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 			c.degraded("a claude turn's login was rotated under it; the turn is re-delivered once", fmt.Errorf("%s ended on a rejected Claude login; a newer login reached the credentials file, so the same turn is re-delivered once on the same session", turnLabel(delivery)))
 			watch = newTurnWatch(limits, now())
 			watch.expectPromptAck(turn, now())
+			armColdFirstEvent(watch, turn)
 			rearm()
 			continue
 		}
@@ -2507,7 +2676,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 		// The attempt that runs now is a new process: its own identity is what the journal must carry.
 		c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
+		firstEventRetryable = coldRetryable(turn)
 		watch = newTurnWatch(limits, now())
+		armColdFirstEvent(watch, turn)
 		rearm()
 	}
 	// A turn the supervisor ended on purpose without the agent being stopped (the owner's restart of the local supervisor, or the server's
@@ -2609,7 +2780,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 		unrecorded := exit
 		if !warmSettled {
-			unrecorded.ProcessAlive = c.warmTurnEnded(turn, adapter.ExitInfo{})
+			unrecorded.ProcessAlive = c.warmTurnEnded(turn, adapter.ExitInfo{}) || coldProcessAlive
 		}
 		c.conversationTurnEnd(delivery.TurnID, unrecorded)
 		c.keepAliveTurnEnded(delivery.AgentID, adapter.ExitInfo{})
@@ -2621,7 +2792,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	// delivery admitted next finds it in the pool or finds it gone; then local admission is freed so an immediate follow-up delivery is not
 	// rejected.
 	if !warmSettled {
-		exit.ProcessAlive = c.warmTurnEnded(turn, exit) // a kept warm process outlives its turn: the server is told the turn finished, not that a process exited
+		exit.ProcessAlive = c.warmTurnEnded(turn, exit) || coldProcessAlive // a kept warm process, or an unconfirmed cold one, outlives its turn: the server is told the turn finished, not that a process exited
 	}
 	// The conversation log says how the turn ended only now: whether its process was kept warm is known once the pool has settled it.
 	c.conversationTurnEnd(delivery.TurnID, exit)

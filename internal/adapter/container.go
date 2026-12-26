@@ -3,12 +3,13 @@ package adapter
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 )
@@ -42,6 +43,144 @@ type ContainerIdentity struct {
 	reportDone   chan struct{}
 	reportToken  string
 	neverStarted bool
+	// startKnown says the start question is answered: the launcher printed its exec ID, its stderr ended without one, or its filter could
+	// not read the whole stream. startResolved is closed when startKnown becomes true and is what AwaitLauncherStarted waits on.
+	startKnown    bool
+	startResolved chan struct{}
+	// stderr keeps what the launcher wrote to stderr, minus the exec ID line, so an early exit can carry the
+	// launcher's own reason (for example that its harness container is being replaced) to the supervisor.
+	stderr StderrTail
+}
+
+// Stderr returns the launcher's sanitized stderr seen so far (the exec ID line excluded).
+func (c *ContainerIdentity) Stderr() string {
+	if c == nil {
+		return ""
+	}
+	return c.stderr.String()
+}
+
+// NeverStartedError is the start failure for a launcher that ended before its docker exec, carrying its sanitized stderr
+// so the supervisor can recognize a transient container replacement instead of failing at once.
+func (c *ContainerIdentity) NeverStartedError() error {
+	stderr := c.Stderr()
+	if stderr == "" {
+		return ErrLauncherNeverStarted
+	}
+	return &LauncherNeverStartedError{Stderr: stderr}
+}
+
+// LauncherNeverStartedError is ErrLauncherNeverStarted with the launcher's sanitized stderr preserved.
+type LauncherNeverStartedError struct {
+	Stderr string
+}
+
+func (e *LauncherNeverStartedError) Error() string {
+	if e == nil || e.Stderr == "" {
+		return ErrLauncherNeverStarted.Error()
+	}
+	return ErrLauncherNeverStarted.Error() + ": " + e.Stderr
+}
+
+func (e *LauncherNeverStartedError) Unwrap() error { return ErrLauncherNeverStarted }
+
+// LauncherStderr returns the sanitized launcher stderr for a start failure.
+func (e *LauncherNeverStartedError) LauncherStderr() string {
+	if e == nil {
+		return ""
+	}
+	return e.Stderr
+}
+
+type identityStderrWriter struct {
+	dst  io.Writer
+	tail *StderrTail
+}
+
+func (w identityStderrWriter) Write(p []byte) (int, error) {
+	_, _ = w.tail.Write(p)
+	if w.dst != nil {
+		return w.dst.Write(p)
+	}
+	return len(p), nil
+}
+
+// AwaitLauncherStarted waits a bounded time, or until ctx ends, for the launcher's start answer: its exec ID line, or the end of its
+// stderr with no such line. A launcher that printed its exec ID, or whose stderr ended without one, answers at once; a launcher that
+// neither has exited nor printed it by these limits is left to the turn's first-event deadline instead of holding the start here.
+func (c *ContainerIdentity) AwaitLauncherStarted(ctx context.Context, limit time.Duration) error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	if c.startResolved == nil {
+		c.startResolved = make(chan struct{})
+		if c.startKnown {
+			close(c.startResolved)
+		}
+	}
+	ready := c.startResolved
+	c.mu.Unlock()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return nil
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ErrLauncherNeverStarted says the launcher was asked to report its container and ended without reporting one: it ended before its
+// `docker exec`, so nothing of the harness ever ran in a container. A start that returns this is a start failure, never a live turn.
+var ErrLauncherNeverStarted = errors.New("the harness launcher ended before it started the harness process")
+
+// markStart records the launcher's exec ID and closes its start answer. The first answer is final.
+func (c *ContainerIdentity) markStart(token, container string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.startKnown {
+		return
+	}
+	c.token = token
+	c.confirmEndLocked()
+	if ValidDockerContainerID(container) {
+		c.id = container
+	}
+	c.startKnown = true
+	if c.startResolved != nil {
+		close(c.startResolved)
+	}
+}
+
+// markStartNeverStarted records that the launcher was asked and ended without an exec ID: it ended before its `docker exec`.
+func (c *ContainerIdentity) markStartNeverStarted() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.startKnown {
+		return
+	}
+	c.neverStarted = true
+	c.startKnown = true
+	if c.startResolved != nil {
+		close(c.startResolved)
+	}
+}
+
+// markStartUnstated records that the stream ended without proving either answer (too much output, an overlong line, a cut-off exec ID):
+// the caller cannot say the launcher never started anything.
+func (c *ContainerIdentity) markStartUnstated() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.startKnown {
+		return
+	}
+	c.startKnown = true
+	if c.startResolved != nil {
+		close(c.startResolved)
+	}
 }
 
 // EnableEndReport opts a warm launch into session-scoped end evidence.
@@ -183,8 +322,20 @@ func (c *ContainerIdentity) Filter(dst io.Writer) io.WriteCloser {
 	if c == nil {
 		return nopWriteCloser{dst}
 	}
-	activity := &DockerActivity{}
-	return &containerIdentityFilter{ExecIDFilter: ExecIDFilter{dst: dst, activity: activity, identity: c}, identity: c, activity: activity}
+	return c.FilterWithActivity(dst, &DockerActivity{})
+}
+
+// FilterWithActivity is Filter sharing the activity's exec ID token: a cold turn whose launcher has turn_activity asks for the exec ID
+// once, and both the identity (which container the process runs in, and whether the launcher ended before starting it) and the turn
+// activity probe use that one line.
+func (c *ContainerIdentity) FilterWithActivity(dst io.Writer, activity *DockerActivity) io.WriteCloser {
+	if c == nil {
+		if activity == nil {
+			return nopWriteCloser{dst}
+		}
+		return activity.Filter(dst)
+	}
+	return &containerIdentityFilter{ExecIDFilter: ExecIDFilter{dst: identityStderrWriter{dst: dst, tail: &c.stderr}, activity: activity, identity: c}, identity: c, activity: activity}
 }
 
 type containerIdentityFilter struct {
@@ -204,19 +355,9 @@ func (f *containerIdentityFilter) note() {
 	if f.noted {
 		return
 	}
-	token := f.activity.Token()
-	if token == "" {
-		return
+	if f.activity.Token() != "" {
+		f.noted = true
 	}
-	f.noted = true
-	container, _, _ := strings.Cut(token, ":")
-	f.identity.mu.Lock()
-	f.identity.token = token
-	f.identity.confirmEndLocked()
-	if ValidDockerContainerID(container) {
-		f.identity.id = container
-	}
-	f.identity.mu.Unlock()
 }
 
 // Close ends the stream. A stream that ended with every line read and no exec ID line among them is a launcher that never reached its
@@ -226,10 +367,12 @@ func (f *containerIdentityFilter) Close() error {
 	cutOff := bytes.HasPrefix(f.buf, []byte(DockerExecIDPrefix))
 	err := f.ExecIDFilter.Close()
 	f.note()
-	if !f.noted && !gaveUp && !cutOff {
-		f.identity.mu.Lock()
-		f.identity.neverStarted = true
-		f.identity.mu.Unlock()
+	if !f.noted {
+		if !gaveUp && !cutOff {
+			f.identity.markStartNeverStarted()
+		} else {
+			f.identity.markStartUnstated()
+		}
 	}
 	return err
 }

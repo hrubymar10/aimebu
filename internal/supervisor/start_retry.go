@@ -42,7 +42,11 @@ var (
 // output pipe for cmdprobe.Grace (1 s) while the deadline is already spent, so the grace is part of that one
 // start's cost. Measured from the turn's start, the first start's own probe wait comes on top (another
 // LauncherProbeBudget + LauncherProbeAttempt + cmdprobe.Grace), so the worst case a turn waits before its
-// definite start failure is about 160 s. The recovery is one.
+// definite start failure is about 160 s. The recovery is one. A cold first-event deadline (errColdFirstEventDeadline)
+// is also transient here, but its bound is its own first-event wait; while the deadline is armed it precedes this
+// retry window, and a cold first-event failure enters this window only after the deadline has fired and the turn's
+// container end is confirmed (see runTurnRestartable). A launcher that exited before its docker exec because its
+// container is being replaced takes the container-restart wait instead (launcherContainerReplacing).
 
 // startRetryText matches what a launcher prints while its transient environment is not ready yet. Matching here,
 // at the detection, is what makes the retry; a report call must never match message text.
@@ -58,7 +62,7 @@ func startFailureTransient(err error) bool {
 		return false
 	}
 	if errors.Is(err, adapter.ErrDockerUnavailable) || errors.Is(err, adapter.ErrHarnessContainerTimeout) ||
-		errors.Is(err, adapter.ErrLauncherProbeTimeout) {
+		errors.Is(err, adapter.ErrLauncherProbeTimeout) || errors.Is(err, errColdFirstEventDeadline) {
 		return true
 	}
 	return startRetryText.MatchString(err.Error())
@@ -78,25 +82,61 @@ func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Deliver
 			return nil, err
 		}
 	}
-	turn, err := c.startTurn(ctx, spec, sink, cred)
+	start := func() (adapter.Turn, error) {
+		return c.startTurn(ctx, spec, sink, cred)
+	}
+	turn, err := start()
 	if err == nil || errors.Is(err, errStoppedWhileWaiting) {
 		return turn, err
 	}
 	err = c.markDockerDownStart(delivery, err)
-	if !startFailureTransient(err) {
-		return turn, err
-	}
+	// A launcher that found its container being replaced exits before its docker exec; that is the same transient
+	// container rebuild as a turn whose process ended that way (containerRetry.go), so it is retried under the same
+	// bounded window instead of being reported as a definite docker_harness_not_started start failure.
+	var containerUntil time.Time
 	// A container-layer timeout is retried once only: the first attempt plus one retry. The first attempt's
 	// own layer deadline does not consume startRetryLimit, so the window cannot bound this cause by itself.
 	timeoutRetried := false
-	if errors.Is(err, adapter.ErrHarnessContainerTimeout) {
-		timeoutRetried = true // the timeout bought the one retry this loop will now make
-	}
-	until := time.Now().Add(startRetryLimit)
-	log.Printf("agent %s turn %s: the harness start failed with a transient state (%s); the start is retried for up to %v",
-		delivery.AgentID, delivery.TurnID, adapter.SanitizeStderr(err.Error()), startRetryLimit)
+	var until time.Time
 	pause := startRetryEvery
 	for {
+		if launcherContainerReplacing(err) && !errors.Is(err, adapter.ErrDockerUnavailable) {
+			if containerUntil.IsZero() {
+				containerUntil = time.Now().Add(containerRestartLimit)
+				log.Printf("agent %s turn %s: the harness container is being replaced (%s); the turn is started again for up to %v",
+					delivery.AgentID, delivery.TurnID, containerReplacedText.FindString(err.Error()), containerRestartLimit)
+			}
+			if !time.Now().Before(containerUntil) {
+				return nil, err
+			}
+			stopped, gone := c.startRetryWait(ctx, delivery.AgentID, containerRestartEvery)
+			if stopped {
+				return nil, errStoppedWhileWaiting
+			}
+			if gone || c.pendingTurnInterrupt(delivery.AgentID, delivery.TurnID) != nil {
+				return nil, err
+			}
+			turn, err = start()
+			if err == nil || errors.Is(err, errStoppedWhileWaiting) {
+				return turn, err
+			}
+			err = c.markDockerDownStart(delivery, err)
+			continue
+		}
+		if !startFailureTransient(err) {
+			return nil, err
+		}
+		if until.IsZero() {
+			until = time.Now().Add(startRetryLimit)
+			log.Printf("agent %s turn %s: the harness start failed with a transient state (%s); the start is retried for up to %v",
+				delivery.AgentID, delivery.TurnID, adapter.SanitizeStderr(err.Error()), startRetryLimit)
+		}
+		if errors.Is(err, adapter.ErrHarnessContainerTimeout) {
+			if timeoutRetried {
+				return nil, err // the retry-once cap for this cause: at most two starts
+			}
+			timeoutRetried = true
+		}
 		if !time.Now().Before(until) {
 			return nil, err
 		}
@@ -107,30 +147,24 @@ func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Deliver
 		if stopped {
 			return nil, errStoppedWhileWaiting
 		}
-		if gone {
-			return nil, err
-		}
-		if c.pendingTurnInterrupt(delivery.AgentID, delivery.TurnID) != nil {
+		if gone || c.pendingTurnInterrupt(delivery.AgentID, delivery.TurnID) != nil {
 			return nil, err // asked to be cut while it waited: nothing is started for it, and the failure stands
 		}
-		turn, err = c.startTurn(ctx, spec, sink, cred)
+		turn, err = start()
 		if err == nil || errors.Is(err, errStoppedWhileWaiting) {
 			return turn, err
 		}
 		err = c.markDockerDownStart(delivery, err)
-		if !startFailureTransient(err) {
-			return nil, err // the retry found a different, definite failure: it counts at once
-		}
-		if errors.Is(err, adapter.ErrHarnessContainerTimeout) {
-			if timeoutRetried {
-				return nil, err // the retry-once cap for this cause: at most two starts
-			}
-			timeoutRetried = true
-		}
 		if pause *= 2; pause > startRetryMax {
 			pause = startRetryMax
 		}
 	}
+}
+
+// launcherContainerReplacing says a failed start's launcher exited before its docker exec because its harness
+// container is being replaced: ErrLauncherNeverStarted carrying the launcher's stderr about the container.
+func launcherContainerReplacing(err error) bool {
+	return err != nil && errors.Is(err, adapter.ErrLauncherNeverStarted) && containerReplacedText.MatchString(err.Error())
 }
 
 // startRetryWait waits out the pause before the next start of a retried start. stopped says the agent was stopped,

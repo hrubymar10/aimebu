@@ -573,6 +573,8 @@ func (c *Client) runKeepAlive(ctx context.Context, spec adapter.TurnSpec, cred c
 	defer endWatch()
 	direct := 0.0
 	for event := range turn.Events() {
+		c.logWarmFirstEvent(turn, event)
+		c.logColdFirstEvent(turn, event)
 		if event.Kind == adapter.EventCompaction {
 			// A compaction inside a ping is not recorded the way a real turn's is (a ping has no turn row), but its fact goes to
 			// the server: the session's context-delivery state must be invalidated, or the next wake would send an unchanged
@@ -609,6 +611,8 @@ func (c *Client) runKeepAlive(ctx context.Context, spec adapter.TurnSpec, cred c
 		}
 	}
 	exit, _ := turn.Wait()
+	c.logWarmFailure(turn, "ended_before_event")
+	c.logColdFailure(turn, "ended_before_event")
 	c.warmTurnEnded(turn, exit)
 	report.Cost = direct
 	if direct == 0 {

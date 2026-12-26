@@ -21,29 +21,31 @@ func durationPtr(d time.Duration) *time.Duration { return &d }
 func TestTurnLimitsFromEnvAndPerHarnessDefaults(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	none, err := TurnLimitsFromEnv(env(nil))
-	if err != nil || none.Idle != nil || none.Max != nil || none.Ack != nil {
+	if err != nil || none.Idle != nil || none.Max != nil || none.Ack != nil || none.FirstEvent != nil {
 		t.Fatalf("unset: %+v %v", none, err)
 	}
-	// Every harness shares the defaults now: 30 minutes idle, 90 minutes overall.
-	if got := none.For("pi"); got != (TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second}) {
+	// Every harness shares the defaults now: 30 minutes idle, 90 minutes overall, 90 seconds prompt acknowledgement,
+	// and 3 minutes for a cold turn's first event.
+	defaults := TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second, FirstEvent: 3 * time.Minute}
+	if got := none.For("pi"); got != defaults {
 		t.Fatalf("pi defaults: %+v", got)
 	}
 	for _, tool := range []string{"claude", "codex", "opencode", "vibe", "fake", ""} {
-		if got := none.For(tool); got != (TurnLimits{Idle: 30 * time.Minute, Max: 90 * time.Minute, Ack: 90 * time.Second}) {
+		if got := none.For(tool); got != defaults {
 			t.Fatalf("%s defaults: %+v", tool, got)
 		}
 	}
-	got, err := TurnLimitsFromEnv(env(map[string]string{TurnIdleEnv: "90s", TurnMaxEnv: "2h", TurnAckEnv: "45s"}))
+	got, err := TurnLimitsFromEnv(env(map[string]string{TurnIdleEnv: "90s", TurnMaxEnv: "2h", TurnAckEnv: "45s", TurnFirstEventEnv: "4m"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"pi", "codex"} {
-		if limits := got.For(tool); limits != (TurnLimits{Idle: 90 * time.Second, Max: 2 * time.Hour, Ack: 45 * time.Second}) {
+		if limits := got.For(tool); limits != (TurnLimits{Idle: 90 * time.Second, Max: 2 * time.Hour, Ack: 45 * time.Second, FirstEvent: 4 * time.Minute}) {
 			t.Fatalf("%s override: %+v", tool, limits)
 		}
 	}
-	// "0" disables a deadline everywhere, including the default cap.
-	got, err = TurnLimitsFromEnv(env(map[string]string{TurnMaxEnv: "0"}))
+	// "0" disables a deadline everywhere, including the default cap and the cold first-event deadline.
+	got, err = TurnLimitsFromEnv(env(map[string]string{TurnMaxEnv: "0", TurnFirstEventEnv: "0"}))
 	if err != nil || got.For("pi") != (TurnLimits{Idle: 30 * time.Minute, Ack: 90 * time.Second}) {
 		t.Fatalf("max=0: %+v %v", got, err)
 	}
@@ -53,6 +55,9 @@ func TestTurnLimitsFromEnvAndPerHarnessDefaults(t *testing.T) {
 		}
 		if _, err := TurnLimitsFromEnv(env(map[string]string{TurnAckEnv: bad})); err == nil || !strings.Contains(err.Error(), TurnAckEnv) {
 			t.Fatalf("%q ack: err=%v", bad, err)
+		}
+		if _, err := TurnLimitsFromEnv(env(map[string]string{TurnFirstEventEnv: bad})); err == nil || !strings.Contains(err.Error(), TurnFirstEventEnv) {
+			t.Fatalf("%q first event: err=%v", bad, err)
 		}
 	}
 }

@@ -74,6 +74,8 @@ func startFailureCategory(startErr error, exit adapter.ExitInfo) StartFailureCat
 		return StartFailureDockerUnavailable
 	case errors.Is(startErr, adapter.ErrHarnessContainerTimeout):
 		return StartFailureDockerContainerTimeout
+	case errors.Is(startErr, adapter.ErrLauncherNeverStarted):
+		return StartFailureDockerHarnessNotStarted
 	case errors.Is(startErr, adapter.ErrLauncherKilled):
 		return StartFailureLauncherKilled
 	case errors.Is(startErr, adapter.ErrHarnessImageOutdated):
@@ -88,10 +90,11 @@ func startFailureCategory(startErr error, exit adapter.ExitInfo) StartFailureCat
 		return StartFailureKeepaliveScopeUnconfirmed
 	case errors.Is(startErr, errLegacySessionCopyRejected):
 		return StartFailureLegacySessionCopyRejected
-	case errors.Is(startErr, adapter.ErrLauncherProbeTimeout):
-		// The adapter's own probe deadline ran out: the host was too slow to answer the launcher's feature probe. A
-		// machine condition, reported as a warning like the other recoverable degradations; another launcher answer
-		// deadline belongs here too (StartFailureLauncherDeadline names what happened, not this one probe).
+	case errors.Is(startErr, adapter.ErrLauncherProbeTimeout), errors.Is(startErr, errColdFirstEventDeadline):
+		// The adapter's own probe deadline ran out, or a cold harness emitted no first event within its start
+		// deadline: the host was too slow to answer/start. A machine condition, reported as a warning like the other
+		// recoverable degradations; another launcher answer deadline belongs here too (StartFailureLauncherDeadline
+		// names what happened, not one wait).
 		return StartFailureLauncherDeadline
 	case errors.Is(startErr, adapter.ErrContextOverflowCompactionFailed):
 		return StartFailureContextOverflowCompactionFailed

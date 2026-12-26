@@ -228,6 +228,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	// With no TEXT argument `vibe -p` reads the prompt from stdin, which must reach EOF.
 	cmd.Stdin = bytes.NewReader(input)
 	var activity *adapter.DockerActivity
+	var identity *adapter.ContainerIdentity
 	if docker {
 		// The launcher passes the listed variables to the harness by name; the provider keys that are set on the host go with them. The
 		// launcher's own flags are cleared: its built-in --yolo would also apply to a read-only turn, so the adapter passes its flags itself.
@@ -262,6 +263,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			activity = &adapter.DockerActivity{Command: command, Args: append([]string(nil), spec.LauncherArgs...), Dir: spec.CheckoutPath,
 				Env: adapter.DockerControlEnv(spec.LauncherEnvRefs)}
 			activity.Bind(ctx)
+			identity = &adapter.ContainerIdentity{}
 			protected = append(protected, adapter.DockerReportExecIDEnv+"=1")
 		}
 		cmd.Env = append(adapter.LauncherEnv(env, launcherRefs(spec.LauncherEnvRefs, forwarded)), protected...)
@@ -282,7 +284,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, saveDir: saveDir, before: before,
-		docker: docker, activity: activity, userHome: a.userHome(), cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+		docker: docker, activity: activity, identity: identity, userHome: a.userHome(), cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -291,6 +293,9 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}()
 	go t.run(stdout, stderr)
+	if _, err := adapter.AwaitColdLauncherStart(ctx, t, identity); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -493,6 +498,7 @@ type turn struct {
 	docker              bool
 	// activity answers ToolProcessSince for a Docker turn whose launcher has turn_activity; nil otherwise.
 	activity       *adapter.DockerActivity
+	identity       *adapter.ContainerIdentity
 	userHome       string // the person's own Vibe home, named when a container cannot see the key in it
 	cmd            *exec.Cmd
 	events         chan adapter.Event
@@ -520,6 +526,13 @@ type turn struct {
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not, which the supervisor's idle deadline counts as liveness.
 func (t *turn) LastOutput() time.Time { return time.Unix(0, t.lastOutput.Load()) }
+
+func (t *turn) Container() (string, bool) {
+	if t.identity == nil {
+		return "", false
+	}
+	return t.identity.Container()
+}
 
 // ToolProcessSince says whether a tool call is running: Vibe's streaming output carries an effect only once it has finished (it writes
 // completed entries and nothing for one in progress), so a long silent command is visible only as a process under the harness that began
@@ -579,6 +592,40 @@ func (t *turn) Cancel() error {
 	}
 	go adapter.KillAfter(t.cmd.Process.Pid, 5*time.Second, t.done, t.reap.Reaped)
 	return nil
+}
+
+// Terminate asks the turn's process group to end (SIGTERM) and waits up to grace for it to go on its own; only then is it
+// killed. A launcher in a container traps the signal, ends the session in the container and exits 143 once it is gone,
+// which is how a caller tells a confirmed end from a kill. It records the cancel intent like Cancel and returns whether
+// the process ended on the terminate.
+func (t *turn) Terminate(grace time.Duration) bool {
+	t.activity.Stop()
+	select {
+	case <-t.done:
+		return true
+	default:
+	}
+	t.signalStop()
+	t.mu.Lock()
+	if t.reap.Reaped() {
+		t.mu.Unlock()
+		return true
+	}
+	t.cancel = true
+	if t.cmd.Process == nil {
+		t.mu.Unlock()
+		return false
+	}
+	t.cancelSignaled = true
+	t.mu.Unlock()
+	_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGTERM, t.reap.Reaped)
+	select {
+	case <-t.done:
+		return true
+	case <-time.After(grace):
+	}
+	_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGKILL, t.reap.Reaped)
+	return false
 }
 
 // signalStop closes the turn's cancelCh exactly once: the turn has been asked to end, so the scan's wait inside Emit is
@@ -691,7 +738,7 @@ func (t *turn) run(stdout, stderr io.ReadCloser) {
 	}
 	stderrDone := make(chan struct{})
 	stderrProgress := make(chan struct{}, 1)
-	filtered := t.activity.Filter(output) // the launcher's exec ID line is the activity's, not the harness's output
+	filtered := t.identity.FilterWithActivity(output, t.activity) // the launcher's exec ID line is the activity's and the container identity's, not the harness's output
 	go func() {
 		defer close(stderrDone)
 		adapter.CopyStderr(filtered, stderr, stderrProgress)

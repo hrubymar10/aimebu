@@ -274,8 +274,17 @@ watchdog working, so it is only logged, not sent to telemetry).
 stalled turn. `AIMEBU_TURN_ACK` bounds how long a warm harness process may
 stay silent before acknowledging that it read the turn's prompt (default
 `90s`; a warm turn that misses it is ended, and rerun cold once its process is
-confirmed gone, reported to telemetry under its own phrase). All three accept
-Go durations. See [supervisor turn limits](supervisor.md).
+confirmed gone, reported to telemetry under its own phrase).
+`AIMEBU_TURN_FIRST_EVENT` bounds how long a cold harness may take to emit its
+first event from the start attempt's beginning, including the adapter's start
+and its launcher probe (default `3m`). On expiry the process is ended (a
+containerized one through its launcher's confirmed terminate where the launcher
+advertises `stop_on_signal`, and its end confirmed by that terminate or Docker's
+container state); once confirmed gone the failure is reported as a transient
+start failure mapping to `launcher_deadline`, never as `AIMEBU_TURN_IDLE`. A
+container end that cannot be confirmed is not retried and is reported with the
+process still alive. All four accept Go durations. See
+[supervisor turn limits](supervisor.md).
 `AIMEBU_COMPACTION_LOOP_LIMIT` (default `3`) and
 `AIMEBU_COMPACTION_LOOP_WINDOW_MINUTES` (default `10`) set the compaction-loop
 guard: an active agent whose automatic compactions reach the limit within the
@@ -484,7 +493,7 @@ embedded_supervisor, force_enable_remote_machines, allow_native, usages,
 effort_enabled, debug_pprof), `[tls]` (cert, key, port — the auto-generated TLS and its
 redirect stay server settings in the database, see [HTTPS setup](tls.md)),
 `[telemetry]` (sentry_dsn, sentry_env, sentry_traces_sample_rate), `[update]`
-(channel, check, remote), `[supervisor]` (stuck_minutes, turn_idle, turn_max, turn_ack,
+(channel, check, remote), `[supervisor]` (stuck_minutes, turn_idle, turn_max, turn_ack, turn_first_event,
 warm_idle, warm_max_lifetime, warm_min_free_mb, warm_min_free_percent,
 quiet_hours_schedule, quiet_hours_tz, command_env_pass), `[debug]`
 (base_drift_min, log_lookups), `[tokens]` (token_lead_claude, token_lead_codex)

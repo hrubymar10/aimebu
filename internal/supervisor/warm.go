@@ -783,7 +783,8 @@ func (c *Client) stopWarmUntilGone(agentID string, then func()) {
 // warmTurn is a turn that runs in a live process; the supervisor settles the process when the turn ends.
 type warmTurn struct {
 	adapter.Turn
-	entry *warmEntry
+	entry   *warmEntry
+	attempt *turnAttemptLog
 }
 
 // ProcessIdentity is the harness process in which this warm turn runs.
@@ -1032,10 +1033,11 @@ func (c *Client) startColdTurn(ctx context.Context, spec adapter.TurnSpec) (adap
 	if !c.retireWarm(spec.Agent.ID, "the warm turn did not acknowledge its prompt") {
 		return nil, errWarmUnconfirmed
 	}
-	return c.Adapter.Start(ctx, spec)
+	return c.startColdProcess(ctx, spec, false)
 }
 
 func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
+	attemptStart := c.attemptNow()
 	if !spec.KeepAlive {
 		c.clearWarmRefusal(spec.Agent.ID)
 	}
@@ -1064,7 +1066,7 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		if !c.retireWarm(spec.Agent.ID, "warm mode is off") {
 			return nil, errWarmUnconfirmed // a process of the agent may still be alive: no other starts on its session
 		}
-		return c.Adapter.Start(ctx, spec)
+		return c.startColdProcess(ctx, spec, true)
 	}
 	fp, err := warm.WarmFingerprint(spec)
 	if err != nil {
@@ -1074,14 +1076,14 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		if !c.retireWarm(spec.Agent.ID, "a turn that runs cold") {
 			return nil, errWarmUnconfirmed
 		}
-		return c.Adapter.Start(ctx, spec)
+		return c.startColdProcess(ctx, spec, true)
 	}
 	if !cred.ok || !cred.containerOK {
 		// The login cannot be told, or the process would run in a container whose launcher cannot confirm its end: no warm process.
 		if !c.retireWarm(spec.Agent.ID, "this turn cannot run warm") {
 			return nil, errWarmUnconfirmed
 		}
-		return c.Adapter.Start(ctx, spec)
+		return c.startColdProcess(ctx, spec, true)
 	}
 	pool := c.pool()
 	slot := pool.slot(spec.Agent.ID)
@@ -1117,7 +1119,7 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 	reused := entry != nil
 	if entry == nil && spec.KeepAlive {
 		// A ping never starts a warm process (it would sit idle for the window and hold memory for nothing): it is a cold resume.
-		return c.Adapter.Start(ctx, spec)
+		return c.startColdProcess(ctx, spec, true)
 	}
 	if entry == nil {
 		stderr := &swapWriter{}
@@ -1128,10 +1130,12 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		session, err := warm.StartWarm(pool.ctx, started)
 		if err != nil {
 			if errors.Is(err, adapter.ErrWarmLaunch) {
+				c.logWarmStartFailure(spec, attemptStart, err)
 				return nil, err
 			}
 			c.reportWarmRefusal(spec, cred, "starting a warm process", err)
-			return c.Adapter.Start(ctx, spec)
+			c.logWarmStartFailure(spec, attemptStart, err)
+			return c.startColdProcess(ctx, spec, true)
 		}
 		entry = &warmEntry{agentID: spec.Agent.ID, tool: spec.Agent.Tool, session: session, fp: fp, toolRev: spec.ToolCatalogRev, login: cred.stamp, account: cred.account, loginNow: cred.now, started: now, stderr: stderr, containerized: spec.LauncherContainerized || spec.Agent.Variant == "docker"}
 		if spec.LauncherReportsSessionEnd {
@@ -1145,11 +1149,13 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		// what a later supervisor ends it by.
 		identity := c.identityOf(session.Pid())
 		if c.Journal == nil || session.Pid() <= 0 || identity == "" {
-			c.degraded("a warm process cannot be tracked; the turn runs cold", fmt.Errorf("agent %s: a warm process cannot be tracked (no start time); the turn runs cold", spec.Agent.ID))
+			untracked := fmt.Errorf("agent %s: a warm process cannot be tracked (no start time)", spec.Agent.ID)
+			c.degraded("a warm process cannot be tracked; the turn runs cold", fmt.Errorf("%v; the turn runs cold", untracked))
+			c.logWarmStartFailure(spec, attemptStart, untracked)
 			if !c.finish(slot, entry, "it cannot be tracked", 0) {
 				return nil, errWarmUnconfirmed
 			}
-			return c.Adapter.Start(ctx, spec)
+			return c.startColdProcess(ctx, spec, true)
 		}
 		enabled := spec.LauncherReportsSessionEnd
 		process := WarmProcess{PID: session.Pid(), AgentID: spec.Agent.ID, Started: identity,
@@ -1162,10 +1168,11 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		}
 		if err := c.Journal.RecordWarmProcess(context.Background(), process); err != nil {
 			c.degraded("noting a warm process failed; the turn runs cold", fmt.Errorf("agent %s: noting a warm process: %w; the turn runs cold", spec.Agent.ID, err))
+			c.logWarmStartFailure(spec, attemptStart, err)
 			if !c.finish(slot, entry, "it could not be noted", 0) {
 				return nil, errWarmUnconfirmed
 			}
-			return c.Adapter.Start(ctx, spec)
+			return c.startColdProcess(ctx, spec, true)
 		}
 		pool.mu.Lock()
 		pool.started++
@@ -1178,15 +1185,17 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 	turn, err := entry.session.Run(spec)
 	if err != nil {
 		if errors.Is(err, adapter.ErrWarmLaunch) {
+			c.logWarmStartFailure(spec, attemptStart, err)
 			c.finish(slot, entry, "the launcher rejected its session end fd", 0)
 			return nil, err
 		}
 		// Still as it was reported (kept idle): its end is reported with this reason, because no turn of its own is going to say it.
 		c.degraded("handing the turn to its warm process failed; the turn runs cold", fmt.Errorf("agent %s: handing the turn to its warm process: %w; the turn runs cold", spec.Agent.ID, err))
+		c.logWarmStartFailure(spec, attemptStart, err)
 		if !c.finish(slot, entry, "it could not take the turn", 0) {
 			return nil, errWarmUnconfirmed
 		}
-		return c.Adapter.Start(ctx, spec)
+		return c.startColdProcess(ctx, spec, true)
 	}
 	entry.kept = false // it works again: if it ends during this turn, the turn's own exit says so
 	slot.busy = entry
@@ -1196,7 +1205,8 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		pool.reused++
 	}
 	pool.mu.Unlock()
-	return &warmTurn{Turn: turn, entry: entry}, nil
+	return &warmTurn{Turn: turn, entry: entry, attempt: &turnAttemptLog{TurnID: spec.TurnID, Route: "warm", Warm: true, Harness: harnessLabel(spec),
+		StartedAt: attemptStart, StartDuration: c.attemptNow().Sub(attemptStart)}}, nil
 }
 
 // warmStuckWaitLimit bounds how long a delivery waits for the agent's last warm process to be confirmed gone or released: the quarantine of a

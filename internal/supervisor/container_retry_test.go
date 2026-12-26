@@ -1,12 +1,21 @@
 package supervisor
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter/opencode"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 const removingMessage = "Error: Harness container is removing. Run: bin/harness-docker-ctrl start"
@@ -160,5 +169,156 @@ func TestWarmTurnIsStartedAgainWithoutAQuarantine(t *testing.T) {
 	}
 	if !h.idle("agt_a") {
 		t.Fatal("the process that answered was not kept")
+	}
+}
+
+// An upgraded launcher whose container is being replaced exits before its docker exec and fails the start with
+// ErrLauncherNeverStarted carrying its stderr. That early exit is the same transient container replacement as a turn
+// whose process ended that way, so the delivery retries the start inside the container-restart window instead of
+// reporting a definite docker_harness_not_started.
+func TestEarlyExitLauncherRemovingContainerIsRetried(t *testing.T) {
+	oldLimit, oldEvery := containerRestartLimit, containerRestartEvery
+	containerRestartLimit, containerRestartEvery = 5*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { containerRestartLimit, containerRestartEvery = oldLimit, oldEvery })
+	const agentID = "agt_removing_start"
+	flaky := &flakyStart{Fake: adapter.NewFake(), errs: []error{&adapter.LauncherNeverStartedError{Stderr: removingMessage}}}
+	flaky.Script("turn-removing-start",
+		adapter.Step{Kind: adapter.StepEmit, Event: adapter.Event{Kind: adapter.EventFinalAnswer, Answer: []byte(`{"messages":[]}`)}},
+		adapter.Step{Kind: adapter.StepExit, Exit: adapter.ExitInfo{TerminalEvent: true}})
+	_, peer := startRetryClient(t, agentID, flaky)
+	peer.out <- testDelivery(agentID, "turn-removing-start", "fake", "test", t.TempDir())
+	process := peer.next(t, protocol.Process)
+	if process.Exit == nil || !process.Exit.TerminalEvent || process.Exit.ExitCode != 0 || process.Exit.StartFailure {
+		t.Fatalf("exit = %+v, want the retried turn's answer", process.Exit)
+	}
+	if got := flaky.count(); got != 2 {
+		t.Fatalf("starts = %d, want 2 (early exit while removing, then the start that found a container)", got)
+	}
+}
+
+// warmFallbackAdapter adds a warm path that refuses to start, so a turn falls back to the embedded adapter's cold
+// start: the path a warm agent takes when its warm process cannot be launched.
+type warmFallbackAdapter struct {
+	*opencode.Adapter
+	warmErr  error
+	attempts int
+}
+
+func (a *warmFallbackAdapter) WarmFingerprint(adapter.TurnSpec) (string, error) {
+	return "test-warm-fingerprint", nil
+}
+
+func (a *warmFallbackAdapter) StartWarm(context.Context, adapter.TurnSpec) (adapter.WarmSession, error) {
+	a.attempts++
+	return nil, a.warmErr
+}
+
+// A real launcher script that advertises turn_activity and exits before its docker exec with the container-replacing
+// message fails Start with ErrLauncherNeverStarted carrying its stderr; the delivery retries the start inside the
+// container-restart window, both for a cold start and when a warm start fell back to cold.
+func TestEarlyExitLauncherScriptContainerReplacingIsRetried(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	oldLimit, oldEvery := containerRestartLimit, containerRestartEvery
+	containerRestartLimit, containerRestartEvery = 500*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { containerRestartLimit, containerRestartEvery = oldLimit, oldEvery })
+	messages := []struct{ name, message string }{
+		{"removing", removingMessage},
+		{"does not exist", "Error: Harness container does not exist. Run: bin/harness-docker-ctrl start"},
+	}
+	modes := []struct {
+		name string
+		warm bool
+	}{
+		{"cold", false},
+		{"warm fallback", true},
+	}
+	for _, mode := range modes {
+		for _, text := range messages {
+			t.Run(mode.name+" "+text.name, func(t *testing.T) {
+				root := t.TempDir()
+				launcher := filepath.Join(root, "opencode-docker")
+				counter := filepath.Join(root, "launches")
+				script := "#!/bin/sh\n" +
+					"if [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then printf 'forward_env\\nturn_activity\\n'; exit 0; fi\n" +
+					"case \"$1\" in --version) echo 1.19.0; exit 0;; esac\n" +
+					"printf 'launch\\n' >> '" + counter + "'\n" +
+					"cat >/dev/null\n" +
+					"printf '" + text.message + "\\n' >&2\n" +
+					"exit 1\n"
+				if err := testenv.WriteExecutable(launcher, []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+				oc := &opencode.Adapter{Command: launcher, Variant: "docker"}
+				var implementation adapter.Adapter = oc
+				fallback := &warmFallbackAdapter{Adapter: oc, warmErr: errors.New("warm start refused for test")}
+				if mode.warm {
+					implementation = fallback
+				}
+				c := NewClient("machine", "key", "http://127.0.0.1:1", nil, implementation)
+				c.OnError = func(error) {}
+				c.desired["agt_test"] = protocol.DesiredAgent{AgentID: "agt_test", Generation: 1, Desired: "active", DesiredRev: 1}
+				if mode.warm {
+					c.Warm = WarmConfig{Idle: time.Minute}
+				} else {
+					c.Warm = WarmConfig{}
+				}
+				checkout := canonicalTempDir(t)
+				spec := adapter.TurnSpec{TurnID: "turn-early-script",
+					Agent:        adapter.AgentSpec{ID: "agt_test", Tool: "opencode", Variant: "docker", Model: "ollama-cloud/gemma4:31b"},
+					CheckoutPath: checkout, Mode: adapter.ModeNormal, NotesJSON: json.RawMessage(`[]`), ContextJSON: json.RawMessage(`{}`),
+					AgentTools: &adapter.AgentToolsAccess{AgentID: "agt_test", ServerURL: "http://127.0.0.1:9897", Key: "aak_test", Command: "/usr/bin/aimebu"}}
+				delivery := protocol.Delivery{AgentID: "agt_test", TurnID: spec.TurnID, Generation: 1, DesiredRev: 1, Mode: spec.Mode, Agent: spec.Agent, CheckoutPath: checkout}
+				_, err := c.startTurnRetried(context.Background(), delivery, spec, nil, credentials{stamp: "login-1", ok: true, containerOK: true})
+				if err == nil || !errors.Is(err, adapter.ErrLauncherNeverStarted) || !strings.Contains(err.Error(), text.message) {
+					t.Fatalf("start error = %v, want ErrLauncherNeverStarted carrying %q", err, text.message)
+				}
+				data, readErr := os.ReadFile(counter)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if got := strings.Count(string(data), "\n"); got < 2 {
+					t.Fatalf("launcher started %d times, want at least 2 retries inside the container window", got)
+				}
+				if mode.warm && fallback.attempts == 0 {
+					t.Fatal("the warm start was not attempted before the cold fallback")
+				}
+				if got := startFailureCategory(err, startFailureExit(err, true)); got != StartFailureDockerHarnessNotStarted {
+					t.Fatalf("category = %q, want %q", got, StartFailureDockerHarnessNotStarted)
+				}
+			})
+		}
+	}
+}
+
+// The early-exit container-replacement window is bounded and keeps the launcher's stderr when it ends.
+func TestEarlyExitLauncherRemovingContainerWindowIsBounded(t *testing.T) {
+	const limit = 100 * time.Millisecond
+	oldLimit, oldEvery := containerRestartLimit, containerRestartEvery
+	containerRestartLimit, containerRestartEvery = limit, 10*time.Millisecond
+	t.Cleanup(func() { containerRestartLimit, containerRestartEvery = oldLimit, oldEvery })
+	const agentID = "agt_removing_bound"
+	errs := make([]error, 1000)
+	for i := range errs {
+		errs[i] = &adapter.LauncherNeverStartedError{Stderr: removingMessage}
+	}
+	flaky := &flakyStart{Fake: adapter.NewFake(), errs: errs}
+	_, peer := startRetryClient(t, agentID, flaky)
+	began := time.Now()
+	peer.out <- testDelivery(agentID, "turn-removing-bound", "fake", "test", t.TempDir())
+	process := peer.next(t, protocol.Process)
+	if took := time.Since(began); took < limit || took > 2*time.Second {
+		t.Fatalf("the early-exit container window took %s, want at least %s and bounded", took, limit)
+	}
+	if got := flaky.count(); got < 2 {
+		t.Fatalf("starts = %d, want at least 2 inside the container window", got)
+	}
+	exit := process.Exit
+	if exit == nil || !exit.StartFailure || !exit.DefiniteFailure || !strings.Contains(exit.ErrorSummary, "Harness container is removing") {
+		t.Fatalf("exit = %+v, want a start failure carrying the launcher's removing message", exit)
+	}
+	if got := startFailureCategory(&adapter.LauncherNeverStartedError{Stderr: removingMessage}, adapter.ExitInfo{}); got != StartFailureDockerHarnessNotStarted {
+		t.Fatalf("category = %q, want %q", got, StartFailureDockerHarnessNotStarted)
 	}
 }

@@ -54,6 +54,7 @@ type fileConfig struct {
 		TurnIdle           *string  `toml:"turn_idle"`
 		TurnMax            *string  `toml:"turn_max"`
 		TurnAck            *string  `toml:"turn_ack"`
+		TurnFirstEvent     *string  `toml:"turn_first_event"`
 		WarmIdle           *string  `toml:"warm_idle"`
 		WarmMaxLifetime    *string  `toml:"warm_max_lifetime"`
 		WarmMinFreeMB      *int     `toml:"warm_min_free_mb"`

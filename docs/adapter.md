@@ -693,6 +693,23 @@ ends; the adapter feeds the turns. Both use the same warm window (`Keep agents w
   named before its `docker exec` (never a name), and says when a launcher that was asked
   ended without naming one, which means it started nothing in a container. The supervisor
   uses both to confirm an end the launcher did not (see `docs/supervisor.md`, Containers).
+  Sometimes a cold launch is not a warm one: every adapter also asks a
+  `turn_activity`-capable Docker launcher for `HARNESS_DOCKER_REPORT_EXEC_ID=1`
+  on a cold turn and filters the exec ID line out of stderr; `Container()` then
+  reports the same ID and a launcher that was asked and ended without the line
+  fails `Start` with `adapter.ErrLauncherNeverStarted` immediately (never a
+  live-looking turn), carrying the launcher's sanitized stderr. The supervisor
+  maps that failure to `docker_harness_not_started`; when the stderr says the
+  harness container is being removed or does not exist, the failure is instead
+  the transient container replacement retried under the container-restart
+  window (see `docs/supervisor.md`, A container that is being replaced). A cold
+  turn whose process emits no first event within the supervisor's
+  `AIMEBU_TURN_FIRST_EVENT` deadline is ended: a containerized turn whose
+  launcher advertises `stop_on_signal` is told to terminate with a grace,
+  otherwise it is killed, and its container end must be confirmed before a
+  retry or a `ProcessAlive=false` report; a confirmed end reports a
+  `launcher_deadline` start failure, and an unconfirmed container end fails
+  with the process reported alive and no second harness started.
   On close, the adapter sends TERM to the launcher PID after the input grace,
   allowing its Docker client to finish while the launcher verifies the session
   end. It waits up to twenty-five seconds for a legacy launcher's retries before the
