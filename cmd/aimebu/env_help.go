@@ -54,6 +54,10 @@ var environment = []envVar{
 	{[]string{"AIMEBU_GUARD_REVIEWER"}, []string{
 		"Internal: set to 1 by the adapter in a reviewer's process, so the git guard's shim refuses a reviewer every",
 		"working tree of the project's repository but its own; a person never sets it (docs/adapter.md)"}, ""},
+	{[]string{"AIMEBU_GUARD_OWN_WORKTREE"}, []string{
+		"Internal: the adapter sets it in a guarded process to 1 when the agent's checkout is its own agent-worktree",
+		"folder, letting the reviewer's git guard exempt that worktree (unset or exactly 1 grants it; any other value",
+		"closes it); a person never sets it (docs/adapter.md)"}, ""},
 	{[]string{"AIMEBU_COMMIT_GUARD_PATTERNS"}, []string{
 		"Path of the owner's commit-guard pattern file on the server's machine (default: commit-guard-patterns in the config directory):",
 		"one case-insensitive regex per line; an agent's commit message or added lines that match are refused (docs/adapter.md)"}, ""},
