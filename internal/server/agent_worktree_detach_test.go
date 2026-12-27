@@ -109,6 +109,119 @@ func TestAReviewerWithoutADetachDestinationKeepsItsWorktree(t *testing.T) {
 	}
 }
 
+// With the project's worktree mode off the project folder is where every agent of the project works, the reviewer
+// included: the spawn's shared-checkout rule allows the sharing there, so the sweep removes a stopped reviewer's own
+// worktree like a worker's and detaches the reviewer to the project folder.
+func TestModeOffSweepRemovesAReviewersOwnWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "mode off sweep", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, reviewerPath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_rev_modeoff", "modeoffrev", "stopped", "stopped")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET role_id=(SELECT id FROM role WHERE role_key='reviewer') WHERE id='agt_rev_modeoff'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/settings", map[string]any{"worktree_mode": "off"}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("settings: %d", resp.StatusCode)
+	}
+
+	f.srv.sweepStoppedAgentWorktrees(t.Context())
+
+	if _, err := os.Stat(reviewerPath); !os.IsNotExist(err) {
+		t.Fatalf("the reviewer's own worktree survived a sweep that had a sound destination: %v", err)
+	}
+	if path, err := f.db.AgentCheckoutPath(t.Context(), "agt_rev_modeoff"); err != nil || path != root {
+		t.Fatalf("the reviewer is detached to the project folder it may share: %q err=%v", path, err)
+	}
+	if own, found, err := f.db.AgentWorktreeOf(t.Context(), "agt_rev_modeoff"); err != nil || !found || own.State != "removed" {
+		t.Fatalf("the own worktree row: %+v found=%v err=%v", own, found, err)
+	}
+}
+
+// With the worktree mode off a person can remove a stopped reviewer's own worktree through the API, and the reviewer is
+// detached to the project folder the spawn's shared-checkout rule lets it share.
+func TestModeOffWorktreeRemoveDetachesAReviewerToTheProjectFolder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "mode off remove", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, reviewerPath := seedStoppedAgentWithOwnWorktree(t, f, room.ID, "agt_rev_modeoffapi", "modeoffapi", "stopped", "stopped")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET role_id=(SELECT id FROM role WHERE role_key='reviewer') WHERE id='agt_rev_modeoffapi'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/settings", map[string]any{"worktree_mode": "off"}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("settings: %d", resp.StatusCode)
+	}
+
+	removed := f.request(http.MethodDelete, "/api/agents/agt_rev_modeoffapi/worktree", map[string]any{}, true)
+	defer removed.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(removed.Body).Decode(&body)
+	if removed.StatusCode != http.StatusOK || body["state"] != "removed" {
+		t.Fatalf("the mode-off removal must go ahead: %d %v", removed.StatusCode, body)
+	}
+	if _, err := os.Stat(reviewerPath); !os.IsNotExist(err) {
+		t.Fatalf("the worktree folder survived the removal: %v", err)
+	}
+	if path, err := f.db.AgentCheckoutPath(t.Context(), "agt_rev_modeoffapi"); err != nil || path != root {
+		t.Fatalf("the reviewer is detached to the project folder it may share: %q err=%v", path, err)
+	}
+}
+
+// The detach paths consult the spawn's own shared-checkout question, so every case it allows keeps its destination: a
+// project folder that is not the root of a Git repository can never hold a worktree, and a reviewer may share it there.
+func TestAReviewersSharedCheckoutQuestionAllowsANonGitFolder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	machine, err := f.db.MachineByID(t.Context(), f.machineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, why := f.srv.reviewerSharedCheckoutAllowed(t.Context(), f.room, machine)
+	if !allowed {
+		t.Fatalf("a folder that cannot hold a worktree lets a reviewer share it: %s", why)
+	}
+}
+
+// A supervisor that predates worktree support can never hold a worktree, so the shared-checkout question allows the
+// reviewer to share the folder there; the detach paths consult the same question. This test needs a remote machine,
+// which the remote-machines switch disables by default, so it stays sequential.
+func TestAReviewersSharedCheckoutQuestionAllowsASupervisorWithoutWorktreeSupport(t *testing.T) {
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
+	f := newFixture(t)
+	f.seed()
+	remote, _ := f.remoteReviewerMachine(t, false, nil)
+	machine, err := f.db.MachineByID(t.Context(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, why := f.srv.reviewerSharedCheckoutAllowed(t.Context(), f.room, machine)
+	if !allowed {
+		t.Fatalf("a supervisor that can never hold a worktree lets a reviewer share the folder: %s", why)
+	}
+}
+
 // The exact chain the aster evidence showed, end to end: a reviewer with an own worktree in a task room; the room closes and
 // its worktree is left preserved (kept on disk, not ready); the sweep removes the reviewer's own worktree; the reviewer is
 // resumed and added to another task room. Its checkout must never be the project's main checkout — the detach sends it to the

@@ -2662,9 +2662,14 @@ func (s *Server) agentWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if !sound {
 		if reviewer, revErr := s.agentIsReviewer(r.Context(), id); revErr == nil && reviewer {
-			apiError(w, 409, "no_detach_destination", "the worktree was not removed: "+errNoDetachDestination.Error()+
-				". Give the room a worktree again (reopen it), turn the project's worktree mode off, or — when the room is closed for good — remove the agent itself, which removes its worktree with it")
-			return
+			// Where the reviewer may share the project folder — the project's worktree mode off, a folder that cannot hold
+			// a worktree, or a supervisor that predates worktree support — the folder is a sound destination and the removal
+			// goes ahead; where the project could hold worktrees the reviewer never lands in the main checkout.
+			if allowed, _ := s.reviewerSharedCheckoutAllowed(r.Context(), room, machine); !allowed {
+				apiError(w, 409, "no_detach_destination", "the worktree was not removed: "+errNoDetachDestination.Error()+
+					". Give the room a worktree again (reopen it), turn the project's worktree mode off, or — when the room is closed for good — remove the agent itself, which removes its worktree with it")
+				return
+			}
 		}
 	}
 	result, err := s.machineWorktreeBase(r.Context(), machine, root, own.Name, own.BaseRef, own.BaseCommit, "remove", req.Force)

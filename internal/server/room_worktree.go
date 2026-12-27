@@ -1225,10 +1225,15 @@ func (s *Server) sweepOneAgentWorktree(ctx context.Context, state *worktreeSweep
 	}
 	if !sound {
 		if reviewer, revErr := s.agentIsReviewer(ctx, own.AgentID); revErr == nil && reviewer {
-			// The row and the folder stay as they are, and the rotation offers the pair again (a room whose worktree comes
-			// back — a reopen — gives the next pass its destination); the owner's ways out are in the error's text.
-			state.logAgentKeepOnce(own, errNoDetachDestination)
-			return
+			// Where the reviewer may share the project folder — the project's worktree mode off, a folder that cannot hold
+			// a worktree, or a supervisor that predates worktree support — the folder is a sound destination and the sweep
+			// goes ahead; where the project could hold worktrees the reviewer never lands in the main checkout.
+			if allowed, _ := s.reviewerSharedCheckoutAllowed(ctx, room, machine); !allowed {
+				// The row and the folder stay as they are, and the rotation offers the pair again (a room whose worktree comes
+				// back — a reopen — gives the next pass its destination); the owner's ways out are in the error's text.
+				state.logAgentKeepOnce(own, errNoDetachDestination)
+				return
+			}
 		}
 	}
 	reclaimable, err := s.Store.ProjectReclaimableBuildDirs(ctx, room.ProjectID)

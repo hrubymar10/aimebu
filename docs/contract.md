@@ -2796,12 +2796,20 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   else the project folder. While the project could hold worktrees, the project
   folder is the project's main checkout, and an agent sent there stays there
   for good (a resume keeps the stored checkout, and adding the agent to
-  another room never moves it), so a reviewer with no sound destination keeps
-  its own worktree instead: the sweep leaves the row and the folder as they
+  another room never moves it), so a reviewer keeps its own worktree instead
+  only where the spawn's shared-checkout rule refuses the sharing (the project
+  could hold worktrees and the folder can hold one, so the project folder is
+  not a sound destination): the sweep leaves the row and the folder as they
   are and offers the pair again (a room whose worktree comes back — a reopen —
   gives the next pass its destination), and a person's removal is refused with
-  409 `no_detach_destination` and the ways out. A worker keeps the
-  project-folder fallback it always had. A resume of an agent whose checkout is
+  409 `no_detach_destination` and the ways out. Where the sharing is allowed
+  (the project's `worktree_mode` is off, the folder is not the root of a Git
+  repository, or the machine's supervisor predates worktree support — the same
+  question the spawn's reviewer rule asks), the project folder is the
+  reviewer's destination like a worker's: the sweep removes the reviewer's own
+  worktree and detaches it there, and a person's removal proceeds and detaches
+  it there. A worker keeps the project-folder fallback it always had. A resume
+  of an agent whose checkout is
   the main checkout is refused rather than run there, on the person's control
   resume and the lead's `resume_agent` alike: a reviewer whenever the
   project could hold worktrees (409 `reviewer_checkout_required`, the spawn's
