@@ -544,13 +544,19 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 		// Restore succeeded so live now holds the target's creds; state save
 		// failed, so roll back to the pre-switch live state. For non-absent that's
 		// the captured liveData; for liveAbsent the pre-state was no live file at
-		// all, so remove it rather than writing nil bytes (a placeholder that was there goes back as it was).
+		// all, so remove what the restore installed rather than writing nil bytes
+		// (a placeholder that was there goes back as it was).
+		//
+		// The removal is guarded by a snapshot of installedData — the bytes the
+		// restore just published — so it deletes only the switch's own write: a
+		// stale snapshot of absence can never match a file that was just created,
+		// and a live login the state does not name must not be left behind. A
+		// rollback that could not run is reported, not discarded.
 		if liveAbsent {
 			if preLive != nil {
 				_ = writeLiveCASFresh(livePath, preLive)
-			} else {
-				snap := atomicfile.Missing()
-				_ = clearLive(livePath, snap)
+			} else if rbErr := clearLive(livePath, atomicfile.SnapshotOf(installedData)); rbErr != nil {
+				return "", false, fmt.Errorf("state save failed (%s) and removing the installed credentials also failed (%s)", stateErr, rbErr)
 			}
 		} else {
 			liveDir, _ := m.liveCredDir(tool)
