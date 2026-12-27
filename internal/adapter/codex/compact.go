@@ -69,9 +69,14 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 			ID string `json:"id"`
 		} `json:"thread"`
 	}
-	if err := w.call(compactCtx, "thread/resume", map[string]any{"threadId": handle, "model": spec.Agent.Model,
+	params := map[string]any{"threadId": handle, "model": spec.Agent.Model,
 		"cwd": l.visibleCheckout, "approvalPolicy": "never", "sandbox": "danger-full-access",
-		"excludeTurns": true}, &resumed); err != nil {
+		"excludeTurns": true}
+	// The same bypass a guarded turn's thread/resume carries (warm_turn.go): the hook outside the person's config is untrusted.
+	if w.guardHook {
+		params["config"] = map[string]any{"bypass_hook_trust": true}
+	}
+	if err := w.call(compactCtx, "thread/resume", params, &resumed); err != nil {
 		return fail(err)
 	}
 	if resumed.Thread.ID != handle {

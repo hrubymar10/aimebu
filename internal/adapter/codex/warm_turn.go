@@ -130,6 +130,11 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 			params = map[string]any{"threadId": spec.NativeSessionHandle, "model": spec.Agent.Model,
 				"cwd": w.cwd, "approvalPolicy": "never", "sandbox": "danger-full-access", "excludeTurns": true}
 		}
+		// A hook the launch installed outside the person's config is untrusted, and the app-server takes no bypass flag on its command
+		// line: the per-thread config the probe verified (docs/adapter.md) carries the bypass instead, so the turn's hook runs at all.
+		if w.guardHook {
+			params["config"] = map[string]any{"bypass_hook_trust": true}
+		}
 		var answer struct {
 			Thread struct {
 				ID string `json:"id"`

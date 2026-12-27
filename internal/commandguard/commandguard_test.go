@@ -2,9 +2,6 @@ package commandguard
 
 import (
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,25 +90,6 @@ func TestOpenCodePermissionDeniesEveryPatternAndNothingElse(t *testing.T) {
 	}
 }
 
-func TestCodexRulesCarryLiteralPrefixesAndSkipWildcardStarts(t *testing.T) {
-	rules := CodexRules([]string{"*cargo test*", "timeout -k 10 300 *", "go test ./..."})
-	for _, want := range []string{
-		`prefix_rule(pattern=["timeout", "-k", "10", "300"], decision="forbidden", justification=` + `"This command is blocked`,
-		`prefix_rule(pattern=["go", "test", "./..."], decision="forbidden"`,
-		"Codex matches literal command prefixes only",
-	} {
-		if !strings.Contains(rules, want) {
-			t.Fatalf("rules %q lack %q", rules, want)
-		}
-	}
-	if strings.Contains(rules, `pattern=["cargo"`) {
-		t.Fatalf("a pattern that starts with * became a prefix rule: %q", rules)
-	}
-	if none := CodexRules([]string{"*cargo test*"}); none != "" {
-		t.Fatalf("a project whose patterns Codex cannot carry wrote %q", none)
-	}
-}
-
 func TestClaudeDisallowedTools(t *testing.T) {
 	if got := ClaudeDisallowedTools([]string{"*cargo test*"}); got != "Bash(*cargo test*)" {
 		t.Fatalf("one rule: %q", got)
@@ -145,33 +123,5 @@ func TestPiExtensionBlocksAndDefaultsTheTimeout(t *testing.T) {
 	// The timeout part holds for a project with no pattern at all: an inline command that never returns still ends in ten minutes.
 	if source := PiExtension(nil); !strings.Contains(source, "const patterns: string[] = [];") || !strings.Contains(source, "defaultTimeoutSeconds") {
 		t.Fatalf("an empty setting dropped the timeout: %s", source)
-	}
-}
-
-// The generated rules file is checked by the harness's own parser when the binary is installed; the guard text itself is asserted above, so
-// this test adds only what a hand-written expectation cannot: that Codex reads the file as the decision we meant.
-func TestCodexRulesFileParsesAndForbids(t *testing.T) {
-	binary, err := exec.LookPath("codex")
-	if err != nil {
-		t.Skip("the codex binary is not installed")
-	}
-	rules := filepath.Join(t.TempDir(), "aimebu-guard.rules")
-	if err := os.WriteFile(rules, []byte(CodexRules([]string{"timeout -k 10 300 *", "go test ./..."})), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command(binary, "execpolicy", "check", "-r", rules, "timeout", "-k", "10", "300", "cargo", "test", "./...").CombinedOutput()
-	if err != nil {
-		t.Fatalf("execpolicy check: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), `"decision":"forbidden"`) {
-		t.Fatalf("a matching command is not forbidden: %s", out)
-	}
-	// A command that matches nothing is not forbidden, so an unrelated inline command still runs.
-	out, err = exec.Command(binary, "execpolicy", "check", "-r", rules, "go", "build", "./...").CombinedOutput()
-	if err != nil {
-		t.Fatalf("execpolicy check: %v\n%s", err, out)
-	}
-	if strings.Contains(string(out), `"decision":"forbidden"`) {
-		t.Fatalf("an unrelated command is forbidden: %s", out)
 	}
 }

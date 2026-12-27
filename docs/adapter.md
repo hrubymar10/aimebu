@@ -920,7 +920,12 @@ fingerprint.
 ## Codex native adapter
 
 The native Codex adapter uses `codex exec --json` and `codex exec resume`
-with the journaled thread handle. When the agent has a reasoning effort
+with the journaled thread handle. A turn whose project sets a command-guard
+pattern also passes the `PreToolUse` hook config and
+`--dangerously-bypass-hook-trust` as global `-c`/flag arguments of `exec`
+(Command guard); a warm session carries the hook in its `app-server`
+arguments and bypasses hook trust per thread (Command guard). When the agent
+has a reasoning effort
 preference a cold turn passes `-c model_reasoning_effort="<level>"` (a level
 outside the static Codex list is refused before the process starts) and a
 warm turn's `turn/start` carries `effort` taken from the preference over the
@@ -2124,39 +2129,33 @@ generated from a project setting and carried by the harness itself.
     blocks a matching bash call through the `tool_call` hook (`{block: true, reason: <refusal>}`) and, whatever the project's patterns, gives
     a bash call whose model named no timeout a default of 600 seconds, so an inline command that never returns ends in ten minutes instead.
     The file is written on every normal turn, so a changed setting reaches a warm process on its next turn.
-  - **Codex:** `$CODEX_HOME/rules/aimebu-guard.rules` in the generated per-agent home, one `prefix_rule(pattern=[...], decision="forbidden",
-    justification=<refusal>)` per pattern. Codex matches literal command prefixes only, so a glob is translated into its literal leading
-    tokens and a pattern that starts with `*` is skipped there (documented in the generated file's comment; the file is removed when the
-    setting is emptied). A pattern with no `*` becomes all of its words and therefore matches a little more broadly than the glob did. The
-    guard applies to a native Codex turn. A Docker turn carries no rules file, and the gap is not closed from here: on a Docker turn the
-    container's `CODEX_HOME` is the person's real home (the shared mount), and the host adapter does not write guard rules there — writing
-    them would change what the person's own Codex sessions may run; the container's system layer (`/etc/codex`) is inside the image and not
-    writable by the adapter; the project layer (`<repo>/.codex`) is trust-gated by the user configuration and not used. `--ignore-user-config`
-    does not help: it empties the user layer's config but keeps the layer's folder, whose `rules/*.rules` codex still loads, and `forbidden`
-    rules also hold under `--dangerously-bypass-approvals-and-sandbox` — so the reason is only that nothing writes a rules file into the
-    container's folders. No flag or environment variable names a rules path either (`--ignore-rules` only turns the loading off). What a
-    Docker Codex turn still gets is everything the launch environment carries: the main-checkout guard's
-    reference-transaction hook and its git shim (`CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the shim reaches the container as
-    `HARNESS_DOCKER_PATH_PREPEND`), the author check's pre-commit hook (same file), and the commit guard's two hooks with the container's
-    own server endpoint (`commitGuardURL`, internal/adapter/commitguard.go, resolved through `DockerMCPAt`), all riding the same injected
-    `GIT_CONFIG_*` git config. A warm Codex
-    reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed guard ends that process. The rules
-    file is parsed in unit tests against the Starlark string literal grammar (Starlark specification, `spec.md`, "Strings" and "String
-    escapes"); when the `codex` binary is installed, a test also runs `codex execpolicy check -r <file> <tokens>` against the generated
-    file. Every pattern token and the refusal is a valid double-quoted text literal, and invalid UTF-8 in a stored pattern becomes the
-    replacement character instead of a `\xNN` escape, which the Starlark specification rejects above decimal 127. Codex 0.180.0's real
-    parser accepted the `\xff` and `\x80` escapes in a probe of generated patterns with quotes, spaces, backslashes, newlines, controls,
-    valid Unicode, U+200B, and invalid UTF-8; every shape parsed and matched, so no failure was observed in that binary. The change keeps
-    the file within the Starlark specification, and upstream issue #67761 remains the reason a parse error would be costly: it disables
-    every command rule.
+  - **Codex:** a per-turn `PreToolUse` hook. The turn's private runtime directory gets a `command-guard/` pair — `hook.sh` (0700) and the
+    pattern snapshot (`patterns`, 0600) — and the launch passes the hook in with `-c "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",
+    command=\"sh '<path>'\"}]}]"`, so nothing outside the turn's own runtime is touched and nothing is written into a person's shared
+    `CODEX_HOME`, on a native or a Docker turn alike. The hook posts the command the harness hands it to the server's
+    `POST /api/agent/command-guard` with the turn's agent key (an environment variable, never an argument) and the snapshot, and turns the
+    answer into the PreToolUse refusal. The server parses the command with a POSIX shell parser (internal/commandguard/shell.go) over every
+    string the shell could run — the raw text, each segment between separators, and the canonical simple commands behind wrappers
+    (`env`, `sudo`, `command`, `exec`, `nohup`, `xargs`, `nice`, `stdbuf`, `ionice`, `setsid`, `flock -c`), assignment prefixes, chains,
+    pipes, subshells, `if`/`while`/`for`/`case` bodies, redirections and nested `sh -c`-style scripts and command substitutions — and answers
+    `allow` or `deny`, so the wrapper forms a prefix rule could not see through are now parsed instead of skipped, and `timeout` stays
+    visible so `timeout -k 10 300 *` still matches. A command the parser cannot see through is refused (fail closed), and so is everything the
+    hook cannot get an answer for: a hook that cannot reach the server, cannot authenticate, or carries no snapshot refuses the command
+    rather than pass it.
+    Hook trust: a hook that comes from outside the person's config is not trusted by Codex, and an
+    untrusted hook is silently not run — so the guarded turn bypasses hook trust for itself, with
+    `--dangerously-bypass-hook-trust` on a cold `exec` turn and `bypass_hook_trust` in the warm session's
+    `thread/start` and `thread/resume` (and the manual compaction's `thread/resume`); the snapshot and the
+    hook are hashed into the warm fingerprint, so a changed guard ends the warm process instead of outliving
+    its turn.
 
-    Codex's own limits remain, and the guard is a slip guard, not a boundary. On Codex 0.180.0, probed with a mock model, a `forbidden`
-    prefix rule refused a plain `true && touch ...`; `bash -c 'touch ...'`, `sh -c 'true && touch ...'`, and `env touch ...` all ran.
-    `PreToolUse` receives the raw command string with no splitting or unwrapping, so a hook cannot recover the prefix form either.
-    `write_stdin` text bypasses hooks and, in the same probe, the rules. Upstream tracks the gaps in issues #68407 (`env` and
-    redirections), #63384 (`~` and `$HOME`), #67761 (one unparseable rules file disables all command rules in `codex app-server`), #66013
-    and #69010 (`write_stdin`), all open as of 2026-12-23. The per-turn parsing hook planned for v2.1 is not available and has no ticket
-    number here.
+    Version: the hook shape and the flags are probed against 0.180.0 (`tool_name` is `Bash`, `tool_input.command` is the
+    raw string, the hook inherits the turn's environment, and the deny JSON `{"decision":"block","reason":…}` stops the call
+    and reaches the model as the blocked tool call's output — the `hookSpecificOutput` permissionDecision shape also stops the
+    call, but the model never sees the reason); a harness older than that takes no hook and the guard does
+    not apply there. `write_stdin` text bypasses hooks, and an agent can edit files under `.aimebu` (its own runtime included) or unset its
+    environment: this is a slip guard, not a security boundary, like every carrier here. Upstream tracks the standing gaps in issues
+    #66013 and #69010 (`write_stdin`), open as of 2026-12-26.
   - **Claude Code:** `Bash(<pattern>)` entries appended to the normal turn's existing `--disallowedTools` value, so a denied bash call never
     starts. A changed setting changes that argument, which ends a warm process through its fingerprint. The Claude Code permissions
     documentation says a deny or ask Bash rule is checked against each subcommand of a compound command, split on `&&`, `||`, `;`, `|`,
@@ -2171,12 +2170,12 @@ generated from a project setting and carried by the harness itself.
     the quoted argument up to the literal tail. Whether such a rule matches text inside the quotes is unverified, and it is not a
     boundary. These are documented limits from the Claude Code permissions page, checked against how `commandGuardRules` emits
     `Bash(<pattern>)`; no running Claude Code harness was used, and the `env` wrapper and inside-quote cases are unverified.
-- **Verified offline only.** These carriers are asserted by unit tests only (the generated configuration, the generated extension and rules
-  files, and the argument list; the generated rules file's Starlark grammar test, plus `codex execpolicy check` when that binary is
-  installed; the OpenCode config printer where its binary is installed). Whether Claude Code's `Bash(...)` rule holds
-  under `bypassPermissions`, whether a rule written with a stripped wrapper such as `timeout` matches after wrapper stripping, and whether
-  Codex's `forbidden` holds under `--dangerously-bypass-approvals-and-sandbox` are not exercised by a test: no test here starts a harness
-  against a model.
+- **Verified offline and against the real harness.** These carriers are asserted by unit tests (the generated configuration, the generated
+  extension, the argument lists, the fingerprint) and, for Codex, by a real-harness test: when the `codex` binary is installed, a turn runs
+  against a loopback fake Responses API with the hook installed and a loopback guard endpoint, a blocked command never runs, and the model
+  reads the refusal; a Docker turn of the same shape runs behind its own opt-in gate. The other harnesses stay offline-only: whether Claude
+  Code's `Bash(...)` rule holds under `bypassPermissions`, and whether a rule written with a stripped wrapper such as `timeout` matches after
+  wrapper stripping, are not exercised by a test: no such test here starts a harness against a model.
 - **It is a slip guard, not a security boundary**, like the commit guard. An agent can pass the same command through `run_command` (which is
   the point), rename it into a script, or use another tool; the guard makes the obvious inline slip unprofitable, and it leaves a project
   that does not set a pattern exactly as it was — except on Pi, whose extension is written even then, so every bash call still gets the

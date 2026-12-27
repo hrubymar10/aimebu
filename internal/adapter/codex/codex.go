@@ -26,7 +26,6 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
-	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 	"github.com/hrubymar10/aimebu/v2/internal/harness"
 	"github.com/hrubymar10/aimebu/v2/internal/pricing"
 	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
@@ -124,6 +123,12 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err != nil {
 		return nil, err
 	}
+	// The command guard rides a per-turn PreToolUse hook (commandguard.go): the override that installs it is a global flag, before the exec
+	// subcommand, and a hook outside the person's config is untrusted, so a guarded turn bypasses hook trust for itself.
+	guardArgs, _, guardInstalled, err := a.commandGuard(spec, runtimeDir)
+	if err != nil {
+		return nil, err
+	}
 	input, err := turnInput(spec)
 	if err != nil {
 		return nil, err
@@ -185,6 +190,10 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	configPath := compactionConfigPath(a.variant(), spec, a.AuthPath)
 	if spec.Mode == adapter.ModeNormal {
 		args = append(args, compactionArgs(compactionLimitForTurn(spec, configPath))...)
+		args = append(args, guardArgs...)
+		if guardInstalled {
+			args = append(args, "--dangerously-bypass-hook-trust")
+		}
 		args = append(args, "-c", "compact_prompt="+strconv.Quote(prompt.CompactInstructions))
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	} else {
@@ -455,13 +464,13 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 	if err := writePrivate(filepath.Join(dir, "schema.json"), codexSchemaFor(spec)); err != nil {
 		return "", err
 	}
+	if _, _, _, err := a.commandGuard(spec, dir); err != nil {
+		return "", err
+	}
 	if a.variant() == "docker" {
 		// A Docker turn's CODEX_HOME is the container's own (--ignore-user-config keeps its config out), so the generated per-agent directory
 		// here is only the turn's schema and file drop: there is no CODEX_HOME on this machine to write a rules file into.
 		return dir, nil
-	}
-	if err := writeCommandGuardRules(dir, spec.Agent.CommandGuardPatterns); err != nil {
-		return "", err
 	}
 	config, err := codexConfig(spec)
 	if err != nil {
@@ -488,28 +497,6 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 		return "", err
 	}
 	return dir, nil
-}
-
-// writeCommandGuardRules writes the project's command guard into the private CODEX_HOME, where Codex reads its execpolicy rules: one
-// `prefix_rule` per pattern it can carry, forbidden with the shared refusal. Codex matches literal command prefixes only, so a pattern that
-// starts with a wildcard cannot be carried there and is skipped; the shared refusal is the documentation the agent reads
-// (internal/commandguard). A guard with nothing to carry removes the file, so a setting the owner emptied stops applying at the next turn.
-func writeCommandGuardRules(dir string, patterns []string) error {
-	path := filepath.Join(dir, "rules", "aimebu-guard.rules")
-	rules := commandguard.CodexRules(patterns)
-	if rules == "" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if existing, err := os.ReadFile(path); err == nil && string(existing) == rules {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	return writePrivate(path, []byte(rules))
 }
 
 func codexConfig(spec adapter.TurnSpec) ([]byte, error) {

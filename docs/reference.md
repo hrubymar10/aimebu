@@ -1887,8 +1887,9 @@ A project may also refuse the inline form: its **Command guard** setting
 (`command_guard_patterns` in the project settings) lists anchored globs over the
 whole bash command, and a matching command is blocked in the agent's bash tool
 with one sentence telling it to run the command through `run_command` instead
-(the block is a slip guard, not a security boundary; an empty list ships the
-guard off — [Adapter](adapter.md), "Command guard"). A Pi agent's bash tool also
+(on Codex the harness's `PreToolUse` hook asks the server, which parses the
+command before it matches; the block is a slip guard, not a security boundary;
+an empty list ships the guard off — [Adapter](adapter.md), "Command guard"). A Pi agent's bash tool also
 gets a ten-minute default timeout when the model sets none, which ends a command
 that would otherwise hold the pipe open for the whole turn.
 See [the API guide](api.md) for the toolbox routes.

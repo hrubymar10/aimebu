@@ -461,7 +461,7 @@ func startWarmFromLaunch(a *Adapter, l warmLaunch, spec adapter.TurnSpec, rpc io
 		return nil, err
 	}
 	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
-		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), rpc)
+		l.containerized, l.otel, l.guardDigest != "", adapter.JoinWriters(spec.StderrSink, a.stderrCapture), rpc)
 	w.compactionConfig = l.compactionConfig
 	go func() { w.waitDone <- cmd.Wait() }()
 	go w.read(stdout, stderr)

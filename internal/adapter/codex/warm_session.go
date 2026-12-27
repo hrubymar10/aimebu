@@ -31,6 +31,7 @@ type codexWarmSession struct {
 	initialAuth                   codexWarmAuth
 	containerized                 bool
 	otel                          bool                       // the launch carries the host [otel] telemetry settings: the close waits for the exporter's flush
+	guardHook                     bool                       // the launch installed the command-guard hook: every thread/start and thread/resume bypasses hook trust
 	container                     *adapter.ContainerIdentity // which container the launcher started the process in (nil: it was not asked)
 	capture, stdoutCapture        io.Writer
 	exited                        chan struct{}
@@ -97,10 +98,10 @@ func (w *codexWarmSession) modelDefaultEffort(ctx context.Context, model string)
 }
 
 func newWarmSession(cmd *exec.Cmd, stdin io.WriteCloser, fp, runtimeDir, cwd, authPath string,
-	containerized, otel bool, capture, stdoutCapture io.Writer) *codexWarmSession {
+	containerized, otel, guardHook bool, capture, stdoutCapture io.Writer) *codexWarmSession {
 	initial, _ := readCodexWarmAuth(authPath)
 	return &codexWarmSession{cmd: cmd, stdin: stdin, fp: fp, runtimeDir: runtimeDir, authPath: authPath, initialAuth: initial,
-		cwd: cwd, containerized: containerized, otel: otel, capture: capture, stdoutCapture: stdoutCapture,
+		cwd: cwd, containerized: containerized, otel: otel, guardHook: guardHook, capture: capture, stdoutCapture: stdoutCapture,
 		exited: make(chan struct{}), stopCh: make(chan struct{}), pending: make(map[int64]chan rpcReply), waitDone: make(chan error, 1)}
 }
 

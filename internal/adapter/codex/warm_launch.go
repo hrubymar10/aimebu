@@ -29,7 +29,8 @@ type warmLaunch struct {
 	authPath                                         string
 	compactionConfig                                 string
 	containerized                                    bool
-	otel                                             bool // the launch carries the host [otel] telemetry settings
+	otel                                             bool   // the launch carries the host [otel] telemetry settings
+	guardDigest                                      string // the command-guard hook the launch installs, in its fingerprint
 }
 
 // prepareWarm uses the same private Codex home and bridge configuration as
@@ -75,6 +76,12 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 	if err != nil {
 		return warmLaunch{}, err
 	}
+	// The command guard rides a per-turn PreToolUse hook (commandguard.go), installed with the runtime above; its override is a global flag,
+	// before the app-server subcommand, like every other one here.
+	guardArgs, guardDigest, _, err := a.commandGuard(spec, runtimeDir)
+	if err != nil {
+		return warmLaunch{}, err
+	}
 	visible, err := adapter.VisiblePath(spec, spec.CheckoutPath)
 	if err != nil {
 		return warmLaunch{}, err
@@ -104,6 +111,7 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 		l.args = append(l.args, "-c", "compact_prompt="+strconv.Quote(prompt.CompactInstructions))
 		l.args = append(l.args, "-c", `mcp_servers.aimebu={command="true",enabled=false}`, "-c",
 			"mcp_servers.aimebu_docker={url="+strconv.Quote(endpoint)+",bearer_token_env_var="+strconv.Quote(adapter.AgentKeyEnv)+"}")
+		l.args = append(l.args, guardArgs...)
 	} else {
 		l.authPath = a.AuthPath
 		l.env = childEnv(runtimeDir, own.envVars...)
@@ -112,17 +120,14 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 			return warmLaunch{}, err
 		}
 		l.config = data
-		// A warm Codex reads the generated command-guard rules once, at startup like its config, so a changed guard has to end that process: the
-		// rules text is part of what the fingerprint hashes (internal/commandguard).
-		if rules, err := os.ReadFile(filepath.Join(runtimeDir, "rules", "aimebu-guard.rules")); err == nil {
-			l.config = append(append([]byte(nil), data...), rules...)
-		}
+		l.args = append(l.args, guardArgs...)
 		if spec.AgentTools != nil {
 			l.key = adapter.AgentKeyEnv + "=" + spec.AgentTools.Key
 		}
 	}
 	l.compactionConfig = compactionConfigPath(a.variant(), spec, authPath)
 	l.args = append(l.args, compactionArgs(compactionLimitForTurn(spec, l.compactionConfig))...)
+	l.guardDigest = guardDigest
 	if _, ok := a.otelForTurn(spec); ok {
 		l.otel = true
 	}
@@ -151,6 +156,9 @@ func (l warmLaunch) fingerprint() string {
 	add(l.visibleCheckout)
 	add(l.model)
 	add(l.authPath)
+	// The hook override in the args carries the script's path, not its content or the snapshot's, so a changed guard would look like no change:
+	// the digest of what was installed is folded in, so a changed guard ends the warm process instead of outliving its turn.
+	add("command-guard:" + l.guardDigest)
 	for _, arg := range l.args {
 		add(arg)
 	}
@@ -294,7 +302,7 @@ func (a *Adapter) startWarmProcess(ctx context.Context, spec adapter.TurnSpec, l
 		endRead = nil
 	}
 	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
-		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
+		l.containerized, l.otel, l.guardDigest != "", adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
 	w.compactionConfig = l.compactionConfig
 	w.container = container
 	go func() { w.waitDone <- cmd.Wait() }()

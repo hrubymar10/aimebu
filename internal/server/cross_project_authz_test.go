@@ -94,7 +94,7 @@ func init() {
 		"POST /api/debug/pprof/symbol", "GET /api/debug/pprof/trace")
 	allow("the agent toolbox call that acts on the caller's own project and takes its ids from the body; its ID-taking tools are checked by TestCrossProjectAgentMCPTools",
 		"GET /api/agent/agents", "POST /api/agent/agents", "GET /api/agent/commands", "POST /api/agent/commands", "POST /api/agent/dms",
-		"GET /api/agent/handbook", "PUT /api/agent/handbook", "POST /api/agent/human-dms", "POST /api/agent/commit-guard", "GET /api/agent/macros", "POST /api/agent/mcp",
+		"GET /api/agent/handbook", "PUT /api/agent/handbook", "POST /api/agent/human-dms", "POST /api/agent/commit-guard", "POST /api/agent/command-guard", "GET /api/agent/macros", "POST /api/agent/mcp",
 		"GET /api/agent/memory", "POST /api/agent/memory", "GET /api/agent/recall", "GET /api/agent/recoveries", "GET /api/agent/reorientation", "GET /api/agent/rooms",
 		"POST /api/agent/rooms", "GET /api/agent/usage-left",
 		"POST /api/agent/dispatcher-tracks", "POST /api/agent/dispatcher-tracks/close",
