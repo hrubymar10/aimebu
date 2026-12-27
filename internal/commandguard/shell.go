@@ -27,15 +27,50 @@ const MaxParseDepth = 32
 const MaxCandidates = 4096
 
 // ErrUnparseable reports input the parser refuses: unterminated quotes or substitutions, a compound command without its closing word, or a
-// size, depth or candidate limit reached. A caller must treat it as a refusal.
+// size, depth or candidate limit reached. A caller must treat it as a refusal. The error a parse returns carries the reason the parse
+// stopped (UnparseableReason), without the command text.
 var ErrUnparseable = errors.New("the command cannot be parsed as a shell command")
+
+// The reasons a parse stops on, in the guard's own fixed vocabulary: the refusal an agent reads names one of these, never the command text.
+const (
+	reasonTooLong     = "the command is longer than the guard parses"
+	reasonTooDeep     = "the command nests deeper than the guard parses"
+	reasonTooWide     = "the command yields more candidates than the guard matches"
+	reasonUnclosed    = "a quote, a substitution or a group does not close"
+	reasonNotClosed   = "a compound command does not close"
+	reasonUnmodelled  = "the parse runs into a construct the guard does not model"
+	reasonNoRedTarget = "a redirection has no target"
+)
+
+// unparseableError is ErrUnparseable with the reason the parse stopped: it unwraps to the sentinel, so every errors.Is check keeps working,
+// and the reason travels to the agent that asked.
+type unparseableError struct{ reason string }
+
+func (e *unparseableError) Error() string { return ErrUnparseable.Error() + ": " + e.reason }
+func (e *unparseableError) Unwrap() error { return ErrUnparseable }
+
+// unparseable returns ErrUnparseable carrying reason.
+func unparseable(reason string) error { return &unparseableError{reason: reason} }
+
+// UnparseableReason reports why a command was refused as unparseable, in the guard's fixed vocabulary and without the command text; an
+// error that is not an unparseable-command refusal names nothing.
+func UnparseableReason(err error) string {
+	var parsed *unparseableError
+	if errors.As(err, &parsed) {
+		return parsed.reason
+	}
+	if errors.Is(err, ErrUnparseable) {
+		return ErrUnparseable.Error()
+	}
+	return ""
+}
 
 // Candidates returns the strings one command must be matched against, deduplicated in a stable order: the raw full command first, then every
 // raw segment and canonical simple command the parse produces, including the nested ones. An unparseable command is an error, not a best
 // effort: the caller refuses it.
 func Candidates(command string) ([]string, error) {
 	if len(command) > MaxCommandBytes {
-		return nil, ErrUnparseable
+		return nil, unparseable(reasonTooLong)
 	}
 	p := &shellParser{src: command, seen: map[string]bool{}}
 	p.add(strings.TrimSpace(command))
@@ -43,7 +78,7 @@ func Candidates(command string) ([]string, error) {
 		return nil, err
 	}
 	if p.full() {
-		return nil, ErrUnparseable
+		return nil, unparseable(reasonTooWide)
 	}
 	return p.list, nil
 }
@@ -160,28 +195,40 @@ func (p *shellParser) skipHeredocBodies() {
 func (p *shellParser) enterDepth() error {
 	p.depth++
 	if p.depth > MaxParseDepth {
-		return ErrUnparseable
+		return unparseable(reasonTooDeep)
 	}
 	return nil
 }
 
 // parseList parses commands until the input ends or the next token is one of the stop words; the stop token is left for the caller to
-// consume. A list with stops that runs into the end of the input is missing its closer and is an error.
+// consume. A list with stops that runs into the end of the input is missing its closer and is an error. A stop may also be ";;", the case
+// branch terminator: a case body's list stops there (at `;;` or `;&`) and the case level consumes it, so the next branch's pattern words
+// are never parsed as commands.
 func (p *shellParser) parseList(stops []string) error {
+	caseBody := false
+	for _, stop := range stops {
+		if stop == ";;" {
+			caseBody = true
+			break
+		}
+	}
 	for {
 		p.skipInsignificant()
 		if p.eof() {
 			if len(stops) > 0 {
-				return ErrUnparseable
+				return unparseable(reasonNotClosed)
 			}
 			return nil
 		}
 		if p.full() {
-			return ErrUnparseable
+			return unparseable(reasonTooWide)
+		}
+		if caseBody && atCaseEnd(p.src, p.pos) {
+			return nil
 		}
 		if p.peek() == ')' {
 			if p.depth == 0 {
-				return ErrUnparseable
+				return unparseable(reasonUnmodelled)
 			}
 			return nil
 		}
@@ -192,7 +239,7 @@ func (p *shellParser) parseList(stops []string) error {
 					return nil
 				}
 			}
-			return ErrUnparseable
+			return unparseable(reasonUnmodelled)
 		}
 		if word, n := reservedAt(p.src, p.pos); n > 0 {
 			for _, stop := range stops {
@@ -233,18 +280,35 @@ func (p *shellParser) parseList(stops []string) error {
 				return err
 			}
 		}
-		if err := p.consumeSeparators(); err != nil {
+		if err := p.consumeSeparators(stops); err != nil {
 			return err
 		}
 	}
 }
 
+// atCaseEnd reports whether the position holds a case-branch terminator (`;;` or the `;&` forms): in a case body the list stops there and
+// the case level consumes it.
+func atCaseEnd(src string, i int) bool {
+	return strings.HasPrefix(src[i:], ";;") || strings.HasPrefix(src[i:], ";&")
+}
+
 // consumeSeparators passes the operators that may follow a command (`&&`, `||`, `|`, `|&`, `;`, `&`, `;;`) so the list keeps parsing on the
-// other side of them. A stop word or the end of the input is left alone.
-func (p *shellParser) consumeSeparators() error {
+// other side of them. A stop word or the end of the input is left alone, and so is a case-branch terminator in a case body: the case level
+// consumes it.
+func (p *shellParser) consumeSeparators(stops []string) error {
+	caseBody := false
+	for _, stop := range stops {
+		if stop == ";;" {
+			caseBody = true
+			break
+		}
+	}
 	for {
 		p.skipInsignificant()
 		if p.eof() {
+			return nil
+		}
+		if caseBody && atCaseEnd(p.src, p.pos) {
 			return nil
 		}
 		switch p.peek() {
@@ -315,7 +379,7 @@ func (p *shellParser) skipSeparators() {
 func (p *shellParser) expectReserved(word string) error {
 	p.skipSeparators()
 	if p.eof() {
-		return ErrUnparseable
+		return unparseable(reasonNotClosed)
 	}
 	if word == "}" {
 		if p.peek() == '}' {
@@ -327,7 +391,7 @@ func (p *shellParser) expectReserved(word string) error {
 		p.pos += size
 		return nil
 	}
-	return ErrUnparseable
+	return unparseable(reasonNotClosed)
 }
 
 // parseCompound consumes one reserved word and the construct it opens.
@@ -386,14 +450,14 @@ func (p *shellParser) parseCompound(word string) error {
 	case "case":
 		return p.parseCase()
 	}
-	return ErrUnparseable
+	return unparseable(reasonUnmodelled)
 }
 
 // expectOneOf consumes one of the named reserved words and records which one in lastReserved.
 func (p *shellParser) expectOneOf(words ...string) error {
 	p.skipSeparators()
 	if p.eof() {
-		return ErrUnparseable
+		return unparseable(reasonNotClosed)
 	}
 	if at, size := reservedAt(p.src, p.pos); size > 0 {
 		for _, word := range words {
@@ -404,7 +468,7 @@ func (p *shellParser) expectOneOf(words ...string) error {
 			}
 		}
 	}
-	return ErrUnparseable
+	return unparseable(reasonNotClosed)
 }
 
 // parseFor consumes `for name [in words]` and the `do … done` body; the word list between `in` and the next separator names values, not
@@ -416,14 +480,14 @@ func (p *shellParser) parseFor() error {
 		if _, end, ok := p.extractGroup(p.pos+2, '(', ')'); ok {
 			p.pos = end + 1
 		} else {
-			return ErrUnparseable
+			return unparseable(reasonUnclosed)
 		}
 	} else {
 		// The loop variable(s), then the optional `in` word list.
 		for {
 			p.skipInsignificant()
 			if p.eof() {
-				return ErrUnparseable
+				return unparseable(reasonNotClosed)
 			}
 			if word, n := reservedAt(p.src, p.pos); n > 0 && (word == "in" || word == "do" || word == "done") {
 				if word == "in" {
@@ -439,7 +503,7 @@ func (p *shellParser) parseFor() error {
 					return err
 				}
 				if p.pos == before {
-					return ErrUnparseable
+					return unparseable(reasonUnmodelled)
 				}
 				continue
 			}
@@ -450,7 +514,7 @@ func (p *shellParser) parseFor() error {
 	for {
 		p.skipInsignificant()
 		if p.eof() {
-			return ErrUnparseable
+			return unparseable(reasonNotClosed)
 		}
 		if word, n := reservedAt(p.src, p.pos); n > 0 && (word == "do" || word == "done") {
 			break
@@ -463,7 +527,7 @@ func (p *shellParser) parseFor() error {
 			return err
 		}
 		if p.pos == before {
-			return ErrUnparseable
+			return unparseable(reasonUnmodelled)
 		}
 	}
 	if err := p.expectReserved("do"); err != nil {
@@ -475,18 +539,20 @@ func (p *shellParser) parseFor() error {
 	return p.expectReserved("done")
 }
 
-// parseCase consumes `case word in pat) body;; … esac`; the subject word and the pattern words name nothing that runs, the bodies do.
+// parseCase consumes `case word in pat) body;; … esac`; the subject word and the pattern words name nothing that runs, the bodies do. A
+// body's list stops at the branch terminator (`;;`, `;&`, `;;&`) or at `esac`, so the next branch's pattern words are read as patterns, not
+// as commands.
 func (p *shellParser) parseCase() error {
 	p.skipInsignificant()
 	if p.eof() {
-		return ErrUnparseable
+		return unparseable(reasonNotClosed)
 	}
 	before := p.pos
 	if _, _, err := p.readWord(); err != nil {
 		return err
 	}
 	if p.pos == before {
-		return ErrUnparseable
+		return unparseable(reasonUnmodelled)
 	}
 	if err := p.expectReserved("in"); err != nil {
 		return err
@@ -494,7 +560,7 @@ func (p *shellParser) parseCase() error {
 	for {
 		p.skipInsignificant()
 		if p.eof() {
-			return ErrUnparseable
+			return unparseable(reasonNotClosed)
 		}
 		if word, n := reservedAt(p.src, p.pos); n > 0 && word == "esac" {
 			p.pos += n
@@ -504,7 +570,7 @@ func (p *shellParser) parseCase() error {
 		for {
 			p.skipInsignificant()
 			if p.eof() {
-				return ErrUnparseable
+				return unparseable(reasonNotClosed)
 			}
 			if p.peek() == '(' {
 				p.pos++
@@ -519,7 +585,7 @@ func (p *shellParser) parseCase() error {
 				return err
 			}
 			if p.pos == before {
-				return ErrUnparseable
+				return unparseable(reasonUnmodelled)
 			}
 		}
 		if err := p.parseList([]string{";;", "esac"}); err != nil {
@@ -527,7 +593,7 @@ func (p *shellParser) parseCase() error {
 		}
 		p.skipInsignificant()
 		if p.eof() {
-			return ErrUnparseable
+			return unparseable(reasonNotClosed)
 		}
 		if word, n := reservedAt(p.src, p.pos); n > 0 && word == "esac" {
 			p.pos += n
@@ -540,7 +606,7 @@ func (p *shellParser) parseCase() error {
 			}
 			continue
 		}
-		return ErrUnparseable
+		return unparseable(reasonNotClosed)
 	}
 }
 
@@ -557,14 +623,16 @@ func (p *shellParser) parseParenGroup() error {
 	}
 	p.skipInsignificant()
 	if p.eof() || p.peek() != ')' {
-		return ErrUnparseable
+		return unparseable(reasonNotClosed)
 	}
 	p.pos++
 	return nil
 }
 
 // parseSimple parses one simple command: its words, without its redirections, unwrapped of its leading assignments and common wrappers. The
-// raw span between the first word and the last consumed character is a candidate as written, and the canonical form a second one.
+// raw span between the first word and the last consumed character is a candidate as written, and the canonical form a second one. A `}` or a
+// `{` inside the words is an ordinary character of the word it sits in (brace expansion, `find -exec … {}`), and a `(` ends the simple
+// command — an array assignment's value list or a subshell after it is the list level's business.
 func (p *shellParser) parseSimple(stops []string) error {
 	start := p.pos
 	var words []string
@@ -576,7 +644,7 @@ func (p *shellParser) parseSimple(stops []string) error {
 			break
 		}
 		c := p.peek()
-		if c == '\n' || c == ';' || c == '&' || c == '|' || c == ')' || c == '}' {
+		if c == '\n' || c == ';' || c == '&' || c == '|' || c == ')' || c == '(' {
 			break
 		}
 		if word, n := reservedAt(p.src, p.pos); n > 0 {
@@ -602,7 +670,7 @@ func (p *shellParser) parseSimple(stops []string) error {
 		if err != nil {
 			return err
 		}
-		// A first word immediately followed by `()` is a function definition: consume the parentheses and parse the body it holds.
+		// A first word immediately followed by `()` is a function definition: the body it holds is parsed whole.
 		if len(words) == 0 && !isAssign {
 			look := p.pos
 			for look < len(p.src) && (p.src[look] == ' ' || p.src[look] == '\t') {
@@ -610,21 +678,11 @@ func (p *shellParser) parseSimple(stops []string) error {
 			}
 			if look < len(p.src) && p.src[look] == '(' && p.followsFunctionParens(look) {
 				p.pos = look + 1
-				p.skipInsignificant()
-				if p.eof() || p.peek() != ')' {
-					return ErrUnparseable
-				}
-				p.pos++
-				if err := p.enterDepth(); err != nil {
-					return err
-				}
-				err := p.parseList([]string{")", "}", "fi", "done", "esac", "then", "else", "elif", ";;"})
-				p.depth--
-				return err
+				return p.parseFunctionBody(stops)
 			}
 		}
 		if text == "" && p.pos == lastEnd {
-			return ErrUnparseable
+			return unparseable(reasonUnmodelled)
 		}
 		words = append(words, text)
 		assigns = append(assigns, isAssign)
@@ -637,6 +695,34 @@ func (p *shellParser) parseSimple(stops []string) error {
 	}
 	p.add(strings.TrimSpace(p.src[start:lastEnd]))
 	return p.addCanonical(words, assigns)
+}
+
+// parseFunctionBody consumes the body of a function definition `name() body`: the brace group, the subshell, or the list that follows to the
+// enclosing stop. The closer of a brace group or a subshell body is consumed here; without it a stray closer would refuse the command.
+func (p *shellParser) parseFunctionBody(stops []string) error {
+	p.skipInsignificant()
+	if p.eof() || p.peek() != ')' {
+		return unparseable(reasonNotClosed)
+	}
+	p.pos++
+	if err := p.enterDepth(); err != nil {
+		return err
+	}
+	var err error
+	p.skipInsignificant()
+	switch p.peek() {
+	case '{':
+		p.pos++
+		if err = p.parseList([]string{"}"}); err == nil {
+			err = p.expectReserved("}")
+		}
+	case '(':
+		err = p.parseParenGroup()
+	default:
+		err = p.parseList(stops)
+	}
+	p.depth--
+	return err
 }
 
 // followsFunctionParens reports whether the `(` at i is the empty parenthesis pair of a function definition: `name () body`.
@@ -656,63 +742,118 @@ func redirectionFollows(src string, i int) bool {
 	return i < len(src) && (src[i] == '<' || src[i] == '>')
 }
 
-// skipRedirection consumes one redirection: its optional io-number, its operator, its target word, and — for a heredoc — records the
-// delimiter so the body is skipped at the next newline. The canonical form of a command never holds a redirection.
+// skipRedirection consumes one redirection: its optional io-number, its operator, and its target — a word, a file descriptor (`2>&1`), or a
+// process substitution where the target sits (`< <(…)`). A process substitution `<(...)` or `>(...)` holds a program of its own, which is
+// parsed as a nested one. For a heredoc the delimiter is recorded, so the body is skipped at the next newline. The canonical form of a
+// command never holds a redirection.
 func (p *shellParser) skipRedirection() error {
 	for !p.eof() && p.peek() >= '0' && p.peek() <= '9' && redirectionFollows(p.src, p.pos) {
 		p.pos++
 	}
-	rest := p.src[p.pos:]
-	var heredoc bool
-	switch {
-	case strings.HasPrefix(rest, "<<-"), strings.HasPrefix(rest, "<<"):
-		heredoc = true
-		if rest[1] == '-' {
-			p.pos += 3
-		} else {
-			p.pos += 2
-		}
-	case strings.HasPrefix(rest, "<<<"), strings.HasPrefix(rest, ">>"), strings.HasPrefix(rest, "<>"):
-		p.pos += 3
-	case strings.HasPrefix(rest, "&>>"):
-		p.pos += 3
-	case strings.HasPrefix(rest, ">&"), strings.HasPrefix(rest, "<&"), strings.HasPrefix(rest, "&>"):
-		p.pos += 2
-	case p.peek() == '<' || p.peek() == '>':
+	if rest := p.src[p.pos:]; strings.HasPrefix(rest, "<(") || strings.HasPrefix(rest, ">(") {
+		// A process substitution in an argument's place (`diff <(…) <(…)`): its program is parsed as a nested one, and no redirection
+		// target follows it.
 		p.pos++
-	default:
-		return ErrUnparseable
+		return p.parseProcessSubstitution()
 	}
-	// The target: a word, or a file descriptor `2>&1` / `2>&-`.
-	p.skipInsignificant()
-	if p.eof() {
-		return ErrUnparseable
-	}
-	if p.peek() == '-' || p.peek() >= '0' && p.peek() <= '9' {
-		for !p.eof() && (p.peek() >= '0' && p.peek() <= '9' || p.peek() == '-') {
-			p.pos++
-		}
-		return nil
-	}
-	delimiter, _, err := p.readWord()
+	heredoc, err := p.skipRedirectionOperator()
 	if err != nil {
 		return err
 	}
-	if heredoc {
-		p.heredocs = append(p.heredocs, delimiter)
+	for {
+		p.skipInsignificant()
+		if p.eof() {
+			return unparseable(reasonNoRedTarget)
+		}
+		c := p.peek()
+		if c == '-' || c >= '0' && c <= '9' {
+			for !p.eof() && (p.peek() >= '0' && p.peek() <= '9' || p.peek() == '-') {
+				p.pos++
+			}
+			return nil
+		}
+		if c == '<' || c == '>' {
+			// A process substitution where the target sits (`< <(…)`): its program is parsed as a nested one, and no word target follows it.
+			p.pos++
+			if p.eof() || p.peek() != '(' {
+				return unparseable(reasonNoRedTarget)
+			}
+			if err := p.parseProcessSubstitution(); err != nil {
+				return err
+			}
+			return nil
+		}
+		delimiter, _, err := p.readWord()
+		if err != nil {
+			return err
+		}
+		if delimiter == "" {
+			return unparseable(reasonNoRedTarget)
+		}
+		if heredoc {
+			p.heredocs = append(p.heredocs, delimiter)
+		}
+		return nil
 	}
+}
+
+// skipRedirectionOperator consumes one redirection operator: its optional io-number and the operator itself, reporting whether the operator
+// was a heredoc.
+func (p *shellParser) skipRedirectionOperator() (bool, error) {
+	for !p.eof() && p.peek() >= '0' && p.peek() <= '9' && redirectionFollows(p.src, p.pos) {
+		p.pos++
+	}
+	rest := p.src[p.pos:]
+	switch {
+	case strings.HasPrefix(rest, "<<<"):
+		p.pos += 3
+		return false, nil
+	case strings.HasPrefix(rest, "<<-"):
+		p.pos += 3
+		return true, nil
+	case strings.HasPrefix(rest, "<<"):
+		p.pos += 2
+		return true, nil
+	case strings.HasPrefix(rest, ">>"), strings.HasPrefix(rest, "<>"):
+		p.pos += 2
+		return false, nil
+	case strings.HasPrefix(rest, "&>>"):
+		p.pos += 3
+		return false, nil
+	case strings.HasPrefix(rest, ">&"), strings.HasPrefix(rest, "<&"), strings.HasPrefix(rest, "&>"):
+		p.pos += 2
+		return false, nil
+	case p.peek() == '<' || p.peek() == '>':
+		p.pos++
+		return false, nil
+	default:
+		return false, unparseable(reasonUnmodelled)
+	}
+}
+
+// parseProcessSubstitution consumes `(<program>)` at the current position and parses the program as a nested one.
+func (p *shellParser) parseProcessSubstitution() error {
+	inner, end, ok := p.extractGroup(p.pos+1, '(', ')')
+	if !ok {
+		return unparseable(reasonUnclosed)
+	}
+	if err := p.nestedParse(inner); err != nil {
+		return err
+	}
+	p.pos = end + 1
 	return nil
 }
 
 // readWord scans one word from the current position, unquoting it, and leaves the position after it. Substitutions stay in the word as
-// written and their contents are parsed as nested programs. isAssign reports the `NAME=…` form a leading command assignment takes.
+// written and their contents are parsed as nested programs. isAssign reports the `NAME=…` form a leading command assignment takes. A `}`
+// inside the word is an ordinary character of it (brace expansion, `find -exec … {}`); only a delimiter ends the word.
 func (p *shellParser) readWord() (text string, isAssign bool, err error) {
 	var b strings.Builder
 	for !p.eof() {
 		c := p.peek()
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';' || c == '&' || c == '|' ||
-			c == '(' || c == ')' || c == '<' || c == '>' || c == '}':
+			c == '(' || c == ')' || c == '<' || c == '>':
 			return b.String(), isAssignmentHead(b.String()), nil
 		case c == '\\' && p.pos+1 < len(p.src):
 			if p.src[p.pos+1] == '\n' {
@@ -725,7 +866,7 @@ func (p *shellParser) readWord() (text string, isAssign bool, err error) {
 			p.pos++
 			closing := strings.IndexByte(p.src[p.pos:], '\'')
 			if closing < 0 {
-				return "", false, ErrUnparseable
+				return "", false, unparseable(reasonUnclosed)
 			}
 			b.WriteString(p.src[p.pos : p.pos+closing])
 			p.pos += closing + 1
@@ -736,7 +877,7 @@ func (p *shellParser) readWord() (text string, isAssign bool, err error) {
 		case c == '`':
 			inner, end, ok := p.extractGroup(p.pos+1, '`', '`')
 			if !ok {
-				return "", false, ErrUnparseable
+				return "", false, unparseable(reasonUnclosed)
 			}
 			b.WriteString(p.src[p.pos : end+1])
 			if err := p.nestedParse(inner); err != nil {
@@ -746,7 +887,7 @@ func (p *shellParser) readWord() (text string, isAssign bool, err error) {
 		case c == '$' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '(':
 			inner, end, ok := p.extractGroup(p.pos+2, '(', ')')
 			if !ok {
-				return "", false, ErrUnparseable
+				return "", false, unparseable(reasonUnclosed)
 			}
 			b.WriteString(p.src[p.pos : end+1])
 			if err := p.nestedParse(inner); err != nil {
@@ -756,7 +897,7 @@ func (p *shellParser) readWord() (text string, isAssign bool, err error) {
 		case c == '$' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '{':
 			inner, end, ok := p.extractGroup(p.pos+2, '{', '}')
 			if !ok {
-				return "", false, ErrUnparseable
+				return "", false, unparseable(reasonUnclosed)
 			}
 			b.WriteString(p.src[p.pos : end+1])
 			if strings.Contains(inner, "`") || strings.Contains(inner, "$(") {
@@ -800,7 +941,7 @@ func (p *shellParser) readDoubleQuoted(b *strings.Builder) error {
 	p.pos++ // opening quote
 	for {
 		if p.eof() {
-			return ErrUnparseable
+			return unparseable(reasonUnclosed)
 		}
 		c := p.peek()
 		switch c {
@@ -809,7 +950,7 @@ func (p *shellParser) readDoubleQuoted(b *strings.Builder) error {
 			return nil
 		case '\\':
 			if p.pos+1 >= len(p.src) {
-				return ErrUnparseable
+				return unparseable(reasonUnclosed)
 			}
 			switch next := p.src[p.pos+1]; next {
 			case '$', '`', '"', '\\':
@@ -825,7 +966,7 @@ func (p *shellParser) readDoubleQuoted(b *strings.Builder) error {
 		case '`':
 			inner, end, ok := p.extractGroup(p.pos+1, '`', '`')
 			if !ok {
-				return ErrUnparseable
+				return unparseable(reasonUnclosed)
 			}
 			b.WriteString(p.src[p.pos : end+1])
 			if err := p.nestedParse(inner); err != nil {
@@ -836,7 +977,7 @@ func (p *shellParser) readDoubleQuoted(b *strings.Builder) error {
 			if p.pos+1 < len(p.src) && p.src[p.pos+1] == '(' {
 				inner, end, ok := p.extractGroup(p.pos+2, '(', ')')
 				if !ok {
-					return ErrUnparseable
+					return unparseable(reasonUnclosed)
 				}
 				b.WriteString(p.src[p.pos : end+1])
 				if err := p.nestedParse(inner); err != nil {
@@ -848,7 +989,7 @@ func (p *shellParser) readDoubleQuoted(b *strings.Builder) error {
 			if p.pos+1 < len(p.src) && p.src[p.pos+1] == '{' {
 				inner, end, ok := p.extractGroup(p.pos+2, '{', '}')
 				if !ok {
-					return ErrUnparseable
+					return unparseable(reasonUnclosed)
 				}
 				b.WriteString(p.src[p.pos : end+1])
 				if strings.Contains(inner, "`") || strings.Contains(inner, "$(") {
@@ -920,17 +1061,17 @@ func (p *shellParser) extractGroup(from int, open, close byte) (string, int, boo
 // commands join the same candidate list, one level deeper.
 func (p *shellParser) nestedParse(text string) error {
 	if p.depth+1 > MaxParseDepth {
-		return ErrUnparseable
+		return unparseable(reasonTooDeep)
 	}
 	if len(text) > MaxCommandBytes {
-		return ErrUnparseable
+		return unparseable(reasonTooLong)
 	}
 	sub := &shellParser{src: text, depth: p.depth + 1, seen: p.seen, list: p.list}
 	sub.add(strings.TrimSpace(text))
 	err := sub.parseList(nil)
 	p.list = sub.list
 	if p.full() {
-		return ErrUnparseable
+		return unparseable(reasonTooWide)
 	}
 	return err
 }

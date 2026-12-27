@@ -172,8 +172,9 @@ func commandGuardServer(t *testing.T, status int, body string, stdin string) (st
 	return string(out), seenInput, seenPatterns
 }
 
-// The hook asks the server with the turn's key and the snapshot, answers an allow with silence, a deny with the PreToolUse deny JSON, and
-// every other answer — including a server it cannot reach — with its own deny: the guard fails closed.
+// The hook asks the server with the turn's key and the snapshot, answers an allow with silence, a deny with the PreToolUse deny JSON, an
+// `unparseable: <reason>` answer with the parse failure and its reason, and every other answer — including a server it cannot reach — with
+// its own deny: the guard fails closed.
 func TestCommandGuardHookRefusesWhenItCannotAllow(t *testing.T) {
 	stdin := `{"tool_name":"Bash","tool_input":{"command":"cargo test"}}`
 	for _, tc := range []struct {
@@ -184,16 +185,17 @@ func TestCommandGuardHookRefusesWhenItCannotAllow(t *testing.T) {
 	}{
 		{"allow", http.StatusOK, "allow", ""},
 		{"deny", http.StatusOK, "deny", `"decision":"block"`},
+		{"unparseable", http.StatusOK, "unparseable: a quote does not close", `"reason":"The command guard could not parse the command: a quote does not close"`},
 		{"error", http.StatusInternalServerError, "boom", `"reason":"failed"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, input, patterns := commandGuardServer(t, tc.status, tc.body, stdin)
-			if tc.name == "deny" || tc.name == "error" {
-				if !strings.Contains(out, tc.want) {
-					t.Fatalf("the hook printed %q, without %q", out, tc.want)
+			if tc.name == "allow" {
+				if strings.TrimSpace(out) != "" {
+					t.Fatalf("an allowed command was not silent: %q", out)
 				}
-			} else if strings.TrimSpace(out) != "" {
-				t.Fatalf("an allowed command was not silent: %q", out)
+			} else if !strings.Contains(out, tc.want) {
+				t.Fatalf("the hook printed %q, without %q", out, tc.want)
 			}
 			var payload struct {
 				ToolName string `json:"tool_name"`

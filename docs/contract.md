@@ -1774,9 +1774,12 @@ Inbox, usage, events, settings
   hook's input and the snapshot; the server parses the command (compound
   commands, nested shells, wrappers and assignments, redirections) and
   answers `allow` when no parsed occurrence matches an anchored glob of the
-  snapshot, `deny` when one does. A malformed request, unusable snapshot or
-  unparseable command answers an error, and the hook refuses and never
-  passes. It returns neither a pattern nor matched command text.
+  snapshot, `deny` when one does. A malformed request or unusable snapshot
+  answers an error, and the hook refuses and never passes. An unparseable
+  command answers the plain answer `unparseable: <reason>` — the guard's fixed
+  vocabulary for why the parse stopped — and the hook refuses with that
+  reason, naming the parse failure end to end. It returns neither a pattern
+  nor matched command text.
 - Every non-2xx toolbox error that an agent cannot fix by correcting its
   input, and a held-answer note refused for a room it cannot post in, ends
   with: "If this looks wrong, or it blocks you and no tool can fix it, it may

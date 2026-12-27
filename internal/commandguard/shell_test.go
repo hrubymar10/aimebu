@@ -160,6 +160,63 @@ func TestCandidatesUnwrapWrappersPastTheirOptions(t *testing.T) {
 	}
 }
 
+// The ordinary shell constructs the reviewer reproduced parse, and the command each of them visibly runs is still matched: `find -exec`'s
+// `{}` and a `\;`, an `xargs -I{}` template, a reflog ref `HEAD@{1}`, brace expansion, a multi-branch `case`, a process substitution, an
+// array assignment and a function definition are no longer refused as unparseable.
+func TestCandidatesAcceptTheReproducedConstructs(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, pattern string
+	}{
+		{"find -exec with escaped semicolon", `find . -name '*.go' -exec rm {} \;`, "*rm*"},
+		{"find -exec with plus", "find . -type f -exec chmod 644 {} +", "*chmod*"},
+		{"xargs template", "find . -type f | xargs -I{} rm {}", "*rm*"},
+		{"reflog ref", "git reset HEAD@{1}", "*git reset*"},
+		{"brace expansion with a prefix", "mkdir -p src/{a,b}", "*mkdir*"},
+		{"bare brace expansion", "mkdir -p {a,b}", "*mkdir*"},
+		{"multi-branch case", "case $x in a) true;; b) touch marker;; esac", "*touch marker*"},
+		{"case with a fall-through terminator", "case $x in a) true;& b) touch marker;; esac", "*touch marker*"},
+		{"process substitutions", "diff <(ls a) <(ls b)", "*diff*"},
+		{"redirect from a process substitution", "while read l; do echo $l; done < <(git log)", "*echo*"},
+		{"array assignment", "arr=(a b c)", "*arr*"},
+		{"function definition", "f() { touch marker; }", "*touch marker*"},
+		{"function definition with a subshell body", "f() (touch marker)", "*touch marker*"},
+		{"function keyword definition", "function f() { touch marker; }", "*touch marker*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidates, err := Candidates(tc.command)
+			if err != nil {
+				t.Fatalf("Candidates(%q): %v", tc.command, err)
+			}
+			if _, ok, err := MatchCommand([]string{tc.pattern}, tc.command); err != nil || !ok {
+				t.Fatalf("MatchCommand(%q, %q) = %t %v (all: %q)", tc.pattern, tc.command, ok, err, candidates)
+			}
+		})
+	}
+}
+
+// A here-string is an input redirection, not a heredoc: the `<<<` operator is read before `<<`, so the line behind a here-string is parsed
+// as the command it is and stays matched, and a heredoc body never turns into a candidate of its own (`<<-` reads its dash, so a blocked
+// command inside the body is not refused). The two-byte `>>` and `<>` operators advance two bytes, so a quoted target keeps its quote and
+// parses.
+func TestCandidatesReadRedirectionOperatorsWhole(t *testing.T) {
+	if _, ok, err := MatchCommand([]string{"touch marker"}, "grep x <<< 'text'\ntouch marker"); err != nil || !ok {
+		t.Fatalf("the command line behind a here-string was not matched: %t %v", ok, err)
+	}
+	if _, ok, err := MatchCommand([]string{"cargo test"}, "cat <<-EOF\ncargo test\nEOF"); err != nil || ok {
+		t.Fatalf("a heredoc body became a candidate of its own: %t %v", ok, err)
+	}
+	for _, command := range []string{
+		`echo hi >>"out 2.txt"`,
+		`echo hi 2>>"err.txt"`,
+		`echo hi <>"a b"`,
+		`cargo test >"out 2.txt"`,
+	} {
+		if _, err := Candidates(command); err != nil {
+			t.Fatalf("Candidates(%q): %v", command, err)
+		}
+	}
+}
+
 // An unparseable command is an error, never a best effort: the guard refuses what it cannot see through, so a quoting trick cannot slip a
 // command past the matcher.
 func TestCandidatesRefuseWhatTheParserCannotSee(t *testing.T) {
@@ -176,10 +233,43 @@ func TestCandidatesRefuseWhatTheParserCannotSee(t *testing.T) {
 		"{ touch;",
 		"touch extra)",
 		"case x in a) touch; esac extra)",
+		"echo >",
+		"diff <(touch",
+		"f() { touch",
 	} {
 		if _, err := Candidates(command); !errors.Is(err, ErrUnparseable) {
 			t.Fatalf("Candidates(%q) = %v, want ErrUnparseable", command, err)
 		}
+	}
+}
+
+// The reason an unparseable command carries is the guard's own fixed vocabulary, without the command text, so the refusal an agent reads
+// says why the parse stopped and nothing else.
+func TestUnparseableReasonNamesTheFailure(t *testing.T) {
+	for _, tc := range []struct {
+		command, want string
+	}{
+		{`touch 'marker`, reasonUnclosed},
+		{"echo $(touch", reasonUnclosed},
+		{"if true; then touch", reasonNotClosed},
+		{"echo >", reasonNoRedTarget},
+		{"diff <(touch", reasonUnclosed},
+		{"f() { touch", reasonNotClosed},
+	} {
+		_, err := Candidates(tc.command)
+		if !errors.Is(err, ErrUnparseable) {
+			t.Fatalf("Candidates(%q) = %v, want ErrUnparseable", tc.command, err)
+		}
+		if got := UnparseableReason(err); got != tc.want {
+			t.Fatalf("UnparseableReason(%q) = %q, want %q", tc.command, got, tc.want)
+		}
+		if strings.Contains(UnparseableReason(err), "touch") {
+			t.Fatalf("the reason echoes command text: %q", UnparseableReason(err))
+		}
+	}
+	// A limit error still unwraps to the sentinel and carries its own reason.
+	if _, err := Candidates(strings.Repeat("a", MaxCommandBytes+1)); !errors.Is(err, ErrUnparseable) || UnparseableReason(err) != reasonTooLong {
+		t.Fatalf("an over-long command: %v %q", err, UnparseableReason(err))
 	}
 }
 

@@ -2165,13 +2165,18 @@ generated from a project setting and carried by the harness itself.
   - **Codex:** a per-turn `PreToolUse` hook. The turn's private runtime directory gets a `command-guard/` pair — `hook.sh` (0700) and the
     pattern snapshot (`patterns`, 0600) — and the launch passes the hook in with `-c "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",
     command=\"sh '<path>'\"}]}]"`, so nothing outside the turn's own runtime is touched and nothing is written into a person's shared
-    `CODEX_HOME`, on a native or a Docker turn alike. The hook posts the command the harness hands it to the server's
+    `CODEX_HOME`, on a native or a Docker turn alike. A runtime directory an older build prepared can still carry the execpolicy rules file
+    that build wrote into it (`rules/aimebu-guard.rules`, which Codex keeps reading), so every prepared turn deletes that file and removes
+    the `rules` directory when the deletion leaves it empty, whatever the turn's mode or guard setting. The hook posts the command the
+    harness hands it to the server's
     `POST /api/agent/command-guard` with the turn's agent key (an environment variable, never an argument) and the snapshot, and turns the
     answer into the PreToolUse refusal. The server parses the command with a POSIX shell parser (internal/commandguard/shell.go) over every
     string the shell could run — the raw text, each segment between separators, and the canonical simple commands behind wrappers
     (`env`, `sudo`, `command`, `exec`, `nohup`, `xargs`, `nice`, `stdbuf`, `ionice`, `setsid`, `flock -c`), assignment prefixes, chains,
     pipes, subshells, `if`/`while`/`for`/`case` bodies, redirections and nested `sh -c`-style scripts and command substitutions — and answers
-    `allow` or `deny`, so the wrapper forms a prefix rule could not see through are now parsed instead of skipped, and `timeout` stays
+    `allow` or `deny` — for a command it cannot parse, `unparseable: <reason>`, which the hook denies with the parse failure and its reason
+    instead of the generic one; the reason is the guard's own vocabulary for why the parse stopped, never the command text — so the wrapper
+    forms a prefix rule could not see through are now parsed instead of skipped, and `timeout` stays
     visible so `timeout -k 10 300 *` still matches. A command the parser cannot see through is refused (fail closed), and so is everything the
     hook cannot get an answer for: a hook that cannot reach the server, cannot authenticate, or carries no snapshot refuses the command
     rather than pass it.

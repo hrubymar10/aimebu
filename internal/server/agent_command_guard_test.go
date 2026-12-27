@@ -65,8 +65,8 @@ func TestAgentCommandGuardRoute(t *testing.T) {
 }
 
 // The guard fails closed, with the error the contract answers: a malformed hook payload, a missing command, a snapshot that does not parse
-// or is over the limit, a command the parser cannot see through — each is a 400 error, so the hook refuses and never passes (only a
-// body over the limit is 413).
+// or is over the limit — each is a 400 error, so the hook refuses and never passes (only a body over the limit is 413). A command the
+// parser cannot see through is a different answer: it is refused with the parse reason the agent reads (see the unparseable test).
 func TestAgentCommandGuardFailsClosed(t *testing.T) {
 	b := newCommitGuardFixture(t)
 	snapshot := "*cargo test*\n"
@@ -75,7 +75,6 @@ func TestAgentCommandGuardFailsClosed(t *testing.T) {
 		{"no command", `{"tool_name":"Bash","tool_input":{}}`, snapshot},
 		{"snapshot does not parse", commandGuardHookInput("echo hi", "Bash", "s"), "go test,a\n"},
 		{"empty snapshot", commandGuardHookInput("echo hi", "Bash", "s"), ""},
-		{"unparseable command", commandGuardHookInput(`touch 'unterminated`, "Bash", "s"), "*touch*"},
 	} {
 		code, body := b.commandGuardCall(t, b.workerKey, tc.input, tc.patterns)
 		if code != http.StatusBadRequest || !strings.Contains(body, "invalid_request") {
@@ -86,6 +85,22 @@ func TestAgentCommandGuardFailsClosed(t *testing.T) {
 				t.Fatalf("%s: the error echoes command text: %d %q", tc.name, code, body)
 			}
 		}
+	}
+}
+
+// A command the parser cannot see through is refused with the parse reason, not with a bare error: the answer is `unparseable: <reason>`,
+// the reason is the guard's own vocabulary for why the parse stopped, and neither the command text nor a pattern appears anywhere in it —
+// the hook turns it into the refusal that tells the agent what went wrong, instead of the generic one.
+func TestAgentCommandGuardUnparseableNamesTheReason(t *testing.T) {
+	b := newCommitGuardFixture(t)
+	input := commandGuardHookInput(`touch 'unterminated`, "Bash", "sess-1")
+	code, body := b.commandGuardCall(t, b.workerKey, input, "*touch*\n")
+	if code != http.StatusOK || !strings.HasPrefix(body, "unparseable: ") {
+		t.Fatalf("an unparseable command: %d %q", code, body)
+	}
+	reason := strings.TrimPrefix(strings.TrimSpace(body), "unparseable: ")
+	if reason == "" || strings.Contains(reason, "touch") || strings.Contains(reason, "unterminated") || strings.Contains(reason, "*") {
+		t.Fatalf("the reason is empty or carries command or pattern text: %q", body)
 	}
 }
 

@@ -445,6 +445,9 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 	if err := os.Chmod(dir, 0700); err != nil {
 		return "", err
 	}
+	if err := removeStaleCommandGuardRules(dir); err != nil {
+		return "", err
+	}
 	if a.variant() == "native" && a.AuthPath != "" {
 		if _, err := os.Stat(a.AuthPath); err == nil {
 			link := filepath.Join(dir, "auth.json")

@@ -63,8 +63,10 @@ func (d *commandGuardDenies) seen(key commandGuardDenyKey, window time.Duration)
 // command guard? The form fields carry the hook's stdin JSON (`input`) and the pattern snapshot the turn's hook was generated with
 // (`patterns`), so the server reads nothing of the setting here and the answer is a bare `allow` or `deny`: no pattern text, no command
 // text, nothing of a room. A command that is not a bash-tool call is allowed (the matcher is `*`, the server filters); a deny is logged
-// once per agent, session and pattern, never with the command. A malformed request, an unusable snapshot or a command the parser cannot
-// see through answers a 400 error, and the hook refuses and never passes (fail closed).
+// once per agent, session and pattern, never with the command. A command the parser cannot see through answers `unparseable: <reason>` —
+// the guard's own fixed vocabulary for why the parse stopped, never the command text — and the hook turns it into the refusal the agent
+// reads. A malformed request, an unusable snapshot or any other error still answers a 400, and the hook refuses and never passes (fail
+// closed).
 func (s *Server) agentToolCommandGuard(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	if caller.Desired != "active" {
@@ -105,6 +107,10 @@ func (s *Server) agentToolCommandGuard(w http.ResponseWriter, r *http.Request) {
 			// The command text and the room it came from stay out: the owner reads the pattern in their own setting.
 			log.Printf("command guard refused an unparseable command: agent=%s session=%s", caller.ID, payload.SessionID)
 		}
+		if errors.Is(err, commandguard.ErrUnparseable) {
+			plainUnparseable(w, commandguard.UnparseableReason(err))
+			return
+		}
 		apiError(w, http.StatusBadRequest, "invalid_request", "the command cannot be parsed as a shell command")
 		return
 	}
@@ -131,4 +137,12 @@ func plainDeny(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, "deny\n")
+}
+
+// plainUnparseable answers the hook's plain-text unparseable answer: the reason is the guard's own fixed vocabulary for why the parse
+// stopped (never the command text or a pattern), and the hook turns it into the refusal that names the parse failure.
+func plainUnparseable(w http.ResponseWriter, reason string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, "unparseable: "+reason+"\n")
 }
