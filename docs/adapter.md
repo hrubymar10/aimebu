@@ -1906,7 +1906,7 @@ value the agent sets to the main checkout is ignored. The shim is a slip guard: 
 shim from `PATH` is past it, and so is one that edits `<checkout>/.aimebu/guard/git` in its own worktree. A non-lead agent loses
 the main checkout, its own included (a dispatcher has no worktree, so its `AIMEBU_GUARD_CHECKOUT` is the main checkout): a linked
 worktree of the project, the agent's own or another's, and every repository of its own go through, as does every read — the stash refusal
-above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
+above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own — its own counting only when it is a linked worktree, never when it is the project's main checkout — like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
 (`exportForwardedEnv`, internal/supervisor/commands.go, from `AIMEBU_GUARD_SHIMDIR`), because a launcher's session refuses to forward
 `PATH` itself. A Docker turn's launcher is given `HARNESS_DOCKER_PATH_PREPEND=<shim directory>` in its own environment
@@ -1924,15 +1924,18 @@ is the worker's. When none can be made (worktree mode off, the folder not a Git 
 why. The stricter hook is chosen by role lineage: the S→M `deliver` carries `agent_is_reviewer` (decided by role lineage, as `Store.RoleIsReviewer` does, so a
 custom role extending the reviewer role under another key is included), which the supervisor puts on the turn spec; a supervisor that gets no field
 falls back, for an absent field, to the role key in the turn context (`adapter.IsReviewerRole`: `reviewer` or `*-reviewer`), which covers an older server, and an older supervisor ignores the field. The hook refuses a move of `HEAD`
-or a branch in every working tree of the project's repository that is not the reviewer's own, a linked worktree (the worker's) included, where the
+or a branch in every working tree of the project's repository that is not the reviewer's own — the reviewer's own counting only when it is a
+linked worktree made for it under `.aimebu/worktrees/`: when the reviewer was given no worktree of its own, or a sweep sent it back to the
+room's checkout, its checkout may be the project's main checkout, where the same refusal applies and a HEAD-only move (`checkout --detach`,
+`switch --detach`, a reset) is caught too, not only a `refs/heads/*` one — a linked worktree (the worker's) included, where the
 ordinary hook refuses only the main checkout, and it names the reviewer's own checkout and `git checkout --detach <commit>` as the way to move it.
 Even in its own checkout a branch that another worktree of the repository has checked out stays refused: low-level plumbing (`git update-ref
 refs/heads/<branch>`) does not check worktree ownership the way `git branch -f` does, so the hook looks the moved branch up in `git worktree list`
 itself and refuses when another checkout holds it; `HEAD` and a branch checked out nowhere still move there.
-`git worktree add` run by a reviewer is refused too (it writes the new worktree's `HEAD` from inside it); scratch work goes in a clone of its own
-checkout, which has a git directory of its own and is never refused. The held-branch and held-tag rule applies as for everyone. The hook sees ref moves only: a reviewer's
+`git worktree add` run by a reviewer is refused too (it writes the new worktree's `HEAD` from inside it); scratch work goes in a copy
+(`git archive <rev> | tar -x -C <scratch dir>`) or a clone of its own checkout under a scratch directory, which has a git directory of its own and is never refused. The held-branch and held-tag rule applies as for everyone. The hook sees ref moves only: a reviewer's
 file edits and `git add` in the worker's worktree are not stopped (no sandbox exists where the reviewer runs), but nothing it writes there can be
-committed, and its working directory is not the worker's tree. A reviewer's delivered role text states all of this (`reviewerCheckoutRule`). A
+committed, and its working directory is not the worker's tree. A reviewer's delivered role text states all of this (`reviewerCheckoutRule`), the detach instruction gated on an own linked worktree and the main-checkout and scratch-copy fallback spelled out. A
 reviewer's `run_command` jobs get the reviewer's hook too: a job frame carries no role and no reviewer flag, so the aimebu-supervisor remembers, per agent,
 whether the agent's last admitted delivery named it a reviewer (`Client.noteReviewer`, internal/supervisor/commands.go; a delivery that admission refuses
 records nothing, and `forgetAgentKey` drops the entry) and `commandGuardSpec` sets `AgentIsReviewer` from it. The memory is in the supervisor's process

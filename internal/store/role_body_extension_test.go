@@ -456,7 +456,8 @@ func TestRolePromptSettingsView(t *testing.T) {
 	}
 }
 
-// Every reviewer's delivered text says its checkout is its own and the worker's is off limits; a worker's text does not.
+// Every reviewer's delivered text gates the detach instruction on an own linked worktree and names the main-checkout and scratch-copy
+// fallback; a worker's text does not.
 func TestDeliveredReviewerBodyNamesItsOwnCheckout(t *testing.T) {
 	t.Parallel()
 	s, project := extensionFixture(t)
@@ -479,10 +480,14 @@ func TestDeliveredReviewerBodyNamesItsOwnCheckout(t *testing.T) {
 		if got := delivered(id); !strings.Contains(got, reviewerCheckoutRule) {
 			t.Errorf("%s: the delivered text lacks the checkout rule", id)
 		}
-		// The rule covers the fallback where no reviewer worktree could be made (worktree mode off, the folder not a Git root): a reviewer
-		// then shares the room's checkout with the worker, and the delivered text must say so instead of claiming a checkout of its own.
-		if got := delivered(id); !strings.Contains(got, "you share the room's checkout with the worker") {
-			t.Errorf("%s: the delivered text does not cover the shared-checkout fallback", id)
+		// The detach instruction applies only when the cwd is an own linked worktree made for the reviewer (under .aimebu/worktrees/).
+		if got := delivered(id); !strings.Contains(got, "linked worktree made for you under .aimebu/worktrees/") || !strings.Contains(got, "git checkout --detach <commit>") {
+			t.Errorf("%s: the delivered text does not gate the detach on an own linked worktree", id)
+		}
+		// The fallback says plainly that the cwd may be the project's main checkout, where git refuses every tree-writing command and the
+		// reviewer must not run tests or writes, and names the scratch-copy and clone route instead.
+		if got := delivered(id); !strings.Contains(got, "may be the project's main checkout") || !strings.Contains(got, "refuses every tree-writing command") || !strings.Contains(got, "must not run tests or write anything") || !strings.Contains(got, "git archive <rev> | tar -x -C <scratch dir>") || !strings.Contains(got, "clone under a scratch directory") {
+			t.Errorf("%s: the delivered text does not cover the main-checkout fallback and the scratch-copy route", id)
 		}
 	}
 	if got := delivered("role_worker"); strings.Contains(got, reviewerCheckoutRule) {

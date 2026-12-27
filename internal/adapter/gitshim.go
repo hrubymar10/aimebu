@@ -46,7 +46,8 @@ import (
 // before any of that: `git stash` in every subcommand form (also behind leading options, through an alias that resolves to it, and in a
 // repository of the agent's own) leaves through a gate that runs before the checkout identity is resolved, because the stash is shared by
 // every worktree of the repository — no checkout identity can make a stash entry safe to push or pop. A reviewer, marked by
-// AIMEBU_GUARD_REVIEWER, loses every working tree of the project's repository but its own, like the reviewer's hook. An index named
+// AIMEBU_GUARD_REVIEWER, loses every working tree of the project's repository but its own — its own counting only when it is a linked
+// worktree, never when it is the project's main checkout — like the reviewer's hook. An index named
 // through GIT_INDEX_FILE is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot write the
 // main checkout's index through the variable. Once the invocation has resolved into the protected repository, from the main checkout or any
 // of its linked worktrees, four repository-wide gates follow, because the common config is one file every worktree shares (a config write
@@ -619,8 +620,16 @@ if [ -n "$GIT_INDEX_FILE" ]; then
   [ "$idx" -ef "$gd/index" ] || { echo "aimebu: refused: GIT_INDEX_FILE=$idx is not the index of $here, and an agent never writes another checkout's index. Work in your task worktree: $own" >&2; exit 128; }
 fi
 if [ -n "$AIMEBU_GUARD_REVIEWER" ]; then
-  refused() { echo "aimebu: refused: git $1 would change the working files or index of $here, which is not your checkout, and a reviewer never changes another checkout's files or index. Your own checkout is $own." >&2; exit 128; }
-  [ "$here" -ef "$own" ] && run "$@"
+  # The reviewer's own-checkout exemption is a linked worktree's alone, exactly as for the worker below: the main checkout is never
+  # the reviewer's to change, even when it is the checkout the guard named for it (a reviewer that was given no worktree of its own
+  # shares the room's checkout, and a swept reviewer is pointed back at the room's checkout too). A linked worktree is told apart by
+  # its git directory (per-worktree) differing from the common one.
+  [ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && run "$@"
+  if [ "$here" -ef "$own" ]; then
+    refused() { echo "aimebu: refused: $here is the project's main checkout, and a reviewer never changes its working files, index, HEAD or a branch there with git $1. Work in a temporary clone of your own checkout under a scratch directory, and run git $1 there." >&2; exit 128; }
+  else
+    refused() { echo "aimebu: refused: git $1 would change the working files or index of $here, which is not your checkout, and a reviewer never changes another checkout's files or index. Your own checkout is $own." >&2; exit 128; }
+  fi
 else
   # The own-checkout exemption is a linked worktree's alone: the main checkout is always foreign to a non-lead agent, even when
   # AIMEBU_GUARD_CHECKOUT is the main checkout itself (an agent without a worktree, the dispatcher's case). A linked worktree is told

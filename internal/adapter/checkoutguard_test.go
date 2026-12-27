@@ -602,6 +602,55 @@ func TestCheckoutGuardRefusesAReviewerInTheWorkersWorktree(t *testing.T) {
 	}
 }
 
+// A reviewer whose own checkout IS the project's main checkout — no reviewer worktree was made for it, or a sweep sent it back to the
+// room's checkout — is refused there like every other agent: the own-check exemption is a linked worktree's alone, and a HEAD-only move
+// (checkout --detach, switch --detach, reset) is caught by the reviewer's tail, not only a refs/heads/* one. A symlinked spelling of the
+// main checkout is the same checkout (the guard compares device and inode and canonical paths), so the refusal reaches it too. Reads
+// pass, and a reviewer whose own checkout is a linked worktree in the same fixture still detaches there.
+func TestCheckoutGuardRefusesAReviewerWhoseOwnCheckoutIsTheMainCheckout(t *testing.T) {
+	main, workerTree := guardFixture(t)
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	env := CheckoutGuardEnv(workerSpec(main, "reviewer"), nil, false, "")
+	for _, args := range [][]string{
+		{"checkout", "-q", "--detach", "HEAD~1"},
+		{"switch", "--detach", "-q", "HEAD~1"},
+		{"reset", "-q", "--hard", "HEAD~1"},
+		{"checkout", "-q", "-b", "review/x"},
+		{"branch", "stray"},
+		{"commit", "-q", "--allow-empty", "-m", "x"},
+	} {
+		out, ok := gitIn(t, main, env, args...)
+		if ok || !strings.Contains(out, "never a reviewer's to move") {
+			t.Errorf("git %v in the reviewer's own main checkout: ok=%t out=%q", args, ok, out)
+		}
+	}
+	alias := filepath.Dir(main) + "-alias"
+	if err := os.Symlink(filepath.Dir(main), alias); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok := gitIn(t, filepath.Join(alias, "main"), env, "checkout", "-q", "--detach", "HEAD~1"); ok || !strings.Contains(out, "never a reviewer's to move") {
+		t.Errorf("git checkout --detach in a symlinked spelling of the reviewer's own main checkout: ok=%t out=%q", ok, out)
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
+		t.Fatalf("main moved: %q", out)
+	}
+	for _, args := range [][]string{{"log", "--oneline"}, {"status", "--porcelain"}, {"rev-parse", "HEAD"}} {
+		if out, ok := gitIn(t, main, env, args...); !ok {
+			t.Errorf("reading git %v in the reviewer's main checkout was refused: %s", args, out)
+		}
+	}
+	own := CheckoutGuardEnv(workerSpec(reviewerTree, "reviewer"), nil, false, "")
+	if out, ok := gitIn(t, reviewerTree, own, "checkout", "-q", "--detach", "HEAD~1"); !ok {
+		t.Errorf("git checkout --detach in the reviewer's own linked worktree: %s", out)
+	}
+	if out, ok := gitIn(t, workerTree, own, "checkout", "-q", "--detach", "HEAD~1"); ok || !strings.Contains(out, "a reviewer never moves HEAD or a branch in another checkout") {
+		t.Errorf("git checkout --detach in the worker's worktree: ok=%t out=%q", ok, out)
+	}
+}
+
 // Even in its own checkout a reviewer cannot move a branch another worktree has checked out: low-level plumbing (`git update-ref`) does
 // not check worktree ownership the way `git branch -f` does, so the guard does it itself. HEAD and a branch checked out nowhere still move.
 func TestCheckoutGuardRefusesAReviewerMovingAWorktreesBranchFromItsOwnCheckout(t *testing.T) {

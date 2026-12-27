@@ -93,11 +93,14 @@ const checkoutGuardOwnExit = `if [ "$here" -ef "$own" ]; then ` +
 	`for wtd in "$cd"/worktrees/*/; do [ -d "$wtd" ] && [ ! -e "$wtd/HEAD" ] && return 0; done; fi; ` +
 	`echo "aimebu: refused: $here is the project's main checkout, which is never a non-lead agent's to move; make a scratch worktree with 'git worktree add <tmp> <sha>' (detached) or use a temporary clone, and move HEAD or a branch there." >&2; return 1; fi; `
 
-// reviewerGuardOwnCheck replaces checkoutGuardOwnExit for a reviewer. Even in its own checkout a branch that another worktree of this
-// repository has checked out is not the reviewer's to move: low-level plumbing (`git update-ref refs/heads/<branch>`) does not check
-// worktree ownership the way `git branch -f` does, so without this check a reviewer could move a worker's checked-out branch from its own
-// checkout and never reach the refusal below. HEAD and a branch checked out nowhere (a scratch branch, the reviewer's own) still move.
-const reviewerGuardOwnCheck = `[ "$here" -ef "$own" ] && { for r in $moves; do case "$r" in refs/heads/*) ;; *) continue;; esac; ` +
+// reviewerGuardOwnCheck replaces checkoutGuardOwnExit for a reviewer. The exemption is a linked worktree's alone, as for
+// the worker: when the reviewer's own checkout IS the project's main checkout (a reviewer that was given no worktree of its own, or one
+// a sweep pointed back at the room's checkout), the condition does not hold and the reviewer's tail below refuses every move there,
+// HEAD-only ones included. Even in its own linked worktree a branch that another worktree of this repository has checked out is not the
+// reviewer's to move: low-level plumbing (`git update-ref refs/heads/<branch>`) does not check worktree ownership the way `git branch -f`
+// does, so without this check a reviewer could move a worker's checked-out branch from its own checkout and never reach the refusal
+// below. HEAD and a branch checked out nowhere (a scratch branch, the reviewer's own) still move.
+const reviewerGuardOwnCheck = `[ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && { for r in $moves; do case "$r" in refs/heads/*) ;; *) continue;; esac; ` +
 	`wt=$(git worktree list --porcelain 2>/dev/null | awk -v r="$r" '$1=="worktree"{w=$2} $1=="branch"&&$2==r{print w}'); [ -n "$wt" ] || continue; ` +
 	`[ "$wt" -ef "$here" ] && continue; ` +
 	`echo "aimebu: refused: the branch $r is checked out in another checkout ($wt), and a reviewer never moves a branch there. Work in your own checkout: $own" >&2; return 1; done; return 0; }; `
@@ -141,8 +144,14 @@ const checkoutGuardTail = `[ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || r
 
 // reviewerGuardTail ends the hook of a reviewer: a reviewer's own checkout is a worktree made for it, so it has no reason to move HEAD or a branch
 // in any other working tree of the project's repository, a worker's linked worktree included (the room's shared worktree is where a reviewer
-// once wrote and committed a whole implementation). The same refusal covers the main checkout and every linked worktree that is not its own.
+// once wrote and committed a whole implementation). The same refusal covers the main checkout and every linked worktree that is not its own,
+// HEAD-only moves included (a `checkout --detach`, a `switch --detach`, a reset: the hook reads the transaction's HEAD rows as moves too).
+// When the checkout git runs in IS the one the guard named for the reviewer but is the project's main checkout — a reviewer that was given no
+// worktree of its own, or one a sweep pointed back at the room's checkout — the own-check exemption above does not apply and this tail
+// refuses there as well: the main checkout is never a reviewer's to move, and its scratch work goes in a clone under a scratch directory
+// (its own `git worktree add` is refused, since it writes the new worktree's HEAD from inside it).
 const reviewerGuardTail = `[ -n "$moves" ] || return 0; ` +
+	`if [ "$here" -ef "$own" ]; then echo "aimebu: refused: $here is the project's main checkout, which is never a reviewer's to move: a reviewer's own checkout is only ever a linked worktree made for it. Work in a temporary clone of your own checkout under a scratch directory, and move HEAD or a branch there." >&2; return 1; fi; ` +
 	`echo "aimebu: refused: $here is not your checkout, and a reviewer never moves HEAD or a branch in another checkout, the worker's worktree included. Your own checkout is $own: move it to the commit under review with git checkout --detach <commit> there, and keep any scratch work in a clone of your own." >&2; return 1; }; g`
 
 // IsReviewerRole says whether a role key names a reviewer: the reviewer role or one of its specialists ("sec-reviewer", "test-reviewer",

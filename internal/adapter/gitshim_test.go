@@ -463,6 +463,39 @@ func TestGitShimRefusesAReviewerEverywhereButItsOwn(t *testing.T) {
 	}
 }
 
+// A reviewer whose own checkout IS the project's main checkout gets the same refusal the worker half gives: the own-checkout exemption
+// is a linked worktree's alone, so the tree-writing subcommand is refused before git touches anything, in the canonical spelling of the
+// main checkout and in a symlinked one alike. The reviewer's own linked worktree still detaches, and a read in main passes.
+func TestGitShimRefusesAReviewerWhoseOwnCheckoutIsTheMainCheckout(t *testing.T) {
+	main, _ := filesFixture(t)
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	env := shimmedEnv(t, main, "reviewer")
+	before := checkoutState(t, main)
+	alias := filepath.Dir(main) + "-alias"
+	if err := os.Symlink(filepath.Dir(main), alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{main, filepath.Join(alias, "main")} {
+		out, ok := shGit(t, dir, env, "git checkout -q --detach HEAD~1")
+		if ok || !strings.Contains(out, "a reviewer never changes its working files, index, HEAD or a branch") {
+			t.Fatalf("git checkout --detach in %s (the reviewer's own main checkout): ok=%t out=%q", dir, ok, out)
+		}
+	}
+	if after := checkoutState(t, main); after != before {
+		t.Fatalf("the main checkout changed through the reviewer's detach:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if out, ok := shGit(t, main, env, "git rev-parse HEAD"); !ok {
+		t.Fatalf("a read in main was refused: %s", out)
+	}
+	own := shimmedEnv(t, reviewerTree, "reviewer")
+	if out, ok := shGit(t, reviewerTree, own, "git checkout -q --detach HEAD~1"); !ok {
+		t.Fatalf("the reviewer's own linked worktree was refused: %s", out)
+	}
+}
+
 // With the guard environment stripped (AIMEBU_GUARD_CHECKOUT unset or empty — the shape internal/testenv produces for a test process, which
 // also removes the shim from PATH; a process that keeps the shim but loses the variable is past that helper), the shim fails closed: it
 // refuses before git runs, naming the missing variable, instead of resolving `own` to the caller's tree and passing the command through
