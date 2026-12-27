@@ -725,3 +725,78 @@ func TestCheckoutGuardIgnoresTheCheckoutVariableAnAgentSets(t *testing.T) {
 		t.Fatalf("the agent's own worktree refused a commit with the variable set to main: %s", out)
 	}
 }
+
+// reviewerSpecWithFact is a reviewer's spec with the deliver's own-worktree fact on it (nil: the field an older server leaves absent).
+func reviewerSpecWithFact(checkout string, own *bool) TurnSpec {
+	spec := workerSpec(checkout, "reviewer")
+	spec.AgentOwnWorktree = own
+	return spec
+}
+
+// reviewerSpecWithFactValueEnv is GuardEnv for a reviewer whose spec carries no fact, with an arbitrary value written over the
+// own-worktree variable (the empty and garbage spellings a broken delivery could carry).
+func reviewerSpecWithFactValueEnv(checkout, value string) []string {
+	return append(GuardEnv(reviewerSpecWithFact(checkout, nil), nil, false, ""), OwnWorktreeEnvName+"="+value)
+}
+
+// The reviewer's own-checkout exemption follows the own-worktree fact the guard's environment names (AIMEBU_GUARD_OWN_WORKTREE):
+// with the fact true, or absent (an older server's delivery, the permissive fallback), the exemption is the linked worktree's alone
+// as before; with the fact false — or any set value other than 1, an empty one or garbage included — the server has not granted
+// this checkout, so nothing is exempt there —
+// the reviewer's own linked worktree included, and the room's shared one (the worker's, a linked worktree of the project) that a
+// sweep points a reviewer back at. The project's main checkout is refused in every state.
+func TestCheckoutGuardReviewerExemptionFollowsTheOwnWorktreeFact(t *testing.T) {
+	main, workerTree := guardFixture(t)
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	one, zero := true, false
+	if out, ok := gitIn(t, reviewerTree, GuardEnv(reviewerSpecWithFact(reviewerTree, &one), nil, false, ""), "commit", "-q", "--allow-empty", "-m", "own worktree, fact true"); !ok {
+		t.Fatalf("a commit in the reviewer's own worktree with the fact true: %s", out)
+	}
+	env0 := GuardEnv(reviewerSpecWithFact(reviewerTree, &zero), nil, false, "")
+	out, ok := gitIn(t, reviewerTree, env0, "commit", "-q", "--allow-empty", "-m", "own worktree, fact false")
+	if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+		t.Errorf("a commit in the reviewer's own worktree with the fact false: ok=%t out=%q", ok, out)
+	}
+	envSwept := GuardEnv(reviewerSpecWithFact(workerTree, &zero), nil, false, "")
+	out, ok = gitIn(t, workerTree, envSwept, "commit", "-q", "--allow-empty", "-m", "the room's worktree, fact false")
+	if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+		t.Errorf("a commit in the room's shared worktree with the fact false: ok=%t out=%q", ok, out)
+	}
+	envOld := GuardEnv(reviewerSpecWithFact(workerTree, nil), nil, false, "")
+	if out, ok := gitIn(t, workerTree, envOld, "commit", "-q", "--allow-empty", "-m", "the room's worktree, fact absent"); !ok {
+		t.Errorf("a commit in the room's shared worktree with the fact absent (the permissive fallback): %s", out)
+	}
+	// Any set value other than 1 closes the exemption too: an empty value and garbage are set values, and the gate reads = 1
+	// so neither fails open.
+	for name, value := range map[string]string{"empty": "", "garbage": "maybe"} {
+		out, ok := gitIn(t, reviewerTree, reviewerSpecWithFactValueEnv(reviewerTree, value), "commit", "-q", "--allow-empty", "-m", "own worktree, fact "+name)
+		if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+			t.Errorf("a commit in the reviewer's own worktree with the fact %s: ok=%t out=%q", name, ok, out)
+		}
+		out, ok = gitIn(t, workerTree, reviewerSpecWithFactValueEnv(workerTree, value), "commit", "-q", "--allow-empty", "-m", "the room's worktree, fact "+name)
+		if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+			t.Errorf("a commit in the room's shared worktree with the fact %s: ok=%t out=%q", name, ok, out)
+		}
+	}
+	for name, env := range map[string][]string{"fact false": env0, "fact absent": envOld} {
+		out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "main, "+name)
+		if ok || !strings.Contains(out, "a reviewer never moves HEAD or a branch in another checkout") {
+			t.Errorf("a commit in main with the %s: ok=%t out=%q", name, ok, out)
+		}
+	}
+	// A reviewer whose own checkout IS the main checkout, with the fact false: the tail's main wording stands (the fact-denied
+	// wording is for a linked worktree, and main is not one).
+	out, ok = gitIn(t, main, GuardEnv(reviewerSpecWithFact(main, &zero), nil, false, ""), "commit", "-q", "--allow-empty", "-m", "own main, fact false")
+	if ok || !strings.Contains(out, "never a reviewer's to move") {
+		t.Errorf("a commit in the reviewer's own main checkout with the fact false: ok=%t out=%q", ok, out)
+	}
+	// The Docker spelling carries the fact too: the variable is set (false included) and its name joins the forward list.
+	docker := GuardEnv(reviewerSpecWithFact(reviewerTree, &zero), nil, true, "pi-docker-test")
+	joined := strings.Join(docker, "\n")
+	if !strings.Contains(joined, OwnWorktreeEnvName+"=0") || !strings.Contains(joined, "HARNESS_DOCKER_FORWARD_ENV="+OwnWorktreeEnvName) && !strings.Contains(joined, ","+OwnWorktreeEnvName) {
+		t.Errorf("the docker spelling of a reviewer's environment lost the fact: %s", joined)
+	}
+}

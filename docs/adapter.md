@@ -1941,7 +1941,7 @@ value the agent sets to the main checkout is ignored. The shim is a slip guard: 
 shim from `PATH` is past it, and so is one that edits `<checkout>/.aimebu/guard/git` in its own worktree. A non-lead agent loses
 the main checkout, its own included (a dispatcher has no worktree, so its `AIMEBU_GUARD_CHECKOUT` is the main checkout): a linked
 worktree of the project, the agent's own or another's, and every repository of its own go through, as does every read — the stash refusal
-above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own — its own counting only when it is a linked worktree, never when it is the project's main checkout — like the reviewer's hook. A
+above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own — its own counting only when it is a linked worktree the server's own-worktree fact grants (`AIMEBU_GUARD_OWN_WORKTREE` unset or exactly `1`; any set value other than `1` — a `0`, an empty one, garbage — closes the exemption, the swept reviewer's shared worktree included), never when it is the project's main checkout — like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
 (`exportForwardedEnv`, internal/supervisor/commands.go, from `AIMEBU_GUARD_SHIMDIR`), because a launcher's session refuses to forward
 `PATH` itself. A Docker turn's launcher is given `HARNESS_DOCKER_PATH_PREPEND=<shim directory>` in its own environment
@@ -1970,13 +1970,18 @@ The git guard's environment names whether the checkout is the reviewer's own wor
 set from the S→M `deliver`'s `agent_checkout_is_own_worktree` — a tri-state: a newer server sends it on every delivery,
 `false` included — and for a `run_command` job from the frame's field of the same name with the agent's last admitted
 delivery as the fallback, and left unset for a delivery from an older server or an agent this supervisor has no delivery
-for, the hook's permissive fallback): a fact the guard's hook can read; the hook's rules
-themselves are unchanged, and the permissive fallback stands whenever the variable is left unset — a delivery from an older
-server, an agent this supervisor has no delivery for, or an older supervisor. The stricter hook is chosen by role lineage: the S→M `deliver` carries `agent_is_reviewer` (decided by role lineage, as `Store.RoleIsReviewer` does, so a
+for, the hook's permissive fallback): a fact the guard's hook and shim read for the reviewer's own-checkout exemption. The exemption
+stands while the variable is unset — the permissive fallback for a delivery from an older server, an agent this supervisor has no
+delivery for, or an older supervisor, unchanged — or while it names exactly `1`; any set value other than `1` (a `0`, an empty one,
+garbage) closes it, so the gate reads `= 1` and never fails open on a value it does not know. When the variable names `0` the server
+has said this checkout is not
+the reviewer's own worktree (a sweep pointed the reviewer back at the room's shared worktree), so nothing is exempt there: the
+reviewer's own linked worktree, the room's shared one and the project's main checkout are all refused, and both halves (the hook and
+the shim) apply the same rule and tell the refusal of the fact-denied linked worktree apart from the main checkout's. The stricter hook is chosen by role lineage: the S→M `deliver` carries `agent_is_reviewer` (decided by role lineage, as `Store.RoleIsReviewer` does, so a
 custom role extending the reviewer role under another key is included), which the supervisor puts on the turn spec; a supervisor that gets no field
 falls back, for an absent field, to the role key in the turn context (`adapter.IsReviewerRole`: `reviewer` or `*-reviewer`), which covers an older server, and an older supervisor ignores the field. The hook refuses a move of `HEAD`
 or a branch in every working tree of the project's repository that is not the reviewer's own — the reviewer's own counting only when it is a
-linked worktree of the project's repository (any path; the hook tells a
+linked worktree of the project's repository the own-worktree fact grants (the variable above is `1` or unset; any path; the hook tells a
 linked worktree apart by its git directory differing from the common one): when the reviewer was given no worktree of its own, or a sweep sent it back to the
 room's checkout, its checkout may be the project's main checkout, where the same refusal applies and a HEAD-only move (`checkout --detach`,
 `switch --detach`, a reset) is caught too, not only a `refs/heads/*` one — a linked worktree (the worker's) included, where the

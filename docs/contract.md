@@ -3587,8 +3587,11 @@ CLI takes that same lock before opening the database to snapshot it.
   reviewer role or extends it (by role lineage, under any key): a bool, omitted
   when false. The supervisor's git guard then refuses the agent a move of HEAD or
   a branch in every checkout but its own — its own counting only when it is a
-  linked worktree, never when it is the project's main checkout — a worker's
-  linked worktree included.
+  linked worktree the server's own-worktree fact grants (`AIMEBU_GUARD_OWN_WORKTREE`
+  unset or exactly `1`; any other set value, a `0`, an empty one or garbage
+  included, closes the exemption, the swept reviewer's shared worktree included),
+  never when it is the project's main checkout — a worker's linked worktree
+  included.
   When the field is absent, the supervisor also treats a role key `reviewer` or
   one ending in `-reviewer` as a reviewer, which covers an older server.
 - S→M `deliver` carries `agent_checkout_is_own_worktree` for a turn whose agent

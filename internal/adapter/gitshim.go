@@ -47,7 +47,9 @@ import (
 // repository of the agent's own) leaves through a gate that runs before the checkout identity is resolved, because the stash is shared by
 // every worktree of the repository — no checkout identity can make a stash entry safe to push or pop. A reviewer, marked by
 // AIMEBU_GUARD_REVIEWER, loses every working tree of the project's repository but its own — its own counting only when it is a linked
-// worktree, never when it is the project's main checkout — like the reviewer's hook. An index named
+// worktree the server's own-worktree fact grants (AIMEBU_GUARD_OWN_WORKTREE unset or exactly 1; any set value other than 1 —
+// a 0, an empty one, garbage — closes the exemption, the swept
+// reviewer's shared worktree included), never when it is the project's main checkout — like the reviewer's hook. An index named
 // through GIT_INDEX_FILE is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot write the
 // main checkout's index through the variable. Once the invocation has resolved into the protected repository, from the main checkout or any
 // of its linked worktrees, four repository-wide gates follow, because the common config is one file every worktree shares (a config write
@@ -620,13 +622,23 @@ if [ -n "$GIT_INDEX_FILE" ]; then
   [ "$idx" -ef "$gd/index" ] || { echo "aimebu: refused: GIT_INDEX_FILE=$idx is not the index of $here, and an agent never writes another checkout's index. Work in your task worktree: $own" >&2; exit 128; }
 fi
 if [ -n "$AIMEBU_GUARD_REVIEWER" ]; then
-  # The reviewer's own-checkout exemption is a linked worktree's alone, exactly as for the worker below: the main checkout is never
-  # the reviewer's to change, even when it is the checkout the guard named for it (a reviewer that was given no worktree of its own
-  # shares the room's checkout, and a swept reviewer is pointed back at the room's checkout too). A linked worktree is told apart by
-  # its git directory (per-worktree) differing from the common one.
-  [ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && run "$@"
+  # The reviewer's own-checkout exemption is a linked worktree's alone, exactly as for the worker below, and only while the
+  # server's own-worktree fact grants it: AIMEBU_GUARD_OWN_WORKTREE is a tri-state (unset on an older server's
+  # delivery, 1 or 0 on a newer one), the exemption stands when it is unset — the permissive fallback an older server's
+  # delivery must keep — or when it names exactly 1, and any set value other than 1 (a 0, an empty one, garbage) closes it,
+  # so the gate reads = 1 and never fails open on a value it does not know. When it names 0 the server has said this
+  # checkout is not the reviewer's
+  # own worktree (a sweep pointed the reviewer back at the room's shared worktree, which is a linked worktree of the project
+  # and would otherwise pass the two -ef tests), so nothing is exempt there. The main checkout is never the reviewer's to
+  # change, even when it is the checkout the guard named for it (a reviewer that was given no worktree of its own shares
+  # the room's checkout). A linked worktree is told apart by its git directory (per-worktree) differing from the common one.
+  [ "${AIMEBU_GUARD_OWN_WORKTREE-1}" = 1 ] && [ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && run "$@"
   if [ "$here" -ef "$own" ]; then
-    refused() { echo "aimebu: refused: $here is the project's main checkout, and a reviewer never changes its working files, index, HEAD or a branch there with git $1. Work in a temporary clone of your own checkout under a scratch directory, and run git $1 there." >&2; exit 128; }
+    if [ ! "$gd" -ef "$cd" ]; then
+      refused() { echo "aimebu: refused: $here is a linked worktree the server has not made yours (the own-worktree fact does not grant it), and a reviewer never changes a checkout that is not its own worktree: the room's worktree belongs to its worker. Work in a temporary clone of your own checkout under a scratch directory, and run git $1 there." >&2; exit 128; }
+    else
+      refused() { echo "aimebu: refused: $here is the project's main checkout, and a reviewer never changes its working files, index, HEAD or a branch there with git $1. Work in a temporary clone of your own checkout under a scratch directory, and run git $1 there." >&2; exit 128; }
+    fi
   else
     refused() { echo "aimebu: refused: git $1 would change the working files or index of $here, which is not your checkout, and a reviewer never changes another checkout's files or index. Your own checkout is $own." >&2; exit 128; }
   fi

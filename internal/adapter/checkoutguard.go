@@ -94,13 +94,21 @@ const checkoutGuardOwnExit = `if [ "$here" -ef "$own" ]; then ` +
 	`echo "aimebu: refused: $here is the project's main checkout, which is never a non-lead agent's to move; make a scratch worktree with 'git worktree add <tmp> <sha>' (detached) or use a temporary clone, and move HEAD or a branch there." >&2; return 1; fi; `
 
 // reviewerGuardOwnCheck replaces checkoutGuardOwnExit for a reviewer. The exemption is a linked worktree's alone, as for
-// the worker: when the reviewer's own checkout IS the project's main checkout (a reviewer that was given no worktree of its own, or one
-// a sweep pointed back at the room's checkout), the condition does not hold and the reviewer's tail below refuses every move there,
-// HEAD-only ones included. Even in its own linked worktree a branch that another worktree of this repository has checked out is not the
-// reviewer's to move: low-level plumbing (`git update-ref refs/heads/<branch>`) does not check worktree ownership the way `git branch -f`
-// does, so without this check a reviewer could move a worker's checked-out branch from its own checkout and never reach the refusal
-// below. HEAD and a branch checked out nowhere (a scratch branch, the reviewer's own) still move.
-const reviewerGuardOwnCheck = `[ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && { for r in $moves; do case "$r" in refs/heads/*) ;; *) continue;; esac; ` +
+// the worker, and only while the server's own-worktree fact grants it: the variable OwnWorktreeEnvName is a tri-state on
+// the wire (unset on an older server's delivery, 1 or 0 on a newer one), and the exemption stands when the variable is
+// unset — the permissive fallback an older server's delivery must keep — or when it names exactly 1; any set value other
+// than 1 (a 0, an empty one, garbage) closes it, so the gate reads `= 1` and never fails open on a value it does not know.
+// When the variable names 0 the server has said this checkout is not the reviewer's own worktree (a sweep pointed the
+// reviewer back at the room's shared worktree, which is a linked worktree of
+// the project and would otherwise pass the two -ef tests), so the condition does not hold and the reviewer's tail below refuses
+// every move, in the shared worktree and in the project's main checkout alike. When the reviewer's own checkout IS the project's
+// main checkout (a reviewer that was given no worktree of its own), the linked-worktree condition does not hold either way and
+// the tail refuses every move there, HEAD-only ones included. Even in its own linked worktree a branch that another worktree of
+// this repository has checked out is not the reviewer's to move: low-level plumbing (`git update-ref refs/heads/<branch>`) does
+// not check worktree ownership the way `git branch -f` does, so without this check a reviewer could move a worker's checked-out
+// branch from its own checkout and never reach the refusal below. HEAD and a branch checked out nowhere (a scratch branch, the
+// reviewer's own) still move.
+const reviewerGuardOwnCheck = `[ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && [ "${` + OwnWorktreeEnvName + `-1}" = 1 ] && { for r in $moves; do case "$r" in refs/heads/*) ;; *) continue;; esac; ` +
 	`wt=$(git worktree list --porcelain 2>/dev/null | awk -v r="$r" '$1=="worktree"{w=$2} $1=="branch"&&$2==r{print w}'); [ -n "$wt" ] || continue; ` +
 	`[ "$wt" -ef "$here" ] && continue; ` +
 	`echo "aimebu: refused: the branch $r is checked out in another checkout ($wt), and a reviewer never moves a branch there. Work in your own checkout: $own" >&2; return 1; done; return 0; }; `
@@ -149,9 +157,11 @@ const checkoutGuardTail = `[ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || r
 // When the checkout git runs in IS the one the guard named for the reviewer but is the project's main checkout — a reviewer that was given no
 // worktree of its own, or one a sweep pointed back at the room's checkout — the own-check exemption above does not apply and this tail
 // refuses there as well: the main checkout is never a reviewer's to move, and its scratch work goes in a clone under a scratch directory
-// (its own `git worktree add` is refused, since it writes the new worktree's HEAD from inside it).
+// (its own `git worktree add` is refused, since it writes the new worktree's HEAD from inside it). The tail tells the two shapes of that
+// refusal apart: when the own-worktree fact names 0 and the checkout is a linked worktree after all, the checkout is the room's shared one
+// (the swept reviewer), and the refusal says so instead of calling it the project's main checkout.
 const reviewerGuardTail = `[ -n "$moves" ] || return 0; ` +
-	`if [ "$here" -ef "$own" ]; then echo "aimebu: refused: $here is the project's main checkout, which is never a reviewer's to move: a reviewer's own checkout is only ever a linked worktree made for it. Work in a temporary clone of your own checkout under a scratch directory, and move HEAD or a branch there." >&2; return 1; fi; ` +
+	`if [ "$here" -ef "$own" ]; then if [ ! "$gd" -ef "$cd" ]; then echo "aimebu: refused: $here is a linked worktree the server has not made yours (the own-worktree fact does not grant it), and a reviewer never moves HEAD or a branch in a checkout that is not its own. Work in a temporary clone of your own checkout under a scratch directory, and move HEAD or a branch there." >&2; return 1; fi; echo "aimebu: refused: $here is the project's main checkout, which is never a reviewer's to move: a reviewer's own checkout is only ever a linked worktree made for it. Work in a temporary clone of your own checkout under a scratch directory, and move HEAD or a branch there." >&2; return 1; fi; ` +
 	`echo "aimebu: refused: $here is not your checkout, and a reviewer never moves HEAD or a branch in another checkout, the worker's worktree included. Your own checkout is $own: move it to the commit under review with git checkout --detach <commit> there, and keep any scratch work in a clone of your own." >&2; return 1; }; g`
 
 // IsReviewerRole says whether a role key names a reviewer: the reviewer role or one of its specialists ("sec-reviewer", "test-reviewer",

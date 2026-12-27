@@ -1543,3 +1543,95 @@ func TestGitShimVersionDependentFlagsWithAnOldGit(t *testing.T) {
 	t.Run("range review holes", func(t *testing.T) { TestGitShimRangeReviewHoles(t) })
 	t.Run("review round holes", func(t *testing.T) { TestGitShimReviewRoundHoles(t) })
 }
+
+// shimmedFactEnv gives the environment GuardEnv builds for a reviewer in worktree with the deliver's own-worktree fact on the
+// spec (nil: the field an older server leaves absent), with the process's own environment underneath.
+func shimmedFactEnv(t *testing.T, worktree string, own *bool) []string {
+	t.Helper()
+	spec := workerSpec(worktree, "reviewer")
+	spec.AgentOwnWorktree = own
+	env := GuardEnv(spec, os.Environ(), false, "")
+	has := false
+	for _, item := range env {
+		has = has || strings.HasPrefix(item, "PATH=")
+	}
+	if !has {
+		t.Fatal("the guard environment carries no PATH")
+	}
+	return env
+}
+
+// shimmedFactValueEnv is shimmedFactEnv for a reviewer whose spec carries no fact, with an arbitrary value written over the
+// own-worktree variable (the empty and garbage spellings a broken delivery could carry).
+func shimmedFactValueEnv(t *testing.T, worktree, value string) []string {
+	return append(shimmedFactEnv(t, worktree, nil), OwnWorktreeEnvName+"="+value)
+}
+
+// The reviewer's shim exemption follows the own-worktree fact the environment names (AIMEBU_GUARD_OWN_WORKTREE), like the
+// reviewer's hook: with the fact true, or absent (an older server's delivery, the permissive fallback), the exemption is the
+// linked worktree's alone as before; with the fact false — or any set value other than 1, an empty one or garbage included —
+// the server has not granted
+// this checkout, so the tree-writing subcommand is refused before git runs — in the reviewer's own linked worktree, and in the room's shared
+// one (the worker's, a linked worktree of the project) that a sweep points a reviewer back at. The project's main checkout is
+// refused in every state.
+func TestGitShimReviewerExemptionFollowsTheOwnWorktreeFact(t *testing.T) {
+	main, workerTree := filesFixture(t)
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	one, zero := true, false
+	env1 := shimmedFactEnv(t, reviewerTree, &one)
+	if out, ok := shGit(t, reviewerTree, env1, "git checkout -q --detach HEAD~1 && git checkout -q --detach task"); !ok {
+		t.Fatalf("the reviewer's own worktree with the fact true was refused: %s", out)
+	}
+	env0 := shimmedFactEnv(t, reviewerTree, &zero)
+	before := checkoutState(t, reviewerTree)
+	out, ok := shGit(t, reviewerTree, env0, "git checkout -q --detach HEAD~1")
+	if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+		t.Fatalf("the reviewer's own worktree with the fact false: ok=%t out=%q", ok, out)
+	}
+	if after := checkoutState(t, reviewerTree); after != before {
+		t.Fatalf("the reviewer's own worktree changed through the fact-false detach:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	envSwept := shimmedFactEnv(t, workerTree, &zero)
+	wbefore := checkoutState(t, workerTree)
+	out, ok = shGit(t, workerTree, envSwept, "git checkout -q --detach HEAD~1")
+	if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+		t.Fatalf("the room's shared worktree with the fact false: ok=%t out=%q", ok, out)
+	}
+	if wafter := checkoutState(t, workerTree); wafter != wbefore {
+		t.Fatalf("the room's shared worktree changed through the fact-false detach:\nbefore:\n%s\nafter:\n%s", wbefore, wafter)
+	}
+	envOld := shimmedFactEnv(t, workerTree, nil)
+	if out, ok := shGit(t, workerTree, envOld, "git checkout -q --detach HEAD~1"); !ok {
+		t.Fatalf("the room's shared worktree with the fact absent (the permissive fallback) was refused: %s", out)
+	}
+	// Any set value other than 1 closes the exemption too: an empty value and garbage are set values, and the gate reads = 1
+	// so neither fails open.
+	for name, value := range map[string]string{"empty": "", "garbage": "maybe"} {
+		out, ok = shGit(t, reviewerTree, shimmedFactValueEnv(t, reviewerTree, value), "git checkout -q --detach HEAD~1")
+		if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+			t.Fatalf("the reviewer's own worktree with the fact %s: ok=%t out=%q", name, ok, out)
+		}
+		out, ok = shGit(t, workerTree, shimmedFactValueEnv(t, workerTree, value), "git checkout -q --detach HEAD~1")
+		if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+			t.Fatalf("the room's shared worktree with the fact %s: ok=%t out=%q", name, ok, out)
+		}
+	}
+	// A working-file-only move is caught by the closed exemption the same way a HEAD move is.
+	out, ok = shGit(t, reviewerTree, env0, "git restore a.txt")
+	if ok || !strings.Contains(out, "a linked worktree the server has not made yours") {
+		t.Fatalf("a working-file-only restore in the reviewer's own worktree with the fact false: ok=%t out=%q", ok, out)
+	}
+	out, ok = shGit(t, main, env0, "git checkout -q --detach HEAD~1")
+	if ok || !strings.Contains(out, "a reviewer never changes another checkout's files or index") {
+		t.Fatalf("the main checkout with the fact false: ok=%t out=%q", ok, out)
+	}
+	// A reviewer whose own checkout IS the main checkout, with the fact false: the shim's main wording stands (the fact-denied
+	// wording is for a linked worktree, and main is not one).
+	out, ok = shGit(t, main, shimmedFactEnv(t, main, &zero), "git checkout -q --detach HEAD~1")
+	if ok || !strings.Contains(out, "a reviewer never changes its working files, index, HEAD or a branch") {
+		t.Fatalf("the reviewer's own main checkout with the fact false: ok=%t out=%q", ok, out)
+	}
+}
