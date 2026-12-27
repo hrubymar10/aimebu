@@ -159,7 +159,7 @@ func commandGuardServer(t *testing.T, status int, body string, stdin string) (st
 	script := commandGuardScript(server.URL, patternPath,
 		`{"decision":"block","reason":"matched"}`,
 		`{"decision":"block","reason":"failed"}`)
-	if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+	if err := testenv.WriteExecutable(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(scriptPath)
@@ -226,7 +226,7 @@ func TestCommandGuardHookRefusesWithoutAKey(t *testing.T) {
 	scriptPath := filepath.Join(dir, "hook.sh")
 	script := commandGuardScript(server.URL, filepath.Join(dir, "patterns"),
 		`{"deny":"matched"}`, `{"deny":"failed"}`)
-	if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+	if err := testenv.WriteExecutable(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(scriptPath)
