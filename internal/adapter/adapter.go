@@ -108,7 +108,13 @@ type TurnSpec struct {
 	AgentOwnWorktree *bool
 	// ToolCatalogRev is the revision of the toolbox's tool catalogue the server serves for this turn (agenttools.CatalogRevision); empty from an
 	// older server. The supervisor compares it with the one a warm process was started under: a harness lists its tools once, at launch.
-	ToolCatalogRev        string
+	ToolCatalogRev string
+	// JoinedRoomWorktrees are the ready worktree paths, on the agent's machine, of the rooms the agent belongs to now
+	// (Delivery.JoinedRoomWorktrees): the OpenCode adapter allows external_directory under each of them.
+	JoinedRoomWorktrees []string
+	// MainCheckoutPath is the project's main checkout folder on the agent's machine (Delivery.MainCheckoutPath): the OpenCode
+	// adapter never allows it for a non-lead.
+	MainCheckoutPath      string
 	NotesJSON             json.RawMessage
 	ContextJSON           json.RawMessage
 	AllowedTools          []string

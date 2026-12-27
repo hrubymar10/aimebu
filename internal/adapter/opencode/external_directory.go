@@ -24,12 +24,45 @@ func externalDirectoryPermission(spec adapter.TurnSpec, docker bool, visibleRunt
 func readableRoots(spec adapter.TurnSpec, docker bool, visibleRuntime string) []string {
 	var roots []string
 	seen := map[string]struct{}{}
+	mainRoots := projectMainRoots(spec, docker)
+	samePath := func(a, b string) bool {
+		left, right := filepath.Clean(a), filepath.Clean(b)
+		if left == right {
+			return true
+		}
+		leftResolved, leftErr := filepath.EvalSymlinks(left)
+		rightResolved, rightErr := filepath.EvalSymlinks(right)
+		switch {
+		case leftErr == nil && rightErr == nil:
+			return filepath.Clean(leftResolved) == filepath.Clean(rightResolved)
+		case leftErr == nil:
+			return filepath.Clean(leftResolved) == right
+		case rightErr == nil:
+			return left == filepath.Clean(rightResolved)
+		default:
+			return false
+		}
+	}
+	isMainCheckout := func(root string) bool {
+		if spec.AgentIsLead {
+			return false
+		}
+		for _, main := range mainRoots {
+			if samePath(root, main) {
+				return true
+			}
+		}
+		return false
+	}
 	add := func(root string) {
 		if root == "" {
 			return
 		}
 		root = filepath.Clean(root)
 		if !filepath.IsAbs(root) {
+			return
+		}
+		if isMainCheckout(root) {
 			return
 		}
 		if _, ok := seen[root]; ok {
@@ -65,9 +98,19 @@ func readableRoots(spec adapter.TurnSpec, docker bool, visibleRuntime string) []
 		}
 	}
 	if docker && spec.VisibleCheckoutPath != "" {
-		add(spec.VisibleCheckoutPath)
+		// The visible path names the same host checkout; a non-lead never opens the project's main checkout even when its
+		// checkout is that folder, so skip both spellings together.
+		if spec.AgentIsLead || spec.MainCheckoutPath == "" || !samePath(spec.CheckoutPath, spec.MainCheckoutPath) {
+			add(spec.VisibleCheckoutPath)
+		}
 	} else {
 		addHost(spec.CheckoutPath)
+	}
+	// Every room worktree the agent belongs to on its machine is readable and writable for the turn, along with the current
+	// checkout. The server rebuilds this list on every delivery; OpenCode has no warm process, so each turn writes a fresh
+	// inline config and the rule map never goes stale.
+	for _, root := range spec.JoinedRoomWorktrees {
+		addHost(root)
 	}
 	if docker {
 		for _, root := range spec.LauncherReadableRoots {
@@ -79,6 +122,44 @@ func readableRoots(spec adapter.TurnSpec, docker bool, visibleRuntime string) []
 			add(visibleRuntime)
 		} else {
 			addHost(visibleRuntime)
+		}
+	}
+	return roots
+}
+
+// projectMainRoots lists the host and (container-visible) spellings of the project's main checkout that a non-lead must never be
+// allowed: the configured path, its symlink-resolved spelling when it exists, and each docker translation through the launcher's
+// path map. Empty when the server sent none (an older server), which keeps the older behavior.
+func projectMainRoots(spec adapter.TurnSpec, docker bool) []string {
+	if spec.MainCheckoutPath == "" {
+		return nil
+	}
+	var roots []string
+	seen := map[string]struct{}{}
+	add := func(root string) {
+		if root == "" {
+			return
+		}
+		root = filepath.Clean(root)
+		if !filepath.IsAbs(root) {
+			return
+		}
+		if _, ok := seen[root]; ok {
+			return
+		}
+		seen[root] = struct{}{}
+		roots = append(roots, root)
+	}
+	spellings := []string{spec.MainCheckoutPath}
+	if resolved, err := filepath.EvalSymlinks(spec.MainCheckoutPath); err == nil && filepath.Clean(resolved) != filepath.Clean(spec.MainCheckoutPath) {
+		spellings = append(spellings, filepath.Clean(resolved))
+	}
+	for _, spelling := range spellings {
+		add(spelling)
+		if docker {
+			if visible, ok := visibleRoot(spec.LauncherPathMaps, spelling); ok {
+				add(visible)
+			}
 		}
 	}
 	return roots

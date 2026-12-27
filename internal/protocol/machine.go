@@ -419,13 +419,17 @@ type Frame struct {
 	// ToolCatalogRev, on a delivery: see Delivery.ToolCatalogRev.
 	ToolCatalogRev string `json:"tool_catalog_rev,omitempty"`
 	// ProjectSlug, on a delivery: see Delivery.ProjectSlug.
-	ProjectSlug     string   `json:"project_slug,omitempty"`
-	CheckoutPath    string   `json:"checkout_path,omitempty"`
-	CanonicalPath   string   `json:"canonical_path,omitempty"`
-	DirectoryNames  []string `json:"directory_names,omitempty"`
-	DirectoryPrefix string   `json:"directory_prefix,omitempty"`
-	RoomID          string   `json:"room_id,omitempty"`
-	BaseRef         string   `json:"base_ref,omitempty"`
+	ProjectSlug string `json:"project_slug,omitempty"`
+	// JoinedRoomWorktrees, on a delivery: see Delivery.JoinedRoomWorktrees.
+	JoinedRoomWorktrees []string `json:"joined_room_worktrees,omitempty"`
+	// MainCheckoutPath, on a delivery: see Delivery.MainCheckoutPath.
+	MainCheckoutPath string   `json:"main_checkout_path,omitempty"`
+	CheckoutPath     string   `json:"checkout_path,omitempty"`
+	CanonicalPath    string   `json:"canonical_path,omitempty"`
+	DirectoryNames   []string `json:"directory_names,omitempty"`
+	DirectoryPrefix  string   `json:"directory_prefix,omitempty"`
+	RoomID           string   `json:"room_id,omitempty"`
+	BaseRef          string   `json:"base_ref,omitempty"`
 	// BaseCommit, on a worktree remove or inspect action, is the room's recorded base commit: the merged rule also counts a branch
 	// whose tree is exactly that commit's tree. An older supervisor ignores the field and keeps more worktrees.
 	BaseCommit string `json:"base_commit,omitempty"`
@@ -802,7 +806,7 @@ type CapabilityReport struct {
 
 func DeliverFrame(d Delivery) Frame {
 	agent := d.Agent
-	f := Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, AgentOwnWorktree: d.AgentOwnWorktree, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
+	f := Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, AgentOwnWorktree: d.AgentOwnWorktree, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug, JoinedRoomWorktrees: d.JoinedRoomWorktrees, MainCheckoutPath: d.MainCheckoutPath}
 	if d.Compaction != nil {
 		f.Compaction = d.Compaction
 	}
@@ -828,7 +832,7 @@ func (f Frame) Delivery() Delivery {
 	if f.Agent != nil {
 		agent = *f.Agent
 	}
-	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, AgentOwnWorktree: f.AgentOwnWorktree, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, Compaction: frameCompactionSetting(f.Compaction), DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
+	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, AgentOwnWorktree: f.AgentOwnWorktree, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, Compaction: frameCompactionSetting(f.Compaction), DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug, JoinedRoomWorktrees: f.JoinedRoomWorktrees, MainCheckoutPath: f.MainCheckoutPath}
 }
 
 type HelloAgent struct {
@@ -924,6 +928,16 @@ type Delivery struct {
 	// ProjectSlug is the agent's project name, for the supervisor's turn-failure log lines, which name the project as well as the agent and
 	// turn. An older server sends none; the supervisor omits the suffix for a delivery without it.
 	ProjectSlug string `json:"project_slug,omitempty"`
+	// JoinedRoomWorktrees are the ready worktree paths, on the agent's machine, of the rooms the agent is a member of now. The
+	// store rebuilds the list on every PrepareDispatch from the active membership rows; another machine's worktree, a room without
+	// a ready worktree, and a non-lead's project main checkout are left out. The OpenCode adapter allows external_directory access
+	// under each path and its symlink spelling; OpenCode has no warm process, so the rule map is rebuilt every turn. An older
+	// supervisor ignores the field; an older server sends none.
+	JoinedRoomWorktrees []string `json:"joined_room_worktrees,omitempty"`
+	// MainCheckoutPath is the project's main checkout folder on the agent's machine (the host project folder, or the machine's mapped
+	// project folder). The OpenCode adapter never allows it for a non-lead, even when the current checkout sits there. An older
+	// supervisor ignores the field; an older server sends none.
+	MainCheckoutPath string `json:"main_checkout_path,omitempty"`
 }
 
 // KeepAliveSettings says when an idle agent's prompt cache is kept warm with a ping: every IntervalSeconds after its last turn (0 is off), until

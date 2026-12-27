@@ -1349,13 +1349,25 @@ Normal turns run with `--auto` (permissions not explicitly denied are
 approved, like the Claude and Codex bypass modes) and get the aimebu MCP
 toolbox over HTTP through an inline `OPENCODE_CONFIG_CONTENT` with the agent's
 private bearer. The inline `permission.external_directory` object allows
-`<root>/*` for the checkout as the launcher sees it and OpenCode's private
+`<root>/*` for the turn's checkout and for every room worktree the agent is
+currently a member of on its machine (the delivery's `joined_room_worktrees`,
+built on every dispatch from active `room_member` rows and ready
+`room_worktree_instance` paths on that machine), plus OpenCode's private
 runtime and state root, plus, on containerized turns only, each launcher
-visible root and path-map host, each in both its configured and
-symlink-resolved spelling, with a catch-all `*` deny. Native turns receive no
-launcher roots: only their checkout and runtime/state root are allowed. It
+visible root and path-map host; each root is listed in both its configured and
+symlink-resolved spelling, translated through the launcher's path map on
+containerized turns (an unmapped joined worktree keeps its own path), with a
+catch-all `*` deny. Native turns receive no launcher roots: only their
+checkout, joined room worktrees, and runtime/state root are allowed. It never
+allows the project's main checkout (the delivery's `main_checkout_path`, in
+either spelling or container translation) for a non-lead: a joined room record
+naming it is excluded and a non-lead whose current checkout sits there gets no
+rule for it, while a lead keeps the main checkout when it is its checkout. It
 does not allow the machine temp directory, aimebu's config directory, command
-logs, or other checkout paths. OpenCode's glob `*` crosses path separators, so
+logs, or checkouts the agent is not a member of. The rule map is built for
+every turn, and OpenCode has no warm process (only Claude and Codex are warm
+adapters), so a join, a leave or a moved checkout reaches the next turn with
+no restart detector. OpenCode's glob `*` crosses path separators, so
 each rule covers nested paths, and the last matching rule wins (the JSON writer
 sorts `*` before the absolute paths, so the allow rules follow the deny). Every
 unlisted external path is denied rather than raising a permission ask that no

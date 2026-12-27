@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,6 +68,10 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			return err
 		}
 		reviewer, err := tx.roleIDIsReviewer(roleID)
+		if err != nil {
+			return err
+		}
+		joinedWorktrees, mainCheckout, err := tx.deliveryWorktrees(projectID, agentID, machineID, lead)
 		if err != nil {
 			return err
 		}
@@ -356,7 +361,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: special.ID, Providers: providers,
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
 				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, RoleKey: roleKey, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON, AllowedTools: allowedTools,
-				NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
+				NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, JoinedRoomWorktrees: joinedWorktrees, MainCheckoutPath: mainCheckout, CompactSession: special.CompactSession}
 			if own, wtErr := tx.agentCheckoutIsOwnWorktree(agentID, checkoutPath); wtErr != nil {
 				return wtErr
 			} else {
@@ -770,7 +775,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		}
 		delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: turn.ID, Mode: adapter.ModeNormal, Notes: notes, Providers: providers,
 			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, RoleKey: roleKey, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON,
-			NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer}
+			NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, JoinedRoomWorktrees: joinedWorktrees, MainCheckoutPath: mainCheckout}
 		if own, wtErr := tx.agentCheckoutIsOwnWorktree(agentID, checkoutPath); wtErr != nil {
 			return wtErr
 		} else {
@@ -783,6 +788,102 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		return nil
 	})
 	return delivery, ready, err
+}
+
+// deliveryWorktrees builds the joined-room worktree list and the project's main checkout path on the agent's machine for one
+// delivery. The list is read inside the dispatch transaction from the same active room_member rows membership uses, so a join or
+// a leave or a moved worktree reaches the next turn with no cache. Only ready room_worktree_instance rows with a non-empty path on
+// the agent's machine count: another machine's instance is a path that machine sees, a room without a ready worktree contributes
+// nothing, and a missing folder is still listed (the server does not probe the folder's existence here). The project's main
+// checkout (the host project folder, or the machine's mapped project folder) is left out of the list for a non-lead, compared by
+// clean spelling and, on the host, by symlink-resolved spelling, and is carried separately so the adapter keeps a non-lead's
+// current checkout from opening it too.
+func (tx *Tx) deliveryWorktrees(projectID, agentID, machineID string, lead bool) ([]string, string, error) {
+	mainCheckout, host, err := tx.projectMainCheckout(projectID, machineID)
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT i.canonical_path FROM room_member m
+		JOIN room r ON r.id=m.room_id
+		JOIN room_worktree_instance i ON i.room_id=r.id AND i.machine_id=?
+		WHERE m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL
+			AND i.state='ready' AND i.canonical_path!=''
+		ORDER BY r.created_at,r.id,i.canonical_path`, machineID, agentID)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	joined := []string{}
+	seen := map[string]bool{}
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, "", err
+		}
+		if !lead && sameCheckoutFolder(host, path, mainCheckout) {
+			continue
+		}
+		clean := filepath.Clean(path)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		joined = append(joined, clean)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	return joined, mainCheckout, nil
+}
+
+// projectMainCheckout is the project's main checkout folder on machineID: the project's own folder on the host, or the machine's
+// mapped project folder on another machine. Empty when the project has no folder on that machine.
+func (tx *Tx) projectMainCheckout(projectID, machineID string) (string, bool, error) {
+	var projectFolder, mapped string
+	var host bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.folder,m.is_host,COALESCE(f.folder,'')
+		FROM project p JOIN machine m ON m.id=? LEFT JOIN project_machine_folder f ON f.project_id=p.id AND f.machine_id=m.id
+		WHERE p.id=?`, machineID, projectID).Scan(&projectFolder, &host, &mapped)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	folder := mapped
+	if host {
+		folder = projectFolder
+	}
+	if folder == "" {
+		return "", host, nil
+	}
+	return filepath.Clean(folder), host, nil
+}
+
+// sameCheckoutFolder says two folders name the same directory. Only the host's filesystem can be resolved from the server;
+// another machine's paths compare by clean spelling.
+func sameCheckoutFolder(host bool, a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	spellings := func(path string) []string {
+		clean := filepath.Clean(path)
+		out := []string{clean}
+		if host {
+			if resolved, err := filepath.EvalSymlinks(clean); err == nil && filepath.Clean(resolved) != clean {
+				out = append(out, filepath.Clean(resolved))
+			}
+		}
+		return out
+	}
+	for _, left := range spellings(a) {
+		for _, right := range spellings(b) {
+			if left == right {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // agentRoomSnapshot names every open room membership, including restricted
