@@ -41,6 +41,7 @@ for (const bad of [{ costMode: 'custom', cost: '' }, { costMode: 'custom', cost:
 }
 
 assert.deepEqual(plain(m.detailsView({ role: 'owner' }, false)), { canName: true, canFolder: false, archived: false, status: 'Only an admin can change the folder.' });
+assert.deepEqual(plain(m.detailsView({ role: 'owner', folder_in_use: true }, true)), { canName: true, canFolder: false, archived: false, status: 'The folder is fixed while this project has agents or worktrees; stopped agents count too. Remove those agents and their worktrees to change it.' });
 assert.deepEqual(plain(m.detailsView({ role: 'viewer' }, true)), { canName: true, canFolder: true, archived: false, status: '' });
 assert.deepEqual(plain(m.detailsView({ role: 'viewer', archived_at: 'x' }, false)), { canName: false, canFolder: false, archived: true, status: 'Only the project owner can change these.' });
 assert.deepEqual(plain(m.detailsView(undefined, true)), { canName: false, canFolder: false, archived: false, status: '' });

@@ -1204,7 +1204,8 @@ as a path is typed, using the machine that holds the folder. Tab completes the
 highlighted or first suggestion and keeps focus in the field; `/` after a
 complete directory name accepts it and continues to the next level. The
 folder is read-only with an inline reason while agents or worktrees depend
-on it. The project details Save button is disabled until an editable field
+on it (stopped agents count too); remove those agents and their worktrees to
+change it. The project details Save button is disabled until an editable field
 changes. Room settings (one control size throughout; Kind and Room ID show only while the message debug
 inspector is on) offers
 Archive/Reopen for non-home rooms and, for a task room, a destructive

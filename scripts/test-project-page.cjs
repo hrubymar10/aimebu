@@ -1025,7 +1025,7 @@ async function main() {
       await admin.close();
       const occupied = await mount({ admin: true, folderInUse: true });
       await ready(occupied);
-      assert.deepEqual(await occupied.evaluate(() => [document.querySelector('#project-details-folder').readOnly, document.querySelector('#project-details-status').textContent]), [true, 'The folder is fixed while this project has agents or worktrees.']);
+      assert.deepEqual(await occupied.evaluate(() => [document.querySelector('#project-details-folder').readOnly, document.querySelector('#project-details-status').textContent]), [true, 'The folder is fixed while this project has agents or worktrees; stopped agents count too. Remove those agents and their worktrees to change it.']);
       await occupied.close();
       const viewer = await mount({ role: 'viewer' });
       await ready(viewer);

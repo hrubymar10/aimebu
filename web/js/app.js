@@ -1,6 +1,7 @@
 import { nativeMode } from './native-bridge.js';
 import './dialog-focus.js';
 import './backdrop-close.js';
+import './readonly-key-guard.js';
 import { request, setSession, clearSession, currentUser, rights, isNetworkError, onSessionLost, isSessionLost } from './api.js';
 import { Sidebar } from './pages/sidebar/page.js';
 import { Chat } from './chat.js';
