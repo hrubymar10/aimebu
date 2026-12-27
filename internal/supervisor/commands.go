@@ -579,7 +579,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	// `git checkout` inside a job must not move the main checkout either, and the guard's hooks and the checkout name need no credential.
 	// The commit guard is not part of a job: its hooks authenticate as the agent, and a job gets none of the agent's keys (docs/contract.md,
 	// command_run), so a commit made inside a command is not checked against the owner's prohibited-substring list.
-	cmd.Env = adapter.CheckoutGuardEnv(c.commandGuardSpec(spec, docker), cmd.Env, docker != nil, guardCommand(docker))
+	cmd.Env = adapter.GuardEnv(c.commandGuardSpec(spec, docker), cmd.Env, docker != nil, guardCommand(docker))
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker != nil)
 	cmd.Env = adapter.MarkRunCommand(cmd.Env, docker != nil)
 	if docker != nil {
@@ -1321,6 +1321,18 @@ func (c *Client) commandGuardSpec(spec protocol.CommandSpec, docker *commandDock
 	if reviewer, known := c.reviewerAgents.Load(spec.AgentID); !known || reviewer.(bool) {
 		guard.AgentIsReviewer = true
 	}
+	// The own-worktree fact follows the same source, with the frame's field (a newer server's explicit answer) winning over the
+	// last admitted delivery's: the frame's field and the delivery's are each a tri-state, and only a present value reaches the
+	// guard environment. No delivery here, or one from an older server that named no field, leaves the variable unset — the
+	// guard's permissive fallback, the state an older server's worker always ran in; a false sets the variable to 0 and a true
+	// (the reviewer's own-worktree exemption needs an explicit 1) to 1.
+	if spec.AgentOwnWorktree != nil {
+		guard.AgentOwnWorktree = spec.AgentOwnWorktree
+	} else if own, known := c.ownWorktreeAgents.Load(spec.AgentID); known {
+		if p, isBool := own.(*bool); isBool {
+			guard.AgentOwnWorktree = p
+		}
+	}
 	if docker != nil {
 		guard.LauncherPath = docker.command
 		guard.LauncherArgs = append([]string(nil), docker.args...)
@@ -1529,8 +1541,11 @@ func (c *Client) commandReportFrame(ctx context.Context) (protocol.Frame, error)
 }
 
 // noteReviewer records whether a delivery names its agent a reviewer (the flag the server decides by role lineage, or the role key in the
-// turn context when the field is absent: adapter.IsReviewerRole), so the git guard of that agent's run_command jobs, which have neither,
-// is the reviewer's hook too: a reviewer's job must not move a ref in the worker's worktree any more than its turn may.
+// turn context when the field is absent: adapter.IsReviewerRole), and whether it says the agent's checkout is its own agent-worktree folder
+// (the deliver's agent_checkout_is_own_worktree; an older server sends none and the fact is not re-decided), so the git guard environment of
+// that agent's run_command jobs, which have neither, is the reviewer's hook too (a reviewer's job must not move a ref in the worker's
+// worktree any more than its turn may) and names the own-worktree fact.
 func (c *Client) noteReviewer(delivery protocol.Delivery, spec adapter.TurnSpec) {
 	c.reviewerAgents.Store(delivery.AgentID, delivery.AgentIsReviewer || adapter.IsReviewerRole(adapter.RoleOf(spec)))
+	c.ownWorktreeAgents.Store(delivery.AgentID, delivery.AgentOwnWorktree)
 }

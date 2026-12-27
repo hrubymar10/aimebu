@@ -695,16 +695,27 @@ func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// The resume activates the agent like person control does, so it holds the agent's own worktree lock from before the
+	// checkout refusal below to after the transaction that activates: an agent worktree sweep that is removing the worktree
+	// cannot interleave between the last-look guard and the activation. It is a no-op for an agent without a ready own
+	// worktree, so an unknown agent's 404 below is unaffected.
+	defer s.lockOwnWorktree(r.Context(), id)()
+	// The spawn refuses to seat an agent in the project's main checkout where a worktree could be held; an activation must not
+	// put one back there either, so the same refusal guards a lead's resume here (and a person's control resume in its own
+	// handler), under the lock taken above. An unknown agent skips the check: the transaction below answers 404 as before. The
+	// check also runs only for an agent of the caller's project — the transaction answers another project's agent with its
+	// 404, and the refusal must not tell a lead of another project more than that.
+	if card, cardErr := s.Store.AgentCardByID(r.Context(), id); cardErr == nil && card.ProjectID == caller.ProjectID {
+		if code, title, message, refused := s.agentActivationCheckoutRefusal(r.Context(), card); refused {
+			apiError(w, code, title, message)
+			return
+		}
+	}
 	requestBytes, _ := json.Marshal(struct {
 		AgentID string `json:"agent_id"`
 		Reason  string `json:"reason"`
 	}{id, req.Reason})
 	digestBytes := sha256.Sum256(requestBytes)
-	// The resume activates the agent like person control does, so it holds the agent's own worktree lock the same way: the
-	// lock is taken here, after the request's own checks and just before the transaction that activates, so an agent worktree
-	// sweep that is removing the worktree cannot interleave between the last-look guard and the activation. It is a no-op for
-	// an agent without a ready own worktree.
-	defer s.lockOwnWorktree(r.Context(), id)()
 	result, reused, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "control", Key: key, Digest: hex.EncodeToString(digestBytes[:])}, func(tx *store.Tx) (string, error) {
 		// Resuming starts the agent again on the machine it was spawned on: a machine that is not the host is refused while remote

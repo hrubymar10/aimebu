@@ -101,6 +101,11 @@ type TurnSpec struct {
 	// AgentIsReviewer says the turn's agent's role is the reviewer role or extends it; the checkout guard then refuses its ref moves in every
 	// checkout but its own. A turn that does not say falls back to the role key in the context (IsReviewerRole).
 	AgentIsReviewer bool
+	// AgentOwnWorktree says the turn's agent's checkout is its own agent-worktree folder (the deliver's
+	// agent_checkout_is_own_worktree): the guard's environment names it true, so the guard can tell a reviewer in a worktree of
+	// its own from one that shares a checkout. A pointer, like the wire field: a newer server always names it (false included),
+	// an older server names nothing, and an absent field leaves the guard's variable unset (its permissive fallback stands).
+	AgentOwnWorktree *bool
 	// ToolCatalogRev is the revision of the toolbox's tool catalogue the server serves for this turn (agenttools.CatalogRevision); empty from an
 	// older server. The supervisor compares it with the one a warm process was started under: a harness lists its tools once, at launch.
 	ToolCatalogRev        string

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -310,6 +311,7 @@ func (s *Server) ensureRoomWorktree(ctx context.Context, room store.Room, machin
 	}
 	result, err := s.machineWorktree(ctx, machine, root, room.ID, item.BaseRef, "ensure_guarded", false)
 	if err != nil {
+		err = nameRoomWorktreeInConflict(root, room.ID, err)
 		prior, found, lookupErr := s.Store.RoomWorktree(ctx, room.ID, machine.ID)
 		state := "failed"
 		baseCommit := item.BaseCommit
@@ -333,11 +335,29 @@ func (s *Server) ensureRoomWorktree(ctx context.Context, room store.Room, machin
 	return item, err
 }
 
+// nameRoomWorktreeInConflict appends the room worktree's folder and the way out to a branch_conflict refusal that does not
+// already name the folder (the guarded ensure's own refusals do): a leftover worktree on another branch or in a detached
+// HEAD blocks every later spawn of the room until it is removed or returned to the room branch, and the refusal is where
+// the person learns which folder that is.
+func nameRoomWorktreeInConflict(root, roomID string, err error) error {
+	var werr *worktree.Error
+	if !errors.As(err, &werr) || werr.Code != "branch_conflict" {
+		return err
+	}
+	path, pathErr := worktree.RoomWorktreePath(root, roomID)
+	if pathErr != nil || strings.Contains(err.Error(), path) {
+		return err
+	}
+	return fmt.Errorf("%w; the room's worktree is %s: remove that folder (git worktree remove --force, run in the project folder) or put it back on the room branch, then retry", err, path)
+}
+
 // roomCheckoutPath says where an agent spawned into a room works. For a task room the first spawn decides (a worktree, or the project
 // folder) and the decision is kept, so a room is never split between the two: a repository that gets its first commit after an agent
 // fell back to the project folder does not give the next agent a worktree. Task rooms get a worktree by default (project worktree_mode
-// "auto", room created after that took effect); if one cannot be made, for any reason, the room uses the project folder and the
-// half-made request is dropped. An explicit request still reports its failure.
+// "auto", room created after that took effect); when the folder cannot hold one at all (not a Git root, or an unborn HEAD to branch
+// from) the room uses the project folder and the half-made request is dropped. Every other ensure failure is returned, so the spawn
+// is refused or can be retried, instead of being answered with the project's main checkout and kept there for good. An explicit
+// request still reports its failure.
 func (s *Server) roomCheckoutPath(ctx context.Context, room store.Room, machine store.Machine, optIn bool, baseRef string) (string, *store.RoomWorktree, error) {
 	if room.Kind != "task" {
 		return s.checkoutPathFor(ctx, room, machine, optIn, baseRef)
@@ -379,8 +399,16 @@ func (s *Server) roomCheckoutPath(ctx context.Context, room store.Room, machine 
 		if ctx.Err() != nil {
 			return "", nil, ctx.Err()
 		}
-		if cancelErr := s.Store.CancelRoomWorktree(ctx, room.ID); cancelErr != nil && !errors.Is(cancelErr, store.ErrConflict) {
-			return "", nil, cancelErr
+		if autoWorktreeFallback(err, baseRef) {
+			// The folder cannot hold a worktree at all, so the undecided room settles on the project folder as it always has.
+			if cancelErr := s.Store.CancelRoomWorktree(ctx, room.ID); cancelErr != nil && !errors.Is(cancelErr, store.ErrConflict) {
+				return "", nil, cancelErr
+			}
+		} else {
+			// A leftover detached worktree, an unadmitted machine, a lost base: refusing keeps the decision open, so a fix
+			// (or the machine's admission) is followed by a retry that makes the worktree, instead of pinning every later
+			// spawn of the room to the project's main checkout.
+			return "", nil, err
 		}
 	}
 	path, item2, err := s.projectCheckoutPath(ctx, room, machine)
@@ -393,18 +421,56 @@ func (s *Server) roomCheckoutPath(ctx context.Context, room store.Room, machine 
 	return path, item2, nil
 }
 
-// existingCheckoutPath is where an agent of the room goes when its own worktree is gone: the room's ready worktree if it has one, else the
-// project folder. It only reads, so it works for a room that is archived and never makes a worktree as a side effect.
-func (s *Server) existingCheckoutPath(ctx context.Context, room store.Room, machine store.Machine) (string, error) {
+// autoWorktreeFallback says whether an automatic worktree's ensure failed for a reason that means the machine can never
+// hold the room's worktree, so the undecided room falls back to the project folder and keeps that decision: the folder is
+// not the root of a Git repository (or Git cannot use it), the repository has no commit yet for the room branch to start
+// from (an empty base ref whose HEAD is unborn), or the machine's supervisor predates worktree support (or its scratch
+// directories) altogether. Every other failure — a leftover detached worktree, an unadmitted machine, a base the room
+// recorded that no longer resolves — stays an error the spawn reports, so a fix is followed by a retry.
+func autoWorktreeFallback(err error, baseRef string) bool {
+	if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, errWorktreeScratchUnsupported) {
+		return true
+	}
+	var werr *worktree.Error
+	if !errors.As(err, &werr) {
+		return false
+	}
+	switch werr.Code {
+	case "not_git_repo", "not_git_root", "git_unusable":
+		return true
+	case "invalid_base":
+		// An unborn HEAD can only be named by the empty base ref: a recorded base that no longer resolves is a lost
+		// base, and the room waits for a fix instead of quietly leaving the repository.
+		return baseRef == ""
+	}
+	return false
+}
+
+// existingCheckoutPath is where an agent of the room goes when its own worktree is gone: the room's worktree when one exists on
+// disk — ready, or preserved (a removal was refused because content was kept, so the folder is still there) — else the project
+// folder. The recorded state is trusted only where the server can walk the folder: on the host a stale row (a preserved or
+// ready worktree whose folder was since taken away) is passed over, so a destination that is not there is never offered. A
+// remote machine's folder is the supervisor's knowledge; the removal this answer feeds answers for it there. The second answer
+// says whether that fallback is sound: the project folder is where the agent can go when the room has
+// no worktree on disk, but while the project could hold worktrees it is the project's main checkout, and an agent sent there
+// stays there for good (a resume keeps the stored checkout, and adding the agent to another room never moves it) — a caller
+// that must not seat an agent in the main checkout leaves the agent's own worktree alone instead. It only reads, so it works
+// for a room that is archived and never makes a worktree as a side effect.
+func (s *Server) existingCheckoutPath(ctx context.Context, room store.Room, machine store.Machine) (string, bool, error) {
 	item, exists, err := s.Store.RoomWorktree(ctx, room.ID, machine.ID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if exists && item.State == "ready" && item.Path != "" {
-		return item.Path, nil
+	if exists && (item.State == "ready" || item.State == "preserved") && item.Path != "" {
+		if !machine.IsHost {
+			return item.Path, true, nil
+		}
+		if _, statErr := os.Stat(item.Path); statErr == nil {
+			return item.Path, true, nil
+		}
 	}
 	path, _, err := s.projectCheckoutPath(ctx, room, machine)
-	return path, err
+	return path, false, err
 }
 
 func (s *Server) projectCheckoutPath(ctx context.Context, room store.Room, machine store.Machine) (string, *store.RoomWorktree, error) {
@@ -1126,6 +1192,11 @@ func (s *Server) sweepStoppedAgentWorktreesN(ctx context.Context, limit int) {
 // but the row is not yet detached. Nil in production.
 var agentSweepDetachSeam func(agentID string)
 
+// errNoDetachDestination says why a reviewer's own worktree is not removed: its room has no worktree on disk and the project
+// could hold worktrees, so the only place to send the reviewer is the project's main checkout, and an agent sent there stays
+// there for good.
+var errNoDetachDestination = errors.New("the room has no worktree on disk and the project could hold worktrees: removing the reviewer's own worktree would leave it in the project's main checkout")
+
 // sweepOneAgentWorktree removes one re-read agent worktree row: it resolves the machine and the project from the fresh row, asks
 // the removal by the closed-room rules, and on a removed answer sends the agent back to its room's checkout. On detach
 // ErrConflict — the agent was started while its folder was being taken away — nothing is written: the row stays exactly as it
@@ -1144,6 +1215,21 @@ func (s *Server) sweepOneAgentWorktree(ctx context.Context, state *worktreeSweep
 	root, err := s.selectedMachinePath(ctx, room.ProjectID, machine)
 	if err != nil {
 		return
+	}
+	// Where the agent goes when its worktree is gone is decided before the folder is taken away: a removal without a sound
+	// destination is not started at all, so no pass ever leaves the agent seated in the project's main checkout.
+	roomPath, sound, pathErr := s.existingCheckoutPath(ctx, room, machine)
+	if pathErr != nil {
+		state.sweepAgentError(ctx, own.AgentID, pathErr)
+		return
+	}
+	if !sound {
+		if reviewer, revErr := s.agentIsReviewer(ctx, own.AgentID); revErr == nil && reviewer {
+			// The row and the folder stay as they are, and the rotation offers the pair again (a room whose worktree comes
+			// back — a reopen — gives the next pass its destination); the owner's ways out are in the error's text.
+			state.logAgentKeepOnce(own, errNoDetachDestination)
+			return
+		}
 	}
 	reclaimable, err := s.Store.ProjectReclaimableBuildDirs(ctx, room.ProjectID)
 	if err != nil {
@@ -1200,11 +1286,7 @@ func (s *Server) sweepOneAgentWorktree(ctx context.Context, state *worktreeSweep
 	if agentSweepDetachSeam != nil {
 		agentSweepDetachSeam(own.AgentID)
 	}
-	roomPath, pathErr := s.existingCheckoutPath(ctx, room, machine)
-	if pathErr == nil {
-		pathErr = s.Store.DetachAgentWorktree(ctx, own.AgentID, own.MachineID, roomPath)
-	}
-	if errors.Is(pathErr, store.ErrConflict) {
+	if pathErr = s.Store.DetachAgentWorktree(ctx, own.AgentID, own.MachineID, roomPath); errors.Is(pathErr, store.ErrConflict) {
 		// The agent was started while its folder was being taken away: the row stays exactly as it was — never marked
 		// removed — and once it is stopped again the next pass completes the removal of the missing path and the detach.
 		log.Printf("agent worktree sweep %s: the agent was started while its worktree was being removed; the next pass completes the detach", own.Name)

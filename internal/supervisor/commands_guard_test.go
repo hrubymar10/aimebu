@@ -484,3 +484,50 @@ func TestDockerCommandGuardRefusesAMainCheckoutCommit(t *testing.T) {
 		t.Errorf("the commit in the main checkout was not refused: %q", log)
 	}
 }
+
+// The run_command job's guard environment names whether the agent's checkout is its own agent-worktree folder, and keeps the
+// fact a tri-state: the frame's field wins, the agent's last admitted delivery is the fallback, and a delivery from an older
+// server (which sends no field) or an agent with no delivery on this supervisor leaves the variable unset — the hook's
+// permissive fallback, the state an older supervisor always ran its jobs in. Only a present value is forwarded.
+func TestCommandJobGuardEnvNamesTheOwnWorktreeFact(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	run := func(id, agent string, frameOwn *bool) string {
+		t.Helper()
+		spec := protocol.CommandSpec{JobID: id, AgentID: agent, Generation: 1, CheckoutPath: checkout,
+			Cmd: "sh -c 'echo own=${AIMEBU_GUARD_OWN_WORKTREE-unset}'", TimeoutSeconds: 60}
+		if frameOwn != nil {
+			spec.AgentOwnWorktree = frameOwn
+		}
+		result := c.commandStart(t.Context(), spec)
+		if result.Result != "ok" {
+			t.Fatalf("start %s: %+v", id, result)
+		}
+		waitCommandExit(t, sink)
+		data, err := os.ReadFile(result.LogPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	one, zero := true, false
+	c.noteReviewer(protocol.Delivery{AgentID: "agt_own", AgentIsReviewer: true, AgentOwnWorktree: &one}, adapterSpecForRole("reviewer"))
+	if log := run("cmd_own_yes", "agt_own", nil); !strings.Contains(log, "own=1") {
+		t.Errorf("the last delivery said the checkout is the agent's own worktree: %q", log)
+	}
+	if log := run("cmd_own_frame_no", "agt_own", &zero); !strings.Contains(log, "own=0") {
+		t.Errorf("the frame's own field must win over the remembered delivery: %q", log)
+	}
+	c.noteReviewer(protocol.Delivery{AgentID: "agt_oldserver"}, adapterSpecForRole("worker"))
+	if log := run("cmd_own_older", "agt_oldserver", nil); !strings.Contains(log, "own=unset") {
+		t.Errorf("a delivery from an older server (no field) leaves the variable unset, not 0: %q", log)
+	}
+	// An agent this supervisor has no delivery for (its turn began on the instance a swap replaced) is in the same state: the
+	// variable is left unset, the hook's permissive fallback — the state an older supervisor always ran its jobs in.
+	if log := run("cmd_own_unset", "agt_unknown", nil); !strings.Contains(log, "own=unset") {
+		t.Errorf("an agent with no delivery on this supervisor leaves the variable unset: %q", log)
+	}
+}

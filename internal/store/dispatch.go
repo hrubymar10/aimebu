@@ -357,6 +357,11 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
 				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, RoleKey: roleKey, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON, AllowedTools: allowedTools,
 				NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
+			if own, wtErr := tx.agentCheckoutIsOwnWorktree(agentID, checkoutPath); wtErr != nil {
+				return wtErr
+			} else {
+				delivery.AgentOwnWorktree = &own
+			}
 			if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 				return err
 			}
@@ -766,6 +771,11 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: turn.ID, Mode: adapter.ModeNormal, Notes: notes, Providers: providers,
 			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, RoleKey: roleKey, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON,
 			NativeSessionHandle: handle, NativeSessionStarted: started, NativeSessionCWD: cwd, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer}
+		if own, wtErr := tx.agentCheckoutIsOwnWorktree(agentID, checkoutPath); wtErr != nil {
+			return wtErr
+		} else {
+			delivery.AgentOwnWorktree = &own
+		}
 		if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 			return err
 		}
@@ -777,6 +787,16 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 
 // agentRoomSnapshot names every open room membership, including restricted
 // rooms. The snapshot is information for the agent and grants no new access.
+// agentCheckoutIsOwnWorktree says the agent's checkout is a live agent-worktree row's path on the machine: the deliver's
+// agent_checkout_is_own_worktree, which the supervisor hands the git guard as an environment variable, so a reviewer in a
+// worktree of its own is told apart from one that shares a checkout. Compared as canonical paths, both columns are stored
+// canonical.
+func (tx *Tx) agentCheckoutIsOwnWorktree(agentID, checkoutPath string) (bool, error) {
+	var count int
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent_worktree WHERE agent_id=? AND state<>'removed' AND canonical_path=?`, agentID, checkoutPath).Scan(&count)
+	return count > 0, err
+}
+
 func (tx *Tx) agentRoomSnapshot(agentID string) ([]map[string]string, error) {
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.id,r.title,r.kind FROM room_member m JOIN room r ON r.id=m.room_id
 		WHERE m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL AND r.lifecycle='open'

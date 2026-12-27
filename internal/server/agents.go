@@ -1412,7 +1412,9 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	if own == nil && session == nil && !resuming && room.Kind == "task" {
 		// A reviewer never works in the room's shared worktree: that is the worker's, and a reviewer's run there (a test, a commit, a
 		// "fix" it was not asked to write) lands in the worker's tree. It gets a worktree of its own at the room's base, which it moves
-		// to each pin itself. When none can be made (worktree mode off, not a Git root) it shares the checkout and is told so.
+		// to each pin itself. When none can be made and the folder cannot hold worktrees at all (worktree mode off, not a Git root) it
+		// shares the checkout and is told so; where a worktree could be made, the spawn is refused instead of silently seating the
+		// reviewer in the project's main checkout.
 		isReviewer, err := s.Store.RoleIsReviewer(r.Context(), req.RoleKey)
 		if err != nil {
 			fail(w, err)
@@ -1421,8 +1423,33 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		if isReviewer {
 			if made, reason := s.agentWorktreeFor(r.Context(), room, machineInfo, &slug, req.BaseRef); made != nil {
 				own, path = made, made.Path
+			} else if allowed, why := s.reviewerSharedCheckoutAllowed(r.Context(), room, machineInfo); allowed {
+				log.Printf("spawn: reviewer in room %s shares the room's checkout: %s (%s)", room.ID, reason, why)
 			} else {
-				log.Printf("spawn: reviewer in room %s shares the room's checkout: %s", room.ID, reason)
+				apiError(w, 409, "reviewer_checkout_required", "the reviewer cannot be given a checkout of its own ("+reason+
+					"), and it never works in the project's main checkout: remove what blocks the worktree, reopen the room's worktree decision if it was settled without one, or turn the project's worktree mode off, then spawn it again")
+				return
+			}
+		}
+	}
+	if own == nil && (session != nil || resuming) && room.Kind == "task" {
+		// A continued session runs where it was made, and a reviewer's activation keeps its stored checkout (the contract): but never
+		// silently the project's main checkout where worktrees could be made. Re-making a worktree under a live session would move the
+		// folder the session is keyed to, so the activation is refused with the way out instead.
+		isReviewer, err := s.Store.RoleIsReviewer(r.Context(), req.RoleKey)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if root, rootErr := s.selectedMachinePath(r.Context(), room.ProjectID, machineInfo); rootErr == nil && sameMachinePath(machineInfo, path, root) {
+			if isReviewer {
+				if allowed, _ := s.reviewerSharedCheckoutAllowed(r.Context(), room, machineInfo); !allowed {
+					apiError(w, 409, "reviewer_checkout_required", "continuing this reviewer would run it in the project's main checkout, and this project can hold worktrees: reopen the room's worktree decision if it was settled without one, or spawn a fresh reviewer in the room (it gets a worktree of its own), or turn the project's worktree mode off")
+					return
+				}
+			} else if mode, modeErr := s.Store.RoomCheckoutMode(r.Context(), room.ID); modeErr == nil && mode == "worktree" {
+				apiError(w, 409, "main_checkout_refused", "continuing this agent would run it in the project's main checkout, and this room works in a worktree: spawn a fresh agent in the room instead (it works in the room's worktree), or continue the session in the checkout it was made in once that folder is back")
+				return
 			}
 		}
 	}
@@ -1801,11 +1828,14 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	// An agent that works in a worktree of its own is started under that worktree's lock, so a removal cannot take the folder from it
-	// between the check and the start. It is let go before the fallback below, which takes the same lock itself.
+	// An agent that works in a worktree of its own is started under that worktree's lock, so a removal cannot take the folder
+	// from it between the checkout refusal below and the start: an active resume takes the lock here, before the refusal, and
+	// holds it to the transaction that activates. A stop or pause takes none. It is a no-op for an agent without a ready own
+	// worktree.
 	release := sync.OnceFunc(func() {})
 	defer func() { release() }()
 	if req.Desired == "active" {
+		release = sync.OnceFunc(s.lockOwnWorktree(r.Context(), id))
 		// Starting is the one control an archived project refuses: say so before the launcher, Docker and remote-folder checks, which
 		// would answer about things that cannot matter. (Stopping and pausing pass, to free an agent.) The store refuses it as well.
 		if archived, err := s.Store.ArchivedScope(r.Context(), userID(r), "agent", id); err == nil && archived {
@@ -1824,6 +1854,14 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 		card, err := s.Store.AgentCardByID(r.Context(), id)
 		if err != nil {
 			fail(w, err)
+			return
+		}
+		// The spawn refuses to seat an agent in the project's main checkout where a worktree could be held; an activation must
+		// not put one back there either, so the same refusal guards a person's resume here (and a lead's resume_agent in its own
+		// handler), under the worktree lock taken above. It runs before the launcher checks, which would answer about things
+		// that cannot matter.
+		if code, title, message, refused := s.agentActivationCheckoutRefusal(r.Context(), card); refused {
+			apiError(w, code, title, message)
 			return
 		}
 		if card.Tool != "fake" {
@@ -1883,11 +1921,6 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
-	}
-	// The lock is taken here, after the request's own checks and just before the transaction, which is what authorizes the caller: one who
-	// may not start the agent holds it only for as long as that refusal takes.
-	if req.Desired == "active" {
-		release = sync.OnceFunc(s.lockOwnWorktree(r.Context(), id))
 	}
 	err = s.Store.Tx(r.Context(), func(tx *store.Tx) error {
 		var err error
@@ -2367,6 +2400,110 @@ func (s *Server) agentWorktreeFor(ctx context.Context, room store.Room, machine 
 
 var errSessionCopyUnsupported = errors.New("this machine's supervisor predates copying a Claude Code session; update it")
 
+// agentIsReviewer says whether the agent's role is the reviewer role or extends it (by role lineage, under any key).
+func (s *Server) agentIsReviewer(ctx context.Context, agentID string) (bool, error) {
+	card, err := s.Store.AgentCardByID(ctx, agentID)
+	if err != nil {
+		return false, err
+	}
+	return s.Store.RoleIsReviewer(ctx, card.RoleKey)
+}
+
+// reviewerSharedCheckoutAllowed says whether a reviewer that could not get a worktree of its own may fall back to sharing the
+// room's checkout, which may be the project's main checkout. Sharing is kept only where a worktree could never be made anyway:
+// the project's worktree mode is off, or the folder is not the root of a Git repository (or Git cannot use it), or the
+// machine's supervisor predates worktree support. The room's own
+// checkout decision does not allow the sharing on its own: a stale `project_folder` room in a project that can hold worktrees
+// (one stamped by a failure a retry could clear) must not seat a reviewer in the main checkout, so the project-level test
+// decides for every room. Every other failure — a supervisor that is disconnected or did not answer the validation, a context
+// that is gone, a refused or otherwise failed validation — refuses the reviewer instead, so it is never seated in the main
+// checkout while the project could have given it a worktree of its own: the question must not fail open exactly when the
+// machine is hard to reach. The classification is the automatic worktree's own (autoWorktreeFallback), not a second list. The
+// second answer says which case held, for the log line the fallback keeps.
+func (s *Server) reviewerSharedCheckoutAllowed(ctx context.Context, room store.Room, machine store.Machine) (bool, string) {
+	mode, err := s.Store.ProjectWorktreeMode(ctx, room.ProjectID)
+	if err != nil {
+		return false, err.Error()
+	}
+	if mode == "off" {
+		return true, "the project's worktree mode is off"
+	}
+	root, err := s.selectedMachinePath(ctx, room.ProjectID, machine)
+	if err != nil {
+		return false, err.Error()
+	}
+	if _, err := s.machineWorktree(ctx, machine, root, room.ID, "", "validate", false); err != nil {
+		// An empty base ref is what the validation is asked with, so autoWorktreeFallback's unborn-HEAD case is the folder's
+		// own; every unreachable or fixable answer refuses.
+		if autoWorktreeFallback(err, "") {
+			return true, err.Error()
+		}
+		return false, err.Error()
+	}
+	return false, "worktrees are supported here"
+}
+
+// agentActivationCheckoutRefusal says whether activating the agent again — a person's control resume or a lead's
+// `resume_agent` — would run it in the project's main checkout where a worktree could be held instead: the spawn handler
+// refuses to seat an agent there, so no activation path may put one back either. A reviewer is refused whenever the project
+// could hold worktrees (409 `reviewer_checkout_required`), any other agent when its room's decision is a worktree
+// (409 `main_checkout_refused`); an agent that legitimately works in the project folder (the worktree mode off, a room whose
+// decision is the project folder, an agent of a non-task room such as a dispatcher in its home room) resumes as before.
+// Anything the check cannot see (no room, no machine, no readable checkout, no project root) answers no refusal, like the
+// spawn handler's resume branch does. The strings are the 409's code and message; ok says whether to refuse.
+func (s *Server) agentActivationCheckoutRefusal(ctx context.Context, card store.AgentCard) (code int, title, message string, ok bool) {
+	room, err := s.Store.RoomByID(ctx, card.RoomID)
+	if err != nil || room.Kind != "task" {
+		return 0, "", "", false
+	}
+	machine, err := s.Store.MachineByID(ctx, card.MachineID)
+	if err != nil {
+		return 0, "", "", false
+	}
+	path, err := s.Store.AgentCheckoutPath(ctx, card.ID)
+	if err != nil {
+		return 0, "", "", false
+	}
+	root, err := s.selectedMachinePath(ctx, room.ProjectID, machine)
+	if err != nil || !sameMachinePath(machine, path, root) {
+		return 0, "", "", false
+	}
+	isReviewer, err := s.Store.RoleIsReviewer(ctx, card.RoleKey)
+	if err != nil {
+		return 0, "", "", false
+	}
+	if isReviewer {
+		if allowed, _ := s.reviewerSharedCheckoutAllowed(ctx, room, machine); !allowed {
+			return 409, "reviewer_checkout_required", "continuing this reviewer would run it in the project's main checkout, and this project can hold worktrees: reopen the room's worktree decision if it was settled without one, or spawn a fresh reviewer in the room (it gets a worktree of its own), or turn the project's worktree mode off", true
+		}
+		return 0, "", "", false
+	}
+	if mode, modeErr := s.Store.RoomCheckoutMode(ctx, room.ID); modeErr == nil && mode == "worktree" {
+		return 409, "main_checkout_refused", "continuing this agent would run it in the project's main checkout, and this room works in a worktree: spawn a fresh agent in the room instead (it works in the room's worktree), or continue the session in the checkout it was made in once that folder is back", true
+	}
+	return 0, "", "", false
+}
+
+// sameMachinePath says whether two paths name the same folder on the machine: through their symlinks on the host, where
+// spellings can be resolved locally — both sides are resolved, so an alias spelling (a link, a `/var` against a
+// `/private/var`) still names the same folder — and by their cleaned spelling alone on another machine, whose links the
+// server cannot walk. Both paths must be absolute.
+func sameMachinePath(machine store.Machine, a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
+		return false
+	}
+	if !machine.IsHost {
+		return a == b
+	}
+	if a == b {
+		return true
+	}
+	resolvedA, errA := filepath.EvalSymlinks(a)
+	resolvedB, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && filepath.Clean(resolvedA) == filepath.Clean(resolvedB)
+}
+
 // copyClaudeSession has the machine put a copy of a Claude Code session under the project directory Claude uses for toCWD, so that
 // the session, forked there, is found from the worktree.
 func (s *Server) copyClaudeSession(ctx context.Context, conn *machineConn, launcherID, sessionID, toCWD string) error {
@@ -2486,6 +2623,20 @@ func (s *Server) agentWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 		worktreeError(w, err)
 		return
 	}
+	// Where the agent goes when its worktree is gone is decided before the folder is taken away: a removal without a sound
+	// destination is not started at all, so no removal ever leaves the agent seated in the project's main checkout.
+	roomPath, sound, pathErr := s.existingCheckoutPath(r.Context(), room, machine)
+	if pathErr != nil {
+		fail(w, pathErr)
+		return
+	}
+	if !sound {
+		if reviewer, revErr := s.agentIsReviewer(r.Context(), id); revErr == nil && reviewer {
+			apiError(w, 409, "no_detach_destination", "the worktree was not removed: "+errNoDetachDestination.Error()+
+				". Give the room a worktree again (reopen it), turn the project's worktree mode off, or — when the room is closed for good — remove the agent itself, which removes its worktree with it")
+			return
+		}
+	}
 	result, err := s.machineWorktreeBase(r.Context(), machine, root, own.Name, own.BaseRef, own.BaseCommit, "remove", req.Force)
 	if err != nil {
 		worktreeError(w, err)
@@ -2493,16 +2644,12 @@ func (s *Server) agentWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.State == "removed" {
 		// The agent goes back to its room's checkout, so no way of starting it ever goes to the folder that is gone.
-		roomPath, pathErr := s.existingCheckoutPath(r.Context(), room, machine)
-		if pathErr == nil {
-			pathErr = s.Store.DetachAgentWorktree(r.Context(), id, own.MachineID, roomPath)
-		}
-		if errors.Is(pathErr, store.ErrConflict) {
-			apiError(w, 409, "worktree_in_use", "the agent was started while its worktree was being removed; stop it first")
-			return
-		}
-		if pathErr != nil {
-			fail(w, pathErr)
+		if err := s.Store.DetachAgentWorktree(r.Context(), id, own.MachineID, roomPath); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				apiError(w, 409, "worktree_in_use", "the agent was started while its worktree was being removed; stop it first")
+				return
+			}
+			fail(w, err)
 			return
 		}
 	} else if err := s.Store.SetAgentWorktreeState(r.Context(), id, result.State); err != nil {

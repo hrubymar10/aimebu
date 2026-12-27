@@ -139,7 +139,7 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 		}
 	}
 	l.env = adapter.QuietEnv(l.env, a.variant() == "docker")
-	l.env = adapter.CheckoutGuardEnv(spec, l.env, a.variant() == "docker", l.command)
+	l.env = adapter.GuardEnv(spec, l.env, a.variant() == "docker", l.command)
 	return l, nil
 }
 

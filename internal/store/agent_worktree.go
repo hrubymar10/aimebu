@@ -73,6 +73,16 @@ func (s *Store) AgentWorktreeOf(ctx context.Context, agentID string) (AgentWorkt
 	return w, err == nil, err
 }
 
+// AgentOwnWorktreeOf says whether the checkout at path is the agent's own agent-worktree folder: a live agent_worktree row
+// (not removed) whose canonical path is the checkout's canonical path. Both columns are stored canonical. It is the
+// command_run frame's agent_checkout_is_own_worktree (the run_command git guard's own-worktree variable), the same answer a
+// turn's dispatch computes with Tx.agentCheckoutIsOwnWorktree.
+func (s *Store) AgentOwnWorktreeOf(ctx context.Context, agentID, checkoutPath string) (bool, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_worktree WHERE agent_id=? AND state<>'removed' AND canonical_path=?`, agentID, checkoutPath).Scan(&count)
+	return count > 0, err
+}
+
 // RecordAgentWorktree makes the worktree the agent's checkout. The checkout of the path must belong to the agent's project.
 func (tx *Tx) RecordAgentWorktree(w AgentWorktree) error {
 	projectID, err := tx.pointAgentAtCheckout(w.AgentID, w.MachineID, w.Path)

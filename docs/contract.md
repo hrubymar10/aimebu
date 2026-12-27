@@ -2780,7 +2780,25 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   resume after that does not re-create the agent's own worktree — the resumed
   agent works in the room checkout — and the kept branch is made into a
   worktree again only by a new spawn naming the same slug, which ensures it
-  from the branch with its HEAD on the branch's last commit. Its guard question
+  from the branch with its HEAD on the branch's last commit. Where the agent
+  goes when its own worktree is gone is decided before the folder is taken
+  away: the room's worktree when one exists on disk (ready, or preserved — a
+  removal was refused because content was kept, so the folder is still there),
+  else the project folder. While the project could hold worktrees, the project
+  folder is the project's main checkout, and an agent sent there stays there
+  for good (a resume keeps the stored checkout, and adding the agent to
+  another room never moves it), so a reviewer with no sound destination keeps
+  its own worktree instead: the sweep leaves the row and the folder as they
+  are and offers the pair again (a room whose worktree comes back — a reopen —
+  gives the next pass its destination), and a person's removal is refused with
+  409 `no_detach_destination` and the ways out. A worker keeps the
+  project-folder fallback it always had. A resume of an agent whose checkout is
+  the main checkout is refused rather than run there, on the person's control
+  resume and the lead's `resume_agent` alike: a reviewer whenever the
+  project could hold worktrees (409 `reviewer_checkout_required`, the spawn's
+  reviewer rule in §7), and
+  any other agent when its room's decision is a worktree (409
+  `main_checkout_refused`, with the way out). Its guard question
   carries the worktree's name as `room_id` and the owning room as
   `worktree_allowed_room`; when a supervisor that predates
   `worktree_allowed_room` asks the guard question, the server reads its
@@ -3564,6 +3582,18 @@ CLI takes that same lock before opening the database to snapshot it.
   linked worktree included.
   When the field is absent, the supervisor also treats a role key `reviewer` or
   one ending in `-reviewer` as a reviewer, which covers an older server.
+- S→M `deliver` carries `agent_checkout_is_own_worktree` for a turn whose agent
+  works in its own agent-worktree folder (a live `agent_worktree` row whose path
+  is the checkout): a tri-state — a newer server sends it on every delivery,
+  `false` included, and an older server sends none at all, so a shared
+  checkout is named `false` and never mistaken for a delivery that could not
+  say. The supervisor names the fact to
+  the git guard as an environment variable (`AIMEBU_GUARD_OWN_WORKTREE`), so a
+  reviewer that works in a worktree of its own is told apart from one that
+  shares a checkout. A newer supervisor leaves the variable unset the same way
+  for an older server's delivery, or an agent it has no delivery for; an older
+  supervisor ignores the field, and its guard keeps
+  the permissive fallback for an unset variable; no capability flag.
 - S→M `deliver` may carry `project_slug` (the agent's project name): the supervisor's turn-failure log lines name the project as well as the agent and turn. An older supervisor ignores the field; no capability flag.
 - S→M `deliver` carries `compact_session` (a bool, omitted when false) for a turn that continues a Pi agent whose previous turn the provider refused with `429 uncached_tokens_limit` (it declined a prompt that would re-read too many uncached tokens within its window): the supervisor runs the adapter's explicit `Compact` operation on the agent's native session before starting the turn and reports the result as a `compaction` frame for the turn; a compact that fails is logged and the turn starts anyway, and an older supervisor ignores the field and starts the turn without compacting. An OpenCode agent refused the same way is continued in a fresh native session with a handoff note, as after a context overflow, and its deliver does not carry the field. A second such refusal for the same agent within 15 minutes is recorded as a provider limit that resets 15 minutes later.
 - `supports_compact_request=true` in M→S `hello` says the supervisor recognizes `compact_request_id` on `deliver` and reports its compaction result. S→M `deliver` may carry `compact_request_id` for a queued manual compaction; it and `compact_session` run the same explicit `Compact` operation before the turn starts, and the `compaction` frame settles the named request. A manual compaction is refused with 409 `compact_unsupported` when the agent's supervisor does not advertise `supports_compact_request`, and a pending request that reaches such a supervisor is settled `failed` while the turn is delivered without it. A compaction that fails is logged and the turn starts anyway; the request is settled `failed` with the error and never marked done without a recorded compaction result.
@@ -3774,7 +3804,7 @@ CLI takes that same lock before opening the database to snapshot it.
   output there; `code` is `no_log` when the machine keeps none. Only the size
   crosses the wire.
 - S→M `command_run{v,req_id,job_id,agent_id,generation,launcher_id?,tool?,
-  variant?,agent_is_lead?,checkout_path,cmd,cwd,timeout_seconds,log_path,
+  variant?,agent_is_lead?,agent_checkout_is_own_worktree?,checkout_path,cmd,cwd,timeout_seconds,log_path,
   command_env_names?[name]}`; M→S
   `command_started{v,req_id,job_id,agent_id,generation,result[ok|error],
   message?,log_path?,visible_log_path?,visible_cwd?}`. One long command
@@ -3813,7 +3843,12 @@ CLI takes that same lock before opening the database to snapshot it.
   answered after later frames. The command gets none of the agent's keys. Every command job also carries `AIMEBU_RUN_COMMAND=1` (native jobs in their allowlisted environment, Docker jobs through the forwarded environment), so `scripts/test-lock.sh` can tell a `run_command` job from a command run inline in an agent turn; the variable carries no key.   `agent_is_lead` says the calling agent's role holds
   `cap_is_lead` (the same source `deliver` names it from): the supervisor exempts such a job from the main-checkout git guard like a
   lead's turn (its release-gate job may move worktrees in the main checkout); a frame without it, or from an older server, stays
-  guarded. `command_env_names` are the names of the agent's project's
+  guarded. `agent_checkout_is_own_worktree` says the calling agent's checkout is its own agent-worktree folder (a live
+  `agent_worktree` row whose path is the checkout, the same source `deliver` names it from): the supervisor names the fact
+  to the git guard as an environment variable like a turn's delivery does, and keeps it a tri-state there too. A frame
+  without the field falls back to what the agent's last admitted delivery on that supervisor said (the delivery's own field,
+  present or absent); a delivery from an older server, or an agent with neither a frame nor a delivery, leaves the variable
+  unset — the guard's permissive fallback, the state an older supervisor always ran its jobs in. `command_env_names` are the names of the agent's project's
   "Environment passed to commands" setting (the project settings, edited by the owner or an operator only): the supervisor adds those
   variables of its own environment to a native command's, on top of the basic allowlist and the machine-wide `AIMEBU_COMMAND_ENV_PASS`
   (project names first, then the pass variable), and refuses a name that says it holds a secret with the same warning either list gets.
@@ -4890,6 +4925,16 @@ non-task room receives 409 `invalid_kind`; a closing or closed task room
 receives 409 `room_closed`; a stopped or revoked target receives 409
 `agent_stopped`; and a role disallowed by the team flow receives 409
 `team_flow_rule`. These refusals leave membership and room history unchanged.
+Adding a reviewer whose checkout is the project's main checkout to a task room
+that has a ready worktree on the reviewer's machine receives 409
+`reviewer_checkout_required`: adding an agent never moves its checkout, so the
+reviewer would keep working in the main checkout inside a room whose agents
+work in a worktree — the state a spawn refuses to create. The refusal says the
+way out: spawn a fresh reviewer in that room (it gets a worktree of its own).
+Every other agent joins as before — a worker whose checkout is the main
+checkout included (dispatchers and leads legitimately sit there): a worker
+there is covered by the resume refusal where its room's decision is a
+worktree, and by the git guard, not by the add refusal.
 
 When the role has a nonempty effective default list, a spawn that omits the harness
 and model uses its next available `{launcher_id,model}`. In-turn selection
@@ -4920,7 +4965,19 @@ A task room (opted in, or by default while the project's `worktree_mode` is
 `auto`, the room was created after that took effect, and the worktree can be
 made, else the project folder is used; see [cleanup](cleanup.md)) creates
 `<project>/.aimebu/worktrees/<room-id>` on
-`aimebu/<room-id>` from the committed HEAD of its base ref. The server adds
+`aimebu/<room-id>` from the committed HEAD of its base ref. "Can be made"
+means only that the folder can hold a worktree at all: the mode is not off and
+the folder is the root of a Git repository, or the machine's supervisor predates
+worktree support (or its scratch directories) altogether. Every other failure — an ensure
+the folder could satisfy but did not (a leftover worktree on another branch, a
+machine the owner has not admitted for the project), or any later error — is
+refused, so the room's checkout decision stays open and a fix (or the
+admission) is followed by a retry that makes the worktree; the room is never
+pinned to the project's main checkout by a failure a retry could clear, and an
+unborn HEAD still falls back to the project folder (there is nothing to branch
+from yet), as does a supervisor that cannot manage worktrees at all (it never
+could on that machine). A `branch_conflict` refusal that does not already name the folder
+names the room worktree's path and the way out. The server adds
 `.aimebu/` once to Git's `info/exclude` and creates
 `.aimebu/.gitignore` with `*` when absent; neither is committed. Dirty base files stay in the base checkout, and their count is
 reported in the room and API. New agents homed in the room use that path;
@@ -4940,6 +4997,40 @@ The Git root is validated before opt-in persists. An open room may cancel a
 pending or failed opt-in if no machine created its checkout. A same-machine
 model switch keeps its current checkout; only newly spawned agents select the
 room worktree.
+
+A reviewer spawned into a task room never works in the room's checkout (the
+worker's) and never in the project's main checkout: it gets a worktree of its
+own at the room's base (`<project>/.aimebu/worktrees/<room-id>-<slug>` on
+`aimebu/<room-id>-<slug>`, from the room's base ref), and where none can be
+made the spawn is refused with 409 `reviewer_checkout_required`, naming the
+way out (remove what blocks the worktree, reopen the room's worktree decision
+if it was settled without one, or turn the worktree mode off) — except where a
+worktree could never be made anyway (the project's `worktree_mode` is off, or
+the folder is not the root of a Git repository, or the machine's supervisor
+predates worktree support), where the reviewer shares the
+checkout and the server logs why. The classification is the automatic
+worktree's own (`autoWorktreeFallback`), and the question never fails open: a
+validation the supervisor cannot answer — it is disconnected, did not answer
+in time, the context is gone, or it refuses otherwise — refuses the reviewer
+like any fixable failure. The room's own checkout decision never
+allows the sharing on its own: a stale `project_folder` room in a project that
+can hold worktrees refuses the reviewer like any other room, so a decision a
+failure stamped cannot seat a reviewer in the main checkout. The same refusal
+guards every activation of an agent already recorded in the main checkout (a
+person's control resume and a lead's `resume_agent` alike, both under the
+agent's own worktree lock, and a lead's `resume_agent` answers another
+project's agent with its 404 before the refusal says anything): a reviewer whenever
+the project could hold worktrees (409 `reviewer_checkout_required`), any other
+agent when its room's decision is a worktree (409 `main_checkout_refused`),
+while an agent that legitimately works in the project folder — the mode off, a
+project-folder decision, a dispatcher in its home room — resumes as before.
+The paths that turn an agent active without the refusal — a delivery to an
+already-active agent, and the automatic unpauses (a recovery decision, a
+boundary approval, a switch) — are left as they are; a later resume of one of
+those agents is refused like any other. Where the room worktree a detach would
+fall back to is recorded but its folder is gone, the host passes the stale
+destination over (a remote machine's folder is the supervisor's to answer
+for).
 
 ## 8. Adapter capability registry (code, per tool × variant × tool
 version × environment; a capability verified for one version is re-verified

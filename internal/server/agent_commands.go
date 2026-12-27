@@ -155,11 +155,19 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return names
 	}()
+	// Whether the command's checkout is the agent's own agent-worktree folder rides the frame so a guarded command's
+	// git guard can tell its own worktree from a shared one; an older supervisor ignores the field.
+	ownWorktree, wtErr := s.Store.AgentOwnWorktreeOf(r.Context(), caller.ID, checkout)
+	if wtErr != nil {
+		// The job still starts, and the frame still carries the field, now with 0: fail closed, the supervisor treats the
+		// checkout as shared (an unread fact is never 1).
+		log.Printf("run_command %s: the agent's own-worktree fact could not be read, the frame sends 0: %v", caller.ID, wtErr)
+	}
 	result, err := s.machineCommand(r.Context(), agent.MachineID, protocol.Frame{V: protocol.Version,
 		Type: protocol.CommandRun, ReqID: created.ID, JobID: created.ID, AgentID: caller.ID, Generation: agent.Generation,
 		Command: &protocol.CommandSpec{JobID: created.ID, AgentID: caller.ID, Generation: agent.Generation,
 			LauncherID: agent.LauncherID, Tool: agent.Tool, Variant: agent.Variant, AgentIsLead: caller.IsLead, CheckoutPath: checkout, Cmd: created.Cmd, Cwd: created.Cwd,
-			TimeoutSeconds: created.TimeoutSeconds, StallSeconds: stallSeconds, LogPath: created.LogPath, CommandEnvNames: commandEnv}}, 30*time.Second)
+			TimeoutSeconds: created.TimeoutSeconds, StallSeconds: stallSeconds, LogPath: created.LogPath, CommandEnvNames: commandEnv, AgentOwnWorktree: &ownWorktree}}, 30*time.Second)
 	// The request was sent, but no answer came (a timeout, a disconnect, the caller gone): that does not prove the machine refused it, so the
 	// job stays queued. Its late start, its end, or the machine's next hello settles it, and its end still wakes the agent.
 	ctx := context.WithoutCancel(r.Context())

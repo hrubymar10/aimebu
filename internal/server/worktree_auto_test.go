@@ -4,9 +4,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 func initRepo(t *testing.T, root string) {
@@ -92,10 +96,12 @@ func TestTaskRoomsGetAWorktreeByDefaultOnlyWhereItApplies(t *testing.T) {
 	}
 }
 
-// Automatic worktrees are a convenience: a repository with no commits (or any other reason the worktree cannot be made) leaves the
-// agent in the project folder and nothing pending on the room. The first spawn decides and the decision stays: a commit made
-// afterwards does not give the next agent a worktree, which would split the room between two checkouts.
-func TestAutoWorktreeFallsBackOnAnyFailureAndTheDecisionIsSticky(t *testing.T) {
+// Automatic worktrees are a convenience: a repository with no commits (or the folder cannot hold a worktree at all) leaves
+// the agent in the project folder and nothing pending on the room. Every other ensure failure is refused instead, so the room
+// is never pinned to the project's main checkout while a fix (or the machine's admission) could still make the worktree. The
+// first spawn decides and the decision stays: a commit made afterwards does not give the next agent a worktree, which would
+// split the room between two checkouts.
+func TestAutoWorktreeFallsBackOnlyWhenTheFolderCannotHoldAWorktreeAndTheDecisionIsSticky(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
@@ -134,6 +140,63 @@ func TestAutoWorktreeFallsBackOnAnyFailureAndTheDecisionIsSticky(t *testing.T) {
 	}
 	if mode, _ := f.db.RoomCheckoutMode(t.Context(), f.room.ID); mode != "worktree" {
 		t.Fatalf("an explicit worktree did not update the decision: %q", mode)
+	}
+}
+
+// A supervisor that predates worktree support (or worktree scratch) can never hold the room's worktree on that machine, so an
+// undecided room's automatic worktree falls back to the project folder there and keeps that decision, as it always did —
+// refusing every spawn of the room would not clear it either. An explicit request still reports the machine's update need.
+func TestAutoWorktreeFallsBackOnASupervisorThatCannotManageWorktrees(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "old-supervisor", KeyHash: "old-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,?)`, f.project.ID, remote.ID, "/remote/project"); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_allowed(project_id,machine_id,approved_by,approved_at) SELECT ?,?,id,? FROM user WHERE login='owner'`, f.project.ID, remote.ID, "now")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := &machineConn{id: remote.ID, sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{}), bound: map[string]int{},
+		supportsPathProbe: true, capabilities: []protocol.CapabilityReport{{Tool: "pi", Environment: adapter.Environment{Variant: "native"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[remote.ID] = conn
+	f.srv.machineMu.Unlock()
+	t.Cleanup(func() { close(conn.done) })
+	go func() {
+		for {
+			select {
+			case request := <-conn.sendQueue:
+				if request.Type != protocol.PathProbe {
+					continue
+				}
+				conn.harnessMu.Lock()
+				waiter := conn.pathPending[request.ReqID]
+				conn.harnessMu.Unlock()
+				waiter <- protocol.Frame{V: protocol.Version, Type: protocol.PathResult, ReqID: request.ReqID, CanonicalPath: request.CheckoutPath}
+			case <-conn.done:
+				return
+			}
+		}
+	}()
+	room := f.newTaskRoom("old supervisor")
+	path, item, err := f.srv.roomCheckoutPath(t.Context(), room, remote, false, "")
+	if err != nil || item != nil || path != "/remote/project" {
+		t.Fatalf("a supervisor without worktree support must fall back to the project folder: path=%q item=%v err=%v", path, item, err)
+	}
+	if mode, _ := f.db.RoomCheckoutMode(t.Context(), room.ID); mode != "project_folder" {
+		t.Fatalf("the fallback did not settle the room: %q", mode)
+	}
+	if _, _, err = f.srv.roomCheckoutPath(t.Context(), room, remote, true, ""); err == nil || !strings.Contains(err.Error(), "updated supervisor") {
+		t.Fatalf("an explicit worktree request must still report the machine: %v", err)
 	}
 }
 

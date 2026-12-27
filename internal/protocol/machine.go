@@ -460,19 +460,24 @@ type Frame struct {
 	LogStream string `json:"log_stream,omitempty"`
 	// LogTurnID names one exact turn for an agent_log_read of the conversation stream; empty asks for the tail. The server sends it only
 	// to a supervisor that advertised supports_agent_log_turn.
-	LogTurnID            string             `json:"log_turn_id,omitempty"`
-	AttachmentBearer     string             `json:"attachment_bearer,omitempty"`
-	TurnID               string             `json:"turn_id,omitempty"`
-	Mode                 adapter.Mode       `json:"mode,omitempty"`
-	ParentTurnID         string             `json:"parent_turn_id,omitempty"`
-	Notes                []DeliveryNote     `json:"notes,omitempty"`
-	Context              json.RawMessage    `json:"context,omitempty"`
-	AllowedTools         []string           `json:"allowed_tools,omitempty"`
-	Agent                *adapter.AgentSpec `json:"agent,omitempty"`
-	AgentIsLead          bool               `json:"agent_is_lead,omitempty"`
-	AgentIsReviewer      bool               `json:"agent_is_reviewer,omitempty"`
-	NativeSessionHandle  string             `json:"native_session,omitempty"`
-	NativeSessionStarted bool               `json:"native_session_started,omitempty"`
+	LogTurnID        string             `json:"log_turn_id,omitempty"`
+	AttachmentBearer string             `json:"attachment_bearer,omitempty"`
+	TurnID           string             `json:"turn_id,omitempty"`
+	Mode             adapter.Mode       `json:"mode,omitempty"`
+	ParentTurnID     string             `json:"parent_turn_id,omitempty"`
+	Notes            []DeliveryNote     `json:"notes,omitempty"`
+	Context          json.RawMessage    `json:"context,omitempty"`
+	AllowedTools     []string           `json:"allowed_tools,omitempty"`
+	Agent            *adapter.AgentSpec `json:"agent,omitempty"`
+	AgentIsLead      bool               `json:"agent_is_lead,omitempty"`
+	AgentIsReviewer  bool               `json:"agent_is_reviewer,omitempty"`
+	// AgentOwnWorktree: see Delivery.AgentOwnWorktree.
+	AgentOwnWorktree *bool `json:"agent_checkout_is_own_worktree,omitempty"`
+	// NativeSessionHandle, when set, asks the supervisor to resume the agent's session with that handle (the native session the harness
+	// reported, docs/adapter.md).
+	NativeSessionHandle string `json:"native_session,omitempty"`
+	// NativeSessionStarted, on the first delivery of a native session, says the harness started a fresh one and will report its id.
+	NativeSessionStarted bool `json:"native_session_started,omitempty"`
 	// NativeSessionCWD, when set, is the canonical working directory the session was first started in (see the native_session_started
 	// frame): the supervisor compares it with the turn's checkout and may start the harness fresh (docs/adapter.md, the OpenCode native
 	// adapter). An older server sends none and the supervisor resumes as before.
@@ -592,6 +597,10 @@ type CommandSpec struct {
 	// job from the main-checkout git guard exactly as it exempts the lead's turns (a lead's release gate moves worktrees in the main
 	// checkout). A supervisor that gets no field, or an older server that sends none, guards the job (fail closed).
 	AgentIsLead bool `json:"agent_is_lead,omitempty"`
+	// AgentOwnWorktree says the calling agent's checkout is its own agent-worktree folder (the agent_worktree row is there, not removed,
+	// and its path is the checkout): the supervisor passes the fact to the git guard as an environment variable, like a turn's delivery
+	// does. Nil (an older server that sends none) falls back to what the agent's last admitted delivery here said.
+	AgentOwnWorktree *bool `json:"agent_checkout_is_own_worktree,omitempty"`
 	// CommandEnvNames are the names of the agent's project's "Environment passed to commands" setting: the supervisor adds those variables of
 	// its own environment to a native command's, on top of the basic allowlist and the machine-wide AIMEBU_COMMAND_ENV_PASS. Sent only when the
 	// hello advertised supports_command_env_names; a Docker job ignores the field (its environment comes from the container and the forward
@@ -793,7 +802,7 @@ type CapabilityReport struct {
 
 func DeliverFrame(d Delivery) Frame {
 	agent := d.Agent
-	f := Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
+	f := Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, AgentIsLead: d.AgentIsLead, AgentIsReviewer: d.AgentIsReviewer, AgentOwnWorktree: d.AgentOwnWorktree, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, NativeSessionCWD: d.NativeSessionCWD, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CompactSession: d.CompactSession, CompactRequestID: d.CompactRequestID, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev, ProjectSlug: d.ProjectSlug}
 	if d.Compaction != nil {
 		f.Compaction = d.Compaction
 	}
@@ -819,7 +828,7 @@ func (f Frame) Delivery() Delivery {
 	if f.Agent != nil {
 		agent = *f.Agent
 	}
-	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, Compaction: frameCompactionSetting(f.Compaction), DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
+	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, AgentIsLead: f.AgentIsLead, AgentIsReviewer: f.AgentIsReviewer, AgentOwnWorktree: f.AgentOwnWorktree, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, NativeSessionCWD: f.NativeSessionCWD, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CompactSession: f.CompactSession, CompactRequestID: f.CompactRequestID, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, Compaction: frameCompactionSetting(f.Compaction), DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev, ProjectSlug: f.ProjectSlug}
 }
 
 type HelloAgent struct {
@@ -874,6 +883,12 @@ type Delivery struct {
 	// its git environment the reviewer's hook: no ref move in any checkout but its own. An older server sends none; the supervisor then falls
 	// back to the role key in the turn context.
 	AgentIsReviewer bool `json:"agent_is_reviewer,omitempty"`
+	// AgentOwnWorktree says the agent's checkout is its own agent-worktree folder (the agent_worktree row is there, not removed, and its
+	// path is the checkout): the supervisor passes the fact to the git guard as an environment variable, so the guard can tell a reviewer
+	// that works in a worktree of its own from one that shares a checkout. A pointer on purpose: a newer server always sends it (false
+	// included), while an older server sends none at all, and the guard keeps its permissive fallback for an unset variable — the two
+	// states must not collapse into one.
+	AgentOwnWorktree *bool `json:"agent_checkout_is_own_worktree,omitempty"`
 	// CompactSession asks the supervisor to run the adapter's explicit Compact operation on the agent's native session before the turn
 	// starts (docs/contract.md, the deliver field compact_session), and to report the result as a compaction frame for the turn. An
 	// older supervisor ignores the field and starts the turn without compacting.

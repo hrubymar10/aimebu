@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -26,6 +27,10 @@ func (s *Server) agentToolAddAgentToRoom(w http.ResponseWriter, r *http.Request)
 	roomID := r.PathValue("room")
 	if !strings.HasPrefix(roomID, "room_") {
 		apiError(w, 400, "invalid_request", "room_id is required")
+		return
+	}
+	if refusal := s.reviewerAddRefusal(r.Context(), caller.ID, roomID, req.AgentID); refusal != "" {
+		apiError(w, 409, "reviewer_checkout_required", refusal)
 		return
 	}
 	card, joined, err := s.Store.AddExistingAgentToTaskRoom(r.Context(), caller.ID, roomID, req.AgentID)
@@ -55,4 +60,48 @@ func (s *Server) agentToolAddAgentToRoom(w http.ResponseWriter, r *http.Request)
 		Agent  store.AgentCard `json:"agent"`
 		Joined bool            `json:"joined"`
 	}{card, joined})
+}
+
+// reviewerAddRefusal says why a reviewer must not be added to a task room as it is, or "" when the add may go on: adding an
+// agent to a room never moves its checkout (it keeps the one it was spawned with), so a reviewer whose checkout is the
+// project's main checkout would keep working there in a room whose agents work in a worktree — the state a spawn refuses to
+// create. The refusal covers a reviewer only: a worker, researcher, dispatcher or lead on the main checkout joins as before
+// (a worker there is covered by the resume refusal where its room's decision is a worktree, and by the git guard). The
+// caller's own project is checked first, and a room or agent of another project returns "" — the ordinary join path answers
+// those with its 404 or 403, so no cross-project caller learns a reviewer's slug or checkout state from this refusal. Every
+// other lookup that cannot decide (an unknown agent the store refuses anyway, a gone machine, a room that is not a task
+// room) returns "" and leaves the decision to the ordinary join path.
+func (s *Server) reviewerAddRefusal(ctx context.Context, callerID, roomID, agentID string) string {
+	caller, err := s.Store.AgentCardByID(ctx, callerID)
+	if err != nil || caller.ProjectID == "" {
+		return ""
+	}
+	card, err := s.Store.AgentCardByID(ctx, agentID)
+	if err != nil || card.ProjectID == "" {
+		return ""
+	}
+	isReviewer, err := s.Store.RoleIsReviewer(ctx, card.RoleKey)
+	if err != nil || !isReviewer {
+		return ""
+	}
+	room, err := s.Store.RoomByID(ctx, roomID)
+	if err != nil || room.Kind != "task" || room.ProjectID != card.ProjectID || room.ProjectID != caller.ProjectID {
+		return ""
+	}
+	machine, err := s.Store.MachineByID(ctx, card.MachineID)
+	if err != nil || machine.RevokedAt.Valid {
+		return ""
+	}
+	if item, found, err := s.Store.RoomWorktree(ctx, roomID, card.MachineID); err != nil || !found || item.State != "ready" || item.Path == "" {
+		return ""
+	}
+	root, err := s.selectedMachinePath(ctx, card.ProjectID, machine)
+	if err != nil {
+		return ""
+	}
+	checkout, err := s.Store.AgentCheckoutPath(ctx, card.ID)
+	if err != nil || !sameMachinePath(machine, checkout, root) {
+		return ""
+	}
+	return "agent " + card.Slug + " works in the project's main checkout, and this room works in a worktree: adding it would seat a reviewer in the main checkout, and adding an agent never moves its checkout. Spawn a fresh reviewer in this room instead (it gets a worktree of its own)"
 }

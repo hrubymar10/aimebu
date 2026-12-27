@@ -248,6 +248,14 @@ func pathAndBranch(root, roomID string) (string, string, error) {
 	return filepath.Join(root, ".aimebu", "worktrees", roomID), "aimebu/" + roomID, nil
 }
 
+// RoomWorktreePath is the folder a task room's worktree lives at under the project folder, the same path
+// pathAndBranch derives for ensure and removal. The server uses it to name the folder in a refusal that
+// tells the person how to clear it.
+func RoomWorktreePath(root, roomID string) (string, error) {
+	path, _, err := pathAndBranch(root, roomID)
+	return path, err
+}
+
 func commonDir(ctx context.Context, root string) (string, error) {
 	path, err := git(ctx, root, "rev-parse", "--git-common-dir")
 	if err != nil {

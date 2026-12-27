@@ -1950,12 +1950,29 @@ environment or drops the shim from `PATH` is past it: like the hook, this is a s
 A reviewer gets a stricter hook and a checkout of its own. The aimebu-server gives an agent whose role is the reviewer role, or extends it
 (`Store.RoleIsReviewer`), a git worktree made for it when it is spawned into a task room (`<project>/.aimebu/worktrees/<room-id>-<name>`, branch
 `aimebu/<room-id>-<name>`, from the room's base ref: the same worktree an agent gets for a session copy), instead of the room's shared worktree, which
-is the worker's. When none can be made (worktree mode off, the folder not a Git root) the reviewer shares the room's checkout and the server logs
-why. The stricter hook is chosen by role lineage: the S→M `deliver` carries `agent_is_reviewer` (decided by role lineage, as `Store.RoleIsReviewer` does, so a
+is the worker's. When none can be made and the folder could not hold a worktree at all (the project's worktree mode off, the
+folder not a Git root, or the machine's supervisor predates worktree support) the reviewer shares the room's checkout and the server logs why — the room's own `project_folder`
+decision alone never allows the sharing, so a stale one in a project that can hold worktrees refuses like any other, and a
+validation the supervisor cannot answer (it is disconnected, did not answer in time, or refuses otherwise) refuses the reviewer
+too instead of failing open: only the never-worktree reasons the automatic worktree's fallback keeps (`autoWorktreeFallback`) allow the sharing; where a worktree could be made, the
+spawn is refused with 409 `reviewer_checkout_required` instead (docs/contract.md, the spawn's reviewer rule), so a reviewer is
+never silently seated in the project's main checkout — and a resume that would put one back there is refused the same way on
+every activation path (a person's control resume and a lead's `resume_agent` alike, both under the agent's own worktree lock,
+and a lead's resume answers another project's agent with its 404 before the refusal says anything). The paths that turn an
+agent active without that refusal — a delivery to an already-active agent, and the automatic unpauses (a recovery decision, a
+boundary approval, a switch) — are left as they are; a later resume of one of those agents is refused like any other.
+The git guard's environment names whether the checkout is the reviewer's own worktree folder (`AIMEBU_GUARD_OWN_WORKTREE`,
+set from the S→M `deliver`'s `agent_checkout_is_own_worktree` — a tri-state: a newer server sends it on every delivery,
+`false` included — and for a `run_command` job from the frame's field of the same name with the agent's last admitted
+delivery as the fallback, and left unset for a delivery from an older server or an agent this supervisor has no delivery
+for, the hook's permissive fallback): a fact the guard's hook can read; the hook's rules
+themselves are unchanged, and the permissive fallback stands whenever the variable is left unset — a delivery from an older
+server, an agent this supervisor has no delivery for, or an older supervisor. The stricter hook is chosen by role lineage: the S→M `deliver` carries `agent_is_reviewer` (decided by role lineage, as `Store.RoleIsReviewer` does, so a
 custom role extending the reviewer role under another key is included), which the supervisor puts on the turn spec; a supervisor that gets no field
 falls back, for an absent field, to the role key in the turn context (`adapter.IsReviewerRole`: `reviewer` or `*-reviewer`), which covers an older server, and an older supervisor ignores the field. The hook refuses a move of `HEAD`
 or a branch in every working tree of the project's repository that is not the reviewer's own — the reviewer's own counting only when it is a
-linked worktree made for it under `.aimebu/worktrees/`: when the reviewer was given no worktree of its own, or a sweep sent it back to the
+linked worktree of the project's repository (any path; the hook tells a
+linked worktree apart by its git directory differing from the common one): when the reviewer was given no worktree of its own, or a sweep sent it back to the
 room's checkout, its checkout may be the project's main checkout, where the same refusal applies and a HEAD-only move (`checkout --detach`,
 `switch --detach`, a reset) is caught too, not only a `refs/heads/*` one — a linked worktree (the worker's) included, where the
 ordinary hook refuses only the main checkout, and it names the reviewer's own checkout and `git checkout --detach <commit>` as the way to move it.

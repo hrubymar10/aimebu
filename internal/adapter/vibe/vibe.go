@@ -271,7 +271,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		cmd.Env = append(adapter.LauncherEnv(childEnv(providerEnv), launcherRefs(spec.LauncherEnvRefs, nil)), protected...)
 	}
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker)
-	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, docker, command)
+	cmd.Env = adapter.GuardEnv(spec, cmd.Env, docker, command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// stdout and stderr are pipes we own (adapter.OwnStreams): cmd.Wait must reap the harness without waiting on, or closing, the
 	// read ends the scan and the drain still use — a descendant that inherited a write end would otherwise hold the turn open past

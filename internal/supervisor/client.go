@@ -169,6 +169,7 @@ type Client struct {
 	answerSubmitWaiters map[string]*answerSubmitWaiter
 	agentKeys           map[string]string // each agent's key, in memory only (see agent_tools.go)
 	reviewerAgents      sync.Map          // agent id -> bool: whether its last delivery named it a reviewer, for the git guard of its run_command jobs (see noteReviewer)
+	ownWorktreeAgents   sync.Map          // agent id -> *bool: whether its last delivery said the checkout is its own agent-worktree folder (nil from an older server that names no field), for the guard env of its run_command jobs (see noteReviewer)
 	telemetryEnv        map[string]string // the reporting variables the agent-tools bridge is started with (SetTelemetryEnv)
 	currentConn         *websocket.Conn
 	// connDone is closed when the connection in currentConn ends; each connection gets a fresh one, both guarded by mu. A warm claim captures it
@@ -1435,7 +1436,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	delivery.CheckoutPath = resolveBestEffort(delivery.CheckoutPath)
 	spec := adapter.TurnSpec{TurnID: delivery.TurnID, Agent: delivery.Agent, NativeSessionHandle: delivery.NativeSessionHandle,
 		NativeSessionStarted: delivery.NativeSessionStarted, NativeSessionCWD: delivery.NativeSessionCWD, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
-		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, Compaction: delivery.Compaction, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer, ToolCatalogRev: delivery.ToolCatalogRev,
+		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, Compaction: delivery.Compaction, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer, AgentOwnWorktree: delivery.AgentOwnWorktree, ToolCatalogRev: delivery.ToolCatalogRev,
 		CompactSession: delivery.CompactSession}
 	containerized := c.deliveryContainerized(delivery)
 	sharesHome := !containerized // a Docker launcher's login is the host's file only when it says it shares the host's Claude home
