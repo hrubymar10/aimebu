@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
@@ -272,11 +273,16 @@ func (r *Reconciler) reconcileTarget(t Target) error {
 // file overwritten with the previous account's token, and nothing would notice
 // again until that token expired.
 func (r *Reconciler) heal(t Target, data []byte) error {
+	// The mode fix is a compare-and-swap step on the file that was read: a
+	// target a writer changed between the read and the fix is left alone
+	// here — the rewrite below (or the next pass) publishes the right mode
+	// anyway — and the fix lands on the file a live symlink resolves to.
 	if info, err := os.Stat(t.Path); err == nil && info.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(t.Path, 0o600); err != nil {
+		if err := atomicfile.RepairMode(t.Path, atomicfile.SnapshotOf(data), 0o600); err != nil && !errors.Is(err, atomicfile.ErrChanged) {
 			return fmt.Errorf("fix mode: %w", err)
+		} else if err == nil {
+			log.Printf("credtarget: %s: mode %v fixed to 0600", t.ID, info.Mode().Perm())
 		}
-		log.Printf("credtarget: %s: mode %v fixed to 0600", t.ID, info.Mode().Perm())
 	}
 	if _, due, err := r.healPlan(t, data); err != nil || !due {
 		return err

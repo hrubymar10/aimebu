@@ -440,8 +440,9 @@ func (m *Manager) Remove(tool, name string, force bool) error {
 			// Ignore remove error: the profile dir is already gone, so state.json
 			// will record no active profile. If the live file lingers the user
 			// simply re-imports; their credentials are never in a worse state than
-			// before the Remove call.
-			_ = os.Remove(livePath)
+			// before the Remove call. The clear follows a live credential symlink
+			// and removes the file it resolves to, leaving the link.
+			_ = clearLiveFresh(livePath)
 		}
 		delete(state.Active, tool)
 		if err := m.saveState(state); err != nil {

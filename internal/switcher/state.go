@@ -3,6 +3,7 @@ package switcher
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -66,8 +67,17 @@ func (m *Manager) saveState(s State) error {
 	return atomicWriteFollow(m.statePath(), data, 0o600)
 }
 
-// atomicWrite writes data to a temp file in the same directory, then renames it
-// to path. A crash mid-write can never leave a half-written file at path.
+// atomicWrite publishes metadata files (backups, captured profile copies) by
+// temp file + rename: a crash mid-write can never leave a half-written file
+// at path. A path that ends in a symlink is replaced, not followed — these
+// writers snapshot a profile's copy, and the stored copy of the active
+// profile is itself a link to the live file that must become a regular
+// snapshot, never be written through.
+//
+// Writes to LIVE harness credential files do not go through here: they use
+// writeLiveCred, writeLiveCAS and clearLive below, which follow a live
+// credential symlink instead of replacing it.
+// instead of replacing it.
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -106,13 +116,77 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// atomicWriteFollow publishes metadata files (state.json, the manual choice,
-// alert identities, profile labels) through internal/atomicfile with the
-// follow policy, so a symlinked path keeps pointing at the file behind it.
-// The credential and backup writers keep atomicWrite: a live credentials file
-// that is itself a symlink must be replaced, not followed.
+// atomicWriteFollow publishes aimebu's own metadata files (state.json, the
+// manual choice, alert identities, profile labels, the token-copies marker)
+// through internal/atomicfile with the follow policy, so a symlinked path
+// keeps pointing at the file behind it.
 func atomicWriteFollow(path string, data []byte, mode os.FileMode) error {
 	return atomicfile.Write(path, data, atomicfile.Options{Mode: mode, FollowSymlinks: true})
+}
+
+// liveWriteOptions is the explicit policy of every write to a live harness
+// credential file: the file is forced to 0600 (the documented safer default
+// for credentials) and the path's symlink chain is resolved and followed —
+// a live credential that is itself a symlink keeps pointing where it did,
+// and the file behind it is replaced, never the link.
+func liveWriteOptions() atomicfile.Options {
+	return atomicfile.Options{Mode: 0o600, FollowSymlinks: true}
+}
+
+// writeLiveCred publishes data at a live harness credential path against a fresh
+// snapshot of what the path holds at that moment, re-reading and publishing
+// again after a detected change, at most attempts times (atomicfile.Update).
+// A change that lands inside the last check-to-rename window can still
+// publish: the compare-and-swap narrows the lost-update window, it does not
+// close it.
+func writeLiveCred(path string, data []byte, attempts int) error {
+	_, err := atomicfile.Update(path, liveWriteOptions(), attempts, func([]byte, bool) ([]byte, bool, error) {
+		return data, true, nil
+	})
+	return err
+}
+
+// writeLiveCAS publishes data at a live harness credential path only while
+// the file still matches snap: a file that changed since the snapshot is left
+// alone and the conflict is returned, never retried — a restore or a rollback
+// must not publish over data it has not seen. The caller re-reads and decides
+// what the changed file means.
+func writeLiveCAS(path string, snap atomicfile.Snapshot, data []byte) error {
+	return atomicfile.Publish(path, snap, data, liveWriteOptions())
+}
+
+// writeLiveCASFresh is writeLiveCAS against a snapshot taken now: one fresh
+// look at what the path holds, then publish or refuse, with no retry on a
+// stale snapshot. It is the shape of a rollback: the bytes go back only over
+// what is really there.
+func writeLiveCASFresh(path string, data []byte) error {
+	snap, err := atomicfile.Take(path)
+	if err != nil {
+		return err
+	}
+	return writeLiveCAS(path, snap, data)
+}
+
+// clearLive removes the file a live harness credential path resolves to,
+// leaving a symlink on the way in place, only while its contents still match
+// snap: a file that changed since the snapshot is left alone and the conflict
+// is returned. An already missing file (a dangling link, an absent path) is a
+// no-op.
+func clearLive(path string, snap atomicfile.Snapshot) error {
+	err := atomicfile.Remove(path, snap, atomicfile.RemoveOptions{FollowSymlinks: true})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// clearLiveFresh is clearLive against a snapshot taken now.
+func clearLiveFresh(path string) error {
+	snap, err := atomicfile.Take(path)
+	if err != nil {
+		return err
+	}
+	return clearLive(path, snap)
 }
 
 // fileLock wraps a flock'd file descriptor.

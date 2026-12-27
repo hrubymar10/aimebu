@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -486,7 +487,7 @@ func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic 
 		}
 		if m.copyHooks.ClearActive != nil {
 			rmErr = m.copyHooks.ClearActive(tool)
-		} else if err := os.Remove(livePath); err != nil && !os.IsNotExist(err) {
+		} else if err := clearLiveFresh(livePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			rmErr = err
 		}
 		if rmErr != nil {
@@ -497,7 +498,7 @@ func (m *Manager) switchTokenCopies(tool, name, activeProfile string, automatic 
 			if !errors.Is(rmErr, credtarget.ErrRefreshTokenPresent) && liveRollback != nil {
 				liveDir, _ := m.liveCredDir(tool)
 				_ = os.MkdirAll(liveDir, 0o700)
-				_ = atomicWrite(livePath, liveRollback, 0o600)
+				_ = writeLiveCASFresh(livePath, liveRollback)
 			}
 			if errors.Is(rmErr, credtarget.ErrRefreshTokenPresent) {
 				// A login nobody imported is waiting in a target: the same retryable refusal as one in the live file.

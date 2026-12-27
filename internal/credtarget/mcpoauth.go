@@ -196,7 +196,9 @@ func (w *Writer) LockRefresh(dir string) (*HeldLock, error) {
 // never deletes or rewrites a file it did not inspect. A clear does not retry:
 // the caller decides whether the file's new state still warrants clearing.
 // The window between the check and the removal is not closed; a change landing
-// inside it can still be removed.
+// inside it can still be removed. A live credential symlink is followed, never
+// replaced: the rewrite or the removal lands on the file the link resolves to
+// (an already-missing dangling target is a no-op) and the link stays.
 func (w *Writer) ClearTarget(t Target) (err error) {
 	if t.Tool != ToolClaude && t.Tool != ToolCodex {
 		return fmt.Errorf("credtarget: unknown tool %q", t.Tool)
@@ -269,9 +271,9 @@ func (w *Writer) ClearTarget(t Target) (err error) {
 		w.beforeWrite()
 	}
 	if rewrite {
-		return mapChanged(atomicfile.Publish(t.Path, snap, only, atomicfile.Options{Mode: 0o600}), t.Path)
+		return mapChanged(atomicfile.Publish(t.Path, snap, only, atomicfile.Options{Mode: 0o600, FollowSymlinks: true}), t.Path)
 	}
-	if rmErr := atomicfile.Remove(t.Path, snap); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+	if rmErr := atomicfile.Remove(t.Path, snap, atomicfile.RemoveOptions{FollowSymlinks: true}); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
 		return mapChanged(rmErr, t.Path)
 	}
 	return nil

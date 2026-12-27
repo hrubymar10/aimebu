@@ -99,7 +99,7 @@ func (f *FanOut) ClearActive(tool string) error {
 		var err error
 		if clearer != nil {
 			err = clearer.ClearTarget(t)
-		} else if rmErr := atomicfile.Remove(t.Path, snaps[t.ID]); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		} else if rmErr := atomicfile.Remove(t.Path, snaps[t.ID], atomicfile.RemoveOptions{FollowSymlinks: true}); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
 			err = mapChanged(rmErr, t.Path)
 		}
 		if err != nil {

@@ -163,7 +163,7 @@ func TestRemoveRefusesAChangedFileAndAcceptsTheMatch(t *testing.T) {
 	if err := os.WriteFile(path, []byte("racer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Remove(path, snap); !errors.Is(err, ErrChanged) {
+	if err := Remove(path, snap, RemoveOptions{}); !errors.Is(err, ErrChanged) {
 		t.Fatalf("Remove = %v, want ErrChanged", err)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -173,17 +173,17 @@ func TestRemoveRefusesAChangedFileAndAcceptsTheMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Remove(path, snap); err != nil {
+	if err := Remove(path, snap, RemoveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("the matching file was not removed: %v", err)
 	}
 	// Removing against the missing snapshot is a no-op, twice.
-	if err := Remove(path, Missing()); err != nil {
+	if err := Remove(path, Missing(), RemoveOptions{}); err != nil {
 		t.Fatalf("Remove of an already missing file = %v", err)
 	}
-	if err := Remove(path, Missing()); err != nil {
+	if err := Remove(path, Missing(), RemoveOptions{}); err != nil {
 		t.Fatalf("a second Remove of a missing file = %v", err)
 	}
 }

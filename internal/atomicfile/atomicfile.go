@@ -21,8 +21,16 @@ const maxSymlinkHops = 40
 type Options struct {
 	// Mode is the published file's mode; zero means 0600. The mode is set
 	// on the private temp file before it is published, never by a chmod of
-	// a visible existing file.
+	// a visible existing file. Zero together with PreserveMode is refused:
+	// they are two different policies and a caller states one per call.
 	Mode os.FileMode
+	// PreserveMode publishes an existing target at the mode the resolved
+	// target already has (never the mode of a symlink on the way) and a
+	// file that does not exist yet at 0600. It is the explicit per-call
+	// policy for config and state files that must keep their mode; the
+	// default policy forces Mode, so credential targets stay at the mode
+	// the caller chose for them.
+	PreserveMode bool
 	// FollowSymlinks resolves every path component including the final one,
 	// so a symlinked file keeps pointing at the same place and the file
 	// behind it is replaced. When false, only the parent directory's
@@ -54,7 +62,7 @@ func Write(path string, data []byte, opts Options) error {
 	if err != nil {
 		return err
 	}
-	return publish(target, dir, base, data, opts.mode(), nil)
+	return publish(target, dir, base, data, opts, nil)
 }
 
 // mode is the mode a publication uses: zero means 0600.
@@ -69,17 +77,10 @@ func (o Options) mode() os.FileMode {
 // nil, runs between the temp file's completion and the rename: a mismatch it
 // reports aborts the publication and the temp file is removed, leaving the
 // target as the other writer left it.
-func publish(target, dir, base string, data []byte, mode os.FileMode, guard func() error) error {
-	// A replacement keeps the replaced file's owner when the process is
-	// privileged enough to set it, so a root-run server does not hand its
-	// files to root (the same rule the credential writers use).
-	var owner *syscall.Stat_t
-	if os.Geteuid() == 0 {
-		if info, err := os.Stat(target); err == nil {
-			if st, ok := info.Sys().(*syscall.Stat_t); ok {
-				owner = st
-			}
-		}
+func publish(target, dir, base string, data []byte, opts Options, guard func() error) error {
+	mode, owner, err := publication(target, opts)
+	if err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(dir, "."+base+".*.tmp")
 	if err != nil {
@@ -129,6 +130,42 @@ func publish(target, dir, base string, data []byte, mode os.FileMode, guard func
 	}
 	done = true
 	return syncParent(dir)
+}
+
+// publication decides the mode and the owner one publication must give the
+// file at target, from the caller's explicit policy and what is at the target
+// now. The owner of an existing file is preserved: privileged enough, the
+// temp file is chowned to it; as an unprivileged user the caller must already
+// be the owner, and a foreign owner is a clear error instead of a silent
+// change of ownership — a rename would hand the file to the process's user,
+// and quietly taking a file away from its owner is never the safer side.
+// Platforms whose FileInfo carries no owner stat nothing to preserve and skip
+// the check.
+func publication(target string, opts Options) (mode os.FileMode, owner *syscall.Stat_t, err error) {
+	if opts.PreserveMode && opts.Mode != 0 {
+		return 0, nil, errors.New("atomicfile: Mode and PreserveMode are two policies; set one per call")
+	}
+	mode = opts.mode()
+	info, statErr := os.Stat(target)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			if opts.PreserveMode {
+				mode = 0o600 // a new file is published private, whatever the policy
+			}
+			return mode, nil, nil
+		}
+		return 0, nil, statErr
+	}
+	if opts.PreserveMode {
+		mode = info.Mode().Perm()
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		owner = st
+		if os.Geteuid() != 0 && st.Uid != uint32(os.Geteuid()) {
+			return 0, nil, fmt.Errorf("atomicfile: %s is owned by uid %d, not by this process's uid %d, and its owner cannot be preserved without privileges", target, st.Uid, os.Geteuid())
+		}
+	}
+	return mode, owner, nil
 }
 
 // syncParent makes the rename itself durable by syncing the directory it

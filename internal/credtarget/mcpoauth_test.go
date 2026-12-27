@@ -230,3 +230,57 @@ func TestClearTargetAbortsWhenItsLockWasTakenOver(t *testing.T) {
 		t.Fatalf("the foreign lock directory was removed: %v", err)
 	}
 }
+
+// A clear follows a live credential symlink instead of cutting it: the
+// MCP-only rewrite and the removal land on the file the link resolves to, and
+// the link stays (a dangling target is a no-op).
+func TestClearTargetFollowsALiveSymlink(t *testing.T) {
+	w := &Writer{}
+	// The MCP-only rewrite goes through the link.
+	linkTarget := mcpClaudeTarget(t, "")
+	real := filepath.Join(t.TempDir(), "real-credentials.json")
+	if err := os.WriteFile(real, []byte(`{"claudeAiOauth":{"accessToken":"acc","expiresAt":1},"mcpOAuth":{"s1":{"t":"x"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, linkTarget.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ClearTarget(linkTarget); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(linkTarget.Path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced by the clear: %v %v", info, err)
+	}
+	if got, _ := os.ReadFile(real); string(got) != `{"mcpOAuth":{"s1":{"t":"x"}}}`+"\n" {
+		t.Fatalf("the target behind the link = %s", got)
+	}
+	// The removal goes through the link too: the target goes, the link stays.
+	bare := mcpClaudeTarget(t, "")
+	bareReal := filepath.Join(t.TempDir(), "bare.json")
+	if err := os.WriteFile(bareReal, []byte(`{"claudeAiOauth":{"accessToken":"acc","expiresAt":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bareReal, bare.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ClearTarget(bare); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(bare.Path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was removed instead of its target: %v %v", info, err)
+	}
+	if _, err := os.Stat(bareReal); !os.IsNotExist(err) {
+		t.Fatalf("the resolved target was not removed: %v", err)
+	}
+	// A dangling link is a no-op clear.
+	dangling := mcpClaudeTarget(t, "")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone.json"), dangling.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ClearTarget(dangling); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(dangling.Path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the dangling link did not survive the clear: %v %v", info, err)
+	}
+}

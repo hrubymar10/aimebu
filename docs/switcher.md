@@ -160,7 +160,10 @@ inactive profiles hold regular files. Backups remain under
 (`<name>-rotated-<UTC>.json`, written by v1 when a rotated token could not be
 copied back safely) live there too; Add, Import and rename-to leave them
 intact, Rename moves them to the new name, and only Remove deletes them. Credential files use mode 0600 and profile
-directories 0700.
+directories 0700. A live credential file that is itself a symlink is written
+through, never replaced: every live write, clear and rollback follows the link
+and changes the file it resolves to, so the harness's path and every profile
+link to it keep pointing at the one real file.
 
 A missing live file or a parseable logged-out placeholder such as `{}` can be
 switched away from without capturing it. Malformed JSON, partial tokens, and
@@ -356,7 +359,10 @@ immediately before the rename. A running Codex session rewrites `auth.json` with
 honouring any lock, so a write that finds the file changed re-reads it, rebuilds and tries
 again — at most twice, three attempts in all — and abandons a target that
 keeps changing with a target-changed error; an unimported login that appeared
-is refused immediately, without a retry. Clearing a target is conditional the
+is refused immediately, without a retry. A target that is a symlink is written
+through, never replaced: the write and the clear follow the link and act on
+the file it resolves to, and a clear removes that file and leaves the link.
+Clearing a target is conditional the
 same way: a clear that finds the file changed under it refuses and leaves the
 file alone. The window between the re-check and the rename (for a clear,
 between the re-check and the removal) is not closed (no Codex-side lock exists

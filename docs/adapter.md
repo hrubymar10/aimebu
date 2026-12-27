@@ -427,9 +427,14 @@ without `$`, backtick or backslash; unquoted whitespace and shell operators (`; 
 list or several bindings, and so the whole file not plain. A value whose unquoted part holds an expanding tilde (`~`, `~/`, `~+`,
 `~-`) is plain only while the variable it expands against (`HOME`, `PWD`, `OLDPWD`) is assigned once in the file: with the base
 reassigned, the rewrite would make the value expand against a different home than the original gave it, so such a file is left as it is.
-The rewrite is a
-temporary file plus a rename with the old mode, skipped when the file changed after it was read (a line Claude appends between that
-check and the rename is still lost: a small window, before the launch). Any other file over 64 KB is left as it is:
+The rewrite follows a symlink at the path and writes the file it resolves to,
+leaving the link in place; it is a temporary file plus a rename that keeps the
+file's existing mode (a new file gets 0600), and the renamed file is published
+only while it still matches the contents the rewrite was built from: a file
+that changed is re-read and the rewrite is rebuilt from the fresh contents —
+up to three attempts — so a line Claude appends mid-rewrite is kept (a name it
+duplicates is deduped by the last value) rather than lost, and a file that
+keeps changing is left as it is. Any other file over 64 KB is left as it is:
 one log line, and the agent's conversation log and activity get one notice naming the file
 and its size. When a tool result reports E2BIG, they carry one notice per session naming the
 cause and saying that restarting the agent applies the fix.

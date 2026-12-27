@@ -13,6 +13,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/credtarget"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
@@ -501,7 +502,10 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 			if rollback != nil {
 				liveDir, _ := m.liveCredDir(tool)
 				_ = os.MkdirAll(liveDir, 0o700)
-				if rbErr := atomicWrite(livePath, rollback, 0o600); rbErr != nil {
+				// The rollback is destructive and never retries stale data: it
+				// publishes only while live still holds the bytes the switch
+				// read, and a file that changed meanwhile is left alone.
+				if rbErr := writeLiveCASFresh(livePath, rollback); rbErr != nil {
 					return "", false, fmt.Errorf("remove live failed (%s) and rollback also failed (%s)", removeErr, rbErr)
 				}
 			}
@@ -528,7 +532,7 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 		if !liveAbsent {
 			liveDir, _ := m.liveCredDir(tool)
 			_ = os.MkdirAll(liveDir, 0o700)
-			if rbErr := atomicWrite(livePath, liveData, 0o600); rbErr != nil {
+			if rbErr := writeLiveCASFresh(livePath, liveData); rbErr != nil {
 				return "", false, fmt.Errorf("restore failed (%s) and rollback also failed (%s)", restoreErr, rbErr)
 			}
 		}
@@ -543,14 +547,15 @@ func (m *Manager) switchGuardedOnce(tool, name string, guard SwitchGuard, force 
 		// all, so remove it rather than writing nil bytes (a placeholder that was there goes back as it was).
 		if liveAbsent {
 			if preLive != nil {
-				_ = atomicWrite(livePath, preLive, 0o600)
+				_ = writeLiveCASFresh(livePath, preLive)
 			} else {
-				_ = os.Remove(livePath)
+				snap := atomicfile.Missing()
+				_ = clearLive(livePath, snap)
 			}
 		} else {
 			liveDir, _ := m.liveCredDir(tool)
 			_ = os.MkdirAll(liveDir, 0o700)
-			if rbErr := atomicWrite(livePath, liveData, 0o600); rbErr != nil {
+			if rbErr := writeLiveCASFresh(livePath, liveData); rbErr != nil {
 				return "", false, fmt.Errorf("state save failed (%s) and rollback also failed (%s)", stateErr, rbErr)
 			}
 		}
@@ -628,7 +633,7 @@ func (m *Manager) restoreProfile(tool, name, livePath string, live []byte) ([]by
 	if err := os.MkdirAll(liveDir, 0o700); err != nil {
 		return nil, fmt.Errorf("restore: mkdir live dir: %w", err)
 	}
-	if err := atomicWrite(livePath, targetData, 0o600); err != nil {
+	if err := writeLiveCred(livePath, targetData, 3); err != nil {
 		return nil, fmt.Errorf("restore: write live credentials: %w", err)
 	}
 	return targetData, nil
@@ -827,17 +832,22 @@ func (m *Manager) carryMCPLogins(tool, name string, incoming, live []byte) ([]by
 
 // clearLiveLogin makes the live credential file hold no account login: Claude keeps its MCP
 // OAuth logins (preLive, the file as read under the storage lock) and the file is removed only
-// when there are none, as it always was; every other tool's file is removed.
+// when there are none, as it always was; every other tool's file is removed. Both steps are
+// compare-and-swap operations on the file that was read and follow a live credential symlink
+// instead of replacing it (the rewrite and the removal land on the file the link resolves to,
+// and the link stays): a clear never rewrites or removes a file it did not inspect, and a
+// change since the read is returned as the conflict it is rather than retried over stale data.
 func clearLiveLogin(tool, livePath string, preLive []byte) error {
+	snap := atomicfile.Missing()
+	if preLive != nil {
+		snap = atomicfile.SnapshotOf(preLive)
+	}
 	if tool == ToolClaude {
 		if only, ok := credtarget.ClaudeMCPOnly(preLive); ok {
-			return atomicWrite(livePath, only, 0o600)
+			return writeLiveCAS(livePath, snap, only)
 		}
 	}
-	if err := os.Remove(livePath); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return clearLive(livePath, snap)
 }
 
 // storageLockTimeout bounds the wait for Claude's storage-write lock; a var so tests need not wait it out.

@@ -124,9 +124,13 @@ type Writer struct {
 //
 // The write is skipped when the built content equals what is on disk, so an
 // idle tick never touches the file's mtime; the comparison is against the built
-// token-only document, so a file that holds a refresh token always differs. A
-// symlink at the target path is replaced by a regular file; the file it pointed
-// to is not modified.
+// token-only document, so a file that holds a refresh token always differs.
+// A symlink at the target path is followed, never replaced: the write resolves
+// the link's chain and publishes at the file it points to (creating it when it
+// dangles), so a live credential that is itself a symlink stays a symlink and
+// the harness's own view of the file keeps working. The mode repair of an
+// equal-content target is a compare-and-swap step too, and lands on the
+// resolved target as well.
 func (w *Writer) WriteTarget(t Target, full []byte) error {
 	return w.write(t, full, false, false, nil)
 }
@@ -241,7 +245,17 @@ func (w *Writer) write(t Target, full []byte, loginImported, restoreFull bool, g
 						return checkErr
 					}
 				}
-				return os.Chmod(t.Path, 0o600)
+				// The mode fix is a compare-and-swap step too: the repaired
+				// file must still be the one we read, and the fix lands on
+				// the file a live symlink resolves to. A file that changed
+				// under us falls through to the guarded publish, which
+				// re-reads and republishes at the right mode.
+				if fixErr := atomicfile.RepairMode(t.Path, snap, 0o600); errors.Is(fixErr, atomicfile.ErrChanged) {
+					break
+				} else if fixErr != nil {
+					return fmt.Errorf("fix mode: %w", fixErr)
+				}
+				return nil
 			case statErr == nil:
 				return nil
 			}
@@ -259,7 +273,7 @@ func (w *Writer) write(t Target, full []byte, loginImported, restoreFull bool, g
 		if w.beforeWrite != nil {
 			w.beforeWrite()
 		}
-		publishErr := atomicfile.Publish(t.Path, snap, built, atomicfile.Options{Mode: 0o600})
+		publishErr := atomicfile.Publish(t.Path, snap, built, atomicfile.Options{Mode: 0o600, FollowSymlinks: true})
 		if publishErr == nil {
 			return nil
 		}

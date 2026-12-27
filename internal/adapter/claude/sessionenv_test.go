@@ -248,8 +248,10 @@ func TestDedupeSessionEnvRefusesLinesThatAreMoreThanOneAssignment(t *testing.T) 
 	}
 }
 
-// A file that changed after it was read (Claude appended a line) is not replaced.
-func TestRewriteAssignmentsSkipsAFileThatChanged(t *testing.T) {
+// A file that changed after it was read (Claude appended a line) is re-read
+// and rebuilt from the fresh content: the appended line is deduped with the
+// rest, never dropped, and no temporary file is left.
+func TestRewriteAssignmentsRebuildsFromAFileThatChanged(t *testing.T) {
 	_, dir := envFixture(t)
 	path := filepath.Join(dir, "a.sh")
 	writeEnv(t, path, strings.Repeat("A=1\n", 20<<10), 0o600)
@@ -257,11 +259,13 @@ func TestRewriteAssignmentsSkipsAFileThatChanged(t *testing.T) {
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	_, _ = f.WriteString("B=2\n")
 	f.Close()
-	if changed, err := rewriteAssignments(path, stale); changed || err != errChanged {
+	changed, err := rewriteAssignments(path, stale)
+	if err != nil || !changed {
 		t.Fatalf("changed=%t err=%v", changed, err)
 	}
-	if data, _ := os.ReadFile(path); !strings.HasSuffix(string(data), "B=2\n") || len(data) != 4*(20<<10)+4 {
-		t.Fatal("the appended line was lost")
+	data, _ := os.ReadFile(path)
+	if string(data) != "A=1\nB=2\n" {
+		t.Fatalf("the appended line was lost or the dedupe is wrong: %q", data)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatalf("leftover: %v", entries)

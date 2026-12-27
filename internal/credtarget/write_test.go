@@ -446,9 +446,11 @@ func TestWriteTargetIsAtomicForReaders(t *testing.T) {
 	}
 }
 
-// During the migration the live file is a symlink to the stored profile. The
-// rewrite replaces the link with a regular file and leaves the profile alone.
-func TestWriteTargetReplacesASymlinkWithoutTouchingItsTarget(t *testing.T) {
+// A live credential file that is itself a symlink is written through, never
+// replaced: the link stays a link and the file it resolves to holds the new
+// content (the two paths keep showing the one real file). The unimported
+// login behind the link is still refused first.
+func TestWriteTargetFollowsALiveSymlink(t *testing.T) {
 	t.Parallel()
 	target := claudeTarget(t)
 	dir := filepath.Dir(target.Path)
@@ -474,14 +476,46 @@ func TestWriteTargetReplacesASymlinkWithoutTouchingItsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(target.Path)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o600 {
-		t.Fatalf("target still a link or lax: %v %v", info, err)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the live link was replaced: %v %v", info, err)
 	}
-	if got := readFile(t, store); string(got) != fullClaudeA {
-		t.Fatalf("the stored profile was modified:\n%s", got)
+	if got := readFile(t, store); bytes.Contains(got, []byte(fakeRefresh)) {
+		t.Fatalf("the file behind the link kept the refresh token:\n%s", got)
 	}
-	if got := readFile(t, target.Path); bytes.Contains(got, []byte(fakeRefresh)) {
-		t.Fatalf("live file kept the refresh token:\n%s", got)
+	if got, want := readFile(t, target.Path), readFile(t, store); !bytes.Equal(got, want) {
+		t.Fatalf("the link and its target diverged:\n%s\n%s", got, want)
+	}
+	if info, err := os.Stat(store); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the target behind the link is not 0600: %v %v", info, err)
+	}
+}
+
+// A dangling live symlink is written through too: the resolved target is
+// created and the link stays, so the harness's view of the path keeps working.
+func TestWriteTargetFollowsADanglingSymlink(t *testing.T) {
+	t.Parallel()
+	target := codexTarget(t)
+	dir := filepath.Dir(target.Path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.Symlink(missing, target.Path); err != nil {
+		t.Fatal(err)
+	}
+	w := &Writer{}
+	if err := w.WriteTarget(target, []byte(fullCodexA)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(target.Path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the dangling link was replaced: %v %v", info, err)
+	}
+	if got := readFile(t, missing); len(got) == 0 || bytes.Contains(got, []byte(fakeRefresh)) {
+		t.Fatalf("the resolved target was not created with the token-only content: %q", got)
+	}
+	if info, err := os.Stat(missing); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the created target is not 0600: %v %v", info, err)
 	}
 }
 

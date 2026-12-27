@@ -14,6 +14,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/ccsessions"
 	"github.com/hrubymar10/aimebu/v2/internal/harness"
 )
@@ -49,7 +50,9 @@ func dedupeSessionEnv(configDir, sessionID string) []string {
 	}
 	var notices []string
 	for _, path := range files {
-		info, err := os.Lstat(path)
+		// Stat, not Lstat: a session-env file that is itself a symlink is
+		// deduped through the link, which stays a link.
+		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= sessionEnvLimit {
 			continue
 		}
@@ -122,44 +125,43 @@ func simplified(data []byte) (string, bool) {
 	return out.String(), true
 }
 
-// rewriteAssignments replaces path with its simplified content and says whether it did; false with no error means the file is not plain.
+// rewriteAssignments replaces the file path resolves to with its simplified
+// content and says whether it did; false with no error means the file is not
+// plain. The write goes through internal/atomicfile: a temp file in the same
+// folder, fsync, rename, parent-dir fsync. It follows a symlink chain and
+// keeps the resolved target's mode and owner (an existing file keeps its
+// mode, a new one is published at 0600). The publish is a compare-and-swap
+// against the content that was read: Claude may append to the file after the
+// read, and a rename would drop that line — a file that changed is re-read
+// and rebuilt from the fresh content, at most three attempts, and a file that
+// keeps changing is left alone with the changed-file error.
 func rewriteAssignments(path string, info os.FileInfo) (bool, error) {
 	if info.Size() > maxSessionEnvFile {
 		return false, nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	out, ok := simplified(data)
-	if !ok {
+	published, err := atomicfile.Update(path, atomicfile.Options{PreserveMode: true, FollowSymlinks: true}, 3,
+		func(existing []byte, exists bool) ([]byte, bool, error) {
+			if !exists {
+				return nil, false, nil
+			}
+			out, ok := simplified(existing)
+			if !ok {
+				return nil, false, errNotPlain
+			}
+			return []byte(out), true, nil
+		})
+	switch {
+	case errors.Is(err, errNotPlain):
 		return false, nil
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".dedupe-*")
-	if err != nil {
+	case err != nil:
 		return false, err
 	}
-	defer os.Remove(tmp.Name()) // a no-op once the rename has moved it
-	if _, err := tmp.WriteString(out); err != nil {
-		tmp.Close()
-		return false, err
-	}
-	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
-		tmp.Close()
-		return false, err
-	}
-	if err := tmp.Close(); err != nil {
-		return false, err
-	}
-	// Claude may append to the file after the read above, and the rename would drop that line. Re-stat: a file that changed is left alone.
-	// A change between this check and the rename is not closed (a small window, before the launch).
-	if now, err := os.Lstat(path); err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
-		return false, errChanged
-	}
-	return true, os.Rename(tmp.Name(), path)
+	return published, nil
 }
 
-var errChanged = errors.New("the file changed while it was being read")
+// errNotPlain reports a file whose lines are not all plain assignments; the
+// rewrite reports it as false with no error, the file-is-not-plain outcome.
+var errNotPlain = errors.New("the file holds lines that are more than one plain assignment")
 
 // expandingTildeBase names the variable an expanding tilde in an assignment value expands against: HOME for a leading `~` or
 // `~/` (a quote right after the tilde is its literal rest), PWD for `~+`, OLDPWD for `~-`, and "" when the value holds no

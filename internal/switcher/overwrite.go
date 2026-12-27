@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/atomicfile"
 	"github.com/hrubymar10/aimebu/v2/internal/credtarget"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
@@ -137,7 +138,7 @@ func (m *Manager) ReinstallIfOverwritten(tool, profile, account string, snapshot
 			if err := replace(tool, full); err != nil {
 				return fmt.Errorf("install the active profile again: %w", err)
 			}
-		} else if err := atomicWrite(path, snapshot, 0o600); err != nil {
+		} else if err := writeLiveCAS(path, atomicfile.SnapshotOf(live), snapshot); err != nil {
 			return fmt.Errorf("install the active profile again: %w", err)
 		}
 		reinstalled = true

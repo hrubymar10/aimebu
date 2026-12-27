@@ -638,3 +638,121 @@ func TestEnsureActiveLinksUnreadableStoredFileAborts(t *testing.T) {
 		t.Fatalf("stored bytes changed: %q", got)
 	}
 }
+
+// A live credential file that is itself a symlink is written through, never
+// replaced: a switch's restore and its rollbacks follow the link and write the
+// file it resolves to, and the link stays.
+func TestSwitchFollowsALiveCredentialSymlink(t *testing.T) {
+	for _, tool := range Tools() {
+		t.Run(tool, func(t *testing.T) {
+			m, home := newTestManager(t)
+			must(t, m.SetEnabled(true))
+			credA, credB := credsFor(tool, "a"), credsFor(tool, "b")
+			must(t, os.MkdirAll(home, 0o700))
+			real := filepath.Join(home, "real-"+tool+".json")
+			must(t, os.WriteFile(real, []byte(credA), 0o600))
+			livePath := writeLive(t, home, tool, credA)
+			must(t, os.Remove(livePath))
+			must(t, os.Symlink(real, livePath))
+			must(t, m.Import(tool, "a"))
+			must(t, m.Add(tool, "b"))
+			must(t, os.WriteFile(m.profileCredPath(tool, "b"), []byte(credB), 0o600))
+
+			_, switched, err := m.Switch(tool, "b")
+			must(t, err)
+			if !switched {
+				t.Fatal("switched = false")
+			}
+			info, err := os.Lstat(livePath)
+			if err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("the live link was replaced by the switch: %v %v", info, err)
+			}
+			if got := readFile(t, real); got != credB {
+				t.Fatalf("the file behind the link was not restored: %q", got)
+			}
+			assertLinkedToLive(t, m, tool, "b", livePath)
+			// And back again: the restore path follows the link as well.
+			_, _, err = m.Switch(tool, "a")
+			must(t, err)
+			if info, err := os.Lstat(livePath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("the live link did not survive the switch back: %v %v", info, err)
+			}
+			if got := readFile(t, real); got != credA {
+				t.Fatalf("the file behind the link = %q", got)
+			}
+		})
+	}
+}
+
+// Clearing the live credentials of a symlinked live file removes the file the
+// link resolves to and leaves the link, so the harness's path stays put.
+func TestSwitchToEmptyRemovesTheSymlinkTargetNotTheLink(t *testing.T) {
+	m, home := newTestManager(t)
+	must(t, m.SetEnabled(true))
+	credA := credsFor(ToolCodex, "a")
+	must(t, os.MkdirAll(home, 0o700))
+	real := filepath.Join(home, "real-codex.json")
+	must(t, os.WriteFile(real, []byte(credA), 0o600))
+	livePath := writeLive(t, home, ToolCodex, credA)
+	must(t, os.Remove(livePath))
+	must(t, os.Symlink(real, livePath))
+	must(t, m.Import(ToolCodex, "a"))
+	must(t, m.Add(ToolCodex, "empty"))
+
+	if _, switched, err := m.Switch(ToolCodex, "empty"); err != nil || !switched {
+		t.Fatalf("Switch = %v %v", switched, err)
+	}
+	if info, err := os.Lstat(livePath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the live link did not survive the clear: %v %v", info, err)
+	}
+	if _, err := os.Stat(real); !os.IsNotExist(err) {
+		t.Fatalf("the resolved target was not removed: %v", err)
+	}
+}
+
+// A rollback that restores the merged live file after a failed state write
+// follows a live credential symlink too: the file behind the link is restored
+// and the link — which the outgoing profile's stored link points at — stays.
+func TestSwitchRollbackFollowsALiveCredentialSymlink(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions; the state write cannot be made to fail")
+	}
+	liveDoc := claudeDoc(t, "a", map[string]string{"s1|x": mcpEntry("mcp-live")})
+	m, home := newTestManager(t)
+	must(t, m.SetEnabled(true))
+	must(t, os.MkdirAll(home, 0o700))
+	real := filepath.Join(home, "real-credentials.json")
+	must(t, os.WriteFile(real, []byte(liveDoc), 0o600))
+	livePath := writeLive(t, home, ToolClaude, liveDoc)
+	must(t, os.Remove(livePath))
+	must(t, os.Symlink(real, livePath))
+	must(t, m.Import(ToolClaude, "a"))
+	must(t, m.Add(ToolClaude, "b"))
+	must(t, os.WriteFile(m.profileCredPath(ToolClaude, "b"), []byte(claudeDoc(t, "b", nil)), 0o600))
+	// Everything a switch writes before the state file goes to directories under the root that already
+	// exist; only state.json (replaced in the root itself) fails once the root is read-only.
+	must(t, os.MkdirAll(filepath.Join(m.root, ".maintenance"), 0o700))
+	f, err := os.OpenFile(filepath.Join(m.root, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	must(t, err)
+	must(t, f.Close())
+	must(t, os.Chmod(m.root, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(m.root, 0o700) })
+
+	_, switched, err := m.Switch(ToolClaude, "b")
+	if err == nil || switched || !strings.Contains(err.Error(), "update state") {
+		t.Fatalf("Switch should fail at the state write, got %v %v", switched, err)
+	}
+	// The rollback followed the link: the file behind it holds the pre-switch
+	// bytes again, and the link the stored profile points at is intact.
+	if info, err := os.Lstat(livePath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the rollback replaced the live link: %v %v", info, err)
+	}
+	if got := readFile(t, real); got != liveDoc {
+		t.Fatalf("the file behind the link was not rolled back: %s", got)
+	}
+	must(t, os.Chmod(m.root, 0o700))
+	if a, _ := m.Active(ToolClaude); a != "a" {
+		t.Fatalf("active = %q after a failed switch", a)
+	}
+	assertLinkedToLive(t, m, ToolClaude, "a", livePath)
+}
