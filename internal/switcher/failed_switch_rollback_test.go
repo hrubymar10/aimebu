@@ -21,15 +21,20 @@ func TestFailedSwitchWithoutPriorLiveRemovesInstalledCredentials(t *testing.T) {
 	m, home := newTestManager(t)
 	must(t, m.SetEnabled(true))
 
+	// Capture the credential fixtures once: futureCodex embeds time.Now, so a
+	// second call during the assertions could cross a wall-clock second.
+	credA := futureCodex("a@example.test")
+	credB := futureCodex("b@example.test")
+
 	// Profile a is active with a plain stored credential file, and the live
 	// credential file is absent: no prior live login of any shape.
-	live := writeLive(t, home, ToolCodex, futureCodex("a@example.test"))
+	live := writeLive(t, home, ToolCodex, credA)
 	must(t, m.Import(ToolCodex, "a"))
 	stored := m.profileCredPath(ToolCodex, "a")
 	must(t, os.Remove(stored)) // Import linked it to live: store a regular file
-	must(t, os.WriteFile(stored, []byte(futureCodex("a@example.test")), 0o600))
+	must(t, os.WriteFile(stored, []byte(credA), 0o600))
 	must(t, m.Add(ToolCodex, "b"))
-	must(t, os.WriteFile(m.profileCredPath(ToolCodex, "b"), []byte(futureCodex("b@example.test")), 0o600))
+	must(t, os.WriteFile(m.profileCredPath(ToolCodex, "b"), []byte(credB), 0o600))
 	must(t, os.Remove(live))
 
 	// Everything a switch writes before the state file goes to directories
@@ -48,6 +53,9 @@ func TestFailedSwitchWithoutPriorLiveRemovesInstalledCredentials(t *testing.T) {
 	}
 	// The installed credentials are gone from the live path again.
 	if _, statErr := os.Stat(live); !os.IsNotExist(statErr) {
+		if statErr == nil {
+			t.Fatalf("the installed credentials are still at the live path %s", live)
+		}
 		t.Fatalf("the installed credentials were not removed from the live path: %v", statErr)
 	}
 	must(t, os.Chmod(m.root, 0o700))
@@ -55,10 +63,10 @@ func TestFailedSwitchWithoutPriorLiveRemovesInstalledCredentials(t *testing.T) {
 		t.Fatalf("active = %q after a failed switch", a)
 	}
 	// Neither profile's own stored copy was touched.
-	if got := readFile(t, m.profileCredPath(ToolCodex, "a")); got != futureCodex("a@example.test") {
+	if got := readFile(t, m.profileCredPath(ToolCodex, "a")); got != credA {
 		t.Fatalf("the outgoing profile's stored credentials changed: %s", got)
 	}
-	if got := readFile(t, m.profileCredPath(ToolCodex, "b")); got != futureCodex("b@example.test") {
+	if got := readFile(t, m.profileCredPath(ToolCodex, "b")); got != credB {
 		t.Fatalf("the incoming profile's stored credentials changed: %s", got)
 	}
 }
