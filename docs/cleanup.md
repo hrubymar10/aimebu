@@ -200,6 +200,32 @@ message, so the same failure in many rooms groups into one issue. Only the
 worktree goes; the branch is kept, so reopening a room restores its worktree,
 and branch pruning stays with `aimebu prune-branches`.
 
+One more removal runs outside the sweeps: a spawn request that made an agent a
+worktree of its own (a session copy, or a reviewer's checkout) and then failed
+takes the worktree back, so no folder is left on disk with no agent and no
+record behind it. That rollback is a removal without `force`, judged by the
+same keep rules a manual removal applies: a clean checkout still standing
+exactly at its recorded base is removed, and its branch stays for the next
+request to reuse. Anything the removal cannot prove clean is preserved, not
+deleted — work that turned up between the making and the rollback (a late
+edit, files the failed start left behind), a commit on the branch, a nested
+repository or a populated submodule, a `HEAD` that left the worktree's branch —
+and the worktree guard is asked first, so a folder an active agent or a queued
+or running command works in, a folder a record of another room or agent owns
+(the spawning room's own records are exempt — the name is fresh to the request,
+so a same-room record can only describe the folder the request itself just
+ensured), or one the guard cannot answer about is kept too. Why a checkout was
+kept is logged once
+in the server log with the reason; there is no row to record a state on (the
+request failed before the agent existed), so the log line and the folder
+itself are the report, and the next request for the same name reuses the
+checkout as it stands when it still stands on the worktree's branch (its
+ensure finds it on the branch and answers it), so nothing is re-created over
+what was kept. A checkout kept because its `HEAD` left the branch is the
+exception: the ensure refuses the folder with `branch_conflict`, so the next
+request answers 409 `worktree_unavailable` until the folder is put back on
+the branch or removed by hand.
+
 The same sweep also removes the own worktree of a fully stopped agent, whatever
 state its room is in: no active process may use it, and the folder may hold
 nothing but aimebu's ignored runtime files, ignored content under the shared

@@ -2529,7 +2529,12 @@ func (s *Server) ownWorktreeUsable(ctx context.Context, agentID string, own *sto
 }
 
 // discardAgentWorktree takes away a worktree that was made for a request which then failed, so it does not stay on disk with no agent and no
-// record. Only one this request made is removed (a clean, new one: nothing is lost); the branch stays, and a later request reuses it.
+// record. Only one this request made is removed, and only the guarded non-force way: the same keep rules a manual removal applies without
+// force decide, so work that turned up between the making and the rollback — a late edit, files the failed start left behind, a commit on
+// the branch, a nested repository or a populated submodule — is preserved, not deleted, and the worktree guard is asked first, so a folder
+// an active agent or queued command works in, another room or agent record owns, or one the guard cannot answer about is kept too. A clean
+// checkout still standing exactly at its base is removed. The branch stays either way, and a later request reuses it; why a checkout was
+// kept is logged once.
 func (s *Server) discardAgentWorktree(ctx context.Context, own *store.AgentWorktree) {
 	if own == nil || !own.Fresh {
 		return
@@ -2551,10 +2556,35 @@ func (s *Server) discardAgentWorktree(ctx context.Context, own *store.AgentWorkt
 	if err != nil {
 		return
 	}
+	// The guard asks before anything is removed: an active agent checkout or a queued or running command inside the folder, or another
+	// room's or agent's record over it, is an owner the automatic rollback may not take the folder from, and a guard that cannot answer
+	// keeps the folder too (the same fail-closed rule the sweeps' removals follow). The guard's allowed room is the spawning room, so a
+	// record of this room over the folder does not count as a conflicting owner: the name is fresh to this request, so a same-room
+	// record can only describe the folder this request itself just ensured, and a record of another room is still an owner.
+	inUse, owned, err := s.Store.WorktreeGuard(ctx, machine.ID, own.Path, own.RoomID)
+	if err != nil {
+		log.Printf("agent worktree %s: kept after a failed request: the worktree guard could not answer (%v)", own.Name, err)
+		return
+	}
+	if inUse {
+		log.Printf("agent worktree %s: kept after a failed request: an active agent or a queued or running command works in the folder", own.Name)
+		return
+	}
+	if owned {
+		log.Printf("agent worktree %s: kept after a failed request: a room or agent record owns the folder", own.Name)
+		return
+	}
 	// The branch is kept, as for every removal, and so is the copy of a Claude Code session made for a request that then failed: a failed
-	// new-room copy can leave an unused branch and a session copy behind. Both are small, and nothing here may delete work.
-	if _, err := s.machineWorktreeBase(ctx, machine, root, own.Name, "", own.BaseCommit, "remove", true); err != nil {
-		log.Printf("agent worktree %s: could not remove it after a failed request: %v", own.Name, err)
+	// new-room copy can leave an unused branch and a session copy behind. Both are small, and nothing here may delete work. The recorded
+	// base ref and commit travel with the removal, so the merged rule can prove a clean checkout stands at its base; whatever the
+	// non-force removal cannot prove clean comes back preserved with its reason, and is logged here instead of deleted.
+	result, err := s.machineWorktreeBase(ctx, machine, root, own.Name, own.BaseRef, own.BaseCommit, "remove", false)
+	if err != nil {
+		log.Printf("agent worktree %s: kept after a failed request: %v", own.Name, err)
+		return
+	}
+	if result.State != "removed" {
+		log.Printf("agent worktree %s: kept after a failed request: %s", own.Name, result.Reason)
 	}
 }
 

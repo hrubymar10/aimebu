@@ -1983,6 +1983,17 @@ every activation path (a person's control resume and a lead's `resume_agent` ali
 and a lead's resume answers another project's agent with its 404 before the refusal says anything). The paths that turn an
 agent active without that refusal — a delivery to an already-active agent, and the automatic unpauses (a recovery decision, a
 boundary approval, a switch) — are left as they are; a later resume of one of those agents is refused like any other.
+
+A spawn request that fails after making that worktree rolls it back, and the rollback never uses force: the removal runs
+without it under the same keep rules a manual removal applies (docs/cleanup.md, the failed-request rollback), and the
+worktree guard is asked first, so a checkout an active agent or queued command works in, a record of another room owns (the
+spawning room's own records are exempt — the name is fresh to the request, so a same-room record can only describe the
+folder the request itself just ensured), or one the guard cannot answer about is retained, not removed. A retained checkout keeps its branch and its folder, and the reason it
+was kept is logged once in the server log; the next request for the same name ensures the worktree from its branch again
+(an ensure finds the checkout on the right branch and answers it as it stands), so a checkout still on the branch is
+reused, never re-created over. A checkout kept because its `HEAD` left the branch is the exception: the ensure refuses it
+with `branch_conflict`, so the next request answers 409 `worktree_unavailable` until the folder is put back on the branch
+or removed by hand.
 The git guard's environment names whether the checkout is the reviewer's own worktree folder (`AIMEBU_GUARD_OWN_WORKTREE`,
 set from the S→M `deliver`'s `agent_checkout_is_own_worktree` — a tri-state: a newer server sends it on every delivery,
 `false` included — and for a `run_command` job from the frame's field of the same name with the agent's last admitted
