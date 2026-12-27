@@ -16,18 +16,31 @@ function setGlyph(button, name, label) {
 
 const URL_TAIL = /[.,;:!?'"*_~]$/;
 const urlStart = (source, i) => i === 0 || /[\s(]/.test(source[i - 1]);
+const URL_ESCAPES = '\\`~@#';
+function unescapeURL(raw) {
+  let value = '';
+  const ends = [0];
+  for (let i = 0; i < raw.length;) {
+    if (raw[i] === '\\' && i + 1 < raw.length && URL_ESCAPES.includes(raw[i + 1])) { value += raw[i + 1]; i += 2; }
+    else { value += raw[i]; i++; }
+    ends.push(i);
+  }
+  return { value, ends };
+}
 function bareURL(source, i) {
   const match = source.slice(i).match(/^https?:\/\/[^\s<>"]+/i);
   if (!match) return null;
-  let value = match[0];
+  const { value: raw, ends } = unescapeURL(match[0]);
+  let len = raw.length;
   for (;;) {
-    const last = value.slice(-1);
-    if (URL_TAIL.test(value)) value = value.slice(0, -1);
-    else if (last === ')' && (value.match(/\)/g) || []).length > (value.match(/\(/g) || []).length) value = value.slice(0, -1);
-    else if (last === ']' && (value.match(/\]/g) || []).length > (value.match(/\[/g) || []).length) value = value.slice(0, -1);
+    const value = raw.slice(0, len), last = value.slice(-1);
+    if (URL_TAIL.test(value)) len--;
+    else if (last === ')' && (value.match(/\)/g) || []).length > (value.match(/\(/g) || []).length) len--;
+    else if (last === ']' && (value.match(/\]/g) || []).length > (value.match(/\[/g) || []).length) len--;
     else break;
   }
-  try { const url = new URL(value); if (['http:', 'https:'].includes(url.protocol) && url.host) return { value, href: url.href }; } catch {}
+  const value = raw.slice(0, len);
+  try { const url = new URL(value); if (value && ['http:', 'https:'].includes(url.protocol) && url.host) return { value, href: url.href, length: ends[len] }; } catch {}
   return null;
 }
 const wordChar = char => char !== undefined && /[\p{L}\p{N}]/u.test(char);
@@ -35,7 +48,7 @@ function appendInline(parent, source, depth = 0, inLink = false) {
   if (depth > 12) { parent.append(text(source)); return; }
   let i = 0;
   while (i < source.length) {
-    if (source[i] === '\\' && i + 1 < source.length) { if (source[i + 1] === '@') { const escaped = document.createElement('span'); escaped.className = 'md-escaped'; escaped.textContent = '@'; parent.append(escaped); } else parent.append(text(source[i + 1])); i += 2; continue; }
+    if (source[i] === '\\' && i + 1 < source.length) { const escapedChar = source[i + 1]; if (escapedChar === '@' || escapedChar === '#') { const escaped = document.createElement('span'); escaped.className = 'md-escaped'; escaped.textContent = escapedChar; parent.append(escaped); } else parent.append(text(escapedChar)); i += 2; continue; }
     if (source[i] === '`') {
       const run = source.slice(i).match(/^`+/)[0];
       const end = source.indexOf(run, i + run.length);
@@ -46,7 +59,8 @@ function appendInline(parent, source, depth = 0, inLink = false) {
       const match = source.slice(i).match(/^\[([^\]\n]+)\]\(([^)\n]*)\)/);
       if (match) {
         const inside = match[2].trim(), titled = inside.match(/^(\S.*?)\s+(["'])(.*)\2$/);
-        const address = titled ? titled[1] : inside, title = titled ? titled[3] : '';
+        const address = unescapeURL(titled ? titled[1] : inside).value;
+        const title = titled ? unescapeURL(titled[3]).value : '';
         const appRef = parseAppRef(address);
         // A server-relative address that names an agent's output is a link too (the delegated agent-output-link.js listener opens it in the
         // log dialog): recovery and stop notes carry it as [Worker output](/api/rooms/{room}/agents/{agent}/output), and leaving it as text
@@ -65,22 +79,23 @@ function appendInline(parent, source, depth = 0, inLink = false) {
             }
           } catch {}
         }
-        parent.append(text(match[1])); i += match[0].length; continue;
+        appendInline(parent, match[1], depth + 1, true); i += match[0].length; continue;
       }
     }
     if (!inLink && source[i] === '<') {
       // <https://example.test/x> and <mailto:a@b.test> are links to what is inside the brackets.
       const auto = source.slice(i).match(/^<((?:https?:\/\/|mailto:)[^\s<>"]+)>/i);
       if (auto) {
+        const value = unescapeURL(auto[1]).value;
         try {
-          const url = new URL(auto[1]);
-          if (['http:', 'https:', 'mailto:'].includes(url.protocol) && (url.protocol === 'mailto:' || url.host)) { const link = document.createElement('a'); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = auto[1]; parent.append(link); i += auto[0].length; continue; }
+          const url = new URL(value);
+          if (['http:', 'https:', 'mailto:'].includes(url.protocol) && (url.protocol === 'mailto:' || url.host)) { const link = document.createElement('a'); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = value; parent.append(link); i += auto[0].length; continue; }
         } catch {}
       }
     }
     if (!inLink && urlStart(source, i) && /^https?:\/\//i.test(source.slice(i, i + 8))) {
       const found = bareURL(source, i);
-      if (found) { const link = document.createElement('a'); link.href = found.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = found.value; parent.append(link); i += found.value.length; continue; }
+      if (found) { const link = document.createElement('a'); link.href = found.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = found.value; parent.append(link); i += found.length; continue; }
     }
     if (source.startsWith('<u>', i)) {
       const end = source.indexOf('</u>', i + 3);

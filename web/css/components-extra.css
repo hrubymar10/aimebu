@@ -1516,6 +1516,14 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .context-menu-caption { padding: var(--space-3) var(--space-6) var(--space-1) 32px; color: var(--text-muted); font-size: var(--font-sm); }
 @media (pointer: coarse) { .context-menu-item { min-height: 40px; } }
 [data-theme^="high-contrast"] .context-menu { border: 2px solid var(--text-primary); box-shadow: none; }
+
+/* Quote reply: the small popover a selection inside one message opens (quote-popover.js), fixed to the viewport and placed
+   over or under the selection by the script (quote-reply.js). One icon button, the same quote glyph the message toolbar
+   carries (message-actions.js), quiet and in the accent on hover and focus. */
+.quote-popover { position: fixed; z-index: 1000; padding: var(--space-1); background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); }
+.quote-popover-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; white-space: nowrap; }
+.quote-popover-btn .icon-mask, .quote-popover-btn svg { display: block; width: 15px; height: 15px; }
+[data-theme^="high-contrast"] .quote-popover { border: 2px solid var(--text-primary); box-shadow: none; }
 [data-theme^="high-contrast"] .context-menu-item { background: transparent; color: var(--text-primary); }
 [data-theme^="high-contrast"] .context-menu-item:focus:not(:disabled) { background: var(--bg-tertiary); outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: hover) {

@@ -267,6 +267,8 @@ export function entityRefSegments(body, context) {
       if (!match) { i++; continue; }
       const token = match[0], at = i;
       if (!token.length) { i++; continue; }
+      // A bare id glued to the renderer's escaped-# or escaped-@ span belongs to that escaped token (e.g. #room_..., @agt_...), so stay literal.
+      if (ctx.afterEscaped && at === 0 && token[0] !== '#' && token[0] !== '@') { i += token.length; continue; }
       if (token.startsWith('#')) {
         if (at > 0 && GLUE.test(source[at - 1])) { i += token.length; continue; }
       } else if (!token.startsWith('@') && at > 0 && /[\w-]/.test(source[at - 1])) { i += token.length; continue; }
@@ -313,7 +315,9 @@ export function renderEntityRefs(root, context) {
     for (let node; (node = walker.nextNode());) nodes.push(node);
     for (const node of nodes) {
       try {
-        const segments = entityRefSegments(node.nodeValue, ctx);
+        const prev = node.previousSibling;
+        const afterEscaped = prev && prev.nodeType === 1 && prev.className === 'md-escaped' && (prev.textContent === '#' || prev.textContent === '@');
+        const segments = entityRefSegments(node.nodeValue, afterEscaped ? { ...ctx, afterEscaped: true } : ctx);
         if (!segments) continue;
         const fragment = doc.createDocumentFragment();
         for (const segment of segments) {

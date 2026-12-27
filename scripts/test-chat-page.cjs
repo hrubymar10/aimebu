@@ -1135,6 +1135,87 @@ async function main() {
     await page.close();
   }
 
+  // Quote reply in the real composer (quote-popover.js -> Chat.quoteInto): the excerpt lands at the rich editor's
+  // caret, the reply chip names its message, and the escaped mention and #N stay literal in the sent Markdown and in
+  // the rendered blockquote of the sent reply (as .md-escaped spans), which carries reply_to like any reply.
+  {
+    const page = await mount();
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.waitForSelector('#composer .ProseMirror');
+    await page.focus('#composer .ProseMirror');
+    await page.keyboard.type('before after');
+    const quoted = await rootedEvaluate(page, async () => {
+      const { quoteExcerpt } = await import('/js/quote-reply.js');
+      const chat = window.__chat, excerpt = quoteExcerpt('@ann see #12');
+      chat.formatting.input.setSelectionRange(7, 7);
+      const ok = chat.quoteInto(chat.messages.get('rm_a_m120'), excerpt);
+      return {
+        ok, excerpt,
+        draft: document.querySelector('#composer textarea[name=body]').value,
+        start: chat.formatting.input.selectionStart,
+        end: chat.formatting.input.selectionEnd,
+        focused: chat.formatting.input.hasFocus(),
+        editorText: chat.formatting.editor.view.state.doc.textContent,
+        chip: [document.querySelector('#reply-chip').hidden, document.querySelector('#reply-chip-jump').textContent],
+      };
+    });
+    const expectedDraft = 'before \n> \\@ann see \\#12\nafter';
+    const expectedCaret = expectedDraft.indexOf('after');
+    assert.equal(quoted.ok, true, 'quoteInto accepts the excerpt in the rich composer');
+    assert.equal(quoted.excerpt, '> \\@ann see \\#12', 'the quote escapes the mention and the # of #N');
+    assert.equal(quoted.draft, expectedDraft, 'the blockquote is inserted at the rich editor caret, with its lines around it');
+    assert.deepEqual([quoted.start, quoted.end], [expectedCaret, expectedCaret], 'the caret sits after the inserted quote, where the drafted words resume');
+    assert.equal(quoted.focused, true, 'the rich editor keeps the focus');
+    assert.ok(quoted.editorText.includes('\\@ann'), 'the editor document keeps the backslash escape of the mention');
+    assert.ok(quoted.editorText.includes('\\#12'), 'the editor document keeps the backslash escape of the #');
+    assert.deepEqual(quoted.chip, [false, 'Replying to ann: rm_a message 120'], 'the reply chip names the quoted message');
+    await submit(page); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual((await posts(page)).at(-1), { body: expectedDraft, attachments: [], reply_to: 'rm_a_m120' }, 'the send carries the quoted Markdown and the reply target');
+    const sent = await page.evaluate(() => {
+      const body = document.querySelector('[data-message-id=rm_a_m131] .chat-msg-body');
+      return {
+        text: body?.querySelector('blockquote')?.textContent,
+        refs: body?.querySelectorAll('blockquote a, blockquote .entity-ref, blockquote .mention').length,
+        escaped: [...body.querySelectorAll('blockquote .md-escaped')].map(span => span.textContent),
+        quote: document.querySelector('[data-message-id=rm_a_m131] .quote')?.textContent,
+        chipHidden: document.querySelector('#reply-chip').hidden,
+      };
+    });
+    assert.deepEqual(sent, { text: '@ann see #12', refs: 0, escaped: ['@', '#'], quote: '↪ #120 ann: rm_a message 120', chipHidden: true }, 'the sent reply renders the quote with the escaped mention and #N literal and the reply line above it');
+    await page.close();
+  }
+
+  // A restricted room offers no quote in the real chat: no toolbar Quote button, no popover, quoteInto refuses; an
+  // ordinary room offers it again, and a viewer (draft disabled) has none either.
+  {
+    const page = await mount({ rooms: { rm_a: 5, rm_b: 5 } });
+    await openRoom(page, 'rm_a', { restricted: true }); await opened(page); await settle(page);
+    await hover(page, '#messages [data-message-id=rm_a_m5] .chat-msg-bubble');
+    assert.equal(await page.$('#messages [data-message-id=rm_a_m5] .message-quote'), null, 'a restricted room has no toolbar Quote button');
+    assert.ok(await page.$('#messages [data-message-id=rm_a_m5] .message-reply'), 'the other actions stay in the restricted room');
+    const refused = await page.evaluate(() => {
+      const row = document.querySelector('[data-message-id=rm_a_m5] .chat-msg-body');
+      const range = document.createRange(); range.selectNodeContents(row);
+      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      row.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse', button: 0 }));
+      const before = window.__chat.formatting.input.value;
+      const ok = window.__chat.quoteInto(window.__chat.messages.get('rm_a_m5'), '> quoted');
+      return { popover: !!document.querySelector('.quote-popover'), ok, off: window.__chat.quotesOff(), unchanged: window.__chat.formatting.input.value === before, chipHidden: document.querySelector('#reply-chip').hidden };
+    });
+    await settle(page);
+    assert.deepEqual(refused, { popover: false, ok: false, off: true, unchanged: true, chipHidden: true }, 'a restricted room opens no popover and refuses quoteInto');
+    await page.evaluate(() => { getSelection().removeAllRanges(); });
+    await openRoom(page, 'rm_b'); await opened(page); await settle(page);
+    await hover(page, '#messages [data-message-id=rm_b_m5] .chat-msg-bubble');
+    assert.ok(await page.$('#messages [data-message-id=rm_b_m5] .message-quote'), 'an ordinary room has the toolbar Quote button');
+    await page.evaluate(() => { window.__chat.projectRole = () => 'viewer'; window.__chat.setRoomFacts(window.__chat.room); window.__chat.listUpdate(); });
+    await settle(page);
+    await hover(page, '#messages [data-message-id=rm_b_m5] .chat-msg-bubble');
+    assert.equal(await page.$('#messages [data-message-id=rm_b_m5] .message-quote'), null, 'a viewer has no toolbar Quote button');
+    assert.equal(await page.evaluate(() => window.__chat.quotesOff()), true, 'and quoteInto is off for a viewer');
+    await page.close();
+  }
+
   // A sent message can be drawn by the live refresh before its POST response arrives (the server appends message_created before answering):
   // the draft is empty from the start, so a fence typed next is not wiped by the late response, and a failure does not overwrite newer text.
   {
@@ -2856,7 +2937,7 @@ async function main() {
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#messages .message-actions')).width), '1px', 'and an unmade toolbar is not drawn, only its hidden "Message actions" button is left');
     await hover(page, '#messages [data-message-id=rm_a_m120] .chat-msg-bubble');
     assert.deepEqual(await built(), ['rm_a_m120'], 'a hovered row makes its toolbar');
-    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m120] .message-actions > button').length), 7, 'with its seven buttons (the three quick reactions, then the picker, reply, thread and ⋮; the copies live behind ⋮)');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m120] .message-actions > button').length), 8, 'with its eight buttons (the three quick reactions, then the picker, reply, quote, thread and ⋮; the copies live behind ⋮)');
     for (const id of ['rm_a_m121', 'rm_a_m122', 'rm_a_m123', 'rm_a_m124']) await hover(page, `#messages [data-message-id=${id}] .chat-msg-bubble`);
     const live = await built();
     assert.equal(live.length <= 3 && live.includes('rm_a_m124') && !live.includes('rm_a_m120'), true, `only the last three rows reached keep a toolbar: ${live}`);

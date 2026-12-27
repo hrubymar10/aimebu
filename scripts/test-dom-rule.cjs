@@ -137,7 +137,7 @@ const ALLOWED = {
   'app.js': { tier1: 0, tier2: 27, section: 'Step 7: the shell', quote: 'remains imperative orchestration', line: 622 },
   'chat.js': { tier1: 11, tier2: 45, section: 'Raw-DOM files the Preact rule allows + Step 6: chat', quote: 'sets an attribute on', quote2: 'gives the store the DOM work as host methods', line: 429, line2: 574 },
   'code-highlight.js': { tier1: 8, tier2: 8, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
-  'markdown.js': { tier1: 87, tier2: 34, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
+  'markdown.js': { tier1: 86, tier2: 34, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'mermaid-island.js': { tier1: 6, tier2: 11, section: 'Step 6: chat (message content)', quote: 'mermaid draws its SVG', line: 557 },
   'entity-refs.js': { tier1: 4, tier2: 8, section: 'Step 6: chat (composer pickers)', quote: 'still raw DOM under the allowlist', line: 587 },
   'visual-plan.js': { tier1: 1, tier2: 0, section: 'Step 6: chat (message content)', quote: 'fillVisualPlan(root, message)', line: 557 },

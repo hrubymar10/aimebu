@@ -144,7 +144,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `app.js` | 0 | 27 | Step 7: the shell: “remains imperative orchestration” (:622) |
 | `chat.js` | 11 | 45 | Raw-DOM files the Preact rule allows + Step 6: chat: “sets an attribute on” (:429) and “gives the store the DOM work as host methods” (:574) |
 | `code-highlight.js` | 8 | 8 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
-| `markdown.js` | 87 | 34 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
+| `markdown.js` | 86 | 34 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `mermaid-island.js` | 6 | 11 | Step 6: chat (message content): “mermaid draws its SVG” (:557) |
 | `entity-refs.js` | 4 | 8 | Step 6: chat (composer pickers): “still raw DOM under the allowlist” (:587) |
 | `visual-plan.js` | 1 | 0 | Step 6: chat (message content): “fillVisualPlan(root, message)” (:557) |
@@ -469,6 +469,22 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
     another machine are read once), a refused save says why and the views show what is stored, and a role save made in
     Settings → Roles is read here while the page is shown and ignored while it is hidden.
   - the shell's `onReady` hears of a harness that can start an agent (the first-run harness offer relies on it).
+- Quoting into a reply: `scripts/test-quote-reply.cjs` (the pure rules of `quote-reply.js` — the excerpt's escaping and
+  400-character bound, the popover's placement, the insertion at the caret — in `make test-web`'s `WEB_TESTS`) and
+  `scripts/test-quote-page.cjs` (`make test-ui`: the popover a mouse selection inside one message opens, the quote it
+  and the message toolbar's Quote button make through `chat.quoteInto` with the escaped excerpt, a selection across two
+  messages, a system message and a restricted room quoting nothing, a selection in a thread entry quoting its own row,
+  a typed `> see #12` blockquote still resolving while the action's quoted `#N` and `#room_…` stay literal through the
+  excerpt escapes, bare entity ids still resolve, quoted URLs, autolinks and link destinations keep their
+  `#fragment`, `@` and `~` (also inside emphasis and `<u>`), relative or unsupported link labels and an over-long cut
+  inside a link leave no live reference, a quoted `@agt_…` or `@usr_…` renders once as a single `@` id, a quoted
+  inline code span stays code with its `#` intact, a
+  code block quoting its plain text, Escape, an outside press
+  and a scroll dismissing the popover, a touch pointerup opening none, the toolbar's press-kept selection quoting while
+  the keyboard path quotes the whole message, and the toolbar's eight desktop buttons and five phone buttons staying
+  inside the viewport). `scripts/test-chat-page.cjs` also covers the real rich composer: `quoteInto` inserts the
+  escaped quote at the ProseMirror caret, sets the reply chip and sends its `reply_to`, and the sent reply renders the
+  quoted mention and `#N` literally (their escapes render as `.md-escaped` spans).
 - `make test-ui` is not part of `make test-full`, and CI runs only `make test-full`; whether `make test-ui` runs in CI is
   to be agreed.
 

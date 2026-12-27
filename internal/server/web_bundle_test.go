@@ -613,8 +613,20 @@ func TestAcceptsGzip(t *testing.T) {
 // in web/css/components-extra.css and the row's test cases in scripts/test-sidebar-page.cjs) measures 660,186 entry bytes and 1,401,474 across
 // scripts on base master fd3e6921c, which measured 659,473 and 1,400,761. The entry delta of 713 bytes goes to the next 64 above the measure
 // (660,224 = 660,160 + 64) and the all-scripts delta of 713 bytes goes to the next 64 above the measure (1,401,536 = 1,401,472 + 64).
-const entryCeiling = 660_224
-const allScriptsCeiling = 1_401_536
+// The rc.8 quote reply on selected text (quote-reply.js's excerpt and
+// placement rules escaping backslashes, backticks, tildes, @ and # outside
+// inline code spans while keeping paired 1-2 backtick spans, markdown.js
+// consuming those escapes inside bare URLs, autolinks and link destinations
+// and parsing unsupported link labels as escaped prose, quote-popover.js's
+// selection row, popover and quoteMessage, the toolbar's Quote action in
+// message-actions.js with its refreshQuoteActions signal, Chat.quoteInto and
+// quotesOff in chat.js, the popover styles in components-extra.css, the docs
+// and page tests) on top of the New room row measures 665,755 entry bytes
+// and 1,407,533 across scripts, +5,569 entry and +6,059 across scripts over
+// that base. Both ceilings go to the next 64 above the measure: entry
+// 665,792 = 665,728 + 64, all scripts 1,407,552 = 1,407,488 + 64.
+const entryCeiling = 665_792
+const allScriptsCeiling = 1_407_552
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

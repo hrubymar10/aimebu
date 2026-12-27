@@ -126,6 +126,16 @@ globalThis.document = { createElement: tag => new Element(tag), createTextNode: 
   assert.equal(html('[a](https://x.test/a b)'), '<p><a href="https://x.test/a%20b">a</a></p>', 'spaces in the address are encoded');
   assert.equal(html('[a](https://x.test/ "The title")'), '<p><a href="https://x.test/" title="The title">a</a></p>');
   assert.equal(html("[a](https://x.test/ 'single')"), '<p><a href="https://x.test/" title="single">a</a></p>');
+  // Escaped #, @ and ~ inside URLs, autolinks and link destinations are consumed before parsing the link.
+  assert.equal(html('see https://x.test/~user/a\\#12\\@b now'), '<p>see <a href="https://x.test/~user/a#12@b">https://x.test/~user/a#12@b</a> now</p>', 'a bare URL consumes the quote escapes');
+  assert.equal(html('see <https://x.test/~user/a\\#12\\@b> now'), '<p>see <a href="https://x.test/~user/a#12@b">https://x.test/~user/a#12@b</a> now</p>', 'an autolink consumes the quote escapes');
+  assert.equal(html('see <mailto:a\\@b.test> now'), '<p>see <a href="mailto:a@b.test">mailto:a@b.test</a> now</p>', 'a mailto autolink consumes an escaped @');
+  assert.equal(html('see [page](https://x.test/~user/a\\#12\\@b) now'), '<p>see <a href="https://x.test/~user/a#12@b">page</a> now</p>', 'a link destination consumes the quote escapes');
+  assert.equal(html('**https://x.test/~user/a\\#12**'), '<p><strong><a href="https://x.test/~user/a#12">https://x.test/~user/a#12</a></strong></p>', 'a URL inside emphasis parses too');
+  // An unsupported or relative link keeps only its label, parsed with the inline escapes rather than raw text.
+  assert.equal(html('[\\#12](/relative\\#12)'), '<p><span class="md-escaped">#</span>12</p>', 'a relative link label keeps its escaped #');
+  assert.equal(html('[\\@ada](/relative)'), '<p><span class="md-escaped">@</span>ada</p>', 'a relative link label keeps its escaped @');
+  assert.equal(html('[\\~x](ftp://x.test/)'), '<p>~x</p>', 'an unsupported link label keeps its escaped ~');
   assert.equal(html('<https://x.test/p?q=1>'), '<p><a href="https://x.test/p?q=1">https://x.test/p?q=1</a></p>');
   assert.equal(html('see <mailto:a@b.test> now'), '<p>see <a href="mailto:a@b.test">mailto:a@b.test</a> now</p>');
   assert.equal(html('<javascript:alert(1)>'), '<p>&lt;javascript:alert(1)&gt;</p>', 'only http, https and mailto autolink');
@@ -164,6 +174,7 @@ globalThis.document = { createElement: tag => new Element(tag), createTextNode: 
   // A message number is plain Markdown here: the surface's entity-reference pass (entity-refs.js) turns it into a link.
   assert.equal(html('(#42) and (https://x.test/p)'), '<p>(#42) and (<a href="https://x.test/p">https://x.test/p</a>)</p>');
   assert.equal(html('a\\@b'), '<p>a<span class="md-escaped">@</span>b</p>');
+  assert.equal(html('a\\#b'), '<p>a<span class="md-escaped">#</span>b</p>');
   assert.equal(html('> one\n> two'), '<blockquote>one\ntwo</blockquote>');
   console.log('markdown test passed');
 })().catch(error => { console.error(error); process.exit(1); });

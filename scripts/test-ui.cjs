@@ -1415,7 +1415,7 @@ async function main() {
       }
       return out;
     });
-    assert.deepEqual(messageActions.c.labels, ['React 👍', 'React 🆗', 'React ✅', 'Find another reaction', 'Reply to #801', 'Reply in thread', 'More actions'], 'one icon toolbar (the three quick reactions first), with the less common actions behind ⋮');
+    assert.deepEqual(messageActions.c.labels, ['React 👍', 'React 🆗', 'React ✅', 'Find another reaction', 'Reply to #801', 'Quote #801 in reply', 'Reply in thread', 'More actions'], 'one icon toolbar (the three quick reactions first), with the less common actions behind ⋮');
     for (const variant of ['c']) {
       const result = messageActions[variant];
       assert.equal(result.role, 'toolbar'); assert.equal(result.title, true, `${variant}: every action is a framed icon button with a tooltip`);
@@ -1424,7 +1424,7 @@ async function main() {
       assert.deepEqual(result.reacted, [['a1', '🆗']]);
       assert.deepEqual([result.oldTextButtons, result.debugText, result.debugInHeader, result.threadChipHidden], [0, '', true, true], `${variant}: no text Debug or inline emoji strip; the bug icon is in the header line`);
       assert.equal(result.arrowRight, true);
-      assert.deepEqual([result.arrowWrapLastLabel, result.endLabel, result.homeLabel, result.arrowWrap], ['More actions', 'More actions', 'React 👍', true], 'with no popup row, the arrow keys, End and Home move over the seven toolbar buttons only');
+      assert.deepEqual([result.arrowWrapLastLabel, result.endLabel, result.homeLabel, result.arrowWrap], ['More actions', 'More actions', 'React 👍', true], 'with no popup row, the arrow keys, End and Home move over the eight toolbar buttons only');
     }
     assert.deepEqual(messageActions.c.writes, ['**raw** body', '#801']);
     const prependedThreadOrder = await first.evaluate(async () => {
@@ -2123,7 +2123,7 @@ async function main() {
       return { atTopRight: Math.abs(bar.right - (bubble.right - 6)) < 2 && bar.top < bubble.top && bar.bottom > bubble.top,
         clearOfText: bar.right <= text.left || bar.left >= text.right || bar.bottom <= text.top || bar.top >= text.bottom,
         buttons: root.querySelectorAll('.message-actions > .message-action').length };
-    }), { atTopRight: true, clearOfText: true, buttons: 7 }, 'an own message has its actions at the top-right corner of the message without covering the text');
+    }), { atTopRight: true, clearOfText: true, buttons: 8 }, 'an own message has its actions at the top-right corner of the message without covering the text');
     // v1 parity of the message frame: the bubble sits right under the sender line, at v1's gap, for the viewer's own message too (the hover toolbar
     // reserves no space), and the sender's name is plain text until it is hovered or focused.
     assert.deepEqual(await first.evaluate(() => { const meta = document.querySelector('.chat-msg:first-child .chat-msg-header').getBoundingClientRect(), bubble = document.querySelector('.chat-msg:first-child .chat-msg-bubble').getBoundingClientRect(), author = document.querySelector('.chat-msg:first-child .chat-msg-from-name'); return { gap: Math.round(bubble.top - meta.bottom), own: document.querySelector('.chat-msg:first-child').classList.contains('self'), underline: getComputedStyle(author).textDecorationLine }; }), { gap: 2, own: true, underline: 'none' }, 'the bubble is 2px under the sender line (v1\'s gap) for the viewer\'s own message too, and the sender name has no permanent underline');

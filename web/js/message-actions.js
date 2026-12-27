@@ -3,6 +3,7 @@ import { openEmojiPicker, emojiPickerAnchor } from './emoji-picker-lazy.js';
 import { openContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
 import { quickReactions } from './quick-reactions.js';
+import { quoteMessage, stashMessageSelection } from './quote-popover.js';
 
 // What a message offers: one compact toolbar of icon buttons (the person's quick reactions, the reaction picker, reply, reply in a thread,
 // and a last ⋮ with the less common actions), chosen over two other looks in the A/B/C trial. Every control is a framed .btn-icon with a
@@ -12,6 +13,8 @@ const ICONS = {
   react: [['path', { d: 'M12 5v14M5 12h14' }]],
   find: [['path', { d: 'M21 12a9 9 0 1 1-9-9' }], ['path', { d: 'M8 14s1.5 2 4 2 4-2 4-2' }], ['path', { d: 'M9 9h.01M15 9h.01' }], ['path', { d: 'M19 2v6M16 5h6' }]],
   reply: [['path', { d: 'M9 14L4 9l5-5' }], ['path', { d: 'M20 20v-7a4 4 0 0 0-4-4H4' }]],
+  // The composer toolbar's quote glyph (composer.js): the toolbar's Quote in reply action.
+  quote: [['path', { d: 'M5 6v12' }], ['path', { d: 'M10 8h10M10 12h10M10 16h6' }]],
   thread: [['path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' }]],
   link: [['path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }], ['path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }]],
   // The room header's "more" glyph (web/icons/more.svg) turned upright: the toolbar's last button, the message's shared menu.
@@ -77,16 +80,23 @@ export function messageActionsProps(message) {
   return { tag: 'div', class: 'message-actions', role: 'toolbar', 'aria-label': `Actions for message #${message.no}` };
 }
 
+// Quoting starts and stops with the room's facts (a restricted room, a viewer, an archived project): bumped when Chat.setRoomFacts changes them, and read by the toolbar.
+const quoteVersion = signal(0);
+export function refreshQuoteActions() { quoteVersion.value++; }
+
 function Toolbar({ chat, message, label, thread }) {
   const off = !!chat.reactionsOff?.();
+  quoteVersion.value;
+  const quotesOff = typeof chat.quotesOff === 'function' ? !!chat.quotesOff() : !!chat.room?.restricted || !!chat.draft?.disabled;
   const react = emoji => { if (!off) chat.toggleReaction(message.id, emoji); };
   const [find, setFind] = useState(null);
   // Inside the panel a send answers the conversation's last message, so neither a reply nor a thread button is offered there (reply to an older message from the room).
   // The person's three quick reactions come first: one click adds the reaction, the next removes it (hidden on a phone, where the message's menu has them).
   const quick = quickReactions.value.map(emoji => html`<button type="button" class="btn-icon message-action message-quick" key=${emoji} title=${off ? 'Reactions are off in this room' : `React ${emoji}`} aria-label=${`React ${emoji}`} data-emoji=${emoji} disabled=${off} onClick=${() => react(emoji)}><span aria-hidden="true">${emoji}</span></button>`);
   return html`${quick}<${IconButton} name="find" label="Find another reaction" title=${off ? 'Reactions are off in this room' : undefined} className="message-find" ref=${setFind} aria-haspopup="dialog" aria-expanded=${String(emojiPickerAnchor.value === find)} disabled=${off} onClick=${event => findReaction(chat, message, event.currentTarget)} />
-    ${!thread && html`<${IconButton} name="reply" label=${`Reply to #${message.no}`} className="message-reply" onClick=${() => chat.setReply(message)} />
-    <${IconButton} name="thread" label=${label ?? chat.threadLabel(message.id)} className="thread-action" onClick=${() => chat.openConversation(message)} />`}
+    ${!thread && html`<${IconButton} name="reply" label=${`Reply to #${message.no}`} className="message-reply" onClick=${() => chat.setReply(message)} />`}
+    ${!quotesOff && message.author_kind !== 'system' && html`<${IconButton} name="quote" label=${`Quote #${message.no} in reply`} className="message-quote" onMouseDown=${event => stashMessageSelection(event.currentTarget.closest('article[data-message-id]'), message.id)} onClick=${() => quoteMessage(chat, message)} />`}
+    ${!thread && html`<${IconButton} name="thread" label=${label ?? chat.threadLabel(message.id)} className="thread-action" onClick=${() => chat.openConversation(message)} />`}
     <${MoreButton} chat=${chat} message=${message} thread=${thread} />`;
 }
 

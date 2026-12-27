@@ -22,9 +22,11 @@ import { enterSends } from './enter-key.js';
 import { closeEmojiPicker, openEmojiPicker, emojiPickerAnchor } from './emoji-picker-lazy.js';
 import { LiveAnnouncer } from './live-region.js';
 import { ComposerFormatting } from './composer.js';
-import { wakeMessageActions, releaseMessageActions, messageActionsBuilt, openActionsID } from './message-actions.js';
+import { wakeMessageActions, releaseMessageActions, messageActionsBuilt, openActionsID, refreshQuoteActions } from './message-actions.js';
 import { bindContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
+import { initQuoteReply } from './quote-popover.js';
+import { insertQuote } from './quote-reply.js';
 import { promptDialog } from './dialogs.js';
 import { parseMessageJump } from './message-jump.js';
 import { FLASH_MS } from './flash-ms.js';
@@ -177,6 +179,7 @@ export class Chat {
     });
     retention.onChange(() => this.store.scheduleExpiry());
     setInterval(() => this.store.syncExpiry(), 30000);
+    initQuoteReply(this); // the selection popover's quote glyph and the toolbar's Quote action quote through quoteInto
     if (window.__exposeChat) window.__chat = this; // test hook: the live-cap smoke reads the per-message maps
   }
   open(room) { return this.store.open(room); }
@@ -483,7 +486,10 @@ export class Chat {
     // An archived project is read-only for everyone; the composer says why and where to undo it.
     const archivedNote = this.archivedNote ||= (() => { const control = new Control(RoomNote, { id: 'composer-archived-note', text: '', hidden: true }); this.form.before(control.host); return control; })();
     archivedNote.set({ hidden: !archivedProject, text: 'This project is archived and read-only. The owner or an admin can reopen it in the project\'s home-room settings.' });
+    refreshQuoteActions();
   }
+  // Quote reply is offered only where a reply can be written, and never in a restricted room.
+  quotesOff() { return !this.room || !!this.room.restricted || !!this.draft?.disabled; }
   reactionsOff() {
     const room = this.room;
     if (!room) return true;
@@ -858,6 +864,21 @@ export class Chat {
     if (pin.hidden !== !out || pin.text !== text || pin.top !== top) { Object.assign(pin, { hidden: !out, text, top }); this.paintFrame(); }
   }
   setReply(message) { this.composedAnswerID = null; this.reply = message; this.frameView.chip.reply = message; this.frameView.chip.answer = false; this.frameView.chip.text = message ? this.replyChipText(message) : ''; this.paintFrame(); if (message) this.draft.focus(); }
+  // Quote reply (quote-popover.js): the composer answers `message` and gains the excerpt — a bounded, escaped Markdown
+  // blockquote (quote-reply.js) — at the caret, an ordinary reply: the send carries `reply_to` like any reply's. Refused
+  // in a room this viewer cannot write in.
+  quoteInto(message, excerpt) {
+    if (!excerpt || !message || message.author_kind === 'system' || this.quotesOff()) return false;
+    this.setReply(message);
+    const input = this.formatting.input;
+    const at = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? at;
+    const { text, caret } = insertQuote(input.value, at, end, excerpt);
+    input.value = text;
+    input.setSelectionRange(caret, caret);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    this.resizeDraft();
+    return true;
+  }
   // Whether a reply to `parent` with this text is the answer to `item` (see send): a question or approval this person decides, answered with text
   // that mentions at most the requester. A structured ask accepts a draft explicitly started from its controls.
   answersThroughInbox(item, parent, body) { return answersThrough(item, this.answerOptions(parent).mention, body, this.composedAnswerID === parent.id); }
