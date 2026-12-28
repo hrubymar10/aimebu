@@ -27,6 +27,12 @@ approved for `internal/telemetry` only (owner approval 2026-11-06), with the ven
 (owner approval 2026-11-07).
 `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (Apache-2.0) is approved for `make e2e` only
 (owner approval 2026-12-07 for the 1.65.2 update).
+`golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e` and
+`rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a` (Apache-2.0/MIT, the images' own licenses)
+and `node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c`,
+built into the eval-lane image by `scripts/eval-lane/Dockerfile` with `npm typescript@7.1.2` installed
+into it, for the `make test-full` eval lane only (owner approval 2026-12-28; the rust base is
+1.100.1 because 1.101.0 has no Docker Hub tag, same-date owner approval for that substitute).
 `playwright` npm 1.65.2 (Apache-2.0) is approved only inside the `make e2e` image (owner approval 2026-11-28; owner approval 2026-12-07 for the 1.65.2 update).
 `github.com/getsentry/sentry-cocoa` (MIT) pinned exactly to 9.36.1 via SwiftPM is approved for the aimebu-app-mac target only
 (owner approval 2026-12-02; owner approval 2026-12-07 for the 9.36.1 update).
@@ -41,10 +47,13 @@ Never commit a red tree. No CI-only tests: `make test-full` runs every test CI
 runs, including the previous-release upgrade smoke, release archive and
 standalone checks, and three-browser `make e2e`. Standalone `make e2e` holds the
 test lock exclusively; the gate's lock marker lets its child reuse the hold.
-Docker is required for the web
-and e2e tests; an unavailable Docker daemon fails the run. `make test-full` needs no node on the host (macOS has
-none): the web tests run in the pinned node image and the upgrade, backup and release checks are Go programs
-(`go run ./scripts/<name>`) that run the binaries natively. The gate's UI lane (`make test-ui`) still uses the host's node and Chromium. The macOS CI job is
+Docker is required for the web,
+e2e and task-eval tests; an unavailable Docker daemon fails the run. `make test-full` needs no node or cargo on the host (macOS has
+none): the web tests run in the pinned node image, the task-eval lane runs
+`internal/eval/task`'s five toolchain-dependent tests in the pinned eval-lane
+image (`make test-eval-task`, built from `scripts/eval-lane/Dockerfile`;
+docs/eval.md, "The task test"), and the upgrade, backup and release checks are Go programs
+(`go run ./scripts/<name>`) that run the binaries natively. The toolchain-dependent tests of `internal/eval/task` hand themselves to that lane from `make test-race`, which exports `AIMEBU_EVAL_TASK_LANE_HANDOFF` for its go test; the lane's container sets `AIMEBU_EVAL_TASK_LANE`, and a bare `go test` on a host without the toolchains still fails with the lane's guidance — no marker, no handover, no skip. The gate's UI lane (`make test-ui`) still uses the host's node and Chromium. The macOS CI job is
 the one platform-lane exception: it repeats a subset of the Go race tests on
 another OS; the Linux suite still contains those tests. Test in proportion
 while iterating: run `go test -race` on the changed packages, `make test-web` (which also runs the

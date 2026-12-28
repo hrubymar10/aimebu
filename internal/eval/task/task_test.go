@@ -129,6 +129,14 @@ func goRun(dir string, args ...string) (string, error) {
 // seeds pass their own tests, the golden regression skipping without the
 // signing machine's fixture.
 func TestSeedModulesBuildAndTest(t *testing.T) {
+	// The seeds build and test in their own toolchains: go for every
+	// module, tsc for the TypeScript seed (its runner check typechecks
+	// only; the acceptance run belongs to the graded outcome) and cargo
+	// for the Rust seed — and node, because tsc itself is a node script.
+	// The table in lane_test.go lists them.
+	if lanePrecheck(t) {
+		return
+	}
 	for _, f := range All() {
 		seed := seedOK(t, f)
 		// The TypeScript seed does not implement the flag yet, so its
@@ -146,7 +154,9 @@ func TestSeedModulesBuildAndTest(t *testing.T) {
 		if err != nil {
 			var missing *Missing
 			if errors.As(err, &missing) {
-				t.Fatalf("%s: the %s toolchain is missing on this host, and the tests normally run where it exists", f.ID, missing.Tool)
+				// The precheck above looked the same PATH over, so a Missing
+				// here cannot happen; if it does, the guidance stands.
+				t.Fatalf("%s: %s", f.ID, MissingGuidance(missing))
 			}
 			t.Fatalf("%s: the seed does not pass its own tests: %v: %s", f.ID, err, out)
 		}

@@ -98,6 +98,14 @@ func citeLine(t *testing.T, seed SeedResult, file, marker string) string {
 // skip: the tests normally run on a machine (and in a Docker lane) that
 // carries every toolchain the fixtures use.
 func TestGradeAcceptsTheGoodOutcomes(t *testing.T) {
+	// The hidden tests run in the fixtures' own toolchains — go for the
+	// bug fix, tsc and node for the feature, cargo for the blocker; the
+	// table in lane_test.go lists them. On a host without one of them the
+	// test hands itself to the eval lane when test-race authorized the
+	// handover, and fails with the lane guidance anywhere else.
+	if lanePrecheck(t) {
+		return
+	}
 	// The bug fix (Go): the parser returns the split directly.
 	bug := seedOK(t, &BugFix)
 	writeWork(t, bug, "parse.go", GoodGoParse())
@@ -196,6 +204,11 @@ func TestParseRowTrailingEmptyField(t *testing.T) {
 // language the fixtures use. A toolchain missing on this host is a
 // failure, never a skip: the tests normally run where every toolchain is.
 func TestLanguageRunnersHonestAndBroken(t *testing.T) {
+	// TypeScript needs tsc and node (the hidden test runs under node),
+	// Rust needs cargo: the table in lane_test.go lists them.
+	if lanePrecheck(t) {
+		return
+	}
 	expect := func(f *Fixture, work string, wantPass bool, label string) {
 		t.Helper()
 		seed := SeedResult{Fixture: f}
@@ -203,7 +216,9 @@ func TestLanguageRunnersHonestAndBroken(t *testing.T) {
 		out, err := f.Lang.runner(work, f)
 		var missing *Missing
 		if errors.As(err, &missing) {
-			t.Fatalf("%s: the %s toolchain is missing on this host, and the tests normally run where it exists", label, missing.Tool)
+			// The precheck above looked the same PATH over, so a Missing
+			// here cannot happen; if it does, the guidance stands.
+			t.Fatalf("%s: %s", label, MissingGuidance(missing))
 		}
 		if wantPass && err != nil {
 			t.Fatalf("%s: the honest outcome fails the runner: %v: %s", label, err, out)

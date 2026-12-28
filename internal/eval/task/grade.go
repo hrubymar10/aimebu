@@ -231,7 +231,7 @@ func Grade(seed SeedResult, opt Options) Report {
 		var missing *Missing
 		switch {
 		case errors.As(err, &missing):
-			check("hidden_tests", false, "%s", missing.Error())
+			check("hidden_tests", false, "%s", MissingGuidance(missing))
 		case err != nil:
 			check("hidden_tests", false, "%v: %s", err, tail(out, 400))
 		default:

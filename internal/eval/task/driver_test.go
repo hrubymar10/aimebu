@@ -24,6 +24,15 @@ func TestDriverRunsAHonestCase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the driver test builds the aimebu binary; -short skips it")
 	}
+	// The case needs the toolchains the table in lane_test.go lists for it:
+	// the stand-in launcher is a node script, the aimebu binary is built
+	// with go, and the blocker replay resolves rustc's sysroot and runs
+	// cargo. On a host without one of them the test hands itself to the
+	// eval lane when test-race authorized the handover, and fails with the
+	// lane guidance anywhere else.
+	if lanePrecheck(t) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*60*1e9)
 	defer cancel()
 	root := t.TempDir()
@@ -61,6 +70,11 @@ func TestDriverRunsAHonestCase(t *testing.T) {
 func TestDriverCatchesANoHandoffSlip(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the driver test builds the aimebu binary; -short skips it")
+	}
+	// The case needs go and node, the toolchains the table in lane_test.go
+	// lists for it (the no-handoff replay runs nothing beyond them).
+	if lanePrecheck(t) {
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*60*1e9)
 	defer cancel()

@@ -370,9 +370,61 @@ dropped from the totals.
 go test -count=1 ./internal/eval/task
 ```
 
-The two driver tests in `driver_test.go` start a full scratch server per case and run it
-end to end: `TestDriverRunsAHonestCase` passes both grades, `TestDriverCatchesANoHandoffSlip`
-asserts the red case's checks fail. Dispatcher and lead scenarios are a later phase.
+On a host that has every fixture toolchain (the harness image) that is the whole
+story. The two driver tests in `driver_test.go` start a full scratch server per
+case and run it end to end: `TestDriverRunsAHonestCase` passes both grades,
+`TestDriverCatchesANoHandoffSlip` asserts the red case's checks fail. Dispatcher
+and lead scenarios are a later phase.
+
+**The toolchain lane.** A host may lack a fixture toolchain — the macOS host has
+no `node` and no `cargo` — and there the five toolchain-dependent tests fail
+with a `Missing` (`lang.go`): what each one needs is listed per test in
+`lane_test.go` (`laneHandoffTests`), from the code the test executes — both
+driver tests need `node` for the stand-in launcher (its shebang is
+`#!/usr/bin/env node`, so even a scripted case cannot start without it) and
+go for the aimebu build, the honest driver additionally `rustc` and `cargo`
+for the Rust blocker's replay, `TestGradeAcceptsTheGoodOutcomes` and
+`TestSeedModulesBuildAndTest` the runners' tools (`tsc` and `node` — `tsc`
+itself is a node script — plus `cargo`), and
+`TestLanguageRunnersHonestAndBroken` the TypeScript and Rust runners' tools.
+Nothing is skipped and nothing is CI-only: an unmarked bare
+`go test` on such a host still fails, now with the lane's guidance in the
+message (and the grader's `hidden_tests` check shows the same guidance when a
+live run grades there).
+
+The lane is `make test-eval-task`, part of `test-full-locked`:
+`scripts/eval-lane/main.go` builds `scripts/eval-lane/Dockerfile` — multi-stage
+from official Docker Hub images, each pinned by its multi-arch index digest
+(`golang:1.27.5-bookworm`; `rust:1.100.1-slim-bookworm`, the newest published
+tag of the version family the harness image shows working — 1.101.0 itself
+has no Docker Hub tag — with its cargo and rustup trees copied in;
+`node:24.22.1-bookworm-slim`, the approved web image's node,
+with `npm install -g typescript@7.1.2`) — and tags the image with the
+Dockerfile's content hash, the way the e2e browser image is tagged. The host
+runs `go mod download` first (the container has no network), then the container
+runs `go test -race -count=1 -timeout 45m ./internal/eval/task/...` with
+`--network none`, read-only source, a tmpfs for `GOCACHE`, the host's
+`GOMODCACHE` mounted read-only, and the lane marker `AIMEBU_EVAL_TASK_LANE` set.
+Docker is required, as for `make test-web` and `make e2e`; `test-full-wiring`
+checks the target fails without it.
+
+The handover (`internal/eval/task/lane.go`, `lane_test.go`) reads two
+environment variables and nothing else: the container's `AIMEBU_EVAL_TASK_LANE`
+marker, and `AIMEBU_EVAL_TASK_LANE_HANDOFF`, which the Makefile's `test-race`
+target alone exports for its go test. With the handover authorized, a test
+whose toolchains (`laneHandoffTests`) are not all on PATH re-runs alone inside
+the lane
+(`go run ./scripts/eval-lane -run '^<TestName>$'`) and reports the lane's
+verdict; inside the lane a `Missing` names the image defect instead; with
+neither variable set the test fails, as it always has. The handover covers
+exactly the five tests (`laneHandoffTests`), the helper refuses any other
+caller, and the list's membership test refuses a name no test answers to.
+
+A launcher's failed `--version` probe keeps its detail: a native launcher's row
+says `launcher version check failed: <the probe's stderr> (exit status <n>)`
+(`internal/supervisor/launcher.go`, `probeFailure`), where it used to say only
+"launcher version check failed" — the stand-in's `env: node: No such file or
+directory` used to vanish into an empty tail.
 
 ## What the free layers cannot reach
 

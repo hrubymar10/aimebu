@@ -10,7 +10,7 @@ trap 'exit 143' TERM HUP
 sh "$root/scripts/test-release-upload-sourcemaps.sh"
 
 make -C "$root" -n test-full-locked > "$tmp/plan"
-for check in 'go vet ./...' 'test-upgrade.sh' 'go run ./scripts/e2e/driver' 'go run ./scripts/livedbcopy' 'test-release-scratch.sh' 'test-tap-commit.sh' 'test-app-tap.sh'; do
+for check in 'go vet ./...' 'test-upgrade.sh' 'go run ./scripts/e2e/driver' 'go run ./scripts/eval-lane' 'go run ./scripts/livedbcopy' 'test-release-scratch.sh' 'test-tap-commit.sh' 'test-app-tap.sh'; do
     grep -F "$check" "$tmp/plan" >/dev/null || { echo "test-full omits $check" >&2; exit 1; }
 done
 make -C "$root" -n test-release > "$tmp/release-plan"
@@ -85,6 +85,13 @@ if PATH="$tmp/bin" "$make_bin" -C "$root" e2e > "$tmp/docker.log" 2>&1; then
     echo 'e2e passed without Docker' >&2; exit 1
 fi
 grep -F 'Docker is required' "$tmp/docker.log" >/dev/null || { cat "$tmp/docker.log" >&2; exit 1; }
+# The eval lane fails the same way: it is a Docker lane like e2e, and a
+# host without Docker must fail test-full at its prerequisite, not inside
+# a lane that half-ran.
+if PATH="$tmp/bin" "$make_bin" -C "$root" test-eval-task > "$tmp/eval-lane.log" 2>&1; then
+    echo 'test-eval-task passed without Docker' >&2; exit 1
+fi
+grep -F 'Docker is required' "$tmp/eval-lane.log" >/dev/null || { cat "$tmp/eval-lane.log" >&2; exit 1; }
 sh "$root/scripts/test-test-full-lock.sh"
 
 # The lock-nesting check without setsid must not trust a python3 that only claims to work: one that exits 0 doing nothing, and one that hangs,

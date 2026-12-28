@@ -69,6 +69,7 @@ func inspectHarness(setting protocol.HarnessSetting, mountedDir ...string) (prot
 		return row, nil
 	}
 	var versionErr error
+	var probeOutput string
 	// Docker launchers require a mirrored working directory even for --version.
 	// Discovery has no checkout yet; keep the PATH result and defer the version
 	// probe unless a known mounted directory is supplied.
@@ -86,6 +87,7 @@ func inspectHarness(setting protocol.HarnessSetting, mountedDir ...string) (prot
 		cmd := exec.CommandContext(ctx, row.LauncherPath, "--version")
 		out, err := cmdprobe.Output(cmd) // a launcher that exits 0 and leaves a helper behind still reported its version
 		versionErr = err
+		probeOutput = string(out)
 		if err == nil {
 			row.Version = strings.TrimSpace(string(out))
 		}
@@ -93,7 +95,10 @@ func inspectHarness(setting protocol.HarnessSetting, mountedDir ...string) (prot
 	if !setting.Enabled {
 		row.UnavailableReason = "disabled by owner"
 	} else if setting.Variant == "native" && (versionErr != nil || row.Version == "") {
-		row.UnavailableReason = "launcher version check failed"
+		// The probe's own answer goes with the failure: a harness whose
+		// interpreter is missing (a #!/usr/bin/env node shebang on a host
+		// without node) used to fail with an empty tail.
+		row.UnavailableReason = "launcher version check failed: " + probeFailure(false, versionErr, probeOutput)
 	} else {
 		row.Available = true
 	}

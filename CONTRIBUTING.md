@@ -12,8 +12,11 @@ stops working, fix this file in the same commit as the change that broke it.
   standard library plus the ones `AGENTS.md` approves (go-json, the websocket
   and sqlite libraries, go-toml, esbuild and the telemetry set; `air` is a
   `make dev` tool only); ask before adding, removing or updating any other.
-- **Docker**, for `make test-web`, `make test-full` and `make e2e`: the web unit tests run in a pinned `node`
-  image (see "The web tests in Docker" below), so a machine needs no node of its own for them. The
+- **Docker**, for `make test-web`, `make test-eval-task`, `make test-full` and `make e2e`: the web unit tests run in a pinned `node`
+  image (see "The web tests in Docker" below), so a machine needs no node of its own for them, and the
+  task-eval lane runs `internal/eval/task`'s toolchain-dependent tests in a pinned image that carries go,
+  cargo and node with tsc (docs/eval.md, "The task test"), so a machine needs no cargo or global tsc for
+  them. The
   upgrade smoke, the backup restore check and the release checks are Go programs (`go run ./scripts/<name>`),
   so `make test-full` needs no host node either: Docker, Go, make, git, a POSIX shell and, where the test
   lock has no `flock(1)` (macOS), python3.
@@ -102,8 +105,9 @@ For UI work without agents, the web app has mock switches such as
 | `make test-web` | the browser-free web unit tests (`scripts/test-*.cjs`, run in Node's `vm` over the module source), in Docker (`WEB_TEST_RUNNER=local` for the local node), plus the bundle-ceiling Go test (`go test ./internal/server -run TestTheBundleStaysWithinItsCeilings`, under the test lock, before the scripts) | while iterating on `web/js`; fast, no browser |
 | `make test-ui` | the scripts listed in `scripts/ui-tests.list`, a few at a time (`UI_JOBS=n`): the v1 CSS check, the smoke that builds the server, starts a scratch one and drives Chromium through the UI, and a page test for each Preact page | after any visible UI change; needs Chromium and `puppeteer-core` |
 | `make e2e` | one short smoke per page in Chromium, Firefox and WebKit, against an isolated scratch server | before a browser-facing change ships; needs Go and Docker |
-| `make test-race` | `go test -race ./...`, with progress output | after touching concurrency, the store, WebSocket or supervisor code |
-| `make test-full` | `fmt-check`, `vet`, `test-race`, `test-web`, previous-release upgrade smoke, three-browser `e2e`, release archive and standalone checks | before every commit; it is also what CI runs; needs Docker and a local release tag |
+| `make test-race` | `go test -race ./...`, with progress output; `AIMEBU_EVAL_TASK_LANE_HANDOFF` is exported for its go test, so `internal/eval/task`'s five toolchain-dependent tests hand themselves to the eval lane (`make test-eval-task`) when the host lacks a fixture toolchain, and fail with the lane's guidance otherwise | after touching concurrency, the store, WebSocket or supervisor code |
+| `make test-eval-task` | `internal/eval/task`'s tests in the pinned eval-lane image (built from `scripts/eval-lane/Dockerfile`, digest-pinned bases, content-hash tag): no network, read-only source, the host's module cache mounted read-only (docs/eval.md, "The task test") | after touching the task eval or its fixtures; needs Docker, and runs for real on a host that has no cargo, tsc or node |
+| `make test-full` | `fmt-check`, `vet`, `test-race`, `test-web`, `test-eval-task`, previous-release upgrade smoke, three-browser `e2e`, release archive and standalone checks | before every commit; it is also what CI runs; needs Docker and a local release tag |
 | `make gate` | `test-full` and `test-ui` as two lanes side by side (`GATE_UI_RUNS=2` runs of `test-ui` in its lane), a log for each under `tmp/` | on the tip that is about to be pushed |
 
 `make test` runs Go with `-timeout 25m` per package; `make test-race` (also

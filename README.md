@@ -334,7 +334,7 @@ shows up in the inbox. The routes and the reply format are in
 ## Development
 
 ```sh
-make test-full   # all CI tests: Go race, web, upgrade, e2e, release checks (Docker)
+make test-full   # all CI tests: Go race, web, the task-eval lane, upgrade, e2e, release checks (Docker)
 make gate        # test-full plus the Chromium smoke twice; run once on the tip
 make dev         # live-reload server on ~/.aimebu-dev, port 9897
 ```

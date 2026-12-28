@@ -93,7 +93,12 @@ func inspectLauncher(def protocol.LauncherDefinition, checkout string, more ...s
 			if def.Containerized {
 				row.VersionProblem = problem
 			} else {
-				row.UnavailableReason = "launcher version check failed"
+				// A native launcher's row used to say only "launcher version
+				// check failed" and dropped the probe's own answer, so a
+				// launcher whose interpreter was missing (a stand-in with a
+				// #!/usr/bin/env node shebang on a host without node) failed
+				// with an empty tail.
+				row.UnavailableReason = "launcher version check failed: " + problem
 			}
 		}
 	} else {
@@ -217,16 +222,32 @@ func probeLauncherVersionContext(parent context.Context, def protocol.LauncherDe
 	if ctx.Err() != nil {
 		return "", versionTimedOut
 	}
+	return "", probeFailure(def.Containerized, err, string(output))
+}
+
+// probeFailure renders why a --version probe produced no version: what the
+// launcher said on stderr, else its exit status, else the error's own
+// words. A container launcher's problem keeps the launcher's own words
+// (the row reprobes it, and the UI shows them); a native one also carries
+// the exit status, because its row reports "launcher version check
+// failed" and used to add nothing about why.
+func probeFailure(containerized bool, err error, output string) string {
 	var failed *exec.ExitError
 	if errors.As(err, &failed) {
 		if said := adapter.SanitizeStderr(string(failed.Stderr)); said != "" {
-			return "", said
+			if containerized {
+				return said
+			}
+			return fmt.Sprintf("%s (exit status %d)", said, failed.ExitCode())
 		}
 	}
-	if said := adapter.SanitizeStderr(string(output)); said != "" {
-		return "", said
+	if said := adapter.SanitizeStderr(output); said != "" {
+		return said
 	}
-	return "", err.Error()
+	if err != nil {
+		return err.Error()
+	}
+	return "the probe answered nothing"
 }
 
 func (c *Client) hasUnknownContainerLauncherLocked() bool {

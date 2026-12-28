@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release app-tap test-app-build test-app-tap test-tap-commit test-livedbcopy
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web test-eval-task e2e gate dev app-build app-release app-tap test-app-build test-app-tap test-tap-commit test-livedbcopy
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -37,9 +37,10 @@ $(GOTESTPROGRESS): $(wildcard scripts/gotestprogress/*.go) go.mod
 	@mkdir -p $(@D)
 	GOOS=$(word 1,$(GOTESTPROGRESS_WORDS)) GOARCH=$(word 2,$(GOTESTPROGRESS_WORDS)) go build -o $@ ./scripts/gotestprogress
 
-# gotest runs go test with the given arguments, through the progress runner unless PLAIN=1.
+# gotest runs go test with the given arguments, through the progress runner unless PLAIN=1. The second argument, when set, is environment
+# assignments prefixed to the command (a target-specific export is no good here: the macOS make is GNU Make 3.81, which cannot export one).
 define gotest
-	@if [ -n "$(PLAIN)" ]; then go test -timeout $(GO_TEST_TIMEOUT) $(1); else $(GOTESTPROGRESS) $(PROGRESS_FLAGS) -- -timeout $(GO_TEST_TIMEOUT) $(1); fi
+	@if [ -n "$(PLAIN)" ]; then $(2)go test -timeout $(GO_TEST_TIMEOUT) $(1); else $(2)$(GOTESTPROGRESS) $(PROGRESS_FLAGS) -- -timeout $(GO_TEST_TIMEOUT) $(1); fi
 endef
 
 test: $(GOTESTPROGRESS) ## Run unit tests
@@ -47,8 +48,14 @@ test: $(GOTESTPROGRESS) ## Run unit tests
 
 # CI's two CPUs can take over 25m for internal/server under -race.
 test-race: GO_TEST_TIMEOUT = 45m
+# The handover setting the toolchain-dependent tests of internal/eval/task
+# read (internal/eval/task/lane.go): with it, a test whose fixture
+# toolchain is not on this host hands itself to the eval lane (a Docker
+# run that carries every toolchain) and reports the lane's verdict;
+# without it a bare go test fails on such a host, as it always has. It is
+# prefixed to this target's go test alone, so no other go test sees it.
 test-race: $(GOTESTPROGRESS) ## Run tests with the race detector
-	$(call gotest,-race ./...)
+	$(call gotest,-race ./...,AIMEBU_EVAL_TASK_LANE_HANDOFF=1 )
 
 # The free layers of the answer-robustness eval (docs/eval.md): recorded streams and canned faults played through the real adapters, the scenario
 # validator, the scorer and the report. They need no credential and no network, and are part of `make test` and the gate as well; this runs the
@@ -80,7 +87,7 @@ test-full: ## Run every test in CI, under one exclusive lock
 		scripts/test-lock.sh --exclusive make test-full-locked; \
 	fi
 
-test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-app-tap test-tap-commit test-livedbcopy test-upgrade e2e test-release-scratch
+test-full-locked: fmt-check vet test-race test-web test-eval-task test-full-wiring test-app-build test-app-tap test-tap-commit test-livedbcopy test-upgrade e2e test-release-scratch
 
 test-livedbcopy: ## Check scripts/live-db-copy.sh against a WAL fixture in a temporary root (never the real data root)
 	@go run ./scripts/livedbcopy
@@ -105,6 +112,23 @@ app-release: ## app-build of VERSION=vX.Y.Z, then gh release upload of the zip a
 
 app-tap: ## Sign, commit and push the tap's aimebu-app cask for VERSION=vX.Y.Z (the zip must already be on the release)
 	@bash scripts/app-tap.sh
+
+# The task-eval lane (docs/eval.md, "The toolchain lane"): the five
+# toolchain-dependent tests of internal/eval/task run in a pinned image
+# that carries go, cargo and node with tsc, so a host that lacks one of
+# them (macOS has no node and no cargo) runs them for real instead of
+# failing with a Missing. Docker is required, like the web and e2e tests;
+# the image is built locally from digest-pinned bases and tagged by its
+# Dockerfile's content hash, and the container runs with no network,
+# read-only source and the host's module cache mounted read-only.
+test-eval-task: ## Run the internal/eval/task tests in the pinned eval-lane image (Docker required)
+	@command -v docker >/dev/null 2>&1 || { echo "make test-eval-task: Docker is required: install Docker and start its daemon" >&2; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "make test-eval-task: Docker daemon is not reachable: start Docker" >&2; exit 1; }
+	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
+		go run ./scripts/eval-lane; \
+	else \
+		scripts/test-lock.sh --exclusive go run ./scripts/eval-lane; \
+	fi
 
 test-full-wiring: ## Check suite wiring and prerequisite failures without servers
 	@sh scripts/test-full-wiring.sh

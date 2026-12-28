@@ -8,10 +8,15 @@ import (
 	"strings"
 )
 
-// Lang is the language a fixture's module is written in, and the runner its
-// hidden tests go through. Every toolchain the runners name is in the
-// harness image and on the host the tests run on (go 1.27, cargo/rustc
-// 1.100, node 24 with a global tsc 7), and every fixture is standard
+// Lang is the language a fixture's module is written in, and the runner
+// its hidden tests go through. Every toolchain the runners name is in the
+// harness image, and the eval lane (scripts/eval-lane, make test-eval-task)
+// carries them in Docker for the hosts that lack one — go 1.27, cargo and
+// rustc 1.100 (the newest rust image tag published when the lane was
+// approved; the fixtures need no particular rust version), node 24 with a
+// global tsc 7 — where the marker AIMEBU_EVAL_TASK_LANE says they run for
+// real (internal/eval/task/lane.go,
+// docs/eval.md). Every fixture is standard
 // library only and offline: no dependency is fetched, and no lockfile is
 // carried — a Rust package without a [dependencies] section, a TypeScript
 // tree with no package.json, a Go module with no require line.

@@ -249,3 +249,70 @@ func TestHangingContainerLauncherIsAskedOnceWithinOneDeadline(t *testing.T) {
 		t.Fatalf("the row's probe started the launcher %d times in all, want once for it", len(strings.Fields(string(data))))
 	}
 }
+
+// A native launcher whose --version probe fails used to leave its row with
+// a bare "launcher version check failed" and nothing more: the probe's
+// stderr and its exit status were thrown away, so a launcher whose
+// interpreter is missing (the task eval's stand-in carries a
+// #!/usr/bin/env node shebang, and a host without node made env fail with
+// exit status 127) failed with an empty tail. The row now carries both,
+// and a container launcher's problem keeps the launcher's own words.
+func TestNativeLauncherRowCarriesTheProbeDetail(t *testing.T) {
+	missing := t.TempDir()
+	command := filepath.Join(missing, "nodeless")
+	// The stand-in's exact shape: a shebang naming an interpreter no
+	// machine has, so the kernel runs env and env reports the absence.
+	if err := testenv.WriteExecutable(command, []byte("#!/usr/bin/env aimebu-eval-lane-no-such-interpreter\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	def := protocol.LauncherDefinition{ID: "mln_native", Tool: "claude", Name: "harness-native", Command: command, Enabled: true, Toolbox: true}
+	row, err := inspectLauncher(def, "")
+	if err != nil || row.Version != "" || row.Available {
+		t.Fatalf("a native launcher without its interpreter: %+v %v", row, err)
+	}
+	for _, want := range []string{"launcher version check failed: ", "aimebu-eval-lane-no-such-interpreter", "exit status 127"} {
+		if !strings.Contains(row.UnavailableReason, want) {
+			t.Fatalf("the row does not carry the probe's detail %q: %q", want, row.UnavailableReason)
+		}
+	}
+	// The probe itself says the same: the launcher's words with the exit
+	// status attached, and a silent failure still says its status.
+	if _, problem := probeLauncherVersion(def, command, missing, 2*time.Second); !strings.Contains(problem, "aimebu-eval-lane-no-such-interpreter") || !strings.Contains(problem, "exit status 127") {
+		t.Fatalf("the probe problem lost the detail: %q", problem)
+	}
+	silent := protocol.LauncherDefinition{ID: "mln_silent", Tool: "claude", Name: "harness-native", Command: func() string {
+		path := filepath.Join(missing, "silent")
+		if err := testenv.WriteExecutable(path, []byte("#!/bin/sh\nexit 4\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}(), Enabled: true}
+	if _, problem := probeLauncherVersion(silent, silent.Command, missing, 2*time.Second); !strings.Contains(problem, "exit status 4") {
+		t.Fatalf("a silent native failure: %q", problem)
+	}
+	// A container launcher's problem keeps the launcher's own words: the
+	// row reprobes it, and the status would only duplicate the exit the
+	// words already name.
+	container := protocol.LauncherDefinition{ID: "mln_container", Tool: "claude", Name: "harness-docker", Command: func() string {
+		path := filepath.Join(missing, "container")
+		if err := testenv.WriteExecutable(path, []byte("#!/bin/sh\necho nope >&2\nexit 3\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}(), Enabled: true, Containerized: true}
+	if _, problem := probeLauncherVersion(container, container.Command, missing, 2*time.Second); problem != "nope" {
+		t.Fatalf("a container launcher's problem changed shape: %q", problem)
+	}
+	// The harness row of the same missing interpreter carries the detail
+	// too: a native harness is probed the same way.
+	setting := protocol.HarnessSetting{Tool: "claude", Variant: "native", Enabled: true, OverridePath: command}
+	harness, err := inspectHarness(setting)
+	if err != nil || harness.Available {
+		t.Fatalf("a native harness without its interpreter: %+v %v", harness, err)
+	}
+	for _, want := range []string{"launcher version check failed: ", "exit status 127"} {
+		if !strings.Contains(harness.UnavailableReason, want) {
+			t.Fatalf("the harness row does not carry the probe's detail %q: %q", want, harness.UnavailableReason)
+		}
+	}
+}
