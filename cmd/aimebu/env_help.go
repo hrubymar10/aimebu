@@ -132,6 +132,12 @@ var environment = []envVar{
 	{[]string{"AIMEBU_EVAL"}, []string{
 		"Set to 1 to let `make eval` (the live answer-robustness eval) run; without it the",
 		"runner refuses, because a live run spends subscription quota. See docs/eval.md"}, ""},
+	{[]string{"AIMEBU_EVAL_TASK_LANE"}, []string{
+		"Internal: set to 1 inside the eval-lane container so internal/eval/task's toolchain-dependent",
+		"tests know they run there; set by the lane container (make test-eval-task), never by hand (docs/eval.md)"}, ""},
+	{[]string{"AIMEBU_EVAL_TASK_LANE_HANDOFF"}, []string{
+		"Internal: set to 1 by the Makefile's test-race target so internal/eval/task's toolchain-dependent",
+		"tests hand themselves to the eval lane when the host lacks a toolchain; never by hand (docs/eval.md)"}, ""},
 	{[]string{"AIMEBU_BASE_DRIFT_MIN"}, []string{
 		"Commits a room worktree must be behind its base ref before the turn context says so",
 		"(default 5, 0 turns it off)"}, "debug.base_drift_min"},
