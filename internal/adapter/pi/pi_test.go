@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1048,10 +1049,32 @@ func TestCancelAfterTheReapClosesTheCancelChannel(t *testing.T) {
 	}
 }
 
+// answerLineGate holds the stdout scan at the harness's final answer line until released, after signalling that the
+// line reached the capture. The scan writes each line to stdoutCapture before parsing it, so the answer is not yet
+// handled when the test cancels.
+type answerLineGate struct {
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *answerLineGate) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("BLUE-314")) {
+		g.once.Do(func() {
+			close(g.reached)
+			<-g.release
+		})
+	}
+	return len(p), nil
+}
+
 // A cancel that lands in the gap between the reap and the end is a no-op for the drain: the turn ends as the successful
-// one it was, and the final answer the harness wrote — still unhandled at the reap, since it is the last thing the
-// harness writes — is kept. On a tree whose Cancel closes the turn's cancel channel before the reaped early-return and
-// whose Finish cuts on an already-closed cancel, this fails: the drain is abandoned at entry and the answer is dropped.
+// one it was, and the final answer the harness wrote — unhandled when the cancel lands, because the scan is held at the
+// answer line before parsing it — is kept. The scan is held there by a channel, not a sleep, and the cancel lands while
+// no handler is inside Emit: a consumer paused under load cannot make an ordinary drain cross the stuck-emission
+// threshold and lose its tail. On a tree whose Cancel closes the turn's cancel channel before the reaped early-return
+// and whose Finish cuts on an already-closed cancel, this fails: the drain is abandoned at entry before the answer is
+// handled, and the answer is dropped.
 func TestCancelInTheReapWindowKeepsTheFinishedAnswer(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")
@@ -1078,7 +1101,8 @@ func TestCancelInTheReapWindowKeepsTheFinishedAnswer(t *testing.T) {
 		<-release
 	})
 	defer restore()
-	tr, err := (&Adapter{Command: path, AllowNative: true}).Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-reap-window-answer",
+	answerReached, answerRelease := make(chan struct{}), make(chan struct{})
+	tr, err := (&Adapter{Command: path, AllowNative: true, stdoutCapture: &answerLineGate{reached: answerReached, release: answerRelease}}).Start(context.Background(), adapter.TurnSpec{TurnID: "cancel-reap-window-answer",
 		Agent: adapter.AgentSpec{ID: "agt_test", Model: "ollama-cloud/gemma4:31b"}, CheckoutPath: root, Mode: adapter.ModeCorrection,
 		NativeSessionHandle: testSession, NotesJSON: json.RawMessage(`[]`)})
 	if err != nil {
@@ -1099,10 +1123,16 @@ func TestCancelInTheReapWindowKeepsTheFinishedAnswer(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the process was not reaped")
 	}
+	select {
+	case <-answerReached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the scan never reached the final answer line")
+	}
 	if err := tr.Cancel(); err != nil {
 		t.Fatalf("cancel in the reap window: %v", err)
 	}
 	close(release)
+	close(answerRelease)
 	exit, err := tr.Wait()
 	if err != nil {
 		t.Fatalf("wait after a cancel in the reap window: %v", err)

@@ -36,6 +36,9 @@ type Adapter struct {
 	AllowNative bool
 	RuntimeRoot string
 	version     string
+	// stdoutCapture receives the harness's stdout lines as they are scanned, before they are parsed (a test seam; nil in
+	// production, copied into the turn); see turn.stdoutCapture.
+	stdoutCapture io.Writer
 }
 
 func New(runtimeRoot string) *Adapter {
@@ -356,7 +359,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
-		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec), identity: identity}
+		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), identity: identity}
 	if appliedCompaction > 0 && spec.Compaction != nil {
 		t.compactionThreshold = appliedCompaction
 		t.compactionSource = "setting_" + spec.Compaction.Source
@@ -549,6 +552,9 @@ type turn struct {
 	next     int
 	// stderrCapture receives the harness's stderr as it is written (the per-agent output log); see adapter.TurnSpec.StderrSink.
 	stderrCapture io.Writer
+	// stdoutCapture receives each stdout line before scanLine parses it (a test seam, nil unless a test set it on the
+	// Adapter); a test holds the scan at the final answer line through it, before the line is handled.
+	stdoutCapture io.Writer
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
 	conv                *adapter.Conversation
 	identity            *adapter.ContainerIdentity
@@ -722,6 +728,10 @@ type piScan struct {
 // the per-line state the turn's outcome is computed from once the scan ends.
 func (t *turn) scanLine(s *piScan, line []byte) {
 	t.lastOutput.Store(time.Now().UnixNano())
+	if t.stdoutCapture != nil {
+		_, _ = t.stdoutCapture.Write(line)
+		_, _ = t.stdoutCapture.Write([]byte{'\n'})
+	}
 	var event piEvent
 	if json.Unmarshal(line, &event) != nil {
 		if len(bytes.TrimSpace(line)) > 0 {
