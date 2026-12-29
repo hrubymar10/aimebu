@@ -1,9 +1,18 @@
 package task
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"strings"
+	"time"
 )
+
+// toolchainProbeWait bounds the precheck's run of rustc and cargo. A
+// rustup proxy answers within milliseconds, and a probe that hangs must
+// not hold the test before it can hand itself to the lane.
+const toolchainProbeWait = 10 * time.Second
 
 // The eval lane (scripts/eval-lane, the make test-eval-task target) is the
 // Docker run that carries every toolchain the fixtures use — go, cargo and
@@ -74,14 +83,50 @@ func MissingGuidance(m *Missing) string {
 }
 
 // missingToolchain looks executable names up on PATH the way runTool does
-// (exec.LookPath) and returns the first Missing, so a test that needs
-// several toolchains checks them all before it starts and hands itself to
-// the lane at once instead of stopping halfway through its work.
+// (exec.LookPath), then proves the rust toolchain really runs under the
+// same clean environment runTool gives it (cleanEnv): a rustup proxy on
+// PATH passes LookPath, but under a redirected HOME it exits non-zero with
+// no default toolchain, and the replay's cargoBinary failed on it halfway
+// through the work. It returns the first Missing with the probe's error
+// kept, so a test that needs several toolchains checks them all before it
+// starts and hands itself to the lane at once instead of stopping halfway
+// through its work.
 func missingToolchain(names ...string) *Missing {
 	for _, name := range names {
-		if _, err := exec.LookPath(name); err != nil {
+		path, err := exec.LookPath(name)
+		if err != nil {
 			return &Missing{Tool: name, Err: err}
+		}
+		if missing := probeToolchain(name, path); missing != nil {
+			return missing
 		}
 	}
 	return nil
+}
+
+// probeToolchain runs --version on rustc and cargo under runTool's
+// environment and returns the Missing when the executable cannot run. Only
+// the rust tools are probed: their executables are rustup proxies, which
+// LookPath accepts even when the proxy finds no toolchain to run, while the
+// other fixture tools (go, node, tsc) either run or are absent from PATH.
+func probeToolchain(name, path string) *Missing {
+	if name != "rustc" && name != "cargo" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), toolchainProbeWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = cleanEnv()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("%w: %v", ctx.Err(), err)
+	}
+	detail := strings.TrimSpace(string(out))
+	if detail != "" {
+		err = fmt.Errorf("%w: %s", err, tail(detail, 200))
+	}
+	return &Missing{Tool: name, Err: fmt.Errorf("%s --version failed: %w", name, err)}
 }

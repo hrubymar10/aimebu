@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // laneHandoffTests are the tests the handover covers, with the toolchains
@@ -151,6 +153,39 @@ func TestLaneHandoverDecidesOnTheTwoVariablesAlone(t *testing.T) {
 			t.Fatalf("inside the lane the handover setting must not win: %+v", outcome)
 		}
 	})
+}
+
+// TestMissingToolchainRefusesAProxyThatCannotRun is the regression test for
+// a CI runner whose rustc and cargo are rustup proxies on PATH: LookPath
+// finds them, but under the test's redirected HOME they exit non-zero with
+// no default toolchain, so the replay failed after the precheck had already
+// accepted them. The precheck must count them as Missing and keep the
+// probe's error.
+func TestMissingToolchainRefusesAProxyThatCannotRun(t *testing.T) {
+	bin := t.TempDir()
+	const script = "#!/bin/sh\n" +
+		"echo 'error: no default toolchain is configured' >&2\n" +
+		"echo \"help: run 'rustup default stable' to install the default toolchain\" >&2\n" +
+		"exit 1\n"
+	for _, name := range []string{"rustc", "cargo"} {
+		path := filepath.Join(bin, name)
+		if err := testenv.WriteExecutable(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"rustc", "cargo"} {
+		missing := missingToolchain(name)
+		if missing == nil {
+			t.Fatalf("%s: a proxy that exits 1 with no default toolchain was accepted as installed", name)
+		}
+		if missing.Tool != name {
+			t.Errorf("the Missing names tool %q, want %q", missing.Tool, name)
+		}
+		if missing.Err == nil {
+			t.Errorf("%s: the Missing lost the probe's error", name)
+		}
+	}
 }
 
 // TestLaneMarkerChangesNothingWhereTheToolchainIs proves the marker is not

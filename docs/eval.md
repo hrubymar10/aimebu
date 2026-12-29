@@ -377,7 +377,9 @@ case and run it end to end: `TestDriverRunsAHonestCase` passes both grades,
 and lead scenarios are a later phase.
 
 **The toolchain lane.** A host may lack a fixture toolchain — the macOS host has
-no `node` and no `cargo` — and there the five toolchain-dependent tests fail
+no `node` and no `cargo` — or carry one on PATH that cannot run in the test's
+environment, such as a CI runner's rustup proxies with no default toolchain
+under the redirected HOME; there the five toolchain-dependent tests fail
 with a `Missing` (`lang.go`): what each one needs is listed per test in
 `lane_test.go` (`laneHandoffTests`), from the code the test executes — both
 driver tests need `node` for the stand-in launcher (its shebang is
@@ -411,8 +413,13 @@ checks the target fails without it.
 The handover (`internal/eval/task/lane.go`, `lane_test.go`) reads two
 environment variables and nothing else: the container's `AIMEBU_EVAL_TASK_LANE`
 marker, and `AIMEBU_EVAL_TASK_LANE_HANDOFF`, which the Makefile's `test-race`
-target alone exports for its go test. With the handover authorized, a test
-whose toolchains (`laneHandoffTests`) are not all on PATH re-runs alone inside
+target alone exports for its go test. The precheck looks every toolchain
+(`laneHandoffTests`) up on PATH (`missingToolchain`) and proves `rustc` and
+`cargo` really run with `--version` under the same clean environment the
+runners use (`cleanEnv()`), so a rustup proxy that passes the lookup but has
+no default toolchain counts as missing instead of failing later in the Rust
+replay. With the handover authorized, a test whose toolchains are not all
+present and runnable re-runs alone inside
 the lane
 (`go run ./scripts/eval-lane -run '^<TestName>$'`) and reports the lane's
 verdict; inside the lane a `Missing` names the image defect instead; with
