@@ -482,12 +482,29 @@ func (tx *Tx) flowActorMayTargetAgent(projectID, actorID, targetID, targetRole, 
 	if qerr := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(home_room_id,'') FROM agent WHERE id=? AND project_id=?`, targetID, projectID).Scan(&homeRoom); qerr != nil {
 		return qerr
 	}
+	var roomOwner string
 	if homeRoom != "" {
-		roomOwner, qerr := ownerOfRoom(tx.ctx, tx.tx, homeRoom)
+		var qerr error
+		roomOwner, qerr = ownerOfRoom(tx.ctx, tx.tx, homeRoom)
 		if qerr != nil {
 			return qerr
 		}
 		if roomOwner == actorID {
+			return nil
+		}
+	}
+	// An active healthy lead acts for a track whose dispatcher cannot: a lost
+	// or stopped dispatcher keeps its rooms and agents (routing already
+	// reaches the lead), so the lead's stop, resume and pause of that track's
+	// workers keeps working even though the flow's spawn rules never named the
+	// lead for the target role. Spawning is not covered: the lead spawns no
+	// workers here.
+	if action != "spawn" {
+		allowed, aerr := tx.leadActsForUnavailableTrack(projectID, actorID, owner, roomOwner)
+		if aerr != nil {
+			return aerr
+		}
+		if allowed {
 			return nil
 		}
 	}

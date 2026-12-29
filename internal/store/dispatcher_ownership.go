@@ -177,6 +177,13 @@ func (s *Store) AgentMayManageRoom(ctx context.Context, actorID, roomID, action 
 	})
 }
 
+// dispatcherUnavailableSQL is the one predicate for a dispatcher that cannot
+// act for its track right now: its desired state is not active, it is
+// recovery-blocked or revoked, or it is observed stopped or lost. It expects
+// the agent row aliased as a. The failover sweep, its drain predicate and the
+// lead's authority over an unavailable track's workers all share it.
+const dispatcherUnavailableSQL = `(a.desired<>'active' OR a.recovery_block<>0 OR a.revoked_at IS NOT NULL OR a.observed IN ('stopped','lost'))`
+
 // healthyManager reports whether owner may currently take a recovery, ask,
 // idle or stop notice: active, not recovery-blocked, not revoked, and for the
 // idle/stop path not observed stopped or lost. checkObserved selects the
@@ -431,6 +438,39 @@ func (tx *Tx) ensureRoutingRoomOwnerFor(projectID string) error {
 	}
 	_, err = tx.Exec(`UPDATE room SET assigner_agent_id=? WHERE project_id=? AND lifecycle='open' AND assigner_agent_id IS NULL AND `+routingRoomKeySQL("room.team_flow_room_key"), owner, projectID)
 	return err
+}
+
+// leadActsForUnavailableTrack reports whether an active healthy lead may act
+// on a worker whose stored owner (or home-room owner) is a dispatcher that is
+// currently unavailable: desired not active, recovery-blocked, revoked, or
+// observed stopped or lost (dispatcherUnavailableSQL). A lost or stopped
+// dispatcher keeps its rooms and agents, so without this case the lead could
+// no longer stop, resume or pause that track's workers.
+func (tx *Tx) leadActsForUnavailableTrack(projectID, actorID, owner, homeOwner string) (bool, error) {
+	var lead int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.id=? AND a.project_id=? AND (r.cap_is_lead=1 OR r.role_key='leader')
+		AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND a.observed NOT IN ('stopped','lost'))`, actorID, projectID).Scan(&lead); err != nil {
+		return false, err
+	}
+	if lead == 0 {
+		return false, nil
+	}
+	for _, candidate := range []string{owner, homeOwner} {
+		if candidate == "" || candidate == actorID {
+			continue
+		}
+		var unavailable int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role r ON r.id=a.role_id
+			WHERE a.id=? AND r.role_key='dispatcher' AND `+dispatcherUnavailableSQL+`)`, candidate).Scan(&unavailable); err != nil {
+			return false, err
+		}
+		if unavailable == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // soleHealthyDispatcher returns the project's only active healthy dispatcher.

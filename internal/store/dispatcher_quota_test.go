@@ -167,7 +167,9 @@ func TestDispatcherWorkerQuotaResumeStoppedWorker(t *testing.T) {
 	}
 }
 
-func TestDispatcherQuotaFailedOverWorkersNotCounted(t *testing.T) {
+// A stop fails a dispatcher over without moving its track: its live workers
+// stay owned by it, so they keep counting against its quota once it is back.
+func TestDispatcherQuotaStoppedDispatcherKeepsItsWorkersCounted(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
 	f := newDispatcherTrackFixture(t, s)
@@ -179,7 +181,8 @@ func TestDispatcherQuotaFailedOverWorkersNotCounted(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT desired_rev FROM agent WHERE id=?`, f.dispA).Scan(&rev); err != nil {
 		t.Fatal(err)
 	}
-	// Stopping dispatcher A fails its track over to the lead: its live workers move to the lead's ownership.
+	// Stopping dispatcher A fails it over without moving its track: workerA
+	// stays owned by it (nothing moved, so nothing was freed).
 	if err := s.Tx(ctx, func(tx *Tx) error {
 		_, err := tx.setAgentDesired(f.dispA, "user", f.ownerUser, "stopped", rev, false, false)
 		return err
@@ -187,11 +190,11 @@ func TestDispatcherQuotaFailedOverWorkersNotCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	var owner string
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&owner); err != nil || owner != f.lead {
-		t.Fatalf("workerA owner after failover = %q, %v; want lead %s", owner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&owner); err != nil || owner != f.dispA {
+		t.Fatalf("workerA owner after failover = %q, %v; want kept %s", owner, err, f.dispA)
 	}
-	// Reactivating dispatcher A does not bring the moved workers back to its track: with quota 1 it can spawn one
-	// new worker (the failed-over workers no longer count against it) and a second is refused.
+	// Reactivating dispatcher A: the kept workers still count, so with quota 1
+	// and two live workers (workerA and workerAJoin) a fresh spawn is refused.
 	if err := s.db.QueryRow(`SELECT desired_rev FROM agent WHERE id=?`, f.dispA).Scan(&rev); err != nil {
 		t.Fatal(err)
 	}
@@ -206,29 +209,15 @@ func TestDispatcherQuotaFailedOverWorkersNotCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := dispatcherQuotaTestSpawnInput(t, s, f, f.dispA, room.ID, "key_after_failover")
-	var freshID string
-	if err := s.Tx(ctx, func(tx *Tx) error {
-		var card AgentCard
-		var err error
-		card, err = tx.SpawnAgent(in)
-		freshID = card.ID
-		return err
-	}); err != nil {
-		t.Fatalf("spawn under quota after failover = %v; want allowed (failed-over workers must not count)", err)
-	}
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, freshID).Scan(&owner); err != nil || owner != f.dispA {
-		t.Fatalf("fresh worker owner = %q, %v; want %s", owner, err, f.dispA)
-	}
-	in.KeyHash = "key_after_failover_second"
 	if err := s.Tx(ctx, func(tx *Tx) error {
 		_, err := tx.SpawnAgent(in)
 		return err
 	}); err == nil {
-		t.Fatal("second spawn over dispatcher quota succeeded")
+		t.Fatal("spawn over dispatcher quota succeeded")
 	} else {
 		var limit *SpawnLimitError
-		if !errors.As(err, &limit) || limit.Kind != "dispatcher_quota" || limit.DispatcherID != f.dispA || limit.Workers != 1 || limit.Quota != 1 {
-			t.Fatalf("second spawn refusal = %#v; want dispatcher_quota {1,1} for %s", err, f.dispA)
+		if !errors.As(err, &limit) || limit.Kind != "dispatcher_quota" || limit.DispatcherID != f.dispA || limit.Workers != 2 || limit.Quota != 1 {
+			t.Fatalf("spawn refusal = %#v; want dispatcher_quota {2,1} for %s", err, f.dispA)
 		}
 	}
 }

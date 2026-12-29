@@ -424,8 +424,11 @@ func TestCombinedFlowDispatcherFailoverToLead(t *testing.T) {
 	if err := f.s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,''),desired FROM agent WHERE id=?`, workerID).Scan(&workerOwner, &workerDesired); err != nil {
 		t.Fatal(err)
 	}
-	if taskOwner != leaderID || workerOwner != leaderID {
-		t.Fatalf("failover owners task=%q worker=%q, want lead %q", taskOwner, workerOwner, leaderID)
+	// The no-move failover keeps the track with the stopped dispatcher: the
+	// task room and the worker stay owned by it and the worker stays active;
+	// only the lead's acting authority, the notice and the audit event move.
+	if taskOwner != dispatcherID || workerOwner != dispatcherID {
+		t.Fatalf("failover owners task=%q worker=%q, want kept %q", taskOwner, workerOwner, dispatcherID)
 	}
 	if workerDesired != "active" {
 		t.Fatalf("worker desired after failover: %q", workerDesired)

@@ -280,6 +280,22 @@ Projects, rooms, people
 
   Then, in one transaction, it moves every open ordinary task room subtree of the track to the target with `reassign_room` semantics. It hands the remaining task rooms, agents, open stall rounds and the open items that stay actionable to the target; items about the dispatcher itself and items in its routing room settle or are withdrawn as on any stop and room close. Each remaining task room it hands over, closing or closed included, gets the same seating as a moved room: the target joins it as a quiet member and the closing dispatcher's membership ends, so the target lists and reads those rooms as the previous owner could. It then closes the pair: the dispatcher is stopped, the routing room closes with its history kept, and one notice and `dispatcher_pair_closed` name the target. It answers `{dispatcher_id, routing_room_id, target_dispatcher_id, target_routing_room_id, moved_room_ids, moved_agent_ids, moved_item_ids, moved_round_ids, superseded_round_ids}`.
 
+  **Dispatcher failover:** a dispatcher that is lost or stopped keeps its
+  rooms and agents. While it is unavailable (desired not active,
+  recovery-blocked, revoked, or observed stopped or lost), handoffs,
+  recoveries, asks and idle notices reach the project's healthy lead, and the
+  lead may stop, resume and pause that track's workers even where the flow's
+  spawn rules would not name them; spawning a worker stays refused. When the
+  dispatcher is active again it carries on with its track unchanged. Ownership
+  moves for good only when the dispatcher cannot return or somebody decides:
+  revoking it or closing its pair (its open or closing task rooms and its
+  agents that are neither stopped nor revoked move to the lead),
+  `close_dispatcher_track` (to the target track), or `reassign_room`.
+  When a dispatcher becomes lost or stopped, its open recovery,
+  delivery-failed and ask items move to the project's lead in the same
+  transaction (without a lead they go to the people), and its open stall
+  rounds are superseded. Neither goes back when the dispatcher returns.
+
   A dispatcher manages its own track: it may
   create, list and delete schedules in rooms it belongs to,
   `dm_agent` agents of its own project it manages (subject to the shared-room
@@ -938,8 +954,8 @@ Roles, agents
   launch_path (default empty), removed_slug (default empty, migration 93),
   stopped_at? (migration 137), assigner_agent_id? (migration 212), created_by,
   created_at) — `assigner_agent_id` is the agent's durable track owner (NULL is
-  owned by the project's lead; migration 212 backfilled it, a failover moves it
-  to the lead, and a resumed dispatcher never takes ownership back). **one role per agent**: one agent cannot hold
+  owned by the project's lead; migration 212 backfilled it). A lost or stopped
+  dispatcher keeps it; see "Dispatcher failover" above. **one role per agent**: one agent cannot hold
   different roles in different rooms; `@role` resolves to room members whose
   agent role matches, except that with more than one active dispatcher the bare
   `@dispatcher` names the room's owner dispatcher in a task or routing room and

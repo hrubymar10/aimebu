@@ -145,11 +145,14 @@ func TestDispatcherMultiLastRefusalAndPairClose(t *testing.T) {
 	}
 }
 
+// A stop fails a dispatcher over without moving its rooms and workers; the
+// repeat and the already-stopped pair close stay deduped to one event.
 func TestDispatcherMultiFailoverOnStopIsIdempotentAndDoesNotRetake(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
 	f := newDispatcherTrackFixture(t, s)
 	ctx := context.Background()
+	openItemHeldBy(t, s, f.projectID, f.roomA, f.workerA, f.dispA, "inb_idem_rec")
 	var rev int64
 	if err := s.db.QueryRow(`SELECT desired_rev FROM agent WHERE id=?`, f.dispA).Scan(&rev); err != nil {
 		t.Fatal(err)
@@ -161,11 +164,14 @@ func TestDispatcherMultiFailoverOnStopIsIdempotentAndDoesNotRetake(t *testing.T)
 		t.Fatal(err)
 	}
 	var roomOwner, agentOwner string
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.lead {
-		t.Fatalf("owned task room after stop = %q, %v; want lead %q", roomOwner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.dispA {
+		t.Fatalf("owned task room after stop = %q, %v; want kept %q", roomOwner, err, f.dispA)
 	}
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.lead {
-		t.Fatalf("owned worker after stop = %q, %v; want lead %q", agentOwner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.dispA {
+		t.Fatalf("owned worker after stop = %q, %v; want kept %q", agentOwner, err, f.dispA)
+	}
+	if lead := itemLead(t, s, "inb_idem_rec"); lead != f.lead {
+		t.Fatalf("open item lead after stop = %q, want %q", lead, f.lead)
 	}
 	var events int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='dispatcher_failover' AND json_extract(payload_json,'$.dispatcher_id')=?`, f.dispA).Scan(&events); err != nil || events != 1 {
@@ -187,12 +193,16 @@ func TestDispatcherMultiFailoverOnStopIsIdempotentAndDoesNotRetake(t *testing.T)
 		t.Fatalf("failover events after repeat = %d, %v; want 1", events, err)
 	}
 	// Closing the pair of an already stopped dispatcher adds no second
-	// failover event: the pair close shares the stop's failover marker.
+	// failover event: the pair close shares the stop's failover marker, and it
+	// is the pair close that moves the still-live rows to the lead for good.
 	if err := s.CloseDispatcherPair(ctx, f.dispA, f.lead); err != nil {
 		t.Fatalf("closing the pair of an already stopped dispatcher: %v", err)
 	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='dispatcher_failover' AND json_extract(payload_json,'$.dispatcher_id')=?`, f.dispA).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("failover events after already-stopped pair close = %d, %v; want 1", events, err)
+	}
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.lead {
+		t.Fatalf("owned task room after pair close = %q, %v; want lead %q", roomOwner, err, f.lead)
 	}
 }
 
@@ -204,15 +214,18 @@ func TestDispatcherMultiSweepFailsOverWithoutStopHook(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.dispB); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE room SET assigner_agent_id=? WHERE id=?`, f.dispB, f.leadRoom); err != nil {
-		t.Fatal(err)
-	}
+	openItemHeldBy(t, s, f.projectID, f.roomB, f.workerB, f.dispB, "inb_sweep_rec")
 	if err := s.SweepDispatcherFailovers(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// The stopped dispatcher keeps its rooms and workers; the sweep moves its
+	// open work to the lead.
 	var owner string
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.leadRoom).Scan(&owner); err != nil || owner != f.lead {
-		t.Fatalf("sweep moved owner = %q, %v; want lead %q", owner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomB).Scan(&owner); err != nil || owner != f.dispB {
+		t.Fatalf("sweep left owner = %q, %v; want kept %q", owner, err, f.dispB)
+	}
+	if lead := itemLead(t, s, "inb_sweep_rec"); lead != f.lead {
+		t.Fatalf("sweep item lead = %q, want moved to %q", lead, f.lead)
 	}
 	var events int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='dispatcher_failover' AND json_extract(payload_json,'$.dispatcher_id')=?`, f.dispB).Scan(&events); err != nil || events != 1 {
@@ -601,6 +614,15 @@ func TestDispatcherMultiFailoverRaceWithSweepsAndDoubleStop(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COALESCE(superseded_at,'') FROM dispatcher_round WHERE dispatcher_id=?`, f.dispA).Scan(&superseded); err != nil || superseded == "" {
 		t.Fatalf("open round after race superseded=%q err=%v; want superseded", superseded, err)
 	}
+	// The raced stop keeps the track with the dispatcher: rooms and workers
+	// do not move, only the items and the round above did.
+	var roomOwner, agentOwner string
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.dispA {
+		t.Fatalf("task room owner after race = %q, %v; want kept %q", roomOwner, err, f.dispA)
+	}
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.dispA {
+		t.Fatalf("worker owner after race = %q, %v; want kept %q", agentOwner, err, f.dispA)
+	}
 	var stallNotices int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE wake_reason='dispatcher_stall'`).Scan(&stallNotices); err != nil || stallNotices != 0 {
 		t.Fatalf("stall notices after stop race = %d, %v; want 0", stallNotices, err)
@@ -719,26 +741,43 @@ func TestDispatcherMultiStopReachFollowsOwnershipAfterFailover(t *testing.T) {
 	s, _ := testStore(t, Options{})
 	f := newDispatcherTrackFixture(t, s)
 	ctx := context.Background()
+	openItemHeldBy(t, s, f.projectID, f.roomA, f.workerA, f.dispA, "inb_reach_rec")
+	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, f.workerAStop); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`UPDATE agent SET observed='lost' WHERE id=?`, f.dispA); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SweepDispatcherFailovers(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// A lost dispatcher keeps its rooms and workers; only its open item moves.
 	var agentOwner, roomOwner string
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.lead {
-		t.Fatalf("worker owner after failover = %q, %v; want lead %s", agentOwner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.dispA {
+		t.Fatalf("worker owner after failover = %q, %v; want kept %s", agentOwner, err, f.dispA)
 	}
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.lead {
-		t.Fatalf("task room owner after failover = %q, %v; want lead %s", roomOwner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.dispA {
+		t.Fatalf("task room owner after failover = %q, %v; want kept %s", roomOwner, err, f.dispA)
 	}
-	for _, actor := range []string{f.dispA, f.dispB} {
-		err := s.Tx(ctx, func(tx *Tx) error { return tx.AuthorizeAgentStopAsTool(f.workerA, actor) })
-		if !errors.Is(err, ErrForbidden) {
-			t.Fatalf("dispatcher %s stop of a failed-over worker err = %v, want ErrForbidden", actor, err)
-		}
+	if lead := itemLead(t, s, "inb_reach_rec"); lead != f.lead {
+		t.Fatalf("open item lead after failover = %q, want %q", lead, f.lead)
 	}
+	// Another track's dispatcher still cannot reach the worker.
+	if err := s.Tx(ctx, func(tx *Tx) error { return tx.AuthorizeAgentStopAsTool(f.workerA, f.dispB) }); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("dispatcher B stop of a lost track's worker err = %v, want ErrForbidden", err)
+	}
+	// The lead reaches the lost track's workers: stop and resume.
 	if err := s.Tx(ctx, func(tx *Tx) error { return tx.AuthorizeAgentStopAsTool(f.workerA, f.lead) }); err != nil {
-		t.Fatalf("lead stop of own failed-over worker: %v", err)
+		t.Fatalf("lead stop of a lost track's worker: %v", err)
+	}
+	var resumeRev int64
+	if err := s.db.QueryRow(`SELECT desired_rev FROM agent WHERE id=?`, f.workerAStop).Scan(&resumeRev); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.SetAgentDesiredByAgent(f.workerAStop, f.lead, "active", resumeRev)
+		return err
+	}); err != nil {
+		t.Fatalf("lead resume of a lost track's stopped worker: %v", err)
 	}
 }

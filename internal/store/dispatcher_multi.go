@@ -254,13 +254,20 @@ func (tx *Tx) leadNoticeRoom(projectID, leadID string) (string, error) {
 // DispatcherFailover is the durable outcome of one dispatcher failover: what
 // moved to the lead, what rounds were superseded, and the audit records.
 type DispatcherFailover struct {
-	FailedOver       bool     `json:"failed_over"`
-	DispatcherID     string   `json:"dispatcher_id"`
-	ProjectID        string   `json:"project_id"`
-	LeadID           string   `json:"lead_id,omitempty"`
-	NoticeRoomID     string   `json:"notice_room_id,omitempty"`
-	MovedRoomIDs     []string `json:"moved_room_ids,omitempty"`
-	MovedAgentIDs    []string `json:"moved_agent_ids,omitempty"`
+	FailedOver    bool     `json:"failed_over"`
+	DispatcherID  string   `json:"dispatcher_id"`
+	ProjectID     string   `json:"project_id"`
+	LeadID        string   `json:"lead_id,omitempty"`
+	NoticeRoomID  string   `json:"notice_room_id,omitempty"`
+	MovedRoomIDs  []string `json:"moved_room_ids,omitempty"`
+	MovedAgentIDs []string `json:"moved_agent_ids,omitempty"`
+	// A lost or stopped dispatcher keeps its rooms and agents. TrackRoomIDs
+	// lists the open or closing task rooms it still owns (the lead acts for
+	// them) and LiveAgentCount counts its live workers; MovedRoomIDs and
+	// MovedAgentIDs list what moved to the lead for good, which only a revoke
+	// (the sweep; a revoke has no hook) or a pair close does.
+	TrackRoomIDs     []string `json:"track_room_ids,omitempty"`
+	LiveAgentCount   int      `json:"live_agent_count,omitempty"`
 	ReassignedItems  []string `json:"reassigned_item_ids,omitempty"`
 	SupersededRounds []string `json:"superseded_round_ids,omitempty"`
 	NoticeMessageID  string   `json:"notice_message_id,omitempty"`
@@ -274,15 +281,24 @@ func (tx *Tx) failoverMarkerSeen(dispatcherID, marker string) (bool, error) {
 	return seen == 1, err
 }
 
-// failoverDispatcherLocked moves a dispatcher's owned task rooms, agents and
-// open recovery/ask items to the project's lead, supersedes its open stall
-// rounds with a summary notice, and records the failover marker. It is pure
-// database work inside the caller's transaction and idempotent by marker.
+// failoverDispatcherLocked fails one dispatcher's track over to the project's
+// lead inside the caller's transaction, idempotent by marker. A lost or
+// stopped dispatcher keeps its rooms and agents (routing already reaches the
+// lead through resolveManagerOwnerFrom): only its open recovery and ask items
+// move to the lead, and its open stall rounds are superseded; neither goes
+// back. Ownership moves for good only when the dispatcher cannot return or
+// somebody decides: a revoke (the sweep; a revoke has no hook) or a pair close
+// moves its live task rooms (open or closing) and live agents (not stopped,
+// not revoked) to the lead. The marker gates only the notice and the audit
+// event: a repeat for the same loss or stop still moves items and rounds that
+// appeared meanwhile, but writes no second notice. The notice counts only live
+// things and prints the trigger once.
 func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (DispatcherFailover, error) {
 	out := DispatcherFailover{DispatcherID: dispatcherID, Marker: marker}
 	var projectID, roleKey, desired, observed string
 	var generation int
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.role_key,a.desired,a.observed,a.generation FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&projectID, &roleKey, &desired, &observed, &generation)
+	var revoked bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.role_key,a.desired,a.observed,a.generation,a.revoked_at IS NOT NULL FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, dispatcherID).Scan(&projectID, &roleKey, &desired, &observed, &generation, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, nil
 	}
@@ -322,9 +338,6 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	if err != nil {
 		return out, err
 	}
-	if seen {
-		return out, nil
-	}
 	leadID, err := tx.healthyLeadForFailover(projectID, dispatcherID)
 	if err != nil {
 		return out, err
@@ -334,10 +347,15 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	if leadID != "" {
 		leadAssigner = leadID
 	}
-	// Task rooms belong to the track and move to the lead; the routing room is
-	// the pair's own room and stays with its dispatcher (open until the pair is
-	// closed) so a later delete still finds exactly that track's room.
-	roomRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND kind='task'
+	// A revoke (no hook exists; the sweep finds it) and a pair close move the
+	// live rows to the lead for good; a lost or stopped dispatcher keeps them.
+	fullMove := revoked || trigger == "pair_close"
+	// Task rooms belong to the track. A full move takes the live ones (open or
+	// closing); a lost or stopped dispatcher keeps every room, and the notice
+	// lists the open ones the lead now acts for. The routing room is the pair's
+	// own room and stays with its dispatcher (open until the pair is closed) so
+	// a later delete still finds exactly that track's room.
+	roomRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,lifecycle FROM room WHERE project_id=? AND assigner_agent_id=? AND kind='task'
 		AND NOT `+routingRoomKeySQL("team_flow_room_key")+` ORDER BY id`, projectID, dispatcherID)
 	if err != nil {
 		return out, err
@@ -346,21 +364,26 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND assigner_agent_id=? AND `+routingRoomKeySQL("team_flow_room_key")+` ORDER BY id LIMIT 1`, projectID, dispatcherID).Scan(&failoverRoutingRoom); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
-	var roomIDs []string
+	var movedRoomIDs, trackRoomIDs []string
 	for roomRows.Next() {
-		var id string
-		if err := roomRows.Scan(&id); err != nil {
+		var id, lifecycle string
+		if err := roomRows.Scan(&id, &lifecycle); err != nil {
 			roomRows.Close()
 			return out, err
 		}
-		roomIDs = append(roomIDs, id)
+		if lifecycle == "open" || lifecycle == "closing" {
+			trackRoomIDs = append(trackRoomIDs, id)
+		}
+		if fullMove && (lifecycle == "open" || lifecycle == "closing") {
+			movedRoomIDs = append(movedRoomIDs, id)
+		}
 	}
 	err = roomRows.Err()
 	roomRows.Close()
 	if err != nil {
 		return out, err
 	}
-	for _, id := range roomIDs {
+	for _, id := range movedRoomIDs {
 		// Marking the ownership change before the hand-over keeps the
 		// predicate exact: the rows that still name the failed-over dispatcher
 		// are the rows the hand-over takes.
@@ -372,32 +395,42 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 		}
 		out.MovedRoomIDs = append(out.MovedRoomIDs, id)
 	}
-	agentRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM agent WHERE project_id=? AND assigner_agent_id=? AND id<>? ORDER BY id`, projectID, dispatcherID, dispatcherID)
+	if !fullMove {
+		out.TrackRoomIDs = trackRoomIDs
+	}
+	// Live workers only: a stopped or revoked worker is nobody's work to hand
+	// over. A lost or stopped dispatcher keeps even its live workers; the
+	// notice counts them, and a full move takes them for good.
+	agentsQ := `SELECT id FROM agent WHERE project_id=? AND assigner_agent_id=? AND id<>? AND revoked_at IS NULL AND desired<>'stopped' ORDER BY id`
+	agentRows, err := tx.tx.QueryContext(tx.ctx, agentsQ, projectID, dispatcherID, dispatcherID)
 	if err != nil {
 		return out, err
 	}
-	var agentIDs []string
+	var liveAgentIDs []string
 	for agentRows.Next() {
 		var id string
 		if err := agentRows.Scan(&id); err != nil {
 			agentRows.Close()
 			return out, err
 		}
-		agentIDs = append(agentIDs, id)
+		liveAgentIDs = append(liveAgentIDs, id)
 	}
 	err = agentRows.Err()
 	agentRows.Close()
 	if err != nil {
 		return out, err
 	}
-	for _, id := range agentIDs {
-		if err := tx.bumpAssignerChangedSeq("agent", `id=? AND assigner_agent_id=?`, id, dispatcherID); err != nil {
-			return out, err
+	out.LiveAgentCount = len(liveAgentIDs)
+	if fullMove {
+		for _, id := range liveAgentIDs {
+			if err := tx.bumpAssignerChangedSeq("agent", `id=? AND assigner_agent_id=?`, id, dispatcherID); err != nil {
+				return out, err
+			}
+			if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=? AND assigner_agent_id=?`, leadAssigner, id, dispatcherID); err != nil {
+				return out, err
+			}
+			out.MovedAgentIDs = append(out.MovedAgentIDs, id)
 		}
-		if _, err := tx.Exec(`UPDATE agent SET assigner_agent_id=? WHERE id=? AND assigner_agent_id=?`, leadAssigner, id, dispatcherID); err != nil {
-			return out, err
-		}
-		out.MovedAgentIDs = append(out.MovedAgentIDs, id)
 	}
 	// Every open recovery, delivery-failed or ask item held by the dispatcher
 	// moves to the lead; without a lead the card goes to the people.
@@ -431,17 +464,21 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 		}
 		out.ReassignedItems = append(out.ReassignedItems, id)
 	}
-	// With no owned work, no open items and no open rounds there is nothing to
-	// fail over and no marker/notice is written: a pair close that already
-	// failed over must not duplicate its notice when the stop hook runs.
-	if len(out.MovedRoomIDs) == 0 && len(out.MovedAgentIDs) == 0 && len(out.ReassignedItems) == 0 {
-		// Count open rounds first; an idle dispatcher with only a routing room
-		// has no round work either.
+	// With no live work at all there is nothing to fail over and no
+	// marker/notice is written: a pair close that already failed over must not
+	// duplicate its notice when the stop hook runs. In a full move the live
+	// rooms and agents are exactly the moved ones, so the same check covers
+	// both modes.
+	if len(trackRoomIDs) == 0 && out.LiveAgentCount == 0 && len(out.ReassignedItems) == 0 {
+		// An idle dispatcher with only a routing room has no round work either.
 		var openRounds int
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM dispatcher_round WHERE dispatcher_id=? AND superseded_at IS NULL AND canceled_at IS NULL`, dispatcherID).Scan(&openRounds); err != nil {
 			return out, err
 		}
 		if openRounds == 0 {
+			if seen {
+				return out, nil
+			}
 			// A dispatcher stop still records the failover marker so the
 			// sweep is idempotent, but only a notice when something moved.
 			event, err := tx.AppendEvent(Event{Kind: "dispatcher_failover", ProjectID: projectID, AgentID: dispatcherID,
@@ -456,18 +493,28 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	}
 	// Open stall rounds are superseded with one summary notice; the dead
 	// dispatcher can never answer them and the sweep must not alert later.
-	roundRows, err := tx.tx.QueryContext(tx.ctx, `SELECT assignment_message_id FROM dispatcher_round WHERE dispatcher_id=? AND superseded_at IS NULL AND canceled_at IS NULL ORDER BY assignment_message_id`, dispatcherID)
+	roundRows, err := tx.tx.QueryContext(tx.ctx, `SELECT dr.assignment_message_id,dr.alerted_at IS NULL,COALESCE(r.lifecycle,'')
+		FROM dispatcher_round dr LEFT JOIN room r ON r.id=dr.room_id
+		WHERE dr.dispatcher_id=? AND dr.superseded_at IS NULL AND dr.canceled_at IS NULL ORDER BY dr.assignment_message_id`, dispatcherID)
 	if err != nil {
 		return out, err
 	}
 	var roundIDs []string
+	unalertedOpenRounds := 0
 	for roundRows.Next() {
 		var id string
-		if err := roundRows.Scan(&id); err != nil {
+		var unalerted bool
+		var lifecycle string
+		if err := roundRows.Scan(&id, &unalerted, &lifecycle); err != nil {
 			roundRows.Close()
 			return out, err
 		}
 		roundIDs = append(roundIDs, id)
+		// The notice counts only the rounds a lead could still act on: never
+		// alerted, and in a room that is not closed.
+		if unalerted && lifecycle != "closed" {
+			unalertedOpenRounds++
+		}
 	}
 	err = roundRows.Err()
 	roundRows.Close()
@@ -480,8 +527,15 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 		}
 		out.SupersededRounds = roundIDs
 	}
+	if seen {
+		// The marker gates only the notice and the event: the items and
+		// rounds above still moved, but this loss or stop has already been
+		// reported once.
+		return out, nil
+	}
 	// One self-contained summary notice in a room the lead can read, with a
-	// link to the routing room when one exists.
+	// link to the routing room when one exists. It counts only live things
+	// and names the moved or kept rooms (first 20 ids).
 	noticeRoom, err := tx.leadNoticeRoom(projectID, leadID)
 	if err != nil {
 		return out, err
@@ -489,8 +543,21 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	if noticeRoom != "" {
 		routingRoom := failoverRoutingRoom
 		summary := "Dispatcher failed over to the lead"
-		body := fmt.Sprintf("Dispatcher @%s (%s) is unavailable (%s); its track, %d task room(s), %d agent(s), %d open item(s) and %d stall round(s) moved to the lead.",
-			dispatcherID, trigger, trigger, len(out.MovedRoomIDs), len(out.MovedAgentIDs), len(out.ReassignedItems), len(out.SupersededRounds))
+		display := failoverTriggerDisplay(trigger, desired, observed, revoked)
+		var body string
+		roomIDs := trackRoomIDs
+		liveAgents := out.LiveAgentCount
+		if fullMove {
+			roomIDs, liveAgents = out.MovedRoomIDs, len(out.MovedAgentIDs)
+			body = fmt.Sprintf("Dispatcher @%s is unavailable (%s); %d task room(s) and %d agent(s) moved to the lead for good, %d open item(s) moved and %d open stall round(s) superseded.",
+				dispatcherID, display, len(roomIDs), liveAgents, len(out.ReassignedItems), unalertedOpenRounds)
+		} else {
+			body = fmt.Sprintf("Dispatcher @%s is unavailable (%s); the lead acts for its track: %d open task room(s), %d live agent(s), %d open item(s) moved to the lead and %d open stall round(s) superseded.",
+				dispatcherID, display, len(roomIDs), liveAgents, len(out.ReassignedItems), unalertedOpenRounds)
+		}
+		if len(roomIDs) > 0 {
+			body += " Rooms: " + failoverRoomList(roomIDs) + "."
+		}
 		if len(out.ReassignedItems) > 0 {
 			body += " Open items: " + strings.Join(out.ReassignedItems, ", ") + "."
 		}
@@ -526,9 +593,48 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 	return out, nil
 }
 
-// SweepDispatcherFailovers is the idempotent periodic safety net: a stopped,
-// lost or revoked dispatcher that still owns a room, agent, open item or open
-// stall round is failed over once.
+// failoverTriggerDisplay names the one state word the failover notice prints
+// for why the dispatcher is unavailable: the trigger printed once, honest
+// about a sweep or pair close that found the dispatcher already stopped, lost
+// or revoked.
+func failoverTriggerDisplay(trigger, desired, observed string, revoked bool) string {
+	switch {
+	case revoked:
+		return "revoked"
+	case observed == "lost":
+		return "lost"
+	case desired == "stopped":
+		return "stopped"
+	case trigger == "pair_close":
+		return "pair closed"
+	default:
+		return trigger
+	}
+}
+
+// failoverRoomList renders the notice's room-id list: the first 20 ids, then
+// a count of the rest.
+func failoverRoomList(ids []string) string {
+	const maxRoomIDs = 20
+	shown, more := ids, 0
+	if len(ids) > maxRoomIDs {
+		shown, more = ids[:maxRoomIDs], len(ids)-maxRoomIDs
+	}
+	list := strings.Join(shown, ", ")
+	if more > 0 {
+		list += fmt.Sprintf(" (+%d more)", more)
+	}
+	return list
+}
+
+// SweepDispatcherFailovers is the idempotent periodic safety net. Its
+// predicate drains itself: an unavailable dispatcher is swept only while it
+// still holds open work the lead must receive (an open item or an open stall
+// round), and a revoked dispatcher also while it still owns a live task room
+// or live agent, because only a revoke and a pair close move ownership for
+// good. A lost or stopped dispatcher that owns only rooms and agents is left
+// alone: they keep their owner, and its stop or loss has already notified the
+// lead.
 func (s *Store) SweepDispatcherFailovers(ctx context.Context) error {
 	ids, err := s.dispatcherFailoverCandidates(ctx)
 	if err != nil {
@@ -549,46 +655,53 @@ func (s *Store) SweepDispatcherFailovers(ctx context.Context) error {
 // availability alone: no ownership subqueries, so the statement touches only
 // agent and role. Ownership is checked for these candidates only, by the flat
 // per-source queries below.
-const dispatcherFailoverAvailabilitySQL = `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
-	WHERE r.role_key='dispatcher' AND (a.desired='stopped' OR a.observed='lost' OR a.revoked_at IS NOT NULL)
+const dispatcherFailoverAvailabilitySQL = `SELECT a.id, a.revoked_at IS NOT NULL FROM agent a JOIN role r ON r.id=a.role_id
+	WHERE r.role_key='dispatcher' AND ` + dispatcherUnavailableSQL + `
 	ORDER BY a.id`
 
 // The sweep's ownership checks, one flat query per source table. Each is the
 // bulk form of one EXISTS arm of the candidate query the sweep ran before the
 // split: the same conditions, minus the per-row agent reference, which moves
-// into the intersection with the candidates. The room and agent indexes on
-// the ownership columns (room_assigner, agent_assigner) lead with project_id,
-// so they cannot serve an assigner-only predicate, and inbox_item has none on
-// recovery_lead_id: evaluating the EXISTS per agent row scanned each table
-// once per agent; the flat forms scan each table once per sweep and let the
-// sweep intersect the small candidate set in Go instead. The sweep tests pin
-// the split's candidates against that earlier per-row query.
-var dispatcherFailoverOwnedRoomsSQL = `SELECT DISTINCT assigner_agent_id FROM room WHERE assigner_agent_id IS NOT NULL
-	AND NOT ` + routingRoomKeySQL("team_flow_room_key")
-
-const dispatcherFailoverOwnedAgentsSQL = `SELECT DISTINCT assigner_agent_id FROM agent WHERE assigner_agent_id IS NOT NULL`
-
+// into the intersection with the candidates. The ownership arms filter on
+// columns their source-table indexes do not lead with (room_assigner and
+// agent_assigner lead with project_id; inbox_item has no index on
+// recovery_lead_id), so evaluating the EXISTS per agent row scanned each
+// table once per agent; the flat forms scan each table once per sweep and let
+// the sweep intersect the small candidate set in Go instead. The sweep tests
+// pin the split's candidates against that earlier per-row query.
 const dispatcherFailoverOpenItemsSQL = `SELECT DISTINCT recovery_lead_id FROM inbox_item WHERE state='open' AND recovery_lead_id IS NOT NULL`
 
 const dispatcherFailoverLiveRoundsSQL = `SELECT DISTINCT dispatcher_id FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL`
 
+var dispatcherFailoverRevokedRoomsSQL = `SELECT DISTINCT assigner_agent_id FROM room WHERE assigner_agent_id IS NOT NULL AND kind='task'
+	AND NOT ` + routingRoomKeySQL("team_flow_room_key") + ` AND lifecycle IN ('open','closing')`
+
+const dispatcherFailoverRevokedWorkersSQL = `SELECT DISTINCT assigner_agent_id FROM agent WHERE assigner_agent_id IS NOT NULL AND id<>assigner_agent_id
+	AND revoked_at IS NULL AND desired<>'stopped'`
+
 // dispatcherFailoverCandidates returns the agents the sweep fails over, in id
-// order: the stopped, lost or revoked dispatchers that still own a room, a
-// live agent, an open item or an open stall round. The availability pass runs
-// first and the ownership checks run for its candidates only.
+// order: the unavailable dispatchers that still hold open work the lead must
+// receive (an open item or an open stall round), and the revoked ones that
+// also still own a live task room or live agent. The availability pass runs
+// first and the ownership checks run for its candidates only; the room and
+// worker checks count for revoked candidates alone, matching the earlier
+// per-row query's revoked gate.
 func (s *Store) dispatcherFailoverCandidates(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, dispatcherFailoverAvailabilitySQL)
 	if err != nil {
 		return nil, err
 	}
 	var candidates []string
+	revoked := map[string]bool{}
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var isRevoked int64
+		if err := rows.Scan(&id, &isRevoked); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		candidates = append(candidates, id)
+		revoked[id] = isRevoked != 0
 	}
 	err = rows.Err()
 	rows.Close()
@@ -598,38 +711,50 @@ func (s *Store) dispatcherFailoverCandidates(ctx context.Context) ([]string, err
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	revokedCount := 0
+	for _, id := range candidates {
+		if revoked[id] {
+			revokedCount++
+		}
+	}
 	owned := map[string]bool{}
-	for _, query := range []string{
-		dispatcherFailoverOwnedRoomsSQL,
-		dispatcherFailoverOwnedAgentsSQL,
-		dispatcherFailoverOpenItemsSQL,
-		dispatcherFailoverLiveRoundsSQL,
-	} {
-		rows, err := s.db.QueryContext(ctx, query)
-		if err != nil {
+	for _, query := range []string{dispatcherFailoverOpenItemsSQL, dispatcherFailoverLiveRoundsSQL} {
+		if err := collectOwnerIDs(ctx, s.db, query, owned); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
+	}
+	revokedOwned := map[string]bool{}
+	if revokedCount > 0 {
+		for _, query := range []string{dispatcherFailoverRevokedRoomsSQL, dispatcherFailoverRevokedWorkersSQL} {
+			if err := collectOwnerIDs(ctx, s.db, query, revokedOwned); err != nil {
 				return nil, err
 			}
-			owned[id] = true
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
 		}
 	}
 	var ids []string
 	for _, id := range candidates {
-		if owned[id] {
+		if owned[id] || revoked[id] && revokedOwned[id] {
 			ids = append(ids, id)
 		}
 	}
 	return ids, nil
+}
+
+// collectOwnerIDs runs one ownership query and adds its owner ids to hits.
+func collectOwnerIDs(ctx context.Context, db *sql.DB, query string, hits map[string]bool) error {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		hits[id] = true
+	}
+	return rows.Err()
 }
 
 // DispatcherPairClose is the result of closing one dispatcher pair.

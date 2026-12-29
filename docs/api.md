@@ -1368,7 +1368,13 @@ room close makes) is allowed for a role the flow's spawn rules let the actor
 target, and only on an agent the actor may manage: a lead over the project's
 agents, a dispatcher only on an agent whose durable `assigner_agent_id` is
 itself (a lead's pre-switch rooms and workers stay owned by the lead after a
-switch to a flow with a dispatcher); otherwise 409 `team_flow_rule` or 403
+switch to a flow with a dispatcher). A lost or stopped dispatcher keeps its
+task rooms and workers, so the project's active healthy lead can also stop,
+resume and pause a worker whose durable owner (or home room's owner) is a
+dispatcher that is currently unavailable — desired not active,
+recovery-blocked, revoked, or observed stopped or lost — even where the flow's
+spawn rules would not name the lead; spawning a worker as the lead stays
+refused; otherwise 409 `team_flow_rule` or 403
 `forbidden`.
 For `stop_agent`, `resume_agent` and `set_role`, this refusal names the
 operation the caller tried and any role that may perform it in the current

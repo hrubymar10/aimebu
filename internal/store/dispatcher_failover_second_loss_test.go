@@ -16,13 +16,6 @@ func TestSecondLostTurnOfARecoveredDispatcherFailsOverAgain(t *testing.T) {
 	s, _ := testStore(t, Options{})
 	f := newDispatcherTrackFixture(t, s)
 	ctx := context.Background()
-	failoverEvents := func() int {
-		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='dispatcher_failover' AND json_extract(payload_json,'$.dispatcher_id')=?`, f.dispA).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	// One session carries both turns: recovery resumes the same session and
 	// a retry records a new turn in it.
 	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?, ?,0,'fresh_with_history',?)`,
@@ -66,25 +59,43 @@ func TestSecondLostTurnOfARecoveredDispatcherFailsOverAgain(t *testing.T) {
 		}
 	}
 
+	// A lost dispatcher keeps its rooms and workers; only its open items move,
+	// once per loss.
+	openItemHeldBy(t, s, f.projectID, f.roomA, f.workerA, f.dispA, "inb_loss1_rec")
 	if !lose("trn_loss1") {
 		t.Fatalf("first lost turn failed over = false, want true")
 	}
-	if n := failoverEvents(); n != 1 {
+	if n := failoverEventCount(t, s, f.dispA); n != 1 {
 		t.Fatalf("failover events after first loss = %d, want 1", n)
+	}
+	if lead := itemLead(t, s, "inb_loss1_rec"); lead != f.lead {
+		t.Fatalf("open item lead after first loss = %q, want %q", lead, f.lead)
+	}
+	if owner := rowOwner(t, s, "room", f.roomA); owner != f.dispA {
+		t.Fatalf("task room owner after first loss = %q, want kept %q", owner, f.dispA)
 	}
 	// The same loss seen twice (sweep racing the hello) stays deduped.
 	if lose("trn_loss1") {
 		t.Fatalf("repeated failover for the same loss fired again, want dedup")
 	}
-	if n := failoverEvents(); n != 1 {
+	if n := failoverEventCount(t, s, f.dispA); n != 1 {
 		t.Fatalf("failover events after same-loss repeat = %d, want 1", n)
 	}
 
 	recover()
+	// A second open item the loss left behind moves with the second loss; the
+	// rooms and workers still do not move.
+	openItemHeldBy(t, s, f.projectID, f.roomA, f.workerA, f.dispA, "inb_loss2_rec")
 	if !lose("trn_loss2") {
 		t.Fatalf("second lost turn of the recovered dispatcher failed over = false, want true")
 	}
-	if n := failoverEvents(); n != 2 {
+	if n := failoverEventCount(t, s, f.dispA); n != 2 {
 		t.Fatalf("failover events after second loss = %d, want 2", n)
+	}
+	if lead := itemLead(t, s, "inb_loss2_rec"); lead != f.lead {
+		t.Fatalf("open item lead after second loss = %q, want %q", lead, f.lead)
+	}
+	if owner := rowOwner(t, s, "agent", f.workerA); owner != f.dispA {
+		t.Fatalf("worker owner after second loss = %q, want kept %q", owner, f.dispA)
 	}
 }

@@ -8,10 +8,11 @@ import (
 	"time"
 )
 
-// Acceptance: stopping a dispatcher fails its owned task room and worker over
-// to the lead while the periodic sweeps and a second stop race the transition.
-// The test uses only APIs that exist on the single-dispatcher parent, so it
-// compiles there and shows the missing failover as red-on-parent evidence.
+// Acceptance: stopping a dispatcher keeps its owned task room and worker
+// (only open items and rounds move to the lead) while the periodic sweeps and
+// a second stop race the transition. The test uses only APIs that exist on the
+// single-dispatcher parent, so it compiles there and shows the no-move
+// behavior as red-on-parent evidence.
 func TestDispatcherMultiStopFailoverRaceAcceptance(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
@@ -56,11 +57,11 @@ func TestDispatcherMultiStopFailoverRaceAcceptance(t *testing.T) {
 		}
 	}
 	var roomOwner, agentOwner string
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.lead {
-		t.Fatalf("owned task room after stop = %q, %v; want lead %q", roomOwner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM room WHERE id=?`, f.roomA).Scan(&roomOwner); err != nil || roomOwner != f.dispA {
+		t.Fatalf("owned task room after stop = %q, %v; want kept %q", roomOwner, err, f.dispA)
 	}
-	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.lead {
-		t.Fatalf("owned worker after stop = %q, %v; want lead %q", agentOwner, err, f.lead)
+	if err := s.db.QueryRow(`SELECT COALESCE(assigner_agent_id,'') FROM agent WHERE id=?`, f.workerA).Scan(&agentOwner); err != nil || agentOwner != f.dispA {
+		t.Fatalf("owned worker after stop = %q, %v; want kept %q", agentOwner, err, f.dispA)
 	}
 }
 
