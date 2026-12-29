@@ -54,6 +54,39 @@ func captureTelemetry(t *testing.T) *dbCheckTransport {
 	return transport
 }
 
+// checkEvents narrows the transport's events to the ones this file's check
+// sends. The reporter is process-global, and one full-package race run once
+// observed two events in the corrupt-database capture while the same test
+// passed in two other suites of the same job and in isolated repeats; the
+// second event's payload was not captured and its source is not identified.
+// The check's event is told by its exception value alone, so a report from
+// anywhere else in the process does not count against the count a db-check
+// test asserts.
+func checkEvents(events []*sentry.Event, exceptionValue string) []*sentry.Event {
+	var found []*sentry.Event
+	for _, event := range events {
+		if len(event.Exception) == 1 && event.Exception[0].Value == exceptionValue {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+// The narrowing keeps the assertion honest: it hides only events that are not
+// the check's own failure, never a second report of that failure itself.
+func TestDBCheckEventNarrowingCountsADuplicateOwnFailure(t *testing.T) {
+	own := func() *sentry.Event {
+		return &sentry.Event{Exception: []sentry.Exception{{Value: "db quick_check failed"}}}
+	}
+	foreign := &sentry.Event{Exception: []sentry.Exception{{Value: "machine frame read failed"}}}
+	if got := checkEvents([]*sentry.Event{foreign, own()}, "db quick_check failed"); len(got) != 1 {
+		t.Fatalf("one own failure among a foreign report narrowed to %d", len(got))
+	}
+	if got := checkEvents([]*sentry.Event{own(), own()}, "db quick_check failed"); len(got) != 2 {
+		t.Fatalf("a double report of the check's own failure narrowed to %d, want 2 so the one-event assertion fails", len(got))
+	}
+}
+
 func TestDBCheckIntervalSetting(t *testing.T) {
 	for _, tt := range []struct {
 		value string
@@ -348,9 +381,9 @@ func TestDBCheckReportsACorruptDatabase(t *testing.T) {
 	}
 
 	telemetry.Current().Flush(time.Second)
-	events := transport.sent()
+	events := checkEvents(transport.sent(), "db quick_check failed")
 	if len(events) != 1 {
-		t.Fatalf("%d Sentry events, want one: %+v", len(events), events)
+		t.Fatalf("%d Sentry events for the check's failure, want one: %+v", len(events), events)
 	}
 	// The message is fixed (one issue for one cause), the finding rides
 	// beside it in a tag.
@@ -440,7 +473,7 @@ func TestDBCheckRecordsAHealthyRunQuietly(t *testing.T) {
 		t.Fatalf("a healthy database recorded %+v", record)
 	}
 	telemetry.Current().Flush(time.Second)
-	if events := transport.sent(); len(events) != 0 {
+	if events := transport.sent(); len(checkEvents(events, "db quick_check failed")) != 0 {
 		t.Fatalf("a healthy check reported %+v", events)
 	}
 	owner, err := f.db.UserByLogin(context.Background(), "owner")
@@ -467,7 +500,7 @@ func TestDBCheckDuringShutdownIsQuiet(t *testing.T) {
 		t.Fatalf("a cancelled check wrote a record: %v", err)
 	}
 	telemetry.Current().Flush(time.Second)
-	if events := transport.sent(); len(events) != 0 {
+	if events := transport.sent(); len(checkEvents(events, "db quick_check failed")) != 0 {
 		t.Fatalf("a cancelled check reported %+v", events)
 	}
 }
