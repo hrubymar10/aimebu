@@ -684,6 +684,63 @@ async function main() {
     await page.close();
   }
 
+  // The expanded card's Compaction override form keeps its controls laid out at every width:
+  // the choice pair sits side by side, the unit select shows its whole option text (a clipped
+  // select passed a width-only check), the value input keeps a minimum width, the save/clear
+  // buttons wrap below the pair, nothing of the form leaves the card, and no painted element
+  // covers the row's description.
+  {
+    const page = await mount();
+    for (const width of [1280, 390]) {
+      await page.setViewport({ width, height: 800 });
+      if (width <= 700) await page.evaluate(() => { document.querySelector('.app').classList.add('chat-open'); window.__panel.setMobileOpen(true); });
+      await show(page, 'r1', [agent('a1', 'ada')]);
+      await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+      await page.waitForSelector('[data-agent-id=a1] .compaction-choice select');
+      const layout = await page.evaluate(() => {
+        const card = document.querySelector('[data-agent-id=a1]');
+        const panel = document.querySelector('#agents-panel').getBoundingClientRect();
+        const choice = card.querySelector('.compaction-choice');
+        const select = card.querySelector('.compaction-choice select');
+        const input = card.querySelector('.compaction-choice input');
+        // The description is covered by nothing painted. A closed <details>'s children keep would-be
+        // boxes of the layout Chromium skipped, so they are skipped here too: they never paint.
+        const desc = card.querySelector('.settings-desc');
+        const inClosedDetails = el => { for (let node = el; node && node !== card; node = node.parentElement) if (node.tagName === 'DETAILS' && !node.open) return true; return false; };
+        const overlaps = [];
+        if (desc) {
+          const dr = desc.getBoundingClientRect();
+          for (const el of card.querySelectorAll('*')) {
+            if (el === desc || el.contains(desc) || desc.contains(el) || inClosedDetails(el)) continue;
+            const r = el.getBoundingClientRect();
+            if (!r.width || !r.height) continue;
+            const x = Math.max(0, Math.min(r.right, dr.right) - Math.max(r.x, dr.x));
+            const y = Math.max(0, Math.min(r.bottom, dr.bottom) - Math.max(r.y, dr.y));
+            if (x > 2 && y > 2) overlaps.push(`${el.tagName.toLowerCase()}.${el.className}`);
+          }
+        }
+        return {
+          choiceDisplay: choice ? getComputedStyle(choice).display : null,
+          pairSideBySide: !!select && !!input && input.getBoundingClientRect().left >= select.getBoundingClientRect().right - 2,
+          selectReadable: !!select && select.scrollWidth <= select.clientWidth,
+          selectWide: !!select && select.getBoundingClientRect().width > 40,
+          inputWideEnough: !!input && input.getBoundingClientRect().width >= 44,
+          buttonsBelowPair: ['Save override', 'Clear override'].every(name => {
+            const button = [...card.querySelectorAll('button')].find(button => button.textContent === name);
+            return !!button && button.getBoundingClientRect().top >= choice.getBoundingClientRect().bottom - 1;
+          }),
+          insideCard: [choice, card.querySelector('.settings-control')].every(el => !el || el.getBoundingClientRect().right <= panel.right + 1),
+          descPresent: !!desc,
+          overlaps,
+        };
+      });
+      assert.deepEqual(layout, { choiceDisplay: 'flex', pairSideBySide: true, selectReadable: true, selectWide: true, inputWideEnough: true, buttonsBelowPair: true, insideCard: true, descPresent: true, overlaps: [] }, `${width}px keeps the override form laid out: ${JSON.stringify(layout)}`);
+      await page.evaluate(() => window.__panel.store.closeProfile()); await settle(page);
+      await page.evaluate(() => { document.querySelector('.app').classList.remove('chat-open'); window.__panel.setMobileOpen(false); });
+    }
+    await page.close();
+  }
+
   // Answers for a room the panel has left draw nothing: the agents, the people of the room, and everything after reset().
   {
     const page = await mount();

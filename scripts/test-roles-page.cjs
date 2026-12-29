@@ -12,7 +12,7 @@ try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr
 
 const root = path.join(__dirname, '..', 'web');
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
-const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
+const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
 <body><dialog id="settings-dialog" open><nav></nav><section id="settings-roles" class="settings-section active" hidden></section></dialog></body></html>`;
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const server = http.createServer((req, res) => {
@@ -29,6 +29,8 @@ const READ = 'GET /api/roles';
 const AUTO = {
   [READ]: ROLES, 'GET /api/machines': { machines: [{ id: 'm1', name: 'Host' }] },
   'GET /api/spawn-catalog?machine_id=m1': { tools: [{ launcher_id: 'l1', label: 'Codex', models: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }] },
+  // The role editor's compaction override reads the saved settings before anything is editable; an empty list loads fine.
+  'GET /api/compaction-settings': [],
 };
 
 // fetch is held: each request waits for __answer(index, status, body) unless an `auto` rule answers it.
@@ -396,6 +398,39 @@ async function main() {
         assert.equal(measured.control.right, measured.info.right, `${name} control fills the stacked row`);
         assert.ok(measured.select.left >= measured.control.left && measured.select.right <= measured.control.right, `${name} select stays inside its control`);
       }
+      await page.close();
+    }
+    // The role editor's Compaction override keeps its grouped pair laid out at every width: the
+    // unit select shows its whole option text (the id-qualified #role-editor width rules would
+    // otherwise fill the row with the select and clip the value input), the input keeps a minimum
+    // width, the save/clear buttons wrap below the pair, and the row never overflows sideways.
+    for (const width of [1200, 390]) {
+      const page = await mount();
+      await page.setViewport({ width, height: 900 });
+      await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
+      await page.waitForSelector('#role-editor .compaction-choice select:not([disabled])');
+      const layout = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('#role-editor .settings-row')].find(node => node.querySelector('.compaction-choice'));
+        const choice = row.querySelector('.compaction-choice');
+        const select = choice.querySelector('select');
+        const input = choice.querySelector('input');
+        const choiceBox = choice.getBoundingClientRect();
+        return {
+          choiceDisplay: getComputedStyle(choice).display,
+          pairSideBySide: input.getBoundingClientRect().left >= select.getBoundingClientRect().right - 2,
+          selectReadable: select.scrollWidth <= select.clientWidth,
+          selectWide: select.getBoundingClientRect().width > 40,
+          inputWideEnough: input.getBoundingClientRect().width >= 44,
+          buttonsBelowPair: ['Save override', 'Clear override'].every(name => {
+            const button = [...row.querySelectorAll('button')].find(node => node.textContent === name);
+            return !!button && button.getBoundingClientRect().top >= choiceBox.bottom - 1;
+          }),
+          rowOverflow: row.scrollWidth > row.clientWidth,
+          choiceOverflow: choice.scrollWidth > choice.clientWidth + 1,
+          insideForm: choice.getBoundingClientRect().right <= document.querySelector('#role-editor').getBoundingClientRect().right + 1,
+        };
+      });
+      assert.deepEqual(layout, { choiceDisplay: 'flex', pairSideBySide: true, selectReadable: true, selectWide: true, inputWideEnough: true, buttonsBelowPair: true, rowOverflow: false, choiceOverflow: false, insideForm: true }, `${width}px keeps the role editor's override pair laid out: ${JSON.stringify(layout)}`);
       await page.close();
     }
     // A changed built-in prompt shows a quiet marker, an explicit comparison, and two icon actions.

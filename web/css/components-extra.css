@@ -82,6 +82,23 @@ dialog.settings-modal::backdrop { background: rgba(0, 0, 0, 0.5); }
 .settings-row-toggle .settings-control { flex: 0 0 auto; min-width: 0; }
 .settings-row-stack { flex-direction: column; align-items: stretch; gap: var(--space-4); }
 .settings-row-stack .settings-control { flex: 1 1 auto; width: 100%; }
+/* A stacked row may hold several controls side by side (the compaction override's unit + value, then the save/clear buttons). A narrow column
+   (the 200..520px members panel, a phone's settings pane) cannot fit them on one line, so the control wraps instead of pushing the buttons
+   past the card's edge. */
+.settings-row-stack .settings-control { flex-wrap: wrap; }
+/* The compaction override's unit select and value input sit as one grouped field filling the stacked
+   row: the select keeps its intrinsic width (the full "Percent of window" option text readable, the
+   native arrow on its own padding, never over the text) and the value input takes the rest. The
+   span-qualified selectors out-rank .settings-row-stack :is(.settings-text-input, .settings-select)
+   below, whose width:100% would otherwise make both children shrink equally and clip the select. */
+.compaction-choice { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; }
+span.compaction-choice .settings-select { flex: 0 0 auto; width: auto; min-width: 0; }
+span.compaction-choice .settings-text-input { flex: 1 1 6.5em; width: auto; min-width: 3.5em; box-sizing: border-box; }
+/* The role editor's #role-editor input/select rule (components-app.css) is id-qualified and so
+   out-ranks the span-qualified pair above: there the select filled the row and clipped the value
+   input at its right edge. The same pair needs an id-qualified match to keep its grouped layout. */
+#role-editor span.compaction-choice .settings-select { flex: 0 0 auto; width: auto; min-width: 0; }
+#role-editor span.compaction-choice .settings-text-input { flex: 1 1 6.5em; width: auto; min-width: 3.5em; box-sizing: border-box; }
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
 /* Touch-sized targets on a phone (v1 has none). */
 @media (max-width: 700px), (pointer: coarse) { .settings-nav-item { min-height: 40px; } }
