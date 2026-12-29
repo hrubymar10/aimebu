@@ -4,11 +4,28 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/goccy/go-json"
 )
 
 // silentTurnEvent is the event kind that records a silent-turn notice; the debounce reads it.
 const silentTurnEvent = "silent_turn"
+
+// silentTurnDeferredEvent records the silent-turn notice a silent turn put off because the agent had a command of its own queued
+// or running: the job's end will wake it, and the notice must wait for that turn instead of firing while the agent is busy.
+// The payload carries the requester and room pairs the turn would have announced (silentTurnAddressKey, comma joined) and
+// the addressing message's sequence of each, comma joined in the same order. The notice is deferred, not lost: the first
+// later silent turn of the agent with no command of its own open fires every outstanding deferral at its original requesters.
+const silentTurnDeferredEvent = "silent_turn_deferred"
+
+// silentTurnDeferredFiredEvent consumes deferrals: its payload's `upto` is the highest deferred-event sequence the fire
+// processed, so the outstanding deferrals are exactly the deferred events written after the newest fired marker. Writing
+// the marker even when nothing was announced (every deferred address was answered, or its room closed) keeps a consumed
+// deferral from firing twice once the per-requester debounce re-arms, without writing a silent_turn event that would
+// wrongly mark older unrelated addresses as noticed for the owed path.
+const silentTurnDeferredFiredEvent = "silent_turn_deferred_fired"
 
 // addressingNoteWhere is the SQL predicate that marks a note as a personal address to an agent: its message came from another agent
 // or from a person (never the agent itself), and its wake reason is neither a broadcast nor a group tag, the two reaches that name
@@ -37,6 +54,16 @@ const addressingNoteWhere = `m.author_kind IN ('agent','user') AND NOT (m.author
 // the same room still gets one and a post in another room re-arms nothing here; an address the owed path has announced is not announced
 // again even after the agent posts elsewhere. The notice itself is a system note for the author, so the author's own silent answer to it
 // never raises another one.
+//
+// A turn that would announce but finds a command job of the agent itself queued or running defers instead: the job's end will wake the
+// agent, so the notice waits (event `silent_turn_deferred`, the requester and room pairs and their address sequences) and no line or wake
+// is written while the agent is only waiting for its own job. The deferral is not a cancellation: the first later silent turn of the agent
+// with no such command open fires every outstanding deferral at its original requesters — the same line, wake reason, answered and
+// reaction checks and per-requester debounce, judged against the deferred address's own sequence — and marks them consumed with a
+// `silent_turn_deferred_fired` marker, so a job that ends between two silent turns still tells whoever addressed the agent, for a worker
+// and just as much for a dispatcher or coordinator, whose roles the owed path below never judges. The broadcast and group exclusion is
+// judged before anything is announced, deferred, fired or consumed: a turn woken only by a broadcast or a group tag leaves an outstanding
+// deferral untouched, for the first later silent turn that is not excluded.
 func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	var isLead, spawn bool
 	var roleKey, cardinality, projectID, flowKey string
@@ -57,6 +84,18 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	if reacted {
 		return nil
 	}
+	// A command job of the agent itself that is queued or running will wake it when it ends: announcing a silent turn now would
+	// fire while the agent is only waiting for its own job. The notice is deferred (below and in the direct path), not dropped.
+	openJob, err := tx.agentHasOpenCommandJob(turn.agentID)
+	if err != nil {
+		return err
+	}
+	// Debounce: a notice already given for a requester in a room is not repeated until the agent posts a message in that room, so the
+	// check runs per note below (silentTurnAnnounced), not once for the whole turn: one requester's notice must not consume another's.
+	lines := map[string]string{}   // room → the notice's message ID
+	woken := map[string]bool{}     // agent authors woken this turn, across rooms
+	announced := map[string]bool{} // the requester and room pairs this turn announces, for the event's payload
+	var authors []string
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT n.room_id,m.author_kind,m.author_id,n.wake_reason,m.seq,m.id FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
 		WHERE tn.turn_id=? AND m.author_kind IN ('agent','user') AND NOT (m.author_kind='agent' AND m.author_id=?)
 		ORDER BY m.seq`, turn.id, turn.agentID)
@@ -87,15 +126,11 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 		return err
 	}
 	if len(excluded) > 0 {
-		// A turn woken by a broadcast or a group tag is not an answer to anybody in particular: it stays excluded even when the worker owes work.
+		// A turn woken by a broadcast or a group tag is not an answer to anybody in particular: it stays excluded even when the worker owes
+		// work, and it neither announces, defers, fires nor consumes an outstanding deferral — the exclusion is judged before the fire below,
+		// so the deferral waits for the first later silent turn that is not excluded.
 		return nil
 	}
-	// Debounce: a notice already given for a requester in a room is not repeated until the agent posts a message in that room, so the
-	// check runs per note below (silentTurnAnnounced), not once for the whole turn: one requester's notice must not consume another's.
-	lines := map[string]string{}   // room → the notice's message ID
-	woken := map[string]bool{}     // agent authors woken this turn, across rooms
-	announced := map[string]bool{} // the requester and room pairs this turn announces, for the event's payload
-	var authors []string
 	if len(notes) == 0 {
 		// Woken only by system notes (or by nothing): the worker may still owe work from an earlier address. Only a role that owes work is
 		// judged: one that can neither spawn nor manage the flow (flowCoreRole is the same core-versus-worker split the metered-agent
@@ -107,7 +142,16 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 			}
 		}
 	}
+	// With no command of its own open, every deferral an earlier silent turn recorded while one was is fired here, after this turn's own
+	// exclusions are judged, so an excluded turn fires and consumes nothing; the deferred addresses are still judged before this turn's
+	// own, and both share one notice line, one wake set and one event.
+	if !openJob {
+		if err := tx.silentTurnFireDeferrals(turn, projectID, lines, woken, announced, &authors); err != nil {
+			return err
+		}
+	}
 	seen := map[string]bool{} // the requester and room pairs this turn's notes already judged
+	deferred := []silentTurnDeferral{}
 	for _, item := range notes {
 		key := silentTurnAddressKey(item.roomID, item.authorKind, item.authorID)
 		// The note's own exclusions are judged before the requester dedup: an answered note does not announce its requester or take its
@@ -141,6 +185,12 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 			return err
 		}
 		if already {
+			continue
+		}
+		if openJob {
+			// The agent is only waiting for its own command job: put the notice off instead of firing it now. The room's
+			// lifecycle is judged again when the deferral fires, so an open check here would only spend a query.
+			deferred = append(deferred, silentTurnDeferral{key: key, seq: item.seq})
 			continue
 		}
 		var open bool
@@ -183,6 +233,25 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 		woken[item.authorID] = true
 		authors = append(authors, item.authorID)
 	}
+	if len(deferred) > 0 {
+		// Nothing was announced: the turn only put its notice off. The deferral event records the requester and room pairs and
+		// their address sequences, and the first later silent turn with no command of its own open fires them (silentTurnFireDeferrals).
+		// Every silent turn with a command of its own open records its own event, even when an earlier one for the same requester
+		// and room is still outstanding: the fire judges every recorded event at its own address's sequence, and the shared lines,
+		// woken and announced maps keep one line per room and one wake per requester no matter how many events name the same key —
+		// so a newer unanswered address is never swallowed by an older deferral whose address the agent has since answered or
+		// reacted to (judging that at defer time would race the agent's own later acknowledgement).
+		keys := make([]string, 0, len(deferred))
+		seqs := make([]string, 0, len(deferred))
+		for _, item := range deferred {
+			keys = append(keys, item.key)
+			seqs = append(seqs, strconv.Itoa(int(item.seq)))
+		}
+		if _, err := tx.AppendEvent(Event{Kind: silentTurnDeferredEvent, ProjectID: projectID, RoomID: turn.roomID, AgentID: turn.agentID, TurnID: turn.id, PayloadJSON: payloadJSON(map[string]string{"addresses": strings.Join(keys, ","), "seqs": strings.Join(seqs, ",")})}); err != nil {
+			return err
+		}
+		return nil
+	}
 	if len(lines) == 0 {
 		return nil
 	}
@@ -207,6 +276,160 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 // server-generated (room_, agt_, usr_) and carry neither character.
 func silentTurnAddressKey(roomID, authorKind, authorID string) string {
 	return roomID + "|" + authorKind + "|" + authorID
+}
+
+// silentTurnDeferral is one requester a silent turn put off while the agent had a command of its own queued or running: the requester and
+// room pair (silentTurnAddressKey) and the addressing message's sequence, so the fire can judge the very address that was put off.
+type silentTurnDeferral struct {
+	key string
+	seq int64
+}
+
+// agentHasOpenCommandJob is whether the agent has a command job of its own queued or running: its end will wake the agent,
+// so a silent turn while it waits defers its notice instead of firing it.
+func (tx *Tx) agentHasOpenCommandJob(agentID string) (bool, error) {
+	var open bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM command_job WHERE agent_id=? AND state IN ('queued','running'))`, agentID).Scan(&open)
+	return open, err
+}
+
+// silentTurnFireDeferrals fires every deferral a previous silent turn of the agent recorded (silentTurnDeferredEvent) that no
+// fire has consumed yet: the first silent turn of the agent with no command of its own queued or running tells the original
+// requesters, the same line, wake reason, answered and reaction checks and per-requester debounce as a direct notice, judged
+// against the deferred address's own sequence. It marks them consumed with a `silent_turn_deferred_fired` marker even when
+// nothing was announced, so a consumed deferral cannot fire twice once the debounce re-arms. Announcements join the caller's
+// shared notice state, so a turn that both fires deferred addresses and announces its own writes one line per room and one event.
+func (tx *Tx) silentTurnFireDeferrals(turn answerTurn, projectID string, lines map[string]string, woken map[string]bool, announced map[string]bool, authors *[]string) error {
+	var upto int64
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(MAX(CAST(json_extract(payload_json,'$.upto') AS INTEGER)),0) FROM event WHERE agent_id=? AND kind=?`, turn.agentID, silentTurnDeferredFiredEvent).Scan(&upto); err != nil {
+		return err
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT seq,payload_json FROM event WHERE agent_id=? AND kind=? AND seq>? ORDER BY seq`, turn.agentID, silentTurnDeferredEvent, upto)
+	if err != nil {
+		return err
+	}
+	type deferredEvent struct {
+		seq  int64
+		keys []string
+		seqs []int64
+	}
+	var events []deferredEvent
+	for rows.Next() {
+		var seq int64
+		var raw string
+		if err := rows.Scan(&seq, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var payload struct {
+			Addresses string `json:"addresses"`
+			Seqs      string `json:"seqs"`
+		}
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			rows.Close()
+			return err
+		}
+		item := deferredEvent{seq: seq, keys: strings.Split(payload.Addresses, ","), seqs: []int64{}}
+		for _, field := range strings.Split(payload.Seqs, ",") {
+			value, err := strconv.ParseInt(field, 10, 64)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			item.seqs = append(item.seqs, value)
+		}
+		events = append(events, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	for _, event := range events {
+		for i, key := range event.keys {
+			if i >= len(event.seqs) {
+				break
+			}
+			parts := strings.SplitN(key, "|", 3)
+			if len(parts) != 3 {
+				continue
+			}
+			roomID, authorKind, authorID := parts[0], parts[1], parts[2]
+			var open bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, roomID).Scan(&open); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return err
+			}
+			if !open {
+				continue
+			}
+			answered, err := tx.answeredAfter(turn.agentID, roomID, authorID, event.seqs[i])
+			if err != nil {
+				return err
+			}
+			if answered {
+				continue
+			}
+			if authorKind == "agent" {
+				reacted, err := tx.reactedAfter(turn.agentID, roomID, authorKind, authorID, event.seqs[i])
+				if err != nil {
+					return err
+				}
+				if reacted {
+					continue
+				}
+			}
+			already, err := tx.silentTurnAnnounced(turn.agentID, roomID, authorKind, authorID)
+			if err != nil {
+				return err
+			}
+			if already {
+				continue
+			}
+			messageID, ok := lines[roomID]
+			if !ok {
+				// Shown to the room, waking nobody by itself (OnlyTargets empty): only the agents that addressed the worker are woken, below.
+				message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: "@" + turn.agentID + " ended its turn without a message", OnlyTargets: []string{}})
+				if err != nil {
+					return err
+				}
+				messageID = message.ID
+				lines[roomID] = messageID
+			}
+			announced[key] = true
+			if authorKind != "agent" || woken[authorID] {
+				continue
+			}
+			var live bool
+			err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.revoked_at IS NULL AND EXISTS(SELECT 1 FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
+				FROM agent a WHERE a.id=?`, roomID, authorID).Scan(&live)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !live {
+				continue
+			}
+			if _, err := tx.InsertNote(Note{AgentID: authorID, MessageID: messageID, RoomID: roomID, WakeReason: silentTurnEvent}); err != nil {
+				return err
+			}
+			woken[authorID] = true
+			*authors = append(*authors, authorID)
+		}
+	}
+	if _, err := tx.AppendEvent(Event{Kind: silentTurnDeferredFiredEvent, ProjectID: projectID, RoomID: turn.roomID, AgentID: turn.agentID, TurnID: turn.id, PayloadJSON: payloadJSON(map[string]string{"upto": strconv.Itoa(int(events[len(events)-1].seq))})}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // silentTurnAnnounced is whether a silent-turn event of this agent written after the agent's last message in the room has already announced

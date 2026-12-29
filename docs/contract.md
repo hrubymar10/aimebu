@@ -2151,6 +2151,16 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   announced is not announced again even after the agent posts elsewhere; the
   author's own silent
   answer to it never raises another, since that note is a system note.
+  While the agent has a command job of its own queued or running, the notice
+  is put off, because the command's end wakes the agent: every such silent
+  turn records a `silent_turn_deferred` event with the requesters and rooms it
+  would have told and each addressing message's sequence. The first later
+  silent turn with no command of its own open fires all of them, judging each
+  address at its own sequence, and records `silent_turn_deferred_fired`. An
+  address answered or reacted to before that gives nothing; the others give
+  one line per room and one wake per requester, however many events name
+  them. A turn that carried a `broadcast` or `group` note neither defers nor
+  fires.
   **Person switch and resume notice:** a person's successful switch of an
   agent's harness, variant or model, or resume, writes a system line in that
   agent's room naming the person, the agent, and old and new values. The same
