@@ -676,8 +676,11 @@ Content
   and has not had a later default-model settlement; older uncertain messages
   leave both fields empty. A switch handoff system
   message carries `switch_handoff_json` with the agent slug, old and new tool
-  and model, and a `written` or `automatic` source. A system message can
-  also carry `summary` and, with it, `summary_link`: an optional short human
+  and model, and a `written` or `automatic` source. The handoff message and
+  the one-line notice of a switch that keeps the native session reach the
+  switched agent with wake reason `agent_switch`, whose `why` says the harness
+  or model was switched; `inbox_answer` is left to real answers. A system
+  message can also carry `summary` and, with it, `summary_link`: an optional short human
   summary of the note for people and the one server-generated path relative to
   this server (starting with `/`) that may go beside it as a link. The body
   keeps the agent-facing text unchanged — the server writes `summary` beside

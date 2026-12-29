@@ -646,6 +646,11 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 	return controls, err
 }
 
+// agentSwitchWakeReason is the wake reason of the two switch notices a cutover addresses to the switched agent alone: the kept
+// switch's one-line model notice and the handoff summary the automatic path writes. Without it the OnlyTargets default would
+// deliver both as "an answer to your question", though the agent asked nothing.
+const agentSwitchWakeReason = "agent_switch"
+
 // The handoff is room-local: content from other joined rooms must never be
 // copied into this room. The addressed system message creates a queued note.
 func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel string, moved bool) error {
@@ -685,7 +690,7 @@ func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvi
 		if err != nil {
 			return err
 		}
-		_, err = tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, SwitchHandoffJSON: meta, OnlyTargets: []string{agentID}})
+		_, err = tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, SwitchHandoffJSON: meta, OnlyTargets: []string{agentID}, WakeReason: agentSwitchWakeReason})
 		return err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -729,7 +734,7 @@ func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvi
 	if err != nil {
 		return err
 	}
-	_, err = tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, SwitchHandoffJSON: meta, OnlyTargets: []string{agentID}})
+	_, err = tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, SwitchHandoffJSON: meta, OnlyTargets: []string{agentID}, WakeReason: agentSwitchWakeReason})
 	return err
 }
 
@@ -741,7 +746,7 @@ func (tx *Tx) insertKeptSwitchNotice(agentID, roomID, oldModel, newModel string)
 		oldModel = storedOldModel
 	}
 	body := fmt.Sprintf("Switched model from %s to %s; the native session continues with its history. No handoff was needed.", oldModel, newModel)
-	_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{agentID}})
+	_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{agentID}, WakeReason: agentSwitchWakeReason})
 	return err
 }
 

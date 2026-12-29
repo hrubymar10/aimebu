@@ -293,6 +293,8 @@ func noteWhy(reason string, parent *protocol.NoteParent) string {
 		return "a lead handed this track to you: its task room, workers and open items are yours"
 	case "agent_changed":
 		return "a person switched or resumed an agent; review the change before acting"
+	case "agent_switch":
+		return "your harness or model was switched: read this notice before you continue"
 	case "silent_turn":
 		return "an agent you addressed ended its turn without a message: check whether it still owes you work, and @mention it if it does"
 	}
