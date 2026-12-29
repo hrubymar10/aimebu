@@ -67,21 +67,28 @@ version, the Info.plist key `AimebuVersion` (`dev` for a plain Xcode build, whic
 **Open release page** (the release's `html_url`, in the default browser), **Later**, and **Skip this version** (remembered per version:
 it hides that tag only, the next higher one offers again). **Settings → Updates** switches the launch check off; the menu item **Check for
 Updates…** always checks, ignores the skip list and reports "up to date" or a failure. There is no auto-download and no update framework.
-When a `Caskroom/aimebu-app/<version>` directory for the version that is running exists under `/opt/homebrew` or
+When a `Caskroom/aimebu-app/<version>` directory for the version installed on disk exists under `/opt/homebrew` or
 `/usr/local` (`xcode/Shared/HomebrewCask.swift`), aimebu-app-mac instead says **Installed with Homebrew** and offers
 **Copy command** for `brew update && brew upgrade --cask hrubymar10/tap/aimebu-app` (the tap-qualified
 name: a plain `brew upgrade --cask aimebu-app` answers "already installed" on a tap install). The
+version comes from a fresh read of `AimebuVersion` in the app bundle's `Contents/Info.plist` on disk, not from
+`Bundle.main`'s cached dictionary: `brew upgrade` replaces the bundle and its Caskroom directory while the old
+process keeps running. When the plist is missing or unreadable the running version is used. The
 cask's directory is the tag without `v`
 (`scripts/app-tap.sh` strips it) while the app reports the tag as is, so the version is normalised: one leading
-`v` is dropped. A stale cask directory from an older install does not count: the check is the running version's
+`v` is dropped. A stale cask directory from an older install does not count: the check is the installed version's
 own directory, so a separate (DMG) install is not redirected to brew, and a version with `+` build metadata
-(an untagged checkout) or a plain-Xcode build (`dev`) never matches. Its sandbox entitlement
+(an untagged checkout) or a plain-Xcode build (`dev`) never matches. If the on-disk version is newer than
+the running one and is already the newest release, the alert says that version is installed and the app must be
+restarted, with no release-page or brew button; if it is newer than the running version but older than the newest
+release, a cask install still offers the brew command and other installs the release page. Its sandbox entitlement
 (`xcode/aimebu/Aimebu.entitlements`) allows read-only access to exactly those two cask directories, each written with a
 trailing `/` (`/opt/homebrew/Caskroom/aimebu-app/`, `/usr/local/Caskroom/aimebu-app/`): Apple reads an absolute-path
 entry without one as a single file, so the version directory would be denied. `scripts/test-app-source.sh` checks that the
 entitlement lists exactly the `HomebrewCask.roots` cask directories with the slash. The app does not run the command.
-The pure decision is `xcode/Shared/UpdateCheck.swift` (tests: `xcode/aimebuTests/UpdateCheckTests.swift`); the alert and the request
-are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has no update check.
+The pure decisions are in `xcode/Shared/UpdateCheck.swift` and `xcode/Shared/HomebrewCask.swift` (tests:
+`xcode/aimebuTests/UpdateCheckTests.swift`); the alert and the request are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has
+no update check.
 
 ## Crash reports (aimebu-app-mac only)
 

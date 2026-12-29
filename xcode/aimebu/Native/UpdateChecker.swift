@@ -16,6 +16,12 @@ final class UpdateChecker {
         (Bundle.main.object(forInfoDictionaryKey: "AimebuVersion") as? String) ?? "dev"
     }
 
+    /// The version in the app bundle's Info.plist on disk, read fresh: `brew upgrade` can replace
+    /// the bundle while the old process still runs, and `Bundle.main` keeps its cached dictionary.
+    static func installedVersionOnDisk(bundleURL: URL = Bundle.main.bundleURL) -> String? {
+        UpdateCheck.infoPlistVersion(path: bundleURL.appendingPathComponent("Contents/Info.plist").path)
+    }
+
     /// The check at launch: silent unless a newer, not skipped release exists, and off when the person turned it off.
     func checkInBackground() {
         guard settings.enabled else { return }
@@ -50,21 +56,34 @@ final class UpdateChecker {
     }
 
     private func present(_ release: ReleaseInfo, current: String) async {
+        let presentation = UpdateCheck.presentation(
+            running: current,
+            onDisk: Self.installedVersionOnDisk(),
+            release: release,
+            caskInstalled: { HomebrewCask.installed(version: $0) }
+        )
         let alert = NSAlert()
-        alert.messageText = "aimebu \(release.tag) is available"
-        let cask = HomebrewCask.installed(version: current)
-        if cask {
-            alert.informativeText = "You have \(current). Installed with Homebrew. Run \(HomebrewCask.upgradeCommand) to update."
+        switch presentation {
+        case .restart(let version):
+            alert.messageText = "aimebu \(version) is already installed"
+            alert.informativeText = "Restart aimebu to use it."
+            alert.addButton(withTitle: "OK")
+            _ = await AlertPresenter.present(alert)
+            return
+        case .brewCommand(let installed, _):
+            alert.messageText = "aimebu \(release.tag) is available"
+            alert.informativeText = "You have \(installed). Installed with Homebrew. Run \(HomebrewCask.upgradeCommand) to update."
             alert.addButton(withTitle: "Copy command")
-        } else {
-            alert.informativeText = "You have \(current). The release page has the download; this app does not install updates itself."
+        case .releasePage(let installed, _):
+            alert.messageText = "aimebu \(release.tag) is available"
+            alert.informativeText = "You have \(installed). The release page has the download; this app does not install updates itself."
             alert.addButton(withTitle: "Open release page")
         }
         alert.addButton(withTitle: "Later")
         alert.addButton(withTitle: "Skip this version")
         switch UpdateChoice(modalResponse: await AlertPresenter.present(alert).rawValue) {
         case .openReleasePage:
-            if cask {
+            if case .brewCommand(_, _) = presentation {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(HomebrewCask.upgradeCommand, forType: .string)
             } else {
