@@ -107,8 +107,10 @@ func (c *baseDriftCache) lookup(dir, baseRef, baseCommit string, min int) (workt
 }
 
 // baseDriftContext answers the turn-context keys for a room's worktree on the host machine, or nil when there is nothing to say: no ready
-// worktree, a machine that is not the host (the server cannot run git there), drift below the threshold, or an answer not cached yet.
-func (s *Store) baseDriftContext(tx *Tx, roomID, machineID string) map[string]any {
+// worktree, a machine that is not the host (the server cannot run git there), a turn that does not run in that worktree (a lead or a
+// dispatcher works in the project's main checkout, so a line about the room's worktree would describe a folder the turn never builds in),
+// drift below the threshold, or an answer not cached yet.
+func (s *Store) baseDriftContext(tx *Tx, roomID, machineID, checkoutPath string) map[string]any {
 	min := baseDriftMin()
 	if min <= 0 {
 		return nil
@@ -118,6 +120,12 @@ func (s *Store) baseDriftContext(tx *Tx, roomID, machineID string) map[string]an
 		JOIN room_worktree_instance i ON i.room_id=w.room_id JOIN machine m ON m.id=i.machine_id
 		WHERE w.room_id=? AND i.machine_id=? AND m.is_host=1 AND i.state='ready' AND i.canonical_path!=''`, roomID, machineID).Scan(&path, &baseRef, &baseCommit)
 	if err != nil {
+		return nil
+	}
+	// The line says "your worktree", so it must describe the folder the turn runs in. The checkout row and the worktree
+	// instance row both store canonical paths (the same spelling agentCheckoutIsOwnWorktree compares), so a plain
+	// comparison is enough.
+	if path != checkoutPath {
 		return nil
 	}
 	drift, ok := s.drift.lookup(path, baseRef, baseCommit, min)

@@ -159,13 +159,18 @@ turn reflects joins, leaves, and role changes. A recipient may be absent from
 the roster after leaving a room but is still identified by `you_are` for a
 recovery turn. The roster is a snapshot, not an access grant; room membership
 is still checked when a candidate is committed.
-A normal turn in a room whose worktree is ready on the host machine may carry
-`worktree_base_drift`: `{line, newest_subjects}`, where `line` reads "your
+A normal turn that runs in its room's worktree may carry
+`worktree_base_drift`: the room's worktree is ready on the host machine and the
+agent's checkout is that folder, so the line describes the folder the turn
+builds in. `{line, newest_subjects}`, where `line` reads "your
 worktree is N commits behind `<base>`" and `newest_subjects` holds the subjects
 of the 5 newest of those commits (control and format characters removed, each
 capped at 120 characters; untrusted text). It is present only when N reaches
 `AIMEBU_BASE_DRIFT_MIN` (default 5; 0 turns it off) and is absent when there is
-no drift or the base ref cannot be resolved. The git lookup (`rev-list --count`,
+no drift or the base ref cannot be resolved. A turn whose checkout is not the
+room's worktree carries nothing: a lead or a dispatcher works in the project's
+main checkout, so a line about the room's worktree would describe a folder that
+turn never builds in. The git lookup (`rev-list --count`,
 then `log -5`, each with a 5 s limit) never runs inside the dispatch: the
 dispatch reads a 30 s cache and a missing or stale entry starts a background
 refresh, so a room's first dispatch carries nothing and a lookup that fails is

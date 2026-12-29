@@ -662,7 +662,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			// marker. The adapter strips this key from the turn JSON it hands the model, so it is never turn tokens.
 			contextData["role_body_system"] = roleBody
 		}
-		if drift := s.baseDriftContext(tx, roomID, machineID); drift != nil {
+		if drift := s.baseDriftContext(tx, roomID, machineID, checkoutPath); drift != nil {
 			contextData["worktree_base_drift"] = drift
 		}
 		if quiet := tx.machineQuietHoursState(machineID); quiet != nil {
