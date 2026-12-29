@@ -812,6 +812,20 @@ func TestIsolateDropsTheAgentGitGuards(t *testing.T) {
 	}
 }
 
+// Isolate drops the own-worktree fact of the git guard's environment: the server exports AIMEBU_GUARD_OWN_WORKTREE into every job's
+// environment (ownworktree.go, internal/adapter), and the shim and the checkout hook read it as a tri-state — unset or exactly 1 grants
+// the reviewer the own-worktree exemption, any other set value (a 0, an empty one, garbage) closes it (gitshim.go, internal/adapter). A
+// test that inherits the runner's value sees a fact that is not its own: the adapter's reviewer and checkout-guard tests expect the
+// exemption the helper's own temporary root never grants, and fail with a guard refusal that names no line of the test, whenever the
+// caller exports the variable — every gate script therefore had to unset it by hand.
+func TestIsolateDropsTheOwnWorktreeGuardFact(t *testing.T) {
+	t.Setenv("AIMEBU_GUARD_OWN_WORKTREE", "0")
+	Isolate()
+	if value := os.Getenv("AIMEBU_GUARD_OWN_WORKTREE"); value != "" {
+		t.Errorf("AIMEBU_GUARD_OWN_WORKTREE = %q after Isolate, want unset", value)
+	}
+}
+
 // Isolate strips the agent's git shim from PATH: an agent process has the shim first on PATH (gitShimEnv, internal/adapter/checkoutguard.go),
 // so a test that runs git in its temporary repository would run the shim, which without its guard environment (dropped by Isolate) refuses —
 // a failure with a guard message that names no line of the test. The failure mode itself: a fake shim directory first on PATH (the real shim

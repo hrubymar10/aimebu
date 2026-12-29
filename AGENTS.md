@@ -170,7 +170,10 @@ a test must not inherit them (a test that needs one sets it itself). It also rem
 agent's own git guards — `GIT_CONFIG_COUNT` with its numbered `GIT_CONFIG_KEY_n` and
 `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`, `AIMEBU_GUARD_CHECKOUT` and
 `AIMEBU_COMMIT_GUARD_URL` — plus the git shim's `AIMEBU_GUARD_SHIMDIR`,
-`AIMEBU_GUARD_REVIEWER` and `AIMEBU_GUARD_DEPTH`, and it removes every PATH
+`AIMEBU_GUARD_REVIEWER` and `AIMEBU_GUARD_DEPTH`, and the guard's
+own-worktree fact `AIMEBU_GUARD_OWN_WORKTREE` (the server exports it into
+every job's environment; a test must not inherit a fact that is not its own),
+and it removes every PATH
 entry that is a git shim directory (the one `AIMEBU_GUARD_SHIMDIR` named, and
 any directory whose `git` carries the shim's `aimebu_git_shim()` marker line) —
 in a live run too: otherwise a test that commits in its temporary repository
