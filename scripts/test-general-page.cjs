@@ -40,14 +40,16 @@ async function main() {
       localStorage.clear();
       for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
       window.__puts = []; window.__previews = 0;
-      // A preference save is answered at once; any other request waits for __answer(index, status, body) unless an `auto` rule answers it.
+      // A preference save is answered at once; any other request waits for __answer(index, status, body) unless an `auto` rule
+      // answers it. A rule of 'network' rejects the way a real fetch does when the link is down (request() marks it isNetworkError).
       window.__requests = []; window.__auto = auto;
-      window.fetch = (input, options = {}) => new Promise(resolve => {
+      window.fetch = (input, options = {}) => new Promise((resolve, reject) => {
         const request = { path: String(input), method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined, answered: false };
         request.answer = (status, body) => { request.answered = true; resolve(new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })); };
         if (request.path === '/api/me/preferences' && request.method === 'PUT') { window.__puts.push(request.body); request.answer(200, { preferences: {} }); return; }
         window.__requests.push(request);
         const rule = window.__auto[`${request.method} ${request.path}`];
+        if (rule === 'network') { request.answered = true; reject(new TypeError('Failed to fetch')); return; }
         if (rule) request.answer(200, rule);
       });
       window.__answer = (index, status, body) => window.__requests[index].answer(status, body);
@@ -267,6 +269,33 @@ async function main() {
       assert.deepEqual(remove.body, { scope: 'model', key: 'corp-llm/fast' });
       await page.evaluate(index => window.__answer(index, 200, {}), remove.index);
       await page.waitForFunction(() => ![...document.querySelectorAll('#settings-general .settings-row')].some(row => row.querySelector('.settings-label')?.textContent.startsWith('corp-llm/fast:')));
+      await page.close();
+    }
+    // The compaction ceiling cannot save over values it never loaded: until the read answers, every control is off;
+    // a load that got no answer says so in plain words with a Retry, and a successful retry fills the stored values
+    // and opens the form.
+    {
+      const page = await mount({}, { auto: { 'GET /api/agent-isolation': { docker_only: false, can_edit: true, warm_idle_minutes: 5, can_edit_warm: true }, 'GET /api/compaction-settings': 'network' } });
+      await page.evaluate(() => window.__general.open());
+      await page.waitForSelector('#compaction-global-percent'); await settle(page);
+      const state = () => page.evaluate(() => {
+        // AgentIsolation renders its own (empty) .error paragraphs before the compaction group, so the error
+        // is read inside the group labelled Compaction ceiling.
+        const group = [...document.querySelectorAll('#agent-isolation .settings-group')].find(group => group.getAttribute('aria-label') === 'Compaction ceiling');
+        return {
+          error: group?.querySelector('.error')?.textContent || '',
+          retry: !!group?.querySelector('.compaction-retry'),
+          percent: [document.querySelector('#compaction-global-percent').disabled, document.querySelector('#compaction-global-percent').value],
+          cap: [document.querySelector('#compaction-global-cap').disabled, document.querySelector('#compaction-global-cap').value],
+          saveDefault: [...document.querySelectorAll('#agent-isolation button')].find(button => button.textContent === 'Save default')?.disabled,
+        };
+      });
+      assert.deepEqual(await state(), { error: 'The compaction settings could not be loaded. Check the connection and try again.', retry: true,
+        percent: [true, '80'], cap: [true, '730000'], saveDefault: true }, 'a failed load says so in plain words, offers Retry and keeps the form off');
+      await page.evaluate(() => { window.__auto['GET /api/compaction-settings'] = [{ scope: 'global', key: '', percent: 65, cap_tokens: 500000 }]; });
+      await page.$eval('#agent-isolation .compaction-retry', node => node.click());
+      await page.waitForFunction(() => !document.querySelector('#compaction-global-percent').disabled);
+      assert.deepEqual(await state(), { error: '', retry: false, percent: [false, '65'], cap: [false, '500000'], saveDefault: false }, 'a successful retry shows the stored values and opens the form');
       await page.close();
     }
     // One checkbox style: every checkbox of the page takes the theme accent (accent-color), whatever block draws it.

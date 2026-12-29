@@ -29,14 +29,16 @@ const agent = (id, slug, patch = {}) => ({ id, room_id: 'r1', slug, role_key: 'w
   health_flags: [], last_activity_at: at, ...patch });
 const people = { humans: [{ id: 'usr_me', login: 'me', role: 'owner' }, { id: 'usr_bob', login: 'bob', role: 'viewer' }] };
 
-// fetch is held unless a rule answers it: a rule is a body, or { status, body }.
+// fetch is held unless a rule answers it: a rule is a body, { status, body }, or 'network',
+// which rejects the way a real fetch does when the link is down (request() marks it isNetworkError).
 function installFetch(auto) {
   window.__requests = []; window.__auto = auto;
-  window.fetch = (input, options = {}) => new Promise(resolve => {
+  window.fetch = (input, options = {}) => new Promise((resolve, reject) => {
     const request = { path: String(input), method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined, headers: options.headers || {}, answered: false };
     request.answer = (status, body, headers = {}) => { request.answered = true; resolve(new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })); };
     window.__requests.push(request);
     const rule = window.__auto[`${request.method} ${request.path}`];
+    if (rule === 'network') { request.answered = true; reject(new TypeError('Failed to fetch')); return; }
     if (rule) request.answer(rule.status || 200, rule.status ? rule.body : rule);
   });
   window.__answer = (index, status, body, headers) => window.__requests[index].answer(status, body, headers);
@@ -681,6 +683,42 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => [document.querySelector('#agents-panel').classList.contains('mobile-open'), document.querySelector('#agents-panel').classList.contains('profile-open'), getComputedStyle(document.querySelector('#agent-profile-close')).display !== 'none']), [true, true, true]);
     await page.waitForFunction(() => document.querySelector('#agents-panel').getBoundingClientRect().left <= 1);
     assert.deepEqual(await page.$eval('#agents-panel', node => [Math.round(node.getBoundingClientRect().left) <= 1, Math.round(node.getBoundingClientRect().right)]), [true, 390], 'the phone profile covers the full screen width');
+    await page.close();
+  }
+
+  // A load of the override form that got no answer (the network error behind the phone report) must not leave a
+  // form that looks empty and saves anyway: until the stored setting has loaded the fields and both buttons are off,
+  // the row says in plain words that the setting could not be loaded and offers Retry, and a successful retry shows
+  // the stored value and opens the form. A save that got no answer keeps what was typed and says so plainly too.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada')]);
+    const key = 'GET /api/compaction-settings?scope=agent&key=a1';
+    await page.evaluate(rule => { window.__auto[rule] = 'network'; }, key);
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await page.waitForSelector('[data-agent-id=a1] .compaction-choice select'); await settle(page);
+    const state = () => page.evaluate(() => {
+      const card = document.querySelector('[data-agent-id=a1]');
+      const button = name => [...card.querySelectorAll('button')].find(button => button.textContent === name);
+      return { error: card.querySelector('.error')?.textContent || '', retry: !!card.querySelector('.compaction-retry'),
+        save: button('Save override')?.disabled, clear: button('Clear override')?.disabled,
+        select: card.querySelector('.compaction-choice select')?.disabled, input: card.querySelector('.compaction-choice input')?.disabled,
+        mode: card.querySelector('.compaction-choice select')?.value, value: card.querySelector('.compaction-choice input')?.value };
+    });
+    assert.deepEqual(await state(), { error: 'The compaction setting could not be loaded. Check the connection and try again.', retry: true,
+      save: true, clear: true, select: true, input: true, mode: 'percent', value: '' }, 'a failed load says so in plain words, offers Retry and keeps the form off');
+    await page.evaluate((rule, stored) => { window.__auto[rule] = stored; }, key, [{ scope: 'agent', key: 'a1', percent: 70 }]);
+    await page.$eval('[data-agent-id=a1] .compaction-retry', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('[data-agent-id=a1] .compaction-choice select')?.disabled);
+    assert.deepEqual(await state(), { error: '', retry: false, save: false, clear: false, select: false, input: false,
+      mode: 'percent', value: '70' }, 'a successful retry shows the stored override and opens the form');
+    // A save that got no answer keeps the typed value and words the network error plainly.
+    await page.evaluate(() => { window.__auto['PUT /api/compaction-settings'] = 'network'; });
+    await page.$eval('[data-agent-id=a1] .compaction-choice input', el => { el.focus(); el.value = '90'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+    await settle(page);
+    await page.evaluate(() => [...document.querySelectorAll('[data-agent-id=a1] button')].find(button => button.textContent === 'Save override').click()); await settle(page);
+    assert.deepEqual(await state(), { error: 'Saving the change failed: the connection is down. Your edit is kept.', retry: false,
+      save: false, clear: false, select: false, input: false, mode: 'percent', value: '90' }, 'a failed save keeps the typed value and says the connection is down');
     await page.close();
   }
 

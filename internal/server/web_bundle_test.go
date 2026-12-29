@@ -640,8 +640,15 @@ func TestAcceptsGzip(t *testing.T) {
 // 1,415,147 across scripts, +678 entry and +678 across scripts over that
 // base. Both ceilings go to the next 64 above the measure: entry 666,816 =
 // 666,752 + 64, all scripts 1,415,168 = 1,415,104 + 64.
+// The compaction override and defaults load-and-retry handling (the failed-load and failed-save plain
+// wording, the Retry button and the locked-until-loaded fields and buttons in
+// web/js/components/compaction-setting.js's CompactionOverride and
+// CompactionDefaults) on top of the read-only key guard tree measures
+// 666,788 entry bytes and 1,415,758 across scripts, +0 entry and +611 across
+// scripts over that base. The entry ceiling stands and the all-scripts
+// ceiling goes to the next 64 above the measure: 1,415,808 = 1,415,744 + 64.
 const entryCeiling = 666_816
-const allScriptsCeiling = 1_415_168
+const allScriptsCeiling = 1_415_808
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
