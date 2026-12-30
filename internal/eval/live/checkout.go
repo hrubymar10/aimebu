@@ -22,6 +22,9 @@ const baseTag = "eval-base"
 // resetBranches makes the checkout carry exactly the named branches: every other local branch an earlier case left is deleted (the branch
 // HEAD is on stays), and each named one is created or moved to the base commit, an ancestor of master.
 func resetBranches(dir string, branches []string) error {
+	if err := requireOwnCheckoutGitDir(dir); err != nil {
+		return err
+	}
 	current := ""
 	if out, err := gitCommand(dir, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
 		current = strings.TrimSpace(string(out))

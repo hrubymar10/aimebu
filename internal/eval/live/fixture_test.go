@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -296,4 +297,85 @@ func fmtSscanPort(url string, port *int) (int, error) {
 	p, err := strconv.Atoi(url[i+1:])
 	*port = p
 	return p, err
+}
+
+// resetBranches must refuse when a hook exported GIT_DIR pointing at another repository, before it deletes any branch there, and leave
+// that repository untouched.
+func TestResetBranchesRefusesForeignGitDir(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init case: %v: %s", err, out)
+	}
+	decoy := t.TempDir()
+	if out, err := gitCommand(decoy, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init decoy: %v: %s", err, out)
+	}
+	if out, err := gitCommand(decoy, "commit", "-q", "--allow-empty", "-m", "decoy").CombinedOutput(); err != nil {
+		t.Fatalf("git commit decoy: %v: %s", err, out)
+	}
+	if out, err := gitCommand(decoy, "branch", "decoy-keep").CombinedOutput(); err != nil {
+		t.Fatalf("git branch decoy-keep: %v: %s", err, out)
+	}
+	before := snapshotGitPaths(t, decoy)
+	t.Setenv("GIT_DIR", filepath.Join(decoy, ".git"))
+	err := resetBranches(dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "refusing to delete branches") {
+		t.Fatalf("resetBranches with foreign GIT_DIR = %v, want refusal", err)
+	}
+	if out, err := gitCommand(decoy, "rev-parse", "--verify", "refs/heads/decoy-keep").CombinedOutput(); err != nil {
+		t.Fatalf("decoy branch was deleted: %v: %s", err, out)
+	}
+	if after := snapshotGitPaths(t, decoy); after != before {
+		t.Fatalf("decoy repository changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// A linked worktree's own git dir is its admin directory under the common dir; GIT_DIR naming it belongs to the checkout.
+func TestResetBranchesAcceptsLinkedWorktreeOwnGitDir(t *testing.T) {
+	main := t.TempDir()
+	if out, err := gitCommand(main, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init main: %v: %s", err, out)
+	}
+	if out, err := gitCommand(main, "commit", "-q", "--allow-empty", "-m", "base").CombinedOutput(); err != nil {
+		t.Fatalf("git commit main: %v: %s", err, out)
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	if out, err := gitCommand(main, "worktree", "add", "-q", "-b", "case-branch", linked).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, out)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(main, ".git", "worktrees", "linked"))
+	if err := requireOwnCheckoutGitDir(linked); err != nil {
+		t.Fatalf("linked worktree's own git dir was refused: %v", err)
+	}
+}
+
+func snapshotGitPaths(t *testing.T, repo string) string {
+	t.Helper()
+	var b strings.Builder
+	for _, sub := range []string{"config", "refs", "hooks", "info"} {
+		root := filepath.Join(repo, ".git", sub)
+		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(repo, path)
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&b, "%s %v %d\n", rel, info.Mode(), info.Size())
+			if entry.Type().IsRegular() {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(&b, "%x\n", sha256.Sum256(data))
+			}
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	return b.String()
 }

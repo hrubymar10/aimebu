@@ -190,6 +190,28 @@ guard directories from PATH and adds exactly one. The shim itself fails
 closed when `AIMEBU_GUARD_CHECKOUT` is missing (docs/adapter.md, "Main-checkout
 guard"), so a process that keeps the shim but loses the guard environment gets
 an explicit refusal, not an unguarded git.
+It also removes all 15 git repository-local environment variables —
+`GIT_DIR`, `GIT_WORK_TREE`, `GIT_IMPLICIT_WORK_TREE`, `GIT_INDEX_FILE`,
+`GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+`GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_GRAFT_FILE`,
+`GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_PREFIX` and
+`GIT_SHALLOW_FILE` — in a live run too: a git hook exports `GIT_DIR` to the
+process, and a temporary test repository must never write into the repository
+the hook named. `internal/gitenv` fixes two lists: `LocalVars` is all 15,
+compared with `git rev-parse --local-env-vars` by `internal/testenv`, and is
+what `testenv.Isolate`/`Check` and `internal/eval/task`'s seed `cleanEnv` clear
+because `Isolate` drops the agent guard on purpose. Outside `testenv`, the
+Makefile test targets, `scripts/test-*.sh`, `scripts/test-lock.sh`,
+`scripts/gate.sh`, `scripts/run-jobs.cjs`, the e2e driver and product code that
+runs git against a named checkout (`internal/worktree`, `internal/eval/live`,
+`internal/updatecheck` and `cmd/aimebu/prune_branches.go`) clear only
+`RepositoryVars`, the 13 of the 15 that can point git at another repository;
+they keep `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` so caller git config
+(the guard hook protecting `held/*` branches and the main checkout,
+`safe.directory`) still applies. `internal/eval/live` also refuses branch
+deletion when the inherited environment resolves git to a repository other than
+the checkout's own. A test that sets `GIT_DIR` on purpose after `Isolate` still
+works.
 Ordinary tests needing a login set a fixture value themselves. The helper
 preserves the effective Go cache paths, PATH, and the temporary root.
 Write substantive commit messages through a shell heredoc. Before committing,

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/hrubymar10/aimebu/v2/internal/gitenv"
 )
 
 // The scratch layout of one case: <root>/main is the project's main
@@ -221,7 +223,7 @@ func isGitShimDir(dir string) bool {
 
 func cleanEnv() []string {
 	kept := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
+	for _, entry := range gitenv.WithoutLocal(os.Environ()) {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
 		case "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "AIMEBU_GUARD_CHECKOUT",

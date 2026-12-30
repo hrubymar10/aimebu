@@ -6,6 +6,7 @@
 # The check of the image's CA roots runs first, before any test.
 # usage: test-web-in-container.sh <name>...
 set -eu
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 # One stdin, three scratch files: the NUL-separated list as it arrives, the newline form busybox tar's -T reads, and the files that exist.
 cat >/tmp/test-web-files.z
 tr '\0' '\n' </tmp/test-web-files.z >/tmp/test-web-files

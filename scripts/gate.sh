@@ -10,6 +10,7 @@
 # about as long as the UI lane alone.
 # usage: scripts/gate.sh        (via `make gate`; WEB_TEST_RUNNER, UI_JOBS and GO_TEST_SHARDS pass through to the lanes)
 set -u
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 runs=${GATE_UI_RUNS:-2}
 mkdir -p tmp
 stamp=$(date +%s)

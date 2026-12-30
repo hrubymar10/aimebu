@@ -2,6 +2,7 @@
 # Exercise the real test-full and e2e lock recipes against a private lock.
 # Only the expensive test-full leaves are replaced.
 set -eu
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 make_bin=$(command -v make)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aimebu-full-lock.XXXXXXXX")

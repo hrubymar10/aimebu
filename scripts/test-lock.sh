@@ -51,6 +51,7 @@
 #        AIMEBU_TEST_LOCK_QUIET (semicolon-separated [days ]HH:MM-HH:MM[/cores], default off), AIMEBU_TEST_LOCK_QUIET_TZ (IANA zone, default local),
 #        AIMEBU_TEST_LOCK_NOW (test-only: HH:MM for today's weekday, or 'Tue 23:30', or a file holding either value)
 set -u
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 mode=slot
 if [ "${1:-}" = --exclusive ]; then mode=excl; shift; fi
 # One leading -- is the end of options, after --exclusive too: the command itself may begin with -, and -- is never run as the command (it is

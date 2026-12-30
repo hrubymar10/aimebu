@@ -4,6 +4,7 @@
 # the post-upload tap-offer flow (scripts/app-tap.sh itself is scripts/test-app-tap.sh's subject).
 # It cannot prove that Xcode builds the app: the literal `make app-build` on a Mac does that.
 set -euo pipefail
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # Canonical (pwd -P): macOS TMPDIR ends in a slash and sits under the /var symlink, and the path is compared as a string below.
 tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/aimebu-test-app-build.XXXXXXXX")" && pwd -P)"

@@ -4,6 +4,7 @@
 # read the repository: they must run from a read-only checkout, so nothing here may write into it.
 # usage: scripts/test-web.sh <name>...
 set -eu
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 total=$#
 n=0
 for name in "$@"; do

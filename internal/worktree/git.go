@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/gitenv"
 )
 
 // gitGuards are the settings every host-side git call on an agent-writable checkout runs with. A Docker agent has its worktree, and with it the
@@ -50,7 +52,8 @@ const gitWaitDelay = time.Second
 // output pipes open past the command; gitWaitDelay bounds the wait for pipes held by a process outside the group.
 func guardedGit(ctx context.Context, dir string, guards [][2]string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = withGitConfig(os.Environ(), guards)
+	// -C names the checkout; an inherited GIT_DIR (a hook exports one) must not point the command at another repository.
+	cmd.Env = withGitConfig(gitenv.WithoutRepository(os.Environ()), guards)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGitGroup(cmd.Process) }
 	cmd.WaitDelay = gitWaitDelay

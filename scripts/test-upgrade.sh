@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build and exercise a released binary against a candidate on disposable data.
 set -eu
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 usage() { echo 'usage: scripts/test-upgrade.sh <old-tag> [<new-ref>] | --from-backup <archive> [<new-ref>]' >&2; exit 2; }
 [ "$#" -ge 1 ] && [ "$#" -le 3 ] || usage
 mode=upgrade

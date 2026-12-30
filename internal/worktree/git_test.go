@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -332,5 +333,29 @@ func hostFilterCleansAsDirty(t *testing.T) {
 	}
 	if got := planted(t, marks); len(got) != 1 {
 		t.Fatalf("plain status must run the local filter: %v", got)
+	}
+}
+
+// GitCommand's -C checkout must win over a GIT_DIR inherited from a hook: the command reads the checkout, not the foreign repository.
+func TestGitCommandIgnoresInheritedGitDir(t *testing.T) {
+	root := repoFixture(t)
+	decoy := repoFixture(t)
+	if out, err := exec.Command("git", "-C", decoy, "branch", "decoy-keep").CombinedOutput(); err != nil {
+		t.Fatalf("git branch: %v %s", err, out)
+	}
+	before, err := os.ReadFile(filepath.Join(decoy, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(decoy, ".git"))
+	out, err := GitCommand(context.Background(), root, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != root {
+		t.Fatalf("rev-parse --show-toplevel = %q, want %q", got, root)
+	}
+	if after, err := os.ReadFile(filepath.Join(decoy, ".git", "config")); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("decoy config changed: %v", err)
 	}
 }

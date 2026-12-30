@@ -358,4 +358,20 @@ func TestGitEnvIsNonInteractive(t *testing.T) {
 	if got := last(gitEnv([]string{"GIT_SSH_COMMAND="}), "GIT_SSH_COMMAND"); got != "ssh -o BatchMode=yes" {
 		t.Errorf("an empty GIT_SSH_COMMAND gave %q", got)
 	}
+	// Repository pointers git exports to hooks must not reach the update-check git commands; caller config carriers stay.
+	for _, local := range []string{"GIT_DIR=/decoy/.git", "GIT_WORK_TREE=/decoy", "GIT_INDEX_FILE=/decoy/index", "GIT_COMMON_DIR=/decoy/.git",
+		"GIT_OBJECT_DIRECTORY=/decoy/objects", "GIT_ALTERNATE_OBJECT_DIRECTORIES=/decoy/alt", "GIT_CONFIG=/decoy/config",
+		"GIT_IMPLICIT_WORK_TREE=1", "GIT_GRAFT_FILE=/decoy/grafts",
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_REPLACE_REF_BASE=refs/x", "GIT_PREFIX=x", "GIT_SHALLOW_FILE=/decoy/shallow"} {
+		key, _, _ := strings.Cut(local, "=")
+		if got := last(gitEnv([]string{"PATH=/bin", local}), key); got != "<unset>" {
+			t.Errorf("gitEnv kept %s = %q", key, got)
+		}
+	}
+	for _, kept := range []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_PARAMETERS='x'"} {
+		key, value, _ := strings.Cut(kept, "=")
+		if got := last(gitEnv([]string{"PATH=/bin", kept}), key); got != value {
+			t.Errorf("gitEnv changed caller config %s = %q, want %q", key, got, value)
+		}
+	}
 }

@@ -16,6 +16,7 @@
 #      matched before the responder chain, which is why the focused web view does not swallow it. A menu command's action needs the
 #      SwiftUI scene, so this is checked here; xcode/aimebuTests/AppCommandTests.swift checks the descriptor's title, key and modifier.
 set -euo pipefail
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 fail=0

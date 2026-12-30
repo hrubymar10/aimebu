@@ -865,3 +865,44 @@ func TestIsolateStripsTheGitShimFromPath(t *testing.T) {
 		t.Fatalf("git version after Isolate: %v: %s", err, out)
 	}
 }
+
+// The fixed list of repository-local git variables matches what the installed git names, so an upgrade that adds one fails here.
+func TestGitLocalEnvVarsMatchInstalledGit(t *testing.T) {
+	out, err := exec.Command("git", "rev-parse", "--local-env-vars").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git rev-parse --local-env-vars: %v: %s", err, out)
+	}
+	installed := strings.Fields(string(out))
+	want := append([]string(nil), GitLocalEnvVars...)
+	sort.Strings(installed)
+	sort.Strings(want)
+	if strings.Join(installed, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("GitLocalEnvVars = %v, installed git names %v", want, installed)
+	}
+}
+
+// Isolate removes every repository-local git variable, including in a live run: a git hook exports GIT_DIR to the test process and a
+// temporary repository test must not write into the repository the hook named.
+func TestIsolateDropsGitLocalEnvVars(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		name := "ordinary"
+		if live {
+			name = "live"
+		}
+		t.Run(name, func(t *testing.T) {
+			if live {
+				t.Setenv("AIMEBU_LIVE_TEST", "1")
+			}
+			for _, variable := range GitLocalEnvVars {
+				t.Setenv(variable, "/box/foreign-git")
+			}
+			_, cleanup := Isolate()
+			defer cleanup()
+			for _, variable := range GitLocalEnvVars {
+				if value := os.Getenv(variable); value != "" {
+					t.Errorf("%s = %q after Isolate, want unset", variable, value)
+				}
+			}
+		})
+	}
+}

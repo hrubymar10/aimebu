@@ -24,10 +24,14 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/freespace"
+	"github.com/hrubymar10/aimebu/v2/internal/gitenv"
 )
 
 var originalHTTPTransport = http.DefaultTransport
 var blockedDials atomic.Int64
+
+// GitLocalEnvVars is the fixed list `git rev-parse --local-env-vars` names; TestGitLocalEnvVarsMatchInstalledGit compares it with the installed git.
+var GitLocalEnvVars = gitenv.LocalVars
 
 // Variables names every environment variable a command takes a home or a data directory from.
 var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME", "AIMEBU_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG"}
@@ -52,6 +56,17 @@ func dropAgentGitGuards() {
 		}
 	}
 	dropGitShimFromPath(shimDir)
+}
+
+// dropGitLocalEnv removes every repository-local git variable (GitLocalEnvVars), in a live run too: a git hook exports GIT_DIR (and
+// with it the rest of git's local environment), and a test that creates its own temporary repository must not act on the repository the
+// hook named. A test that sets GIT_DIR on purpose after Isolate keeps working; this only clears what the process inherited.
+func dropGitLocalEnv() {
+	for _, name := range GitLocalEnvVars {
+		if err := os.Unsetenv(name); err != nil {
+			panic(err)
+		}
+	}
 }
 
 // dropGitShimFromPath removes every PATH entry that is an aimebu git shim directory (gitshim.go, internal/adapter): the one AIMEBU_GUARD_SHIMDIR
@@ -182,6 +197,8 @@ func Isolate() (root string, cleanup func()) {
 	}
 	// An agent process carries its own guards as environment; drop them, in a live run too (see dropAgentGitGuards).
 	dropAgentGitGuards()
+	// Git exports its local environment to hooks (GIT_DIR and the rest); a test must not act on the repository the hook named.
+	dropGitLocalEnv()
 	previousTransport := http.DefaultTransport
 	if live {
 		http.DefaultTransport = originalHTTPTransport
@@ -352,6 +369,11 @@ func Check() error {
 	}
 	if os.Getenv("GIT_CONFIG_GLOBAL") == "" {
 		return fmt.Errorf("GIT_CONFIG_GLOBAL is not set in the test environment: the person's global git config would reach the tests")
+	}
+	for _, name := range GitLocalEnvVars {
+		if value := os.Getenv(name); value != "" {
+			return fmt.Errorf("%s is set in the test environment: a test must not inherit a repository-local git environment", name)
+		}
 	}
 	temp, err := resolve(os.TempDir())
 	if err != nil {

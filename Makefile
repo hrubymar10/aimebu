@@ -16,6 +16,10 @@ GOTESTPROGRESS_WORDS := $(shell go env GOHOSTOS GOHOSTARCH 2>/dev/null)
 GOTESTPROGRESS_DIR := tmp/$(if $(word 2,$(GOTESTPROGRESS_WORDS)),$(word 1,$(GOTESTPROGRESS_WORDS))-$(word 2,$(GOTESTPROGRESS_WORDS)),unknown)
 GOTESTPROGRESS := $(GOTESTPROGRESS_DIR)/gotestprogress
 PROGRESS_FLAGS ?=
+# Git exports repository-local environment to hooks (GIT_DIR and the rest); every test entry point clears the 13 variables that can point git
+# at another repository, while keeping GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS so caller git config (the guard hooks, safe.directory) still
+# applies. A test that sets GIT_DIR for its own child still can; testenv.Isolate clears all 15 because it drops the guard on purpose.
+GIT_REPOSITORY_ENV_UNSET := -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR
 # Go's own limit for one package's test binary is 10 minutes, which a slow runner (CI's two CPUs) can pass under -race without any test being
 # wrong; the progress runner's HANG? line, not this limit, is what finds a stuck test. GO_TEST_TIMEOUT=10m goes back to Go's default.
 GO_TEST_TIMEOUT ?= 25m
@@ -40,7 +44,7 @@ $(GOTESTPROGRESS): $(wildcard scripts/gotestprogress/*.go) go.mod
 # gotest runs go test with the given arguments, through the progress runner unless PLAIN=1. The second argument, when set, is environment
 # assignments prefixed to the command (a target-specific export is no good here: the macOS make is GNU Make 3.81, which cannot export one).
 define gotest
-	@if [ -n "$(PLAIN)" ]; then $(2)go test -timeout $(GO_TEST_TIMEOUT) $(1); else $(2)$(GOTESTPROGRESS) $(PROGRESS_FLAGS) -- -timeout $(GO_TEST_TIMEOUT) $(1); fi
+	@if [ -n "$(PLAIN)" ]; then env $(GIT_REPOSITORY_ENV_UNSET) $(2)go test -timeout $(GO_TEST_TIMEOUT) $(1); else env $(GIT_REPOSITORY_ENV_UNSET) $(2)$(GOTESTPROGRESS) $(PROGRESS_FLAGS) -- -timeout $(GO_TEST_TIMEOUT) $(1); fi
 endef
 
 test: $(GOTESTPROGRESS) ## Run unit tests
@@ -61,7 +65,7 @@ test-race: $(GOTESTPROGRESS) ## Run tests with the race detector
 # validator, the scorer and the report. They need no credential and no network, and are part of `make test` and the gate as well; this runs the
 # package alone, quickly, for CI jobs and for working on a fixture. The paid layer is not here.
 eval-replay: ## Run the free eval layers (replay corpus, mock harnesses, scenario validator, scorer, report)
-	go test -race -count=1 ./internal/eval
+	env $(GIT_REPOSITORY_ENV_UNSET) go test -race -count=1 ./internal/eval
 
 # The live eval (docs/eval.md) runs real models through the launchers agents use and spends subscription quota, so it is never part of test-full or the
 # gate, and it refuses to run without AIMEBU_EVAL=1. Without --full it is a smoke (two scenarios, one model, one repetition).
@@ -90,17 +94,17 @@ test-full: ## Run every test in CI, under one exclusive lock
 test-full-locked: fmt-check vet test-race test-web test-eval-task test-full-wiring test-app-build test-app-tap test-tap-commit test-livedbcopy test-upgrade e2e test-release-scratch
 
 test-livedbcopy: ## Check scripts/live-db-copy.sh against a WAL fixture in a temporary root (never the real data root)
-	@go run ./scripts/livedbcopy
+	@env $(GIT_REPOSITORY_ENV_UNSET) go run ./scripts/livedbcopy
 
 test-tap-commit: ## Check the signed tap mutation with a local gh stub
-	@bash scripts/test-tap-commit.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) bash scripts/test-tap-commit.sh
 
 test-app-build: ## Check scripts/app-build.sh against stubbed xcodebuild, ditto and gh, and the app's main-thread source rules (no Xcode needed)
-	@bash scripts/test-app-build.sh
-	@bash scripts/test-app-source.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) bash scripts/test-app-build.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) bash scripts/test-app-source.sh
 
 test-app-tap: ## Check scripts/app-tap.sh against stubbed git, gpg and gh (no network, no real key)
-	@bash scripts/test-app-tap.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) bash scripts/test-app-tap.sh
 
 # aimebu-app-mac, ad-hoc signed and not notarized, on a Mac with Xcode (docs/apple.md). VERSION=vX.Y.Z builds that tag from a temporary
 # worktree; AIMEBU_APP_SENTRY_DSN=<dsn>|off overrides the Sentry DSN.
@@ -125,23 +129,23 @@ test-eval-task: ## Run the internal/eval/task tests in the pinned eval-lane imag
 	@command -v docker >/dev/null 2>&1 || { echo "make test-eval-task: Docker is required: install Docker and start its daemon" >&2; exit 1; }
 	@docker info >/dev/null 2>&1 || { echo "make test-eval-task: Docker daemon is not reachable: start Docker" >&2; exit 1; }
 	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
-		go run ./scripts/eval-lane; \
+		env $(GIT_REPOSITORY_ENV_UNSET) go run ./scripts/eval-lane; \
 	else \
-		scripts/test-lock.sh --exclusive go run ./scripts/eval-lane; \
+		env $(GIT_REPOSITORY_ENV_UNSET) scripts/test-lock.sh --exclusive go run ./scripts/eval-lane; \
 	fi
 
 test-full-wiring: ## Check suite wiring and prerequisite failures without servers
-	@sh scripts/test-full-wiring.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) sh scripts/test-full-wiring.sh
 
 test-upgrade: ## Smoke an upgrade from the previous release tag to HEAD
-	@prev=$$(sh scripts/previous-tag.sh HEAD) || exit $$?; \
+	@prev=$$(env $(GIT_REPOSITORY_ENV_UNSET) sh scripts/previous-tag.sh HEAD) || exit $$?; \
 		echo "Upgrading from $$prev to HEAD"; \
-		sh scripts/test-upgrade.sh "$$prev" HEAD
+		env $(GIT_REPOSITORY_ENV_UNSET) sh scripts/test-upgrade.sh "$$prev" HEAD
 
 # The release job builds archives in its preceding step. Locally, the test
 # builds them too, then checks the archives and starts the standalone server.
 test-release: ## Check release archives and the standalone server
-	@set -e; tag=$${RELEASE_TAG:-$$(sh scripts/previous-tag.sh HEAD)}; \
+	@set -e; unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR; tag=$${RELEASE_TAG:-$$(sh scripts/previous-tag.sh HEAD)}; \
 		if [ "$${RELEASE_VERIFY_ONLY:-0}" = 1 ]; then \
 			dist="$${AIMEBU_RELEASE_DIST:-dist}"; \
 			AIMEBU_RELEASE_DIST="$$dist" go run ./scripts/releasecheck "$$tag" --verify-only; \
@@ -158,7 +162,7 @@ upload-sourcemaps: ## Upload the web source maps of this checkout to Sentry (a r
 	@go run ./scripts/uploadsourcemaps $(if $(DRY),--dry-run,)
 
 test-release-scratch: ## Check the default release recipe in a clean checkout
-	@scripts/test-release-scratch.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) scripts/test-release-scratch.sh
 
 WEB_TESTS := entity-refs readonly-key-guard css-layers run-jobs test-lock server-start sentry-off dev-run api-network app-ref chat-model room-panel-model sidebar-model claude-sessions claude-session-import system-events limit-guard sidebar-order preferences presence expiry room-unread room-notify inbox-notifications harness-offer notification-banner update-banner humanize time emoji highlight preview svg-headers macro-import settings-backup composer-markdown composer-paste markdown import-tree import-v1-model quick-commands quick-reactions-model quote-reply message-usage effort-model role-defaults harness-model prompts-model macros-model roles-model general-model notifications-model account-model usage-format usages-model quota-model usage-privacy users-model machines-model project-model shell-model settings-registry room-registry settings-search health-model knowledge-model inbox-model app-badge agents-model agent-log-model agent-summary-model members-model sender-profile-model preact-vendor spawn-model model-order pool-choices harness-version workspace-folder build-version import-problems signin-model setup-model onboarding-model topbar-model telemetry telemetry-consent app-dialog-model context-menu-model popover-owner page-goto emoji-grid-model usage-expiry mount-host download-anchor dom-rule dom-rule-exemptions time-rule boot-root-rule opencode-compact-driver usages-insights-model
 
@@ -174,7 +178,7 @@ WEB_TEST_RUNNER ?= docker
 UI_JOBS ?= $(shell j=$$(( $(NCPU) / 4 )); [ $$j -lt 1 ] && j=1; [ $$j -gt 4 ] && j=4; echo $$j)
 
 test-web: ## Run the browser-free web unit tests (vm over the module source), in Docker (WEB_TEST_RUNNER=local for local node), plus the bundle-ceiling Go test
-	@set -e; \
+	@set -e; unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR; \
 	scripts/test-lock.sh sh -c 'go test ./internal/server -run TestTheBundleStaysWithinItsCeilings'; \
 	case "$(WEB_TEST_RUNNER)" in \
 	local) \
@@ -202,22 +206,22 @@ test-web: ## Run the browser-free web unit tests (vm over the module source), in
 # flock on the same file from inside the hold would wait for the outer one and hang).
 test-ui: ## Run Chromium smoke against a scratch server, then the Preact page tests (UI_JOBS=n runs n at once)
 	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
-		node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
+		env $(GIT_REPOSITORY_ENV_UNSET) node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
 	else \
-		scripts/test-lock.sh --exclusive node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
+		env $(GIT_REPOSITORY_ENV_UNSET) scripts/test-lock.sh --exclusive node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
 	fi
 
 e2e: ## Smoke-test the scratch app in Chromium, Firefox and WebKit inside Docker
 	@command -v docker >/dev/null 2>&1 || { echo "make e2e: Docker is required: install Docker and start its daemon" >&2; exit 1; }
 	@docker info >/dev/null 2>&1 || { echo "make e2e: Docker daemon is not reachable: start Docker" >&2; exit 1; }
 	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
-		go run ./scripts/e2e/driver; \
+		env $(GIT_REPOSITORY_ENV_UNSET) go run ./scripts/e2e/driver; \
 	else \
-		scripts/test-lock.sh --exclusive go run ./scripts/e2e/driver; \
+		env $(GIT_REPOSITORY_ENV_UNSET) scripts/test-lock.sh --exclusive go run ./scripts/e2e/driver; \
 	fi
 
 gate: ## The full gate: test-full and test-ui (GATE_UI_RUNS times, default 2) as two lanes side by side
-	@sh scripts/gate.sh
+	@env $(GIT_REPOSITORY_ENV_UNSET) sh scripts/gate.sh
 
 AIR_VERSION ?= v1.67.5
 

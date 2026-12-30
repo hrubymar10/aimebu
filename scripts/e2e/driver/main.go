@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/gitenv"
 )
 
 func main() {
@@ -43,6 +45,7 @@ func run() error {
 	}
 	project := filepath.Join(tmp, "project")
 	git := exec.Command("git", "init", "-q", project)
+	git.Env = cleanEnv()
 	if output, err := git.CombinedOutput(); err != nil {
 		return fmt.Errorf("git init: %w: %s", err, output)
 	}
@@ -339,7 +342,7 @@ func waitServer(port string) error {
 func cleanEnv() []string {
 	shimDir := os.Getenv("AIMEBU_GUARD_SHIMDIR")
 	var env []string
-	for _, item := range os.Environ() {
+	for _, item := range gitenv.WithoutRepository(os.Environ()) {
 		if strings.HasPrefix(item, "AIMEBU_") || strings.HasPrefix(item, "AIMEBU2_") ||
 			strings.HasPrefix(item, "HOME=") || strings.HasPrefix(item, "CODEX_HOME=") ||
 			strings.HasPrefix(item, "CLAUDE_CONFIG_DIR=") || strings.HasPrefix(item, "TMPDIR=") {

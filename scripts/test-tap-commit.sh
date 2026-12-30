@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the tap publisher with a local gh stub; no tap or network is touched.
 set -euo pipefail
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/aimebu-tap-commit.XXXXXXXX")" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT

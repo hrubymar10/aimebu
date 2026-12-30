@@ -18,6 +18,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/hrubymar10/aimebu/v2/internal/gitenv"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
@@ -48,6 +49,17 @@ func pruneBranchesCommand(ctx context.Context, args []string, stdin io.Reader, s
 	return 0
 }
 
+// pruneGit runs git in dir (or where the process is when dir is empty) without the repository-local variables git exports to hooks:
+// an inherited GIT_DIR must not point pruning at another repository than the one resolved here.
+func pruneGit(dir string, args ...string) *exec.Cmd {
+	if dir != "" {
+		args = append([]string{"-C", dir}, args...)
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Env = gitenv.WithoutRepository(os.Environ())
+	return cmd
+}
+
 // pruneBranchesRepo resolves --repo, or the main checkout of the repository the command runs in: the room worktrees live under
 // the main checkout, so running from inside one of them must not look in that worktree's own (empty) .aimebu.
 func pruneBranchesRepo(flagValue string) (string, error) {
@@ -59,7 +71,7 @@ func pruneBranchesRepo(flagValue string) (string, error) {
 		}
 		path = abs
 	} else {
-		out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+		out, err := pruneGit("", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 		if err != nil {
 			return "", fmt.Errorf("not inside a git repository (use --repo): %v", err)
 		}
@@ -67,7 +79,7 @@ func pruneBranchesRepo(flagValue string) (string, error) {
 		if filepath.Base(common) == ".git" {
 			path = filepath.Dir(common)
 		} else {
-			out, err = exec.Command("git", "rev-parse", "--show-toplevel").Output()
+			out, err = pruneGit("", "rev-parse", "--show-toplevel").Output()
 			if err != nil {
 				return "", fmt.Errorf("could not resolve the git toplevel (use --repo): %v", err)
 			}
@@ -295,7 +307,7 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 }
 
 func gitListBranches(repo string) ([]string, error) {
-	out, err := exec.Command("git", "-C", repo, "branch", "--format=%(refname:short)").Output()
+	out, err := pruneGit(repo, "branch", "--format=%(refname:short)").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +323,7 @@ func gitListBranches(repo string) ([]string, error) {
 // `git worktree list --porcelain` prints the full ref ("branch refs/heads/<name>"); the key is the short name. An error means the
 // set is unknown, and the caller stops.
 func checkedOutBranches(repo string) (map[string][]string, error) {
-	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output()
+	out, err := pruneGit(repo, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +362,12 @@ func (m *master) patchIDs() (map[string]bool, error) {
 
 // contains returns the branch tip it judged, and whether all the branch's commits are on master.
 func (m *master) contains(branch string) (string, bool) {
-	tipOut, err := exec.Command("git", "-C", m.repo, "rev-parse", "--verify", "refs/heads/"+branch).Output()
+	tipOut, err := pruneGit(m.repo, "rev-parse", "--verify", "refs/heads/"+branch).Output()
 	if err != nil {
 		return "", false
 	}
 	tip := strings.TrimSpace(string(tipOut))
-	out, err := exec.Command("git", "-C", m.repo, "rev-list", "master.."+tip).Output()
+	out, err := pruneGit(m.repo, "rev-list", "master.."+tip).Output()
 	if err != nil {
 		return "", false
 	}
@@ -378,7 +390,7 @@ func (m *master) contains(branch string) (string, bool) {
 
 // patchIDsOf pipes `git log <ref> -p` through `git patch-id`.
 func patchIDsOf(repo, ref string) (map[string]bool, error) {
-	logCmd := exec.Command("git", "-C", repo, "log", ref, "-p")
+	logCmd := pruneGit(repo, "log", ref, "-p")
 	pipe, err := logCmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -386,7 +398,7 @@ func patchIDsOf(repo, ref string) (map[string]bool, error) {
 	if err := logCmd.Start(); err != nil {
 		return nil, err
 	}
-	patchCmd := exec.Command("git", "-C", repo, "patch-id")
+	patchCmd := pruneGit(repo, "patch-id")
 	patchCmd.Stdin = pipe
 	out, err := patchCmd.Output()
 	if err != nil {
@@ -407,8 +419,8 @@ func patchIDsOf(repo, ref string) (map[string]bool, error) {
 }
 
 func commitPatchID(repo, sha string) (string, error) {
-	show := exec.Command("git", "-C", repo, "show", sha)
-	patch := exec.Command("git", "-C", repo, "patch-id")
+	show := pruneGit(repo, "show", sha)
+	patch := pruneGit(repo, "patch-id")
 	pipe, err := show.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -435,7 +447,7 @@ func commitPatchID(repo, sha string) (string, error) {
 // fallback never uses -D: it re-reads the checked-out set (the worktrees were removed just before) and deletes the ref only if it
 // still sits at the tip the plan judged, with `git update-ref -d <ref> <tip>`.
 func gitDeleteBranch(repo string, b branchPlan) error {
-	if err := exec.Command("git", "-C", repo, "branch", "-d", b.name).Run(); err == nil {
+	if err := pruneGit(repo, "branch", "-d", b.name).Run(); err == nil {
 		return nil
 	}
 	checkedOut, err := checkedOutBranches(repo)
@@ -445,7 +457,7 @@ func gitDeleteBranch(repo string, b branchPlan) error {
 	if len(checkedOut[b.name]) > 0 {
 		return fmt.Errorf("checked out in %s", strings.Join(checkedOut[b.name], ", "))
 	}
-	if out, err := exec.Command("git", "-C", repo, "update-ref", "-d", "refs/heads/"+b.name, b.tip).CombinedOutput(); err != nil {
+	if out, err := pruneGit(repo, "update-ref", "-d", "refs/heads/"+b.name, b.tip).CombinedOutput(); err != nil {
 		return fmt.Errorf("branch moved since the report or could not be deleted: %s", strings.TrimSpace(string(out)))
 	}
 	return nil

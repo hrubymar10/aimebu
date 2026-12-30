@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // Real-shaped room ids: the prefix "room_" is part of the id, in the database and in the directory name.
@@ -544,5 +546,76 @@ func TestPruneBranchesPrintsScanWarningsWithNothingToPrune(t *testing.T) {
 	}
 	if !strings.Contains(out, "Nothing to prune.") {
 		t.Fatalf("the nothing-to-prune line is missing:\n%s", out)
+	}
+}
+
+// prune-branches resolves and inspects the repository with its own -C path, never an inherited GIT_DIR.
+func TestPruneGitIgnoresInheritedGitDir(t *testing.T) {
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "config", "user.name", "Prune")
+	git(t, repo, "config", "user.email", "prune@example.invalid")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, repo, "branch", "repo-branch")
+	decoy := t.TempDir()
+	git(t, decoy, "init", "-q")
+	git(t, decoy, "config", "user.name", "Decoy")
+	git(t, decoy, "config", "user.email", "decoy@example.invalid")
+	git(t, decoy, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, decoy, "branch", "decoy-branch")
+	t.Setenv("GIT_DIR", filepath.Join(decoy, ".git"))
+	branches, err := gitListBranches(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(branches, ",")
+	if !strings.Contains(joined, "repo-branch") || strings.Contains(joined, "decoy-branch") {
+		t.Fatalf("gitListBranches = %v, want the repo's branches only", branches)
+	}
+}
+
+func writeHeldRefusingHook(t *testing.T, hooks string) {
+	t.Helper()
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nwhile read old new ref; do\n  case \"$ref\" in\n    refs/heads/held/*) echo \"refused held ref $ref\" >&2; exit 1 ;;\n  esac\ndone\nexit 0\n"
+	if err := testenv.WriteExecutable(filepath.Join(hooks, "reference-transaction"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func heldHookTestRepo(t *testing.T) (repo, hooks string) {
+	t.Helper()
+	repo = t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "config", "user.name", "Hooks")
+	git(t, repo, "config", "user.email", "hooks@example.invalid")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	git(t, repo, "branch", "held/b")
+	hooks = t.TempDir()
+	writeHeldRefusingHook(t, hooks)
+	return repo, hooks
+}
+
+func TestPruneGitKeepsReferenceTransactionHookFromConfig(t *testing.T) {
+	for _, carrier := range []string{"count", "parameters"} {
+		t.Run(carrier, func(t *testing.T) {
+			repo, hooks := heldHookTestRepo(t)
+			switch carrier {
+			case "count":
+				t.Setenv("GIT_CONFIG_COUNT", "1")
+				t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+				t.Setenv("GIT_CONFIG_VALUE_0", hooks)
+			case "parameters":
+				t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath="+hooks+"'")
+			}
+			if out, err := pruneGit(repo, "branch", "-D", "held/b").CombinedOutput(); err == nil {
+				t.Fatalf("pruneGit deleted held/b despite the caller's reference-transaction hook: %s", out)
+			}
+			if out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/held/b").CombinedOutput(); err != nil {
+				t.Fatalf("held/b did not survive: %v %s", err, out)
+			}
+		})
 	}
 }

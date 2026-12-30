@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
+	"github.com/hrubymar10/aimebu/v2/internal/gitenv"
 )
 
 // Status is what one check concluded. State is "available" (the newest release
@@ -79,6 +80,7 @@ func channelFromEnvironment(configRoot string) string {
 // wrapper's own (no credential, passphrase or host-key prompt; an ssh configured
 // through GIT_SSH_COMMAND is left alone).
 func gitEnv(base []string) []string {
+	base = gitenv.WithoutRepository(base)
 	ssh := "ssh -o BatchMode=yes"
 	for _, entry := range base {
 		if value, ok := strings.CutPrefix(entry, "GIT_SSH_COMMAND="); ok && value != "" {

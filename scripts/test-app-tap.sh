@@ -3,6 +3,7 @@
 # signed and verified commit, the single push, the no-op for an up-to-date cask, the local-zip sha check, and the
 # preflight failures. It cannot prove that GitHub accepted a real push: the literal make app-tap on the owner's Mac does that.
 set -euo pipefail
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/aimebu-test-app-tap.XXXXXXXX")" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
