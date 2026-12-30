@@ -1,7 +1,8 @@
 // Package ccsessions finds the Claude Code sessions a machine already has, so that one of them can be continued as an aimebu agent. It reads
 // only names and a bounded head and tail of each transcript, never a whole one, and it writes only in Copy. The other exception is Attribute, which
 // streams whole transcripts but keeps only ids (see attribute.go). Claude keeps a session as a JSONL
-// transcript under <config dir>/projects/<working folder, every non-alphanumeric turned into "-">/<session id>.jsonl, and registers each
+// transcript under <config dir>/projects/<working folder, every non-alphanumeric turned into "-", a long folder shortened with a hash>/
+// <session id>.jsonl, and registers each
 // running interactive process in <config dir>/sessions/<pid>.json.
 package ccsessions
 
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/goccy/go-json"
 )
@@ -91,10 +93,67 @@ func ConfigDirWith(refs map[string]string) string {
 	return filepath.Join(home, ".claude")
 }
 
-var nonAlphanumeric = regexp.MustCompile(`[^a-zA-Z0-9]`)
+// folderNameUnits is how long a working folder may spell before Claude shortens its transcript directory and adds a hash: past it the
+// directory name is the first 200 characters of the dashed spelling, a dash, and a hash of the whole folder. Claude measures the length
+// and cuts in UTF-16 code units (a character outside the basic plane counts as two), and so does the rule here.
+const folderNameUnits = 200
 
-// FolderName is how Claude names a working folder's transcript directory: every character that is not a letter or a digit becomes a dash.
-func FolderName(cwd string) string { return nonAlphanumeric.ReplaceAllString(cwd, "-") }
+// FolderName is how Claude names a working folder's transcript directory: every character that is not a letter or a digit becomes a dash,
+// and a folder whose dashed spelling would run past folderNameUnits characters is shortened to the first folderNameUnits of them with a
+// dash and a hash of the whole folder appended, so `claude --resume` started in the folder still finds the directory. The hash is the
+// base-36 spelling of the absolute value of a signed 32-bit sum that starts at zero and carries each UTF-16 code unit of the folder
+// forward as sum*31+unit; it is computed over the folder as it is spelled, before any character is dashed.
+func FolderName(cwd string) string {
+	units := utf16.Encode([]rune(cwd))
+	if len(units) <= folderNameUnits {
+		return dashName(units)
+	}
+	return dashName(units[:folderNameUnits]) + "-" + folderNameHash(units)
+}
+
+// FolderNamePlain is the dashed spelling of a folder without the shortening, the way Claude named it before it added the hash: Scan looks
+// for directories under both names, because a transcript saved by a version without the rule sits under the plain one.
+func FolderNamePlain(cwd string) string { return dashName(utf16.Encode([]rune(cwd))) }
+
+// dashName spells units the way Claude names a directory: a letter or a digit stays, every other unit becomes a dash.
+func dashName(units []uint16) string {
+	var b strings.Builder
+	b.Grow(len(units))
+	for _, u := range units {
+		switch {
+		case u >= 'a' && u <= 'z', u >= 'A' && u <= 'Z', u >= '0' && u <= '9':
+			b.WriteByte(byte(u))
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// folderNameHash is the hash Claude appends to a shortened directory name, spelled in base 36 without padding.
+func folderNameHash(units []uint16) string {
+	h := int32(0)
+	for _, u := range units {
+		h = h*31 + int32(u)
+	}
+	v := uint32(h)
+	if h < 0 {
+		v = uint32(-int64(h))
+	}
+	if v == 0 {
+		return "0"
+	}
+	var digits [7]byte
+	i := len(digits)
+	for v > 0 {
+		i--
+		digits[i] = base36[v%36]
+		v /= 36
+	}
+	return string(digits[i:])
+}
+
+const base36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{7,63}$`)
 
@@ -128,7 +187,11 @@ func Scan(configDir string, folders ...string) (Result, error) {
 			return Result{}, errors.New("a configuration folder and an absolute project folder are required")
 		}
 		folders[i] = filepath.Clean(folder)
-		prefixes = append(prefixes, FolderName(folders[i]))
+		// A transcript directory is named for the folder it was made in: the dashed spelling, or, when that runs long, its first
+		// folderNameUnits characters with a dash and a hash of the whole folder. A version of Claude without the shortening left the
+		// whole dashed spelling, so both names are looked for; a sibling folder that shares the dashed prefix is weeded out later, by
+		// the working folder its transcripts record.
+		prefixes = append(prefixes, FolderName(folders[i]), FolderNamePlain(folders[i]))
 	}
 	result := Result{Sessions: []Session{}}
 	root := filepath.Join(configDir, "projects")
