@@ -530,27 +530,7 @@ func (tx *Tx) failoverDispatcherLocked(dispatcherID, trigger, marker string) (Di
 // lost or revoked dispatcher that still owns a room, agent, open item or open
 // stall round is failed over once.
 func (s *Store) SweepDispatcherFailovers(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.id FROM agent a JOIN role r ON r.id=a.role_id
-		WHERE r.role_key='dispatcher' AND (a.desired='stopped' OR a.observed='lost' OR a.revoked_at IS NOT NULL)
-		AND (EXISTS(SELECT 1 FROM room ro WHERE ro.assigner_agent_id=a.id AND NOT `+routingRoomKeySQL("ro.team_flow_room_key")+`)
-			OR EXISTS(SELECT 1 FROM agent ag WHERE ag.assigner_agent_id=a.id)
-			OR EXISTS(SELECT 1 FROM inbox_item i WHERE i.state='open' AND i.recovery_lead_id=a.id)
-			OR EXISTS(SELECT 1 FROM dispatcher_round dr WHERE dr.dispatcher_id=a.id AND dr.superseded_at IS NULL AND dr.canceled_at IS NULL))
-		ORDER BY a.id`)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
+	ids, err := s.dispatcherFailoverCandidates(ctx)
 	if err != nil {
 		return err
 	}
@@ -563,6 +543,93 @@ func (s *Store) SweepDispatcherFailovers(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// dispatcherFailoverAvailabilitySQL selects the sweep's candidates by
+// availability alone: no ownership subqueries, so the statement touches only
+// agent and role. Ownership is checked for these candidates only, by the flat
+// per-source queries below.
+const dispatcherFailoverAvailabilitySQL = `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+	WHERE r.role_key='dispatcher' AND (a.desired='stopped' OR a.observed='lost' OR a.revoked_at IS NOT NULL)
+	ORDER BY a.id`
+
+// The sweep's ownership checks, one flat query per source table. Each is the
+// bulk form of one EXISTS arm of the candidate query the sweep ran before the
+// split: the same conditions, minus the per-row agent reference, which moves
+// into the intersection with the candidates. The room and agent indexes on
+// the ownership columns (room_assigner, agent_assigner) lead with project_id,
+// so they cannot serve an assigner-only predicate, and inbox_item has none on
+// recovery_lead_id: evaluating the EXISTS per agent row scanned each table
+// once per agent; the flat forms scan each table once per sweep and let the
+// sweep intersect the small candidate set in Go instead. The sweep tests pin
+// the split's candidates against that earlier per-row query.
+var dispatcherFailoverOwnedRoomsSQL = `SELECT DISTINCT assigner_agent_id FROM room WHERE assigner_agent_id IS NOT NULL
+	AND NOT ` + routingRoomKeySQL("team_flow_room_key")
+
+const dispatcherFailoverOwnedAgentsSQL = `SELECT DISTINCT assigner_agent_id FROM agent WHERE assigner_agent_id IS NOT NULL`
+
+const dispatcherFailoverOpenItemsSQL = `SELECT DISTINCT recovery_lead_id FROM inbox_item WHERE state='open' AND recovery_lead_id IS NOT NULL`
+
+const dispatcherFailoverLiveRoundsSQL = `SELECT DISTINCT dispatcher_id FROM dispatcher_round WHERE superseded_at IS NULL AND canceled_at IS NULL`
+
+// dispatcherFailoverCandidates returns the agents the sweep fails over, in id
+// order: the stopped, lost or revoked dispatchers that still own a room, a
+// live agent, an open item or an open stall round. The availability pass runs
+// first and the ownership checks run for its candidates only.
+func (s *Store) dispatcherFailoverCandidates(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, dispatcherFailoverAvailabilitySQL)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	owned := map[string]bool{}
+	for _, query := range []string{
+		dispatcherFailoverOwnedRoomsSQL,
+		dispatcherFailoverOwnedAgentsSQL,
+		dispatcherFailoverOpenItemsSQL,
+		dispatcherFailoverLiveRoundsSQL,
+	} {
+		rows, err := s.db.QueryContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			owned[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	var ids []string
+	for _, id := range candidates {
+		if owned[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // DispatcherPairClose is the result of closing one dispatcher pair.

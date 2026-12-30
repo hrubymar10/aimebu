@@ -496,6 +496,28 @@ var sweepPreservedWorktrees = func(s *Server, ctx context.Context) {
 // server start: the field's zero time makes time.Since report it due at once). A var so a test can shorten it.
 var worktreeRecheckInterval = time.Hour
 
+// slowRecoverySweepLogAfter is the duration a recovery-block sweep may take
+// before Dispatcher.Run logs it by name. The recovery sweeps share the
+// store's single writer connection, so a sweep over it delays every other
+// frame; a var so a test can lower it. 250 ms is far above a healthy sweep
+// and far below the seconds a bad one used to hold the connection.
+var slowRecoverySweepLogAfter = 250 * time.Millisecond
+
+// runRecoverySweep runs one sweep of the recovery block and logs the slow
+// ones by name and duration: the sweeps share the store's single writer
+// connection, so one slow sweep delays every other frame, and the log line is
+// how a slow sweep is seen without a profiler attached.
+func (d *Dispatcher) runRecoverySweep(ctx context.Context, name string, fn func() error, onError func(error)) {
+	start := time.Now()
+	err := fn()
+	if elapsed := time.Since(start); elapsed >= slowRecoverySweepLogAfter {
+		log.Printf("recovery sweep %s took %s", name, elapsed)
+	}
+	if err != nil && ctx.Err() == nil {
+		onError(err)
+	}
+}
+
 // startWorktreeRecheck runs the re-check in a goroutine of its own, one at a time, under the maintenance read lock like
 // the close sweep: it asks machines about preserved worktrees, and a slow or silent machine must not hold the dispatch
 // pass. A pass that finds the close sweep (or another re-check) still running starts none and reports false, so the caller
@@ -615,30 +637,17 @@ func (d *Dispatcher) Run(ctx context.Context, fallback time.Duration, caller fun
 		if !d.Server.maintenance.Load() && time.Since(lastRecoverySweep) >= 10*time.Second {
 			d.Server.maintenanceMu.RLock()
 			if !d.Server.maintenance.Load() {
-				if err := d.Server.Store.SweepWorkerRecoveries(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if err := d.Server.Store.SweepWorkerAsks(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if err := d.Server.Store.SweepDispatcherFailovers(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if err := d.Server.Store.SettleOrphanedInbox(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if _, err := d.Server.Store.RepairOrphanedRecoveryBlocks(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if err := d.Server.sweepUnconfirmedCommands(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if err := d.Server.sweepLostCommands(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
-				if err := d.Server.sweepMultipleActiveInstances(ctx); err != nil && ctx.Err() == nil {
-					onError(err)
-				}
+				d.runRecoverySweep(ctx, "SweepWorkerRecoveries", func() error { return d.Server.Store.SweepWorkerRecoveries(ctx) }, onError)
+				d.runRecoverySweep(ctx, "SweepWorkerAsks", func() error { return d.Server.Store.SweepWorkerAsks(ctx) }, onError)
+				d.runRecoverySweep(ctx, "SweepDispatcherFailovers", func() error { return d.Server.Store.SweepDispatcherFailovers(ctx) }, onError)
+				d.runRecoverySweep(ctx, "SettleOrphanedInbox", func() error { return d.Server.Store.SettleOrphanedInbox(ctx) }, onError)
+				d.runRecoverySweep(ctx, "RepairOrphanedRecoveryBlocks", func() error {
+					_, err := d.Server.Store.RepairOrphanedRecoveryBlocks(ctx)
+					return err
+				}, onError)
+				d.runRecoverySweep(ctx, "sweepUnconfirmedCommands", func() error { return d.Server.sweepUnconfirmedCommands(ctx) }, onError)
+				d.runRecoverySweep(ctx, "sweepLostCommands", func() error { return d.Server.sweepLostCommands(ctx) }, onError)
+				d.runRecoverySweep(ctx, "sweepMultipleActiveInstances", func() error { return d.Server.sweepMultipleActiveInstances(ctx) }, onError)
 			}
 			d.Server.maintenanceMu.RUnlock()
 			lastRecoverySweep = time.Now()
