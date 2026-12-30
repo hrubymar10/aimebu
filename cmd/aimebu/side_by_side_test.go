@@ -188,9 +188,14 @@ func startSideBySide(t *testing.T) *sideBySide {
 			len(held), instanceSummary(held), tailOfFile(serverLogPath(s.root), 80), tailOfFile(filepath.Join(s.root, "supervisor", "aimebu.log"), 40))
 	}
 	s.oldPID, s.oldJournal = held[0].pid, held[0].path
-	// A native job of the same agent, started the way its toolbox starts it: an HTTP call with the agent's key.
-	key, err := auth.NewService(db).IssueAgentKey(ctx, s.oldAgent)
-	if err != nil {
+	// A native job of the same agent, started the way its toolbox starts it: an HTTP call with the agent's key. The key issue is a direct
+	// write of the test process while the server runs, so it goes through retryBusy like every other such write.
+	var key string
+	if err := retryBusy(func() error {
+		var keyErr error
+		key, keyErr = auth.NewService(db).IssueAgentKey(ctx, s.oldAgent)
+		return keyErr
+	}); err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{"cmd": "while [ ! -f " + s.jobGate + " ]; do sleep 0.1; done; echo job-finished", "room_id": s.roomID, "label": "long"})
@@ -329,17 +334,51 @@ func TestSideBySideCrashedOldInstanceIsFinishedByADrainInstance(t *testing.T) {
 	s.waitFor("the new instance to answer", 60*time.Second, func() bool { return s.newAnswered(s.newAgent, s.newMessage) })
 }
 
-// insertMessageRetryingBusy writes a message through the test's own store while the server (another process) writes the same database.
-// The store's write transaction is a deferred one: it reads first (the reply parent, mentions) and then writes, so when the server commits
+// retryBusy runs fn the way the test, the database's second writer, must while the server (another process) writes the same database. The
+// store's write transactions are deferred ones: they read first (the reply parent, mentions) and then write, so when the server commits
 // in between, SQLite refuses the upgrade at once with SQLITE_BUSY_SNAPSHOT ("database is locked (517)") and the busy timeout does not apply.
-// The store has one writer process in production, so the test, as the second writer, retries the whole transaction the way a second writer must.
-func insertMessageRetryingBusy(db *store.Store, message store.Message) (store.Message, error) {
+// The store has one writer process in production, so the test, as the second writer, retries the whole operation the way a second writer must.
+func retryBusy(fn func() error) error {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		stored, err := db.InsertMessage(context.Background(), message)
+		err := fn()
 		if err == nil || !strings.Contains(err.Error(), "database is locked") || time.Now().After(deadline) {
-			return stored, err
+			return err
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// insertMessageRetryingBusy writes a message through the test's own store through retryBusy.
+func insertMessageRetryingBusy(db *store.Store, message store.Message) (store.Message, error) {
+	var stored store.Message
+	err := retryBusy(func() error {
+		var insertErr error
+		stored, insertErr = db.InsertMessage(context.Background(), message)
+		return insertErr
+	})
+	return stored, err
+}
+
+// The helper retries a write that the server locked out and lets every other error through at once, without touching the database.
+func TestRetryBusyHelperRetriesLocked(t *testing.T) {
+	calls := 0
+	err := retryBusy(func() error {
+		calls++
+		if calls < 3 {
+			return fmt.Errorf("write failed: database is locked (5) (SQLITE_BUSY)")
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("a locked write must be retried: calls=%d err=%v", calls, err)
+	}
+	calls = 0
+	other := retryBusy(func() error {
+		calls++
+		return fmt.Errorf("FOREIGN KEY constraint failed")
+	})
+	if other == nil || calls != 1 {
+		t.Fatalf("another error must not be retried: calls=%d err=%v", calls, other)
 	}
 }
