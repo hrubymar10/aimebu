@@ -48,6 +48,7 @@ type agentCreateRoomRequest struct {
 type agentCloseRoomRequest struct {
 	LifecycleRev int64 `json:"lifecycle_rev"`
 	Cascade      bool  `json:"cascade"`
+	Force        bool  `json:"force"`
 }
 
 func (s *Server) agentToolCreateRoom(w http.ResponseWriter, r *http.Request) {
@@ -186,8 +187,9 @@ func (s *Server) agentToolCloseRoom(w http.ResponseWriter, r *http.Request) {
 			RoomID       string `json:"room_id"`
 			LifecycleRev int64  `json:"lifecycle_rev"`
 			Cascade      bool   `json:"cascade"`
-		}{roomID, req.LifecycleRev, req.Cascade})}, func(tx *store.Tx) (string, error) {
-		room, controls, err := tx.CloseTaskRoomAsTool(roomID, caller.ID, req.LifecycleRev, req.Cascade, closingTurnID)
+			Force        bool   `json:"force"`
+		}{roomID, req.LifecycleRev, req.Cascade, req.Force})}, func(tx *store.Tx) (string, error) {
+		room, controls, err := tx.CloseTaskRoomAsToolWithForce(roomID, caller.ID, req.LifecycleRev, req.Cascade, req.Force, closingTurnID)
 		if err != nil {
 			return "", err
 		}

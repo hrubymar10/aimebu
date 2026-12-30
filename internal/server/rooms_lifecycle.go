@@ -117,6 +117,10 @@ func roomLifecycleError(w http.ResponseWriter, err error) {
 		var leadHome *store.LeadHomeRoomError
 		_ = errors.As(err, &leadHome)
 		apiError(w, 409, "lead_home_room", leadHome.Error())
+	case errors.As(err, new(*store.RoomAgentsBusyError)):
+		var busy *store.RoomAgentsBusyError
+		_ = errors.As(err, &busy)
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "room_agents_busy", "message": busy.Error(), "workers": busy.Workers})
 	case errors.Is(err, store.ErrTrackClosed):
 		apiError(w, 409, "track_closed", "this dispatcher's track was closed; it cannot be resumed")
 	case errors.Is(err, store.ErrOpenChildren):

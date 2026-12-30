@@ -141,9 +141,10 @@ var catalog = []tool{
 		"body":        map[string]string{"type": "string"},
 		"request_key": map[string]string{"type": "string"},
 	}, "required": []string{"target_user", "body", "request_key"}}},
-	{"close_room", "Active lead, or the flow's coordinator (the dispatcher). Archive a task room you belong to or created using its lifecycle_rev; closure includes a 30-second grace period, and the answer carries grace_seconds and closes_at, the end of the grace period at the latest (a room with nothing holding the close closes sooner, and resume_agent can still cancel or reopen in that window and after it). A room that is an active lead's or dispatcher's home room — or, with cascade, a descendant room that is one — is refused (409 lead_home_room, naming the agent). Close children first or set cascade. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"close_room", "Active lead, or the flow's coordinator (the dispatcher). Archive a task room you belong to or created using its lifecycle_rev; closure includes a 30-second grace period, and the answer carries grace_seconds and closes_at, the end of the grace period at the latest (a room with nothing holding the close closes sooner, and resume_agent can still cancel or reopen in that window and after it). Closing is refused with 409 room_agents_busy, changing nothing and listing each worker, its other open room and whether a turn or command keeps it busy, when it would stop a worker busy in another open room; a worker busy only in the room being closed does not block. Wait and close later, or repeat with force: true to stop those workers. A room that is an active lead's or dispatcher's home room — or, with cascade, a descendant room that is one — is refused (409 lead_home_room, naming the agent). Close children first or set cascade. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"room_id": map[string]string{"type": "string"}, "lifecycle_rev": map[string]string{"type": "integer"},
-		"cascade": map[string]string{"type": "boolean"}, "request_key": map[string]string{"type": "string"},
+		"cascade": map[string]string{"type": "boolean"}, "force": map[string]string{"type": "boolean", "description": "Close anyway and stop workers that are busy in other open rooms"},
+		"request_key": map[string]string{"type": "string"},
 	}, "required": []string{"room_id", "lifecycle_rev", "request_key"}}},
 	{"add_agent_to_room", "Active lead or dispatcher only. Add an existing active agent of your project to an open task room. Joining does not wake the agent; mention them in a later message to give them work. Repeating an active membership returns joined false without another notice.", map[string]any{"type": "object", "properties": map[string]any{
 		"room_id": map[string]string{"type": "string"}, "agent_id": map[string]string{"type": "string"},
@@ -699,9 +700,13 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if len(args["cascade"]) > 0 && json.Unmarshal(args["cascade"], &cascade) != nil {
 			return toolResult("cascade must be a boolean", true)
 		}
+		var force bool
+		if len(args["force"]) > 0 && json.Unmarshal(args["force"], &force) != nil {
+			return toolResult("force must be a boolean", true)
+		}
 		method, path = http.MethodPost, "/api/agent/rooms/"+roomID+"/close"
 		requestKey = getString("request_key")
-		body = map[string]any{"lifecycle_rev": rev, "cascade": cascade}
+		body = map[string]any{"lifecycle_rev": rev, "cascade": cascade, "force": force}
 	case "add_agent_to_room":
 		roomID, agentID := getString("room_id"), getString("agent_id")
 		if !strings.HasPrefix(roomID, "room_") || !strings.HasPrefix(agentID, "agt_") {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 )
@@ -33,6 +34,30 @@ type LeadHomeRoomError struct{ Slugs []string }
 func (e *LeadHomeRoomError) Error() string {
 	return "this room cannot be closed while it is " + strings.Join(e.Slugs, ", ") +
 		"'s home room (an active lead or dispatcher whose resume would be refused)"
+}
+
+// RoomBusyWorker names one worker and the other open room that keeps a close
+// from proceeding: a pending or running turn, or an open run command, in a
+// room that is not itself being closed by the same call.
+type RoomBusyWorker struct {
+	AgentID   string `json:"agent_id"`
+	AgentSlug string `json:"agent_slug"`
+	RoomID    string `json:"room_id"`
+	RoomTitle string `json:"room_title"`
+	Kind      string `json:"kind"`
+}
+
+// RoomAgentsBusyError refuses an agent close that would stop a worker busy in
+// another open room. Workers lists every blocking worker, room and kind.
+type RoomAgentsBusyError struct{ Workers []RoomBusyWorker }
+
+func (e *RoomAgentsBusyError) Error() string {
+	parts := make([]string, 0, len(e.Workers))
+	for _, worker := range e.Workers {
+		parts = append(parts, fmt.Sprintf("%s (%s) in %s (%s): %s", worker.AgentSlug, worker.AgentID, worker.RoomID, worker.RoomTitle, worker.Kind))
+	}
+	return "closing this room would stop workers busy in other open rooms: " + strings.Join(parts, ", ") +
+		"; wait for them to finish and close later, or repeat with force: true to stop them"
 }
 
 type RoomCloseFailure struct {
@@ -78,6 +103,10 @@ func (tx *Tx) beginRoomClose(id, actor string, rev int64, cascade bool, closingT
 }
 
 func (tx *Tx) beginRoomCloseWithPermission(id, actor string, rev int64, cascade, forDeletion bool, closingTurnID string) (controls []AgentCard, err error) {
+	return tx.beginRoomCloseWithOptions(id, actor, rev, cascade, forDeletion, false, false, closingTurnID)
+}
+
+func (tx *Tx) beginRoomCloseWithOptions(id, actor string, rev int64, cascade, forDeletion, checkBusy, force bool, closingTurnID string) (controls []AgentCard, err error) {
 	controls = []AgentCard{}
 	err = func() error {
 		var projectID, kind, lifecycle string
@@ -139,6 +168,21 @@ func (tx *Tx) beginRoomCloseWithPermission(id, actor string, rev int64, cascade,
 				if x.id != id && x.lifecycle != "closed" {
 					return ErrOpenChildren
 				}
+			}
+		}
+		closingIDs := make([]string, 0, len(targets))
+		for _, x := range targets {
+			if x.lifecycle == "open" && (cascade || x.id == id) {
+				closingIDs = append(closingIDs, x.id)
+			}
+		}
+		if checkBusy && !force {
+			busy, err := tx.roomCloseBusyWorkers(closingIDs)
+			if err != nil {
+				return err
+			}
+			if len(busy) > 0 {
+				return &RoomAgentsBusyError{Workers: busy}
 			}
 		}
 		var stopped []stoppedSchedule
@@ -343,7 +387,109 @@ func (tx *Tx) noticeScheduleStopped(projectID string, item stoppedSchedule) erro
 	return nil
 }
 
+// roomCloseBusyWorkers lists workers this close would stop that are busy in
+// another open room: a pending or running turn, or an open run command. Rooms
+// in closingIDs are closing in this same call and do not count.
+func (tx *Tx) roomCloseBusyWorkers(closingIDs []string) ([]RoomBusyWorker, error) {
+	if len(closingIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(closingIDs)), ",")
+	type worker struct{ id, slug string }
+	seen := map[string]bool{}
+	workers := []worker{}
+	for _, roomID := range closingIDs {
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT a.id,a.slug FROM agent a
+			JOIN room_member m ON m.member_kind='agent' AND m.member_id=a.id AND m.room_id=? AND m.left_at IS NULL
+			WHERE a.home_room_id=? AND a.desired<>'stopped' ORDER BY a.id`, roomID, roomID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item worker
+			if err := rows.Scan(&item.id, &item.slug); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !seen[item.id] {
+				seen[item.id] = true
+				workers = append(workers, item)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	excludeArgs := make([]any, len(closingIDs))
+	for i, id := range closingIDs {
+		excludeArgs[i] = id
+	}
+	busy := []RoomBusyWorker{}
+	for _, item := range workers {
+		turnRows, err := tx.tx.QueryContext(tx.ctx, `SELECT t.room_id,r.title FROM turn t JOIN room r ON r.id=t.room_id
+			WHERE t.agent_id=? AND t.exec IN ('pending','running') AND r.lifecycle='open'
+			AND t.room_id NOT IN (`+placeholders+`) ORDER BY t.room_id`, append([]any{item.id}, excludeArgs...)...)
+		if err != nil {
+			return nil, err
+		}
+		for turnRows.Next() {
+			var roomID, title string
+			if err := turnRows.Scan(&roomID, &title); err != nil {
+				turnRows.Close()
+				return nil, err
+			}
+			busy = append(busy, RoomBusyWorker{AgentID: item.id, AgentSlug: item.slug, RoomID: roomID, RoomTitle: title, Kind: "turn"})
+		}
+		err = turnRows.Err()
+		turnRows.Close()
+		if err != nil {
+			return nil, err
+		}
+		commandRows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT c.room_id,r.title FROM command_job c JOIN room r ON r.id=c.room_id
+			WHERE c.agent_id=? AND c.state IN ('queued','running') AND r.lifecycle='open'
+			AND c.room_id NOT IN (`+placeholders+`) ORDER BY c.room_id`, append([]any{item.id}, excludeArgs...)...)
+		if err != nil {
+			return nil, err
+		}
+		for commandRows.Next() {
+			var roomID, title string
+			if err := commandRows.Scan(&roomID, &title); err != nil {
+				commandRows.Close()
+				return nil, err
+			}
+			busy = append(busy, RoomBusyWorker{AgentID: item.id, AgentSlug: item.slug, RoomID: roomID, RoomTitle: title, Kind: "command"})
+		}
+		err = commandRows.Err()
+		commandRows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.SliceStable(busy, func(i, j int) bool {
+		if busy[i].AgentID != busy[j].AgentID {
+			return busy[i].AgentID < busy[j].AgentID
+		}
+		if busy[i].Kind != busy[j].Kind {
+			return busy[i].Kind == "turn"
+		}
+		return busy[i].RoomID < busy[j].RoomID
+	})
+	return busy, nil
+}
+
 func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool, closingTurnID string) (Room, []AgentCard, error) {
+	return tx.closeTaskRoomAsTool(id, actor, rev, cascade, false, closingTurnID)
+}
+
+// CloseTaskRoomAsToolWithForce is CloseTaskRoomAsTool with the force choice:
+// true closes as before and stops workers busy in other open rooms.
+func (tx *Tx) CloseTaskRoomAsToolWithForce(id, actor string, rev int64, cascade, force bool, closingTurnID string) (Room, []AgentCard, error) {
+	return tx.closeTaskRoomAsTool(id, actor, rev, cascade, force, closingTurnID)
+}
+
+func (tx *Tx) closeTaskRoomAsTool(id, actor string, rev int64, cascade, force bool, closingTurnID string) (Room, []AgentCard, error) {
 	var wasOpen bool
 	var kind, flowKey, projectID, title, purpose string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open',kind,team_flow_room_key,project_id,title,COALESCE(purpose,'') FROM room WHERE id=?`, id).Scan(&wasOpen, &kind, &flowKey, &projectID, &title, &purpose); err != nil {
@@ -437,7 +583,7 @@ func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool, clo
 		}
 		return Room{}, nil, &LeadHomeRoomError{Slugs: slugs}
 	}
-	controls, err := tx.beginRoomClose(id, actor, rev, cascade, closingTurnID)
+	controls, err := tx.beginRoomCloseWithOptions(id, actor, rev, cascade, false, true, force, closingTurnID)
 	if err != nil {
 		return Room{}, nil, err
 	}
