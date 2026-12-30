@@ -185,11 +185,13 @@ is not a terminal (so `aimebu agent-tools`, pipes and services never check).
 
 A channel chooses what the update follows:
 
-- `stable` follows the newest annotated tag of the running checkout's major
+- `stable` follows the newest release tag of the running checkout's major
   (`v2.x.y` while running `v2.*`), releases only. `prerelease` follows the
-  newest annotated tag of the major including prereleases (`-alpha.N`,
+  newest release tag of the major including prereleases (`-alpha.N`,
   `-beta.N`, `-rc.N`, which order `alpha.9 < alpha.10 < beta.1 < rc.1 <
-  release`). Lightweight tags are never targets. When the remote has no tag of
+  release`). Annotated and plain (lightweight) tags are both targets: a plain
+  tag's target is its own commit, an annotated tag's is its peeled commit.
+  When the remote has no tag of
   the running major on the channel, the state is `no-release` and nothing
   moves.
 - `edge` follows the remote's default branch and `edge:<branch>` follows that

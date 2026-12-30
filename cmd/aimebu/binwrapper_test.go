@@ -504,14 +504,15 @@ func TestBinWrapperUpdateKeepsThePreviousVersionWhenTheNewSourceDoesNotBuild(t *
 	}
 }
 
-// The release channels: the clone follows annotated tags of the running major instead
-// of the default branch. The remotes here hold the shared tag table from
-// internal/updatecheck, so the bash ordering cannot drift from the Go one.
+// The release channels: the clone follows release tags (annotated or plain) of the
+// running major instead of the default branch. The remotes here hold the shared tag
+// table from internal/updatecheck, so the bash ordering cannot drift from the Go one.
 
 // binWrapperWithTaggedRemote returns a clone detached at the annotated tag v2.0.0 whose
-// origin is a bare remote holding that tag, plus a function that publishes a new
-// annotated tag (on a new commit whose stand-in prints the marker).
-func binWrapperWithTaggedRemote(t *testing.T) (repo string, env []string, script string, pushTag func(tag, marker string)) {
+// origin is a bare remote holding that tag, plus a function that publishes a new tag
+// (on a new commit whose stand-in prints the marker); a plain true third argument
+// makes it a plain (lightweight) tag, the kind a GitHub release page creates.
+func binWrapperWithTaggedRemote(t *testing.T) (repo string, env []string, script string, pushTag func(tag, marker string, plain ...bool)) {
 	t.Helper()
 	repo, env = binWrapperRepo(t, "v2.0.0")
 	env = withGitTransportShim(t, env)
@@ -526,19 +527,24 @@ func binWrapperWithTaggedRemote(t *testing.T) (repo string, env []string, script
 	gitIn(t, repo, env, "branch", "-M", "trunk")
 	gitIn(t, repo, env, "remote", "add", "origin", remote)
 	gitIn(t, repo, env, "push", "-q", "origin", "trunk")
-	// The remote's v2.0.0 must be annotated even though the clone's own tag is not:
-	// only annotated tags are ever targets.
+	// The remote's v2.0.0 is annotated, as a release made with `git tag -a` is;
+	// the clone's own tag is a plain one and that does not matter: a checkout is
+	// classified against the remote's tags, never its own.
 	other := filepath.Join(t.TempDir(), "other")
 	gitIn(t, filepath.Dir(other), env, "clone", "-q", remote, other)
 	gitIn(t, other, env, "tag", "-a", "v2.0.0", "-m", "v2.0.0")
 	gitIn(t, other, env, "push", "-q", "origin", "v2.0.0")
-	pushTag = func(tag, marker string) {
+	pushTag = func(tag, marker string, plain ...bool) {
 		t.Helper()
 		if marker != "" {
 			setBinWrapperSource(t, other, marker)
 			gitIn(t, other, env, "commit", "-q", "-am", "publish "+tag)
 		}
-		gitIn(t, other, env, "tag", "-a", tag, "-m", tag)
+		if len(plain) > 0 && plain[0] {
+			gitIn(t, other, env, "tag", tag)
+		} else {
+			gitIn(t, other, env, "tag", "-a", tag, "-m", tag)
+		}
 		gitIn(t, other, env, "push", "-q", "origin", tag)
 	}
 	script = filepath.Join(repo, "bin", "aimebu")
@@ -568,7 +574,7 @@ func TestBinWrapperComputedDefaultChannelFollowsTheTags(t *testing.T) {
 	apply := append(env, "AIMEBU_UPDATE_CHECK=apply", "AIMEBU_UPDATE_INTERVAL_HOURS=0")
 
 	// With no stable tag of major 2 on the remote the computed default is prerelease,
-	// and the newest annotated tag of the running major is the one it sits on: current.
+	// and the newest release tag of the running major is the one it sits on: current.
 	if out, errs := runBinWrapper(t, script, apply, "run"); out != "one aimebu v2.0.0 [run]" || errs != "" {
 		t.Fatalf("current run: out=%q stderr=%q", out, errs)
 	}
@@ -705,19 +711,45 @@ func TestBinWrapperChannelFileUsesWholeTrimmedContent(t *testing.T) {
 	}
 }
 
-func TestBinWrapperIgnoresLightweightTags(t *testing.T) {
+func TestBinWrapperAcceptsLightweightTags(t *testing.T) {
 	repo, env, script, pushTag := binWrapperWithTaggedRemote(t)
 	pushTag("v2.1.0", "two")
-	// A lightweight tag has no peeled entry on the remote, so it is never a target.
-	gitIn(t, repo, env, "push", "-q", "origin", "HEAD:refs/tags/v2.2.0")
-	if out, _, _ := runBinWrapperStatus(t, script, append(env, "AIMEBU_UPDATE_CHANNEL=stable"), "update", "--check"); !strings.HasPrefix(out, "aimebu update available: v2.0.0 -> v2.1.0.") {
-		t.Fatalf("lightweight tag became a target: %q", out)
+	// A lightweight tag has no peeled entry on the remote: it is its own commit, and
+	// it is as much a target as an annotated tag. This one is the newest release.
+	pushTag("v2.2.0", "three", true)
+	if out, _, _ := runBinWrapperStatus(t, script, append(env, "AIMEBU_UPDATE_CHANNEL=stable"), "update", "--check"); !strings.HasPrefix(out, "aimebu update available: v2.0.0 -> v2.2.0.") {
+		t.Fatalf("lightweight tag was not a target: %q", out)
 	}
-	if out, errs, code := runBinWrapperStatus(t, script, append(env, "AIMEBU_UPDATE_CHANNEL=stable"), "update"); code != 0 || !strings.HasPrefix(out, "Updated aimebu from ") || !strings.Contains(out, "to v2.1.0.") {
+	if out, errs, code := runBinWrapperStatus(t, script, append(env, "AIMEBU_UPDATE_CHANNEL=stable"), "update"); code != 0 || !strings.HasPrefix(out, "Updated aimebu from ") || !strings.Contains(out, "to v2.2.0.") {
 		t.Fatalf("update: code=%d out=%q stderr=%q", code, out, errs)
 	}
-	if head, tag := gitIn(t, repo, env, "rev-parse", "HEAD"), gitIn(t, repo, env, "rev-parse", "v2.1.0^{commit}"); head != tag {
-		t.Fatalf("HEAD %s is not the tag %s", head, tag)
+	if head, tag := gitIn(t, repo, env, "rev-parse", "HEAD"), gitIn(t, repo, env, "rev-parse", "v2.2.0"); head != tag {
+		t.Fatalf("HEAD %s is not the lightweight tag's commit %s", head, tag)
+	}
+}
+
+// Both kinds of tag on one remote: each resolves to its own commit (the annotated
+// tag's peeled commit, the plain tag's commit), and the newest release wins whatever
+// kind it is.
+func TestBinWrapperFollowsTheNewestTagAcrossBothKinds(t *testing.T) {
+	repo, env, script, pushTag := binWrapperWithTaggedRemote(t)
+	stable := append(env, "AIMEBU_UPDATE_CHANNEL=stable")
+	pushTag("v2.1.0", "two")
+	pushTag("v2.1.1", "two-and-a-half", true)
+	if out, _, _ := runBinWrapperStatus(t, script, stable, "update", "--check"); !strings.HasPrefix(out, "aimebu update available: v2.0.0 -> v2.1.1.") {
+		t.Fatalf("plain tag was not the newest target: %q", out)
+	}
+	// An annotated v2.2.0 above both is the newest again: the offer is its peeled
+	// commit, and the apply lands on it.
+	pushTag("v2.2.0", "three")
+	if out, _, _ := runBinWrapperStatus(t, script, stable, "update", "--check"); !strings.HasPrefix(out, "aimebu update available: v2.0.0 -> v2.2.0.") {
+		t.Fatalf("annotated tag was not the newest target: %q", out)
+	}
+	if out, errs, code := runBinWrapperStatus(t, script, stable, "update"); code != 0 || !strings.HasPrefix(out, "Updated aimebu from ") || !strings.Contains(out, "to v2.2.0.") {
+		t.Fatalf("update: code=%d out=%q stderr=%q", code, out, errs)
+	}
+	if head, tag := gitIn(t, repo, env, "rev-parse", "HEAD"), gitIn(t, repo, env, "rev-parse", "v2.2.0^{commit}"); head != tag {
+		t.Fatalf("HEAD %s is not the annotated tag's commit %s", head, tag)
 	}
 }
 
@@ -876,7 +908,7 @@ func TestBinWrapperNamedBranchWithNoChannelIsNeverDetached(t *testing.T) {
 func TestBinWrapperIgnoresMalformedTags(t *testing.T) {
 	_, env, script, pushTag := binWrapperWithTaggedRemote(t)
 	pushTag("v2.1.0", "two")
-	// Annotated tags that do not follow vMAJOR.MINOR.PATCH[-(alpha|beta|rc).N] are not
+	// Tags that do not follow vMAJOR.MINOR.PATCH[-(alpha|beta|rc).N] are not
 	// releases, however high they would sort.
 	for _, bad := range []string{"v2.9.0-foo.1", "v2.8", "v2.7.0-rc", "v2.6.0-RC.1", "v2.5.0.1", "v2.4.0-rc.1.2", "v2.3.x", "v2.99999999.0", "v2.0.0-alpha.08", "v2.01.0"} {
 		pushTag(bad, "")

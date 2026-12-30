@@ -50,8 +50,9 @@ The installed archive contains one binary, including the embedded web sources
 and supervisor command. No Go toolchain or repository checkout is needed on
 the installed machine.
 
-To publish, make an annotated `vMAJOR.MINOR.PATCH` tag, optionally with an
-`-alpha.N`, `-beta.N`, or `-rc.N` suffix, and push it. The tag workflow builds
+To publish, make a `vMAJOR.MINOR.PATCH` tag, optionally with an
+`-alpha.N`, `-beta.N`, or `-rc.N` suffix, and push it — annotated with
+`git tag -a` or a plain one made on the GitHub release page; both count. The tag workflow builds
 four CGo-free archives (macOS and Linux, arm64 and amd64) with the same
 `-X main.version=aimebu <tag>` override used by `bin/aimebu`. The recipe writes each archive
 with the Go packer `go run ./scripts/releasepack` (`internal/releasearchive`, standard-library
@@ -344,16 +345,17 @@ quarantine problem does not arise for a locally built binary.
   `cmd/aimebu/binwrapper_test.go` use a local bare remote.
 - Release channels: `AIMEBU_UPDATE_CHANNEL` (or a one-word
   `<config root>/update-channel` file) picks `stable`, `prerelease`, `edge` or
-  `edge:<branch>`. The tag channels follow the newest annotated tag of the
-  running checkout's major; the default is computed (`prerelease` until the
-  remote has a stable tag of that major, then `stable`), and a checkout on the
-  remote's default branch with no channel set keeps the default-branch update.
-  A local branch with commits the target does not have is `diverged` and left
-  alone; a major with no release on the channel is `no-release`. Consequence
-  for publishing: release tags must be **annotated** and follow
+  `edge:<branch>`. The tag channels follow the newest release tag of the
+  running checkout's major, annotated or plain; the default is computed
+  (`prerelease` until the remote has a stable tag of that major, then
+  `stable`), and a checkout on the remote's default branch with no channel set
+  keeps the default-branch update. A local branch with commits the target does
+  not have is `diverged` and left alone; a major with no release on the channel
+  is `no-release`. Consequence for publishing: a release tag follows
   `vMAJOR.MINOR.PATCH[-(alpha|beta|rc).N]` with no leading zeros (a tag like
-  `v2.1`, `v2.01.0` or `v2.1.0-foo.1` is never a target) (`git tag -a v2.1.0 -m
-  ...` and push the tag), they pin to a major (`v3.0.0` never reaches a `v2`
+  `v2.1`, `v2.01.0` or `v2.1.0-foo.1` is never a target), annotated (`git tag
+  -a v2.1.0 -m ...`) or plain (the tag a GitHub release page creates), and is
+  pushed; tags pin to a major (`v3.0.0` never reaches a `v2`
   install), and prereleases order by semver (`alpha.9 < alpha.10 < beta.1 <
   rc.1 < release`), so a new label or a dropped `rc` changes what installs
   pick up. The same ordering table lives in `internal/updatecheck` and is

@@ -169,21 +169,38 @@ func Check(layout CloneLayout, runningVersion string, started time.Time, configR
 	if err != nil {
 		return status, err
 	}
-	// ls-remote answers a peeled "refs/tags/<name>^{}" line only for annotated
-	// tags, so the peeled commit marks the annotation just as it does for the
-	// wrapper and is the commit the wrapper would land on. (--refs would filter
-	// exactly those lines out, so it is not used.)
+	// ls-remote answers a peeled "refs/tags/<name>^{}" line for an annotated tag and
+	// a plain "refs/tags/<name>" line for a plain one. The peeled commit is the
+	// commit an annotated tag's target must land on; a plain tag's own line already
+	// names its commit. (--refs would filter the peeled lines out, so it is not
+	// used.) Each tag is taken once, the peeled line of an annotated tag before its
+	// own line, whatever order the remote lists them in.
 	var tags []string
 	commits := map[string]string{}
+	plain := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 2 || !strings.HasSuffix(fields[1], "^{}") {
+		if len(fields) != 2 || !strings.HasPrefix(fields[1], "refs/tags/") {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(fields[1], "refs/tags/"), "^{}")
-		if _, ok := ParseTag(name); ok {
+		if ref, ok := strings.CutSuffix(fields[1], "^{}"); ok {
+			name := strings.TrimPrefix(ref, "refs/tags/")
+			if _, ok := ParseTag(name); ok {
+				tags = append(tags, name)
+				commits[name] = fields[0]
+			}
+			continue
+		}
+		if name, ok := strings.CutPrefix(fields[1], "refs/tags/"); ok {
+			if _, ok := ParseTag(name); ok {
+				plain[name] = fields[0]
+			}
+		}
+	}
+	for name, oid := range plain {
+		if _, taken := commits[name]; !taken {
 			tags = append(tags, name)
-			commits[name] = fields[0]
+			commits[name] = oid
 		}
 	}
 	if channel == "" {

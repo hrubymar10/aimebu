@@ -104,18 +104,10 @@ func TestCheckFindsTheNewestStableRelease(t *testing.T) {
 	}
 }
 
-func TestCheckFollowsTheChannelAndIgnoresLightweightTags(t *testing.T) {
+func TestCheckFollowsTheChannelAndAcceptsLightweightTags(t *testing.T) {
 	clone, remote, binary := checkWorld(t)
 	gitRun(t, clone, "checkout", "-q", "--detach", "v2.0.0")
 	layout := CloneLayout{Dir: clone, Binary: binary}
-	// A lightweight tag is not a target, exactly as for the wrapper.
-	if out, err := exec.Command("git", "-C", clone, "push", "-q", "origin", "HEAD:refs/tags/v2.9.9").CombinedOutput(); err != nil {
-		t.Fatalf("push lightweight tag: %v\n%s", err, out)
-	}
-	status, err := Check(layout, "aimebu v2.0.0", time.Now().Add(-time.Hour), "", remote)
-	if err != nil || status.Version != "v2.1.0" {
-		t.Fatalf("lightweight tag became the target: %+v, %v", status, err)
-	}
 	// A prerelease of the next minor is on the remote: the stable channel ignores it,
 	// the prerelease channel takes it.
 	gitRun(t, clone, "tag", "-a", "v2.2.0-rc.1", "v2.1.0", "-m", "v2.2.0-rc.1")
@@ -125,7 +117,7 @@ func TestCheckFollowsTheChannelAndIgnoresLightweightTags(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AIMEBU_UPDATE_CHANNEL", "")
-	status, err = Check(layout, "aimebu v2.0.0", time.Now().Add(-time.Hour), root, remote)
+	status, err := Check(layout, "aimebu v2.0.0", time.Now().Add(-time.Hour), root, remote)
 	if err != nil || status.State != "available" || status.Version != "v2.1.0" || status.Channel != "stable" {
 		t.Fatalf("stable status = %+v, %v", status, err)
 	}
@@ -150,10 +142,43 @@ func TestCheckFollowsTheChannelAndIgnoresLightweightTags(t *testing.T) {
 	if err != nil || status.State != "available" || status.Version != "v2.1.0" || status.Channel != "stable" {
 		t.Fatalf("invalid channel status = %+v, %v; want the computed default", status, err)
 	}
+	// A plain tag is as much a target as an annotated one: the computed default sees
+	// the plain stable tag of the running major, and the target is the tag's own
+	// commit. (Pushing the commit, not a tag object, is what makes the tag plain.)
+	if _, err := exec.Command("git", "-C", clone, "push", "-q", "origin", "v2.1.0^0:refs/tags/v2.9.9").CombinedOutput(); err != nil {
+		t.Fatalf("push plain tag: %v", err)
+	}
+	t.Setenv("AIMEBU_UPDATE_CHANNEL", "")
+	status, err = Check(layout, "aimebu v2.0.0", time.Now().Add(-time.Hour), "", remote)
+	if err != nil || status.State != "available" || status.Version != "v2.9.9" || status.Channel != "stable" {
+		t.Fatalf("plain stable tag status = %+v, %v", status, err)
+	}
 	// channelFromEnvironment trims the environment word before ParseChannel.
 	t.Setenv("AIMEBU_UPDATE_CHANNEL", " stable ")
 	if got := channelFromEnvironment(t.TempDir()); got != Stable {
 		t.Fatalf("channelFromEnvironment with padded env = %q, want %q", got, Stable)
+	}
+}
+
+// A remote holding both kinds of tag: the plain tag counts while it is the newest
+// release, and an annotated tag pushed above it wins again, with its peeled commit
+// as the target, never the tag object.
+func TestCheckAcceptsPlainAndAnnotatedTagsAlike(t *testing.T) {
+	clone, remote, binary := checkWorld(t)
+	gitRun(t, clone, "checkout", "-q", "--detach", "v2.0.0")
+	layout := CloneLayout{Dir: clone, Binary: binary}
+	if _, err := exec.Command("git", "-C", clone, "push", "-q", "origin", "v2.1.0^0:refs/tags/v2.2.0").CombinedOutput(); err != nil {
+		t.Fatalf("push plain tag: %v", err)
+	}
+	status, err := Check(layout, "aimebu v2.0.0", time.Now().Add(-time.Hour), "", remote)
+	if err != nil || status.State != "available" || status.Version != "v2.2.0" || status.Channel != "stable" {
+		t.Fatalf("plain newest status = %+v, %v", status, err)
+	}
+	gitRun(t, clone, "tag", "-a", "v2.3.0", "master", "-m", "v2.3.0")
+	gitRun(t, clone, "push", "-q", "origin", "v2.3.0")
+	status, err = Check(layout, "aimebu v2.0.0", time.Now().Add(-time.Hour), "", remote)
+	if err != nil || status.State != "available" || status.Version != "v2.3.0" || status.Channel != "stable" {
+		t.Fatalf("annotated newest status = %+v, %v", status, err)
 	}
 }
 
@@ -253,7 +278,7 @@ func TestCheckUsesDescribeVersionsAndIgnoresMalformedTags(t *testing.T) {
 	gitRun(t, clone, "checkout", "-q", "--detach", "v2.0.0")
 	layout := CloneLayout{Dir: clone, Binary: binary}
 	t.Setenv("AIMEBU_UPDATE_CHANNEL", "")
-	// Annotated tags that are not releases never rank, however high they look.
+	// Tags that are not releases never rank, however high they look.
 	for _, bad := range []string{"v2.9.0-foo.1", "v2.8", "v2.7.0-rc", "v2.6.0-RC.1"} {
 		gitRun(t, clone, "tag", "-a", bad, "v2.1.0", "-m", bad)
 		gitRun(t, clone, "push", "-q", "origin", bad)

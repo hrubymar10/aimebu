@@ -8,7 +8,7 @@
 #
 # Updates: an interactive run checks the clone at most once a day and offers to update
 # and rebuild; "aimebu update [--check]" does it on demand. A release channel chooses
-# what to track: `stable` and `prerelease` follow the newest annotated tag of the
+# what to track: `stable` and `prerelease` follow the newest release tag of the
 # running major, `edge` and `edge:<branch>` follow a branch. The channel comes from
 # AIMEBU_UPDATE_CHANNEL or the trimmed content of <config root>/update-channel; with no
 # channel set, a checkout on the remote's default branch keeps the old default-branch
@@ -163,12 +163,15 @@ running_major() {
     esac
 }
 
-# remote_tags writes "tag commit" lines for the remote's annotated tags into
-# UPDATE_TAGS_FILE and returns 0, or fails when the remote is unreachable. ls-remote
-# answers a peeled "refs/tags/<name>^{}" line only for annotated tags, so the peeled
-# commit is both the annotation mark and the commit the wrapper must land on.
+# remote_tags writes "tag commit" lines for the remote's release tags, annotated and
+# plain, into UPDATE_TAGS_FILE and returns 0, or fails when the remote is unreachable.
+# ls-remote answers a peeled "refs/tags/<name>^{}" line for an annotated tag and a
+# plain "refs/tags/<name>" line for a plain one; the peeled commit is the commit the
+# wrapper must land on for an annotated tag, a plain tag's own line already names it.
+# Each tag is printed once, the peeled line of an annotated tag before its own line,
+# whatever order the remote lists them in. The output is sorted for a stable order.
 remote_tags() {
-    local output value name
+    local output
     output="$(mktemp "${TMPDIR:-/tmp}/aimebu-update-tags.XXXXXX")" || return 1
     # No --refs: it would filter out the peeled "^{}" lines the annotated-tag mark is read from.
     if ! update_git "$(update_seconds AIMEBU_UPDATE_TIMEOUT_SECONDS 5)" "$output" ls-remote --tags "$UPDATE_REMOTE"; then
@@ -176,7 +179,25 @@ remote_tags() {
         return 1
     fi
     UPDATE_TAGS_FILE="${output}.peeled"
-    awk '$2 ~ /^refs\/tags\/.*\^\{\}$/ { tag = $2; sub(/\^\{\}$/, "", tag); sub(/^refs\/tags\//, "", tag); print tag, $1 }' "$output" >"$UPDATE_TAGS_FILE"
+    awk '
+        # A coarse filter; valid_release_tag below applies the exact grammar.
+        function valid(tag) {
+            return tag ~ /^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$/
+        }
+        $2 ~ /^refs\/tags\/.*\^\{\}$/ {
+            tag = $2; sub(/\^\{\}$/, "", tag); sub(/^refs\/tags\//, "", tag)
+            if (valid(tag)) { peeled[tag] = 1; print tag, $1 }
+            next
+        }
+        $2 ~ /^refs\/tags\// && $2 !~ /\^\{\}$/ {
+            tag = $2; sub(/^refs\/tags\//, "", tag)
+            if (valid(tag)) last[tag] = $1
+        }
+        END {
+            # The own line of an annotated tag names the tag object, never a target.
+            for (t in last) if (!(t in peeled)) print t, last[t]
+        }
+    ' "$output" | sort -k 1,1 >"$UPDATE_TAGS_FILE"
     rm -f "$output"
     return 0
 }
@@ -369,9 +390,9 @@ classify_branch_tip() {
     fi
 }
 
-# classify_tag_update picks the newest annotated tag of the running major that the
-# channel allows, then compares the checkout with it. A checkout carrying commits the
-# target does not have is diverged and left alone.
+# classify_tag_update picks the newest release tag (annotated or plain) of the running
+# major that the channel allows, then compares the checkout with it. A checkout carrying
+# commits the target does not have is diverged and left alone.
 classify_tag_update() {
     local major tag oid best_tag="" best_oid=""
     remote_tags || { UPDATE_STATE=unreachable; return 0; }
