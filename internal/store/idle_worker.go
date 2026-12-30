@@ -116,18 +116,10 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	// (or one from before outcomes, which has no outcome and was delivered as a handoff wake note) ends the work — unless a later
 	// turn was woken by a note that addressed the worker in person, which reopens it. A partial handoff says by definition that work
 	// remains, so the normal idle window applies and the notice names it, whichever turn committed it.
-	var handoffOutcome string
-	var handoffNo sql.NullInt64
-	var handoffTurnID string
-	var handoff bool
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(m.outcome,''),m.no,o.turn_id FROM outbox o JOIN message m ON m.source_out_id=o.id
-		WHERE o.agent_id=? AND o.state='committed' AND (m.outcome<>''
-		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff'))
-		ORDER BY m.created_at DESC,m.seq DESC LIMIT 1`, agentID).Scan(&handoffOutcome, &handoffNo, &handoffTurnID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	handoffOutcome, handoffNo, handoffTurnID, handoff, err := tx.newestIdleHandoff(agentID)
+	if err != nil {
 		return err
 	}
-	handoff = err == nil
 	if handoff && handoffOutcome != "partial" {
 		readdressed, err := tx.idleWorkerReaddressed(agentID, handoffTurnID)
 		if err != nil {
@@ -286,6 +278,69 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	_, err = tx.AppendEvent(Event{Kind: "worker_idle_notice", ProjectID: projectID, RoomID: room, AgentID: agentID, TurnID: turnID,
 		PayloadJSON: payloadJSON(map[string]string{"turn_id": turnID, "since": endedAt, "manager_id": managerID, "message_id": messageID})})
 	return err
+}
+
+// The idle sweep's handoff probe, split into two flat statements the way the dispatcher failover sweep split its candidate query
+// into the availability pass and the flat ownership checks. The probe ran as one statement over outbox joined message with the
+// outcome arm ORed against the handoff-note arm; no index leads with outbox.agent_id, so SQLite scanned the whole outbox for
+// every watched agent, once a minute, on the writer connection other writers queue behind. Both arms here are keyed on the
+// worker's own messages instead: every message a committed outbox row produces is inserted by the answer commit with
+// author_kind='agent' and author_id set to that row's agent (the insertMessage call in answers_commit.go), so the message set
+// keyed by author is the same set the earlier statement keyed by outbox.agent_id, and the outbox conditions stay in both arms,
+// so a sourced message pointing at another agent's row or at an uncommitted one is still excluded. The arms cross join, which
+// pins the join order the way the machine scope statements do: the outer loop is the worker's own messages through
+// message_agent_author_room, the outbox row comes by its primary key through source_out_id, and the note arm probes
+// note_message, so neither statement depends on SQLite guessing a join order across the large tables.
+const idleHandoffOutcomeSQL = `SELECT COALESCE(m.outcome,''),m.no,o.turn_id,m.created_at,m.seq FROM message m
+	CROSS JOIN outbox o ON o.id=m.source_out_id
+	WHERE m.author_kind='agent' AND m.author_id=? AND m.outcome<>'' AND o.agent_id=? AND o.state='committed'
+	ORDER BY m.created_at DESC,m.seq DESC LIMIT 1`
+
+const idleHandoffNoteSQL = `SELECT COALESCE(m.outcome,''),m.no,o.turn_id,m.created_at,m.seq FROM message m
+	CROSS JOIN outbox o ON o.id=m.source_out_id
+	CROSS JOIN note n ON n.message_id=m.id AND n.wake_reason='handoff'
+	WHERE m.author_kind='agent' AND m.author_id=? AND o.agent_id=? AND o.state='committed'
+	ORDER BY m.created_at DESC,m.seq DESC LIMIT 1`
+
+// newestIdleHandoff runs both arms of the handoff probe and returns the worker's newest committed handoff: the row with the
+// greater (created_at, seq), the same order the earlier single statement sorted by, which timestamp() writes at nanosecond
+// precision in UTC, so the key orders the same as time. found is false when neither arm has a row; the two arms name the same
+// row when a handoff carries both an outcome and a wake note, so no tie can disagree on the content.
+func (tx *Tx) newestIdleHandoff(agentID string) (outcome string, no sql.NullInt64, turnID string, found bool, err error) {
+	type hit struct {
+		outcome   string
+		no        sql.NullInt64
+		turnID    string
+		createdAt string
+		seq       int64
+	}
+	arm := func(query string) (hit, bool, error) {
+		var h hit
+		err := tx.tx.QueryRowContext(tx.ctx, query, agentID, agentID).Scan(&h.outcome, &h.no, &h.turnID, &h.createdAt, &h.seq)
+		if errors.Is(err, sql.ErrNoRows) {
+			return h, false, nil
+		}
+		if err != nil {
+			return h, false, err
+		}
+		return h, true, nil
+	}
+	a, aOK, err := arm(idleHandoffOutcomeSQL)
+	if err != nil {
+		return "", sql.NullInt64{}, "", false, err
+	}
+	b, bOK, err := arm(idleHandoffNoteSQL)
+	if err != nil {
+		return "", sql.NullInt64{}, "", false, err
+	}
+	switch {
+	case !aOK && !bOK:
+		return "", sql.NullInt64{}, "", false, nil
+	case aOK && (!bOK || a.createdAt > b.createdAt || (a.createdAt == b.createdAt && a.seq >= b.seq)):
+		return a.outcome, a.no, a.turnID, true, nil
+	default:
+		return b.outcome, b.no, b.turnID, true, nil
+	}
 }
 
 // idleWorkerReaddressed is whether a turn of the worker after its handoff turn consumed a note that addressed it in person: a note

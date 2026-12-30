@@ -45,10 +45,11 @@ const (
 			EXISTS(SELECT 1 FROM note hn WHERE hn.message_id=m.id AND hn.wake_reason='handoff')
 			FROM message m WHERE m.author_kind='agent' AND m.author_id=? AND m.seq>? ORDER BY m.seq LIMIT ?`
 	noteProbeMessageHandoff = `SELECT EXISTS(SELECT 1 FROM note WHERE message_id=? AND wake_reason='handoff')`
-	noteProbeIdleWorker     = `SELECT COALESCE(m.outcome,''),m.no,o.turn_id FROM outbox o JOIN message m ON m.source_out_id=o.id
-		WHERE o.agent_id=? AND o.state='committed' AND (m.outcome<>''
-		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff'))
-		ORDER BY m.created_at DESC,m.seq DESC LIMIT 1`
+	noteProbeIdleNote       = `SELECT COALESCE(m.outcome,''),m.no,o.turn_id,m.created_at,m.seq FROM message m
+	CROSS JOIN outbox o ON o.id=m.source_out_id
+	CROSS JOIN note n ON n.message_id=m.id AND n.wake_reason='handoff'
+	WHERE m.author_kind='agent' AND m.author_id=? AND o.agent_id=? AND o.state='committed'
+	ORDER BY m.created_at DESC,m.seq DESC LIMIT 1`
 	noteProbeSilentTurn = `SELECT COALESCE((SELECT MAX(m.created_at) FROM message m
 		WHERE m.author_kind='agent' AND m.author_id=? AND (m.outcome<>''
 		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff'))),(SELECT created_at FROM agent WHERE id=?))`
@@ -81,10 +82,10 @@ func noteProbes() []noteProbe {
 			args:   []any{"message"},
 		},
 		{
-			name:   "idle_worker.go last committed handoff",
+			name:   "idle_worker.go idleHandoffNoteSQL handoff-note arm",
 			source: "idle_worker.go",
-			query:  noteProbeIdleWorker,
-			args:   []any{"agent"},
+			query:  noteProbeIdleNote,
+			args:   []any{"agent", "agent"},
 		},
 		{
 			name:   "silent_turn.go last committed handoff",
