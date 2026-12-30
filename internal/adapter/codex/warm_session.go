@@ -367,8 +367,9 @@ func (w *codexWarmSession) awaitCompaction(ctx context.Context) error {
 	case <-done:
 		return nil
 	// The exit can be observed while the context is already done (the
-	// compaction's deadline kills the app-server): the context's own cause is
-	// what the caller classifies, so it wins over the exit.
+	// caller's context owns the process, so its end kills the app-server):
+	// the context's own cause is what the caller classifies, so it wins over
+	// the exit.
 	case <-ctx.Done():
 		return fmt.Errorf("Codex did not report the compaction: %w", ctx.Err())
 	case <-w.exited:

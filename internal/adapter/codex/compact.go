@@ -15,6 +15,12 @@ import (
 // conversation, summarizes it with the model, and writes the retained context.
 const compactTimeout = 10 * time.Minute
 
+// compactConfirmGrace bounds the confirmation that follows the budget: the
+// app-server is not bound to the budget (it runs on the caller's context), so
+// a compaction that finishes shortly after it can still be reported, and one
+// that does not report within the grace leaves the result unknown.
+const compactConfirmGrace = 2 * time.Minute
+
 // Compact resumes a stored native thread and asks the app-server to compact
 // it. The app-server reports no token counts for the compaction, so the
 // returned Compaction leaves them zero, like the automatic compaction events
@@ -62,7 +68,7 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	if err != nil {
 		return fail(err)
 	}
-	compactCtx, cancelCompact := context.WithTimeout(ctx, compactTimeout)
+	compactCtx, cancelCompact := context.WithTimeout(ctx, a.compactionBudget())
 	defer cancelCompact()
 	var resumed struct {
 		Thread struct {
@@ -91,7 +97,30 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 		started <- w.call(compactCtx, "thread/compact/start", map[string]any{"threadId": handle}, nil)
 	}()
 	if err := w.awaitCompactStart(compactCtx, started, done); err != nil {
-		return fail(err)
+		// The budget's end is not the end of the compaction: the app-server
+		// runs on the caller's context and can still land the compacted
+		// notification after it (the wait that outlived the budget is what a
+		// compaction of a large context costs). The grace keeps waiting for
+		// the notification on a context the budget's end cannot kill, and
+		// classifies what it sees.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return fail(err)
+		}
+		confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), a.compactionGrace())
+		defer cancelConfirm()
+		if err := w.awaitCompaction(confirmCtx); err != nil {
+			// The caller's context owns the app-server's process: a deadline
+			// or cancel that reaches it kills the process, the exit is what
+			// the grace sees first, and the caller's own cause — not the
+			// warm-process failure — is the result, as before the grace.
+			if callerErr := ctx.Err(); callerErr != nil {
+				return fail(callerErr)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fail(fmt.Errorf("Codex compaction unconfirmed: the app-server reported no compaction; whether it finished is unknown"))
+			}
+			return fail(err)
+		}
 	}
 	if err := w.Close(2 * time.Second); err != nil {
 		return adapter.Compaction{}, fmt.Errorf("Codex app-server did not end after the compaction: %w", err)
@@ -100,17 +129,18 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 }
 
 // awaitCompactStart waits for the compaction's start call, the compacted
-// notification, or the context. The start can fail because the deadline fired
-// (the app-server is killed with the context), so the context's own cause is
-// what the caller classifies: it wins over the start's error.
+// notification, or the context. The start can fail because the caller's
+// context ended (it owns the app-server's process: its deadline or cancel
+// kills the process), so the context's own cause is what the caller
+// classifies: it wins over the start's error.
 func (w *codexWarmSession) awaitCompactStart(ctx context.Context, started <-chan error, done chan struct{}) error {
 	select {
 	case err := <-started:
 		if err != nil {
-			// The start's error can be the kill the caller's deadline sent (the
-			// process's stdin closed under it), observed before the deadline has
-			// reached this context: the context's own cause is what the caller
-			// classifies.
+			// The start's error can be the kill the caller's deadline or
+			// cancel sent (the process's stdin closed under it), observed
+			// before the cause has reached this context: the context's own
+			// cause is what the caller classifies.
 			if ctxErr := contextCause(ctx); ctxErr != nil {
 				return ctxErr
 			}
@@ -123,8 +153,8 @@ func (w *codexWarmSession) awaitCompactStart(ctx context.Context, started <-chan
 		case err := <-started:
 			if err != nil {
 				// The same classification the start branch applies: the error
-				// can be the kill the caller's deadline sent, observed before
-				// the deadline has reached this context.
+				// can be the kill the caller's deadline or cancel sent,
+				// observed before the cause has reached this context.
 				if ctxErr := contextCause(ctx); ctxErr != nil {
 					return ctxErr
 				}

@@ -41,6 +41,18 @@ while IFS= read -r line; do
           ;;
         hold)
           ;;
+        late)
+          sleep 1
+          printf '{"id":%s,"result":{}}\n' "$id"
+          printf '{"method":"thread/compacted","params":{"threadId":"` + threadID + `"}}\n'
+          ;;
+        exit)
+          exit 0
+          ;;
+        lateexit)
+          sleep 1
+          exit 0
+          ;;
         *)
           printf '{"id":%s,"result":{}}\n' "$id"
           printf '{"method":"thread/compacted","params":{"threadId":"` + threadID + `"}}\n'
@@ -129,16 +141,110 @@ func TestCompactAcceptsCompactedNotificationWithoutStartReply(t *testing.T) {
 	}
 }
 
-func TestCompactHonorsContextDeadlineWhileWaitingForCompaction(t *testing.T) {
+// A compaction of a large context can outlive the adapter's budget: the
+// app-server is not bound to it (it runs on the caller's context), so the
+// summary it is still writing can land after the budget ended the wait. The
+// finished compaction must be reported as successful, not as the budget's
+// timeout.
+func TestCompactReportsACompactionThatFinishesAfterTheBudget(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "late")
+	a := newTestAdapter(t)
+	a.Command = script
+	a.compactWait = 300 * time.Millisecond
+	a.compactWindow = 5 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := a.Compact(ctx, compactSpec(root)); err != nil {
+		t.Fatalf("a compaction that finished after the budget was reported as failed: %v", err)
+	}
+}
+
+// When the notice never comes, the adapter cannot know whether the app-server
+// completed the compaction after the budget: the result is unconfirmed, and
+// the message has to say so instead of reporting a plain failure.
+func TestCompactReportsAnUnconfirmedResultWhenTheNoticeNeverComes(t *testing.T) {
 	root := t.TempDir()
 	script, _ := fakeAppServer(t, root, "thread_compact", "hold")
 	a := newTestAdapter(t)
 	a.Command = script
+	a.compactWait = 300 * time.Millisecond
+	a.compactWindow = 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err := a.Compact(ctx, compactSpec(root))
+	if err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("error = %v, want an unconfirmed result", err)
+	}
+}
+
+// An app-server that ends without the notice is a failure the adapter can
+// see, not an unknown: the result is reported as one.
+func TestCompactReportsAnEndedAppServerAsAFailure(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "exit")
+	a := newTestAdapter(t)
+	a.Command = script
+	a.compactWait = 300 * time.Millisecond
+	a.compactWindow = 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err := a.Compact(ctx, compactSpec(root))
+	if !errors.Is(err, adapter.ErrWarmGone) {
+		t.Fatalf("error = %v, want the ended app-server reported as a failure", err)
+	}
+}
+
+// An app-server that ends after the budget, during the confirmation, is
+// still a failure the adapter can see, not an unknown.
+func TestCompactReportsAnAppServerThatEndsDuringTheGraceAsAFailure(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "lateexit")
+	a := newTestAdapter(t)
+	a.Command = script
+	a.compactWait = 300 * time.Millisecond
+	a.compactWindow = 5 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err := a.Compact(ctx, compactSpec(root))
+	if !errors.Is(err, adapter.ErrWarmGone) {
+		t.Fatalf("error = %v, want the ended app-server reported as a failure", err)
+	}
+}
+
+// The caller's own deadline still ends the compaction with the caller's
+// error: it owns the app-server's process, so its end kills the process and
+// the confirmation must not report the kill as a warm-process failure.
+func TestCompactReportsTheCallerDeadlineWhileWaitingForCompaction(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "hold")
+	a := newTestAdapter(t)
+	a.Command = script
+	a.compactWait = 5 * time.Second
+	a.compactWindow = 5 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	_, err := a.Compact(ctx, compactSpec(root))
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want context deadline exceeded", err)
+		t.Fatalf("error = %v, want the caller's deadline", err)
+	}
+}
+
+// A cancel that reaches the caller during the confirmation ends the
+// compaction with the caller's error, not the kill it sent to the process.
+func TestCompactReportsTheCallerCancelDuringTheGrace(t *testing.T) {
+	root := t.TempDir()
+	script, _ := fakeAppServer(t, root, "thread_compact", "hold")
+	a := newTestAdapter(t)
+	a.Command = script
+	a.compactWait = 300 * time.Millisecond
+	a.compactWindow = 5 * time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(500*time.Millisecond, cancel)
+	defer cancel()
+	_, err := a.Compact(ctx, compactSpec(root))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the caller's cancel", err)
 	}
 }
 

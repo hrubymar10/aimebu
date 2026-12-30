@@ -40,6 +40,26 @@ type Adapter struct {
 	version       string
 	stderrCapture io.Writer
 	stdoutCapture io.Writer
+	// compactWait and compactWindow shorten the compaction's budget and its
+	// post-budget confirmation grace in tests; zero keeps the defaults.
+	compactWait   time.Duration
+	compactWindow time.Duration
+}
+
+// compactionBudget bounds one manual compaction's wait.
+func (a *Adapter) compactionBudget() time.Duration {
+	if a.compactWait > 0 {
+		return a.compactWait
+	}
+	return compactTimeout
+}
+
+// compactionGrace bounds the confirmation that follows the budget.
+func (a *Adapter) compactionGrace() time.Duration {
+	if a.compactWindow > 0 {
+		return a.compactWindow
+	}
+	return compactConfirmGrace
 }
 
 func New(runtimeRoot string) *Adapter {

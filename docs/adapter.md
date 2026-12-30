@@ -1104,9 +1104,16 @@ fixture coverage; the paid live path is unverified.
 Codex resumes the stored thread (`thread/resume` with `excludeTurns`) and
 sends `thread/compact/start`, then waits for the `thread/compacted`
 notification; the notification completes the compaction even when the start
-request's reply is absent, while an app-server refusal or a context deadline
-still fails it. The app-server reports no token counts for that compaction, so
-the recorded event leaves them zero. OpenCode starts a private
+request's reply is absent. A compaction budget bounds the resume, the start
+call and the wait; when the budget ends the wait, a short confirmation grace
+keeps waiting for the notification, so a compaction the app-server finished
+after the budget still reports success, while silence through the grace
+reports the compaction as unconfirmed (settled as failed with that wording).
+Only the caller's context ending — it owns the app-server's process, so its
+deadline or cancel kills the process — or an app-server refusal or exit
+fails the compaction outright. The app-server reports no token counts for
+that compaction, so the recorded event leaves them zero. OpenCode starts a
+private
 `opencode serve --pure` on a free loopback port against the agent's runtime
 database and posts `/session/{sessionID}/summarize` with the provider and
 model. The server is reachable by every local process, so the adapter gives
