@@ -1415,9 +1415,14 @@ limit that resets when that window ends. See docs/contract.md, the deliver
 field `compact_session`.
 For a custom provider model with a saved compaction setting, the current
 turn's `limit.context` and `limit.input` are set so `limit.input` minus
-`compaction.reserved` equals the resolved threshold. The unchanged global
+`compaction.reserved` equals the resolved threshold. With a declared context
+window that ceiling is also capped so it stays below the window and leaves
+room for the model's output limit (half the window when the output limit alone
+reaches half), and the threshold reported in usage is the one derived from the
+capped ceiling; the saved setting is not changed. The unchanged global
 default keeps the existing input limit and reserve. A model without a
-declared window can use a token count; a percentage needs a window.
+declared window can use a token count and gets no cap; a percentage needs a
+window.
 
 Codex accepts `model_auto_compact_token_limit` as a process configuration
 override. A token count is passed directly; a percentage is passed only when

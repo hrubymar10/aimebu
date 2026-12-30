@@ -198,6 +198,67 @@ func TestOpenCodeCompactionSourceForDefaultAndLayeredSetting(t *testing.T) {
 	}
 }
 
+// A saved compaction setting that would place OpenCode's ceiling at or close to the model's declared window is
+// capped below the window and leaves room for the model's output; the threshold reported in usage is the one
+// OpenCode really uses. A model with an unknown window keeps the resolved setting as before.
+func TestOpenCodeLayeredCompactionLimitStaysBelowTheWindow(t *testing.T) {
+	const (
+		window        = 128000
+		output        = 8192
+		reserved      = int64(20000)
+		fitsBelow     = int64(window - output) // 119808: the ceiling leaves the declared output inside the window
+		clampedLimit  = float64(fitsBelow)
+		clampedThresh = fitsBelow - reserved // 99808
+	)
+	unknown := corpProvider()
+	unknown.ContextTokens = 0
+	for name, c := range map[string]struct {
+		provider      adapter.CustomProvider
+		tokens        int64
+		wantLimit     float64
+		wantThreshold int64
+	}{
+		"above the window": {corpProvider(), 200000, clampedLimit, clampedThresh},
+		"equal to window":  {corpProvider(), window, clampedLimit, clampedThresh},
+		"below the window": {corpProvider(), 60000, float64(60000 + reserved), 60000},
+		"unknown window":   {unknown, 200000, float64(200000 + reserved), 200000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path, record := providerRecorder(t, root, false)
+			t.Setenv("CORP_LLM_KEY", providerSecret)
+			s := spec(t, t.TempDir())
+			s.Agent.Model = "corp-llm/fast"
+			s.Providers = []adapter.CustomProvider{c.provider}
+			s.Compaction = &adapter.CompactionSetting{Tokens: c.tokens, CapTokens: 730000, Source: "agent"}
+			turn, err := (&Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var usage *adapter.Usage
+			for event := range turn.Events() {
+				if event.Kind == adapter.EventUsage {
+					usage = event.Usage
+				}
+			}
+			if exit, err := turn.Wait(); err != nil || !exit.TerminalEvent {
+				t.Fatalf("exit=%+v err=%v", exit, err)
+			}
+			if usage == nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != c.wantThreshold || usage.CompactionThresholdSource != "setting_agent" {
+				t.Fatalf("usage=%+v, want threshold=%d source=setting_agent", usage, c.wantThreshold)
+			}
+			config, _ := recordedConfig(t, record)
+			limit := providerEntry(t, config, "corp-llm")["models"].(map[string]any)["fast"].(map[string]any)["limit"].(map[string]any)
+			if limit["context"] != c.wantLimit || limit["input"] != c.wantLimit || limit["output"] != float64(output) {
+				t.Fatalf("limit=%+v, want context/input %v and output %d", limit, c.wantLimit, output)
+			}
+			if c.provider.ContextTokens > 0 && limit["input"].(float64)+limit["output"].(float64) > window {
+				t.Fatalf("limit=%+v leaves no room for the window %d", limit, window)
+			}
+		})
+	}
+}
+
 // A delivery with a context but no output limit still uses its declared window
 // and OpenCode's default output assumption.
 func TestCustomProviderWithoutOutputLimitUsesDeclaredContext(t *testing.T) {

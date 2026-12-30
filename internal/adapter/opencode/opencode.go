@@ -267,19 +267,15 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		docker:    docker, activity: activity, identity: identity, cmd: cmd, events: make(chan adapter.Event, 64), done: make(chan struct{}), cancelCh: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	if spec.Compaction != nil {
 		reserved := opencodeReservedTokens(spec.Providers)
+		layered := !adapter.IsDefaultCompactionSetting(spec.Compaction)
 		for _, provider := range spec.Providers {
 			for _, model := range provider.Models {
 				if spec.Agent.Model != provider.ID+"/"+model.ID {
 					continue
 				}
-				window := modelWindow(provider, model)
-				if adapter.IsDefaultCompactionSetting(spec.Compaction) {
-					t.compactionThreshold = inputLimit(window, reserved) - reserved
-				} else {
-					t.compactionThreshold = adapter.ResolveCompactionSetting(spec.Compaction, int64(window))
-					if t.compactionThreshold > 0 {
-						t.compactionSource = "setting_" + spec.Compaction.Source
-					}
+				_, _, t.compactionThreshold = opencodeModelLimit(modelWindow(provider, model), modelOutput(provider, model), reserved, spec.Compaction, true)
+				if layered && t.compactionThreshold > 0 {
+					t.compactionSource = "setting_" + spec.Compaction.Source
 				}
 			}
 		}
@@ -586,9 +582,47 @@ func ProviderDocument(providers []adapter.CustomProvider) (document map[string]a
 	return providerDocumentForTurn(providers, "", nil)
 }
 
+// opencodeModelLimit returns the limit.context and limit.input ceiling written for one model, its limit.output, and
+// the compaction threshold OpenCode derives from them (limit.input minus compaction.reserved). A layered compaction
+// setting that applies to the model sets the ceiling to the resolved threshold plus the shared buffer, capped so the
+// ceiling stays below the declared context window and leaves room for the model's output limit; the cap also lowers
+// the reported threshold. A percentage with no window resolves to no threshold and leaves the ceiling as it is. An
+// unknown window gets no cap.
+func opencodeModelLimit(window, output int, reserved int64, setting *adapter.CompactionSetting, selected bool) (limit, outputLimit, threshold int64) {
+	if output <= 0 {
+		output = opencodeDefaultOutputTokens
+	}
+	out := int64(output)
+	limit = inputLimit(window, reserved)
+	threshold = limit - reserved
+	if setting != nil && !adapter.IsDefaultCompactionSetting(setting) && selected {
+		trigger := adapter.ResolveCompactionSetting(setting, int64(window))
+		if trigger <= 0 {
+			threshold = 0
+		} else {
+			limit = trigger + reserved
+			if window > 0 {
+				maxLimit := int64(window) - out
+				if out > int64(window)/2 {
+					maxLimit = int64(window) / 2
+				}
+				if limit > maxLimit {
+					limit = maxLimit
+				}
+			}
+			threshold = limit - reserved
+		}
+	}
+	if out > limit {
+		out = limit
+	}
+	return limit, out, threshold
+}
+
 // providerDocumentForTurn builds the provider section for a turn, changing the selected model's limits when a layered
 // compaction setting applies to it: limit.input is set to the resolved trigger plus the shared buffer OpenCode subtracts,
-// so the harness auto-compacts at the resolved threshold. The unchanged instance default leaves the limits as they are.
+// so the harness auto-compacts at the resolved threshold, capped below the declared window to leave room for the output
+// limit. The unchanged instance default leaves the limits as they are.
 func providerDocumentForTurn(providers []adapter.CustomProvider, selected string, setting *adapter.CompactionSetting) (document map[string]any, keys []string, err error) {
 	document = map[string]any{}
 	reserved := opencodeReservedTokens(providers)
@@ -613,19 +647,7 @@ func providerDocumentForTurn(providers []adapter.CustomProvider, selected string
 		models := map[string]any{}
 		for _, m := range p.Models {
 			model := map[string]any{"name": m.Name}
-			window := inputLimit(modelWindow(p, m), reserved)
-			if setting != nil && !adapter.IsDefaultCompactionSetting(setting) && selected == p.ID+"/"+m.ID {
-				if trigger := adapter.ResolveCompactionSetting(setting, int64(modelWindow(p, m))); trigger > 0 {
-					window = trigger + reserved
-				}
-			}
-			output := int64(modelOutput(p, m))
-			if output <= 0 {
-				output = opencodeDefaultOutputTokens
-			}
-			if output > window {
-				output = window
-			}
+			window, output, _ := opencodeModelLimit(modelWindow(p, m), modelOutput(p, m), reserved, setting, selected == p.ID+"/"+m.ID)
 			// OpenCode auto-compacts at limit.input - compaction.reserved.
 			model["limit"] = map[string]any{"context": window, "output": output, "input": window}
 			models[m.ID] = model
